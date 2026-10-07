@@ -23,3 +23,18 @@ M2 (router, Claude/Codex/Grok modules, launch and CLI wiring) was reviewed by si
 | R48 | Manifest pointers are placeholderized like member names (R20), so a key in a member name never reaches `Change.pointer`. |
 | R49 | **CLI polish.** Config warnings are printed once per command. The trace file is created after the router starts. `status --check` restores the router self-test and native reachability probes for configured native slots (3 s each), human and JSON. Drain-thread warnings are collected and printed after the harness exits, never into its terminal. `configure` surfaces catalog source warnings and labels the embedded snapshot, `run` labels it too, and the picker uses the resolved preset. |
 | R50 | **Test infrastructure.** The `script(1)` tests run only with util-linux `script`. The fake harness is rebuilt when its source is newer than the binary. |
+
+## Round 2 (after the Astra verification, `.review2/verify.astra.md`)
+
+32 of 38 findings are verified fixed. Decisions for the remainder:
+
+| # | Decision |
+|---|---|
+| R51 | **Recovering a placeholdered member name must prove ownership** (N1). A member is restored only when its name and its recorded value both match what kenari wrote, at the recorded pointer. Otherwise remove refuses and names the file and member to fix by hand. Never pick the first key-shaped name. |
+| R52 | **Launch notices go through the redaction boundary** (N2/AW2) like every printed line (R36). Effort values are also validated at config load: a key-shaped effort is a config error. |
+| R53 | **Native checks in `status --check` probe the origin only** (N3): scheme, host and port, no path, query or userinfo. A configured native base URL that carries a query or userinfo is reported as "skipped: the URL carries credentials" and never requested. |
+| R54 | **Every probe gets the resolved key for filtering**, including Quick detection in `harnesses`, `status` and `configure` (AH2/AW1). When no key resolves, `KENARI_API_KEY` is still dropped by name. |
+| R55 | `describe_launch_json` redacts by walking the JSON value, with no string round trip (N4). |
+| R56 | An empty preset result in the picker is stated plainly ("no models match preset free"), and the user may choose to see all chat models. It never silently falls back (AW8). |
+| R57 | Amends R41: an equal duplicate effort on Grok's follower slot is accepted. Only a conflicting one is refused (FW3). |
+| R58 | The tested-range comments drop the README citation (FH4). |
