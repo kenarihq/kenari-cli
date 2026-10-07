@@ -9,6 +9,18 @@
 //! user's file (parsed) with the Kenari provider and model merged in, so sessions, skills
 //! and MCP config keep working and nothing is written to `~/.hermes` (DESIGN.md §5.4).
 //!
+//! # The `.env` (R64)
+//!
+//! Hermes also loads `<HERMES_HOME>/.env` after the process environment and lets it win
+//! (`hermes_cli/env_loader.py`, `override=True`), and a linked `.env` would bring back a
+//! stale `KENARI_API_KEY`, a provider or a model selector the plan had just set or
+//! removed. The shadow therefore owns the `.env` too: the user's file parsed, with those
+//! four variables removed (the plan sets the current key itself), every other line kept.
+//! Comments and formatting of that copy are not kept, the file is rewritten from its
+//! pairs, and, as for every owned file, what Hermes changes in it during the session
+//! (`hermes config set`) is not written back. A `.env` kenari cannot read as `KEY=value`
+//! lines stops the launch with a message that names the file; kenari never edits it.
+//!
 //! # The key
 //!
 //! A provider names its key variable with `key_env`, so the config holds
@@ -39,8 +51,8 @@ use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Arg, Depth, Detection, Edit, EnvValue, Format, Guide, Harness, Kind, LaunchCx, LaunchPlan,
-    Lifecycle, Meta, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, ShadowContent,
-    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
+    Lifecycle, Meta, OptionSchema, OptionSpec, PlanError, Probe, ShadowContent, ShadowFile,
+    ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
 use crate::common::{guard_passthrough, override_notice, program, Guard};
@@ -83,6 +95,16 @@ pub(crate) const GUARD: Guard = Guard {
 
 /// Variables that choose a provider or model for the process, ahead of `config.yaml`.
 const OVERRIDES: [&str; 3] = [
+    "HERMES_INFERENCE_PROVIDER",
+    "HERMES_INFERENCE_MODEL",
+    "HERMES_MODEL",
+];
+
+/// The variables the plan removes from the shadow's `.env` (R64): the key the provider
+/// reads, and the three that choose a provider or model ahead of `config.yaml`
+/// ([`OVERRIDES`]), which are also unset in the process environment.
+const DOTENV_DROPPED: [&str; 4] = [
+    KEY_ENV,
     "HERMES_INFERENCE_PROVIDER",
     "HERMES_INFERENCE_MODEL",
     "HERMES_MODEL",
@@ -186,14 +208,11 @@ impl Harness for Hermes {
     /// Hermes has no use for a small model (its auxiliary models are chosen inside the
     /// app), so `small_model` is not accepted under `[harness.hermes]`.
     fn options(&self) -> OptionSchema {
-        let all = OptionSchema::default_models();
         OptionSchema {
-            specs: all
+            specs: OptionSchema::default_models()
                 .specs
                 .into_iter()
-                .filter(|s: &OptionSpec| {
-                    s.key != "small_model" && !matches!(s.kind, OptionValueKind::Role { .. })
-                })
+                .filter(|s: &OptionSpec| s.key != "small_model")
                 .collect(),
         }
     }
@@ -258,13 +277,32 @@ impl Harness for Hermes {
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
             real: hermes_home(&env, shared.home, shared.os),
-            files: vec![ShadowFile {
-                rel: PathBuf::from("config.yaml"),
-                content: ShadowContent::Merge {
-                    format: Format::Yaml,
-                    edits,
+            files: vec![
+                ShadowFile {
+                    rel: PathBuf::from("config.yaml"),
+                    content: ShadowContent::Merge {
+                        format: Format::Yaml,
+                        edits,
+                    },
                 },
-            }],
+                // R64: Hermes loads the home's `.env` over the process environment, so
+                // the user's own file, linked into the shadow, would put a stale
+                // `KENARI_API_KEY` (or a provider or model selector) back after kenari
+                // set the current ones. The shadow's copy is the user's file without
+                // those four variables, and every other line (their other keys) is kept.
+                ShadowFile {
+                    rel: PathBuf::from(".env"),
+                    content: ShadowContent::Merge {
+                        format: Format::DotEnv,
+                        edits: DOTENV_DROPPED
+                            .iter()
+                            .map(|name| Edit::Remove {
+                                pointer: format!("/{name}"),
+                            })
+                            .collect(),
+                    },
+                },
+            ],
         });
         plan = plan
             .env(KEY_ENV, EnvValue::Key)
@@ -296,7 +334,10 @@ impl Harness for Hermes {
                 ),
                 "Hermes does not infer image support from Kenari's model list. Set supports_vision per model (as above), or images are described by its vision_analyze tool instead of seen by the model. Context length is also read from the list, but a value in config.yaml wins.".into(),
                 "For a model that is only served over Messages, add a second entry with transport: anthropic_messages and api: the gateway root (no /v1: the Anthropic client adds it).".into(),
-                "`kenari hermes` does this per session: it mirrors ~/.hermes into a temporary home, writes the provider and the models' limits into that copy of config.yaml, and sets KENARI_API_KEY for the process. Your own config.yaml is not touched.".into(),
+                format!(
+                    "`kenari run hermes --model {model}` does this per session: it mirrors ~/.hermes into a temporary home, writes the provider and the models' limits into that copy of config.yaml, and sets KENARI_API_KEY for the process. Your own config.yaml is not touched. (`kenari hermes ...` hands every word after `hermes` to Hermes, so the model is chosen with `kenari run` or in the config.)"
+                ),
+                "Hermes loads ~/.hermes/.env after the environment and lets it win, so a KENARI_API_KEY (or HERMES_INFERENCE_PROVIDER, HERMES_INFERENCE_MODEL, HERMES_MODEL) in that file beats the one you export. In a kenari session that file is a copy without those four variables; your other keys in it are kept, and changes Hermes makes to the copy are not saved.".into(),
             ],
             links: vec![
                 (

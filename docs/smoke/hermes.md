@@ -161,10 +161,31 @@ Written from the source, not exercised: `supports_reasoning` and `supports_tools
 `supports_reasoning` has a consumer I found, `agent/reasoning_params.py`). Hermes sends
 `reasoning_effort: medium` by default even for a model that publishes no reasoning flag.
 
-Not covered: a `KENARI_API_KEY` in the user's own `~/.hermes/.env` (Hermes loads that file
-with override, so a stale key there would win over the one kenari passes; the shadow home links
-the user's `.env`); Windows (`%LOCALAPPDATA%\hermes`); `catalog_provider: kenari` and
+Not covered by this page's runs: Windows (`%LOCALAPPDATA%\hermes`); `catalog_provider: kenari` and
 `discover_models` (not used); the shell installer's layout; tool calling.
+
+## The `.env` in the shadow (R64): read in source, not run
+
+Hermes loads `<HERMES_HOME>/.env` after the process environment with `override=True`
+(`load_hermes_dotenv` in `hermes_cli/env_loader.py`), so a `KENARI_API_KEY`,
+`HERMES_INFERENCE_PROVIDER`, `HERMES_INFERENCE_MODEL` or `HERMES_MODEL` line in the user's own
+file replaces the value kenari passes (the first run above linked that file into the shadow
+unchanged, and an earlier version of this page listed the stale key as not covered). The shadow
+now owns `.env` as a `DotEnv` merge that removes those four names and keeps every other line.
+Read in the checkout `7dab93b` of `NousResearch/hermes-agent` (newer than the smoked
+`3569fba`): the only step after the load that deletes variables is
+`_clear_known_keys_missing_from_dotenv`, limited to Copilot's ACP variables, so a key the
+file no longer sets stays as kenari passed it; `.op.env` loads without override, and the
+repository's own `.env` is a development fallback.
+
+**This was not run against the real binary.** The session that wrote it was refused permission
+to install Hermes (a `git clone` and an editable `pip` install into a throwaway prefix, as the
+install section above), so the stale-key scenario (`~/.hermes/.env` holding
+`KENARI_API_KEY=kn-old`, expecting the gateway to record the current key) is the one thing
+the canary or a later smoke must show. The plan-level evidence is the unit tests
+`the_shadow_owns_the_dotenv_and_a_stale_key_in_it_no_longer_wins` (a model of the override
+load: with the user's file the stale key wins, with the shadow's copy the current one does) and
+`the_dotenv_edits_only_remove_the_four_variables_and_never_write_a_key`.
 
 ## Notes
 
