@@ -789,3 +789,44 @@ fn the_embedded_snapshot_matches_its_fixture() {
     assert_eq!(c.models, parse(LIVE).unwrap());
     assert_eq!(c.version, CACHE_VERSION);
 }
+
+#[test]
+fn a_corrupt_cache_on_an_established_install_falls_back_to_the_labelled_snapshot() {
+    // Decision R8: the snapshot is used whenever no usable cache exists, not only on
+    // a first run, and it says so.
+    let (_dir, paths) = temp_paths();
+    std::fs::create_dir_all(&paths.cache).unwrap();
+    std::fs::write(paths.catalog_cache(), "{ corrupt").unwrap();
+    let c = load(&paths, &FakeFetcher::failing("offline"), true, NOW).unwrap();
+    assert_eq!(
+        c.source,
+        Some(CatalogSource::Embedded {
+            built_at: EMBEDDED_BUILT_AT.into()
+        })
+    );
+}
+
+#[test]
+fn the_embedded_date_and_the_fixture_file_name_are_one_constant() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/catalog")
+        .join(format!("live-{EMBEDDED_BUILT_AT}.json"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), EMBEDDED_SNAPSHOT);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_cache_file_is_never_written_through_and_the_live_fetch_still_wins() {
+    let (dir, paths) = temp_paths();
+    std::fs::create_dir_all(&paths.cache).unwrap();
+    let victim = dir.path().join("victim.json");
+    std::fs::write(&victim, "keep me").unwrap();
+    std::os::unix::fs::symlink(&victim, paths.catalog_cache()).unwrap();
+    let c = load(&paths, &FakeFetcher::ok(body(&["a"])), true, NOW).unwrap();
+    assert_eq!(c.source, Some(CatalogSource::Live));
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+    assert!(std::fs::symlink_metadata(paths.catalog_cache())
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}

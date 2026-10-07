@@ -533,6 +533,37 @@ fn v2_config_accepts_matching_grok_slots_and_rejects_a_subagents_mismatch() {
             effort: None
         }
     );
+    // Astra core K1: effort is not part of the comparison (the Node CLI's
+    // `validateConfig` never looked at it), and both pins survive the migration.
+    let pinned =
+        |effort: &str| json!({ "mode": "fixed", "model": "kenari/glm-5-2", "effort": effort });
+    let config = grok(pinned("high"), pinned("low")).unwrap();
+    let roles = config.roles("grok").unwrap();
+    assert_eq!(
+        roles["main"],
+        Role::Model {
+            model: "glm-5-2".into(),
+            effort: Some("high".into())
+        }
+    );
+    assert_eq!(
+        roles["subagents"],
+        Role::Model {
+            model: "glm-5-2".into(),
+            effort: Some("low".into())
+        }
+    );
+    assert!(
+        grok(pinned("high"), glm()).is_ok(),
+        "a pin on one side only is still the same model"
+    );
+    assert!(grok(glm(), pinned("max")).is_ok());
+    // A different model is still a mismatch, effort or not.
+    assert!(grok(
+        pinned("high"),
+        json!({ "mode": "fixed", "model": "kenari/other", "effort": "high" })
+    )
+    .is_err());
     // Grok subagents inherit the parent model, so they cannot differ from main.
     for mismatch in [
         grok(glm(), native()),
@@ -634,6 +665,18 @@ fn legacy_home() -> tempfile::TempDir {
 /// 2026-10-07T12:34:56Z
 const TS: i64 = 1_791_376_496;
 
+/// The sequence callers use: read the legacy config, persist the new one, and only
+/// then archive the original. (`config.json` moves; `credentials.json` waits for the
+/// credential store.)
+fn migrate_v2_at(home: &Path, now: i64) -> Result<Option<Config>> {
+    let Some(config) = read_v2(home)? else {
+        return Ok(None);
+    };
+    config.save(&home.join("new").join("config.toml"))?;
+    archive_legacy(home, &["config.json"], now)?;
+    Ok(Some(config))
+}
+
 #[test]
 fn v2_migration_converts_the_config_and_moves_the_original_aside() {
     let home = legacy_home();
@@ -692,11 +735,7 @@ fn v2_migration_runs_once() {
 #[test]
 fn v2_migration_without_a_legacy_config_is_none() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(migrate_v2(dir.path()).unwrap(), None);
-    assert_eq!(
-        migrate_v2(&dir.path().join("does-not-exist")).unwrap(),
-        None
-    );
+    assert_eq!(read_v2(&dir.path().join("does-not-exist")).unwrap(), None);
     assert_eq!(read_v2(dir.path()).unwrap(), None);
     assert_eq!(
         std::fs::read_dir(dir.path()).unwrap().count(),
@@ -780,11 +819,41 @@ fn the_archive_directory_is_private() {
 }
 
 #[test]
+fn a_failed_save_leaves_the_legacy_config_in_place_and_the_migration_retryable() {
+    // Astra core R1: the old `migrate_v2` archived config.json before the caller saved,
+    // so a failed save left no config anywhere and a retry found nothing.
+    let home = legacy_home();
+    let config = read_v2(home.path()).unwrap().unwrap();
+    #[cfg(unix)]
+    {
+        let blocked = home.path().join("blocked.toml");
+        std::os::unix::fs::symlink(home.path().join("elsewhere"), &blocked).unwrap();
+        assert!(
+            config.save(&blocked).is_err(),
+            "a symlinked destination is refused"
+        );
+        assert!(
+            home.path().join("config.json").exists(),
+            "the original did not move"
+        );
+        assert_eq!(
+            read_v2(home.path()).unwrap(),
+            Some(config.clone()),
+            "and a retry still works"
+        );
+        assert!(!home.path().join("elsewhere").exists());
+    }
+    let target = home.path().join("config.toml");
+    config.save(&target).unwrap();
+    archive_legacy(home.path(), &["config.json"], TS).unwrap();
+    assert_eq!(read_v2(home.path()).unwrap(), None);
+}
+
+#[test]
 fn v2_config_persists_securely_after_migration() {
     let home = legacy_home();
     let config = migrate_v2_at(home.path(), TS).unwrap().unwrap();
-    let target = home.path().join("config.toml");
-    config.save(&target).unwrap();
+    let target = home.path().join("new").join("config.toml");
     assert_eq!(Config::load(&target).unwrap(), Some(config));
     #[cfg(unix)]
     {
@@ -794,19 +863,4 @@ fn v2_config_persists_securely_after_migration() {
             0o600
         );
     }
-}
-
-#[test]
-fn the_clock_wrapper_produces_a_plausible_directory_name() {
-    let home = legacy_home();
-    migrate_v2(home.path()).unwrap().unwrap();
-    let name = std::fs::read_dir(home.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with("migrated-"))
-        .unwrap();
-    assert!(
-        name.starts_with("migrated-20") && name.ends_with('Z'),
-        "{name}"
-    );
 }

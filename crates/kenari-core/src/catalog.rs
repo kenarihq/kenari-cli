@@ -1,8 +1,9 @@
 //! The live model list, normalized into [`ModelSpec`]s. DESIGN.md §6.2.
 //!
 //! Sources, in order: live `GET /v1/models`, a fresh cache (24 h), a stale cache
-//! (with a warning), then a snapshot embedded at build time (first offline run
-//! only, clearly labelled). The cache lives at `Paths::cache()/catalog.json`.
+//! (with a warning), then a snapshot embedded at build time (whenever no usable cache
+//! exists, clearly labelled: a first run, or a cache that is missing, corrupt or from
+//! another gateway; DESIGN.md §6.2). The cache lives at `Paths::cache()/catalog.json`.
 
 use std::collections::BTreeSet;
 
@@ -41,10 +42,24 @@ pub const FRESH_SECS: u64 = 24 * 60 * 60;
 /// Models sunsetting within this window are left out of the agentic preset.
 pub const SUNSET_GRACE_SECS: i64 = 7 * 24 * 60 * 60;
 
-/// The `/v1/models` body captured on [`EMBEDDED_BUILT_AT`], for the first run on a
-/// machine that is offline and has never cached anything.
-const EMBEDDED_SNAPSHOT: &str = include_str!("../fixtures/catalog/live-2026-10-07.json");
-const EMBEDDED_BUILT_AT: &str = "2026-10-07";
+/// The capture date of the embedded snapshot, in one place: it names the fixture file
+/// (`fixtures/catalog/live-<date>.json`) and is what `kenari models` shows as the
+/// snapshot's age. A macro, because `include_str!` needs a literal and a `const` is not
+/// one. To refresh the snapshot, add the new fixture and change only this date.
+macro_rules! embedded_built_at {
+    () => {
+        "2026-10-07"
+    };
+}
+
+/// The `/v1/models` body captured on [`EMBEDDED_BUILT_AT`], used whenever no usable
+/// cache exists (see [`load`]).
+const EMBEDDED_SNAPSHOT: &str = include_str!(concat!(
+    "../fixtures/catalog/live-",
+    embedded_built_at!(),
+    ".json"
+));
+const EMBEDDED_BUILT_AT: &str = embedded_built_at!();
 
 const SCHEMA_ERROR: &str = "Kenari catalog has an unsupported schema";
 const ID_ERROR: &str = "Kenari catalog contains an invalid or duplicate model ID";
@@ -276,9 +291,11 @@ pub trait CatalogFetcher {
 /// embedded snapshot, else `Err`. `now` is epoch seconds. DESIGN.md §6.2.
 ///
 /// `refresh == false` never touches the network. A stale cache then reports
-/// "refresh not requested" as its error. The embedded snapshot is a copy of the
-/// production gateway's list, so it is offered only for that gateway; for staging or
-/// local development a wrong list would be worse than a clear error.
+/// "refresh not requested" as its error. The embedded snapshot is used whenever no
+/// usable cache exists and the gateway is the production one, labelled
+/// [`CatalogSource::Embedded`] with its build date. It is a copy of the production
+/// gateway's list, so it is offered only for that gateway; for staging or local
+/// development a wrong list would be worse than a clear error.
 pub fn load(
     paths: &crate::paths::Paths,
     fetcher: &dyn CatalogFetcher,
@@ -360,7 +377,7 @@ pub fn embedded() -> Result<Catalog> {
 fn write_cache(path: &std::path::Path, catalog: &Catalog) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(catalog)
         .map_err(|e| Error::msg(format!("cannot serialize the catalog cache: {e}")))?;
-    crate::paths::write_private_atomic(path, &bytes)
+    crate::fsx::write_atomic(path, &bytes, crate::fsx::Mode::Private)
 }
 
 /// A usable cache for `gateway`, or `None`. Everything wrong with a cache (missing,

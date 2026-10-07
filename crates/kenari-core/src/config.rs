@@ -36,8 +36,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use toml::{Table, Value};
 
+use crate::fsx::{self, Mode};
 use crate::model::is_valid_model_id;
-use crate::paths::write_private_atomic;
 use crate::{Error, Preset, Result};
 
 pub const CONFIG_VERSION: u32 = 3;
@@ -379,7 +379,7 @@ impl Config {
         let text = format!(
             "# Managed by kenari. Rewritten on save, so comments here are not kept.\n{body}"
         );
-        write_private_atomic(path, text.as_bytes())
+        fsx::write_atomic(path, text.as_bytes(), Mode::Private)
     }
 
     /// The typed `[harness.<harness>.roles]`, empty when the harness has none.
@@ -501,6 +501,17 @@ fn v2_role(
     })
 }
 
+/// Whether two Grok roles pick the same thing. Compares the mode and the fixed model's
+/// id, not the effort: the Node CLI's `validateConfig` (`src/config.js:95-96`) never
+/// compared effort, so a config pinning `high` for main and `low` for subagents is valid
+/// there and must migrate here, with both values kept.
+fn same_grok_slot(main: &Role, subagents: &Role) -> bool {
+    match (main, subagents) {
+        (Role::Model { model: a, .. }, Role::Model { model: b, .. }) => a == b,
+        (a, b) => a == b,
+    }
+}
+
 /// Port of `validateConfig` in kenarihq/cli `src/config.js`, producing the v3 shape.
 fn convert_v2(value: &Json) -> std::result::Result<Config, String> {
     let root = value.as_object().ok_or("root must be an object")?;
@@ -557,7 +568,7 @@ fn convert_v2(value: &Json) -> std::result::Result<Config, String> {
                 .ok_or_else(|| format!("missing role \"{tool}.{role}\""))?;
             roles.insert((*role).to_owned(), v2_role(tool, role, modes, value)?);
         }
-        if *tool == "grok" && roles["main"] != roles["subagents"] {
+        if *tool == "grok" && !same_grok_slot(&roles["main"], &roles["subagents"]) {
             return Err(
                 "grok.subagents must match grok.main; Grok subagents inherit the parent model"
                     .into(),
@@ -609,7 +620,7 @@ pub fn archive_legacy(legacy_home: &Path, names: &[&str], now: i64) -> Result<Pa
         n += 1;
         dir = legacy_home.join(format!("migrated-{stamp}-{n}"));
     }
-    crate::paths::create_private_dir(&dir)?;
+    fsx::ensure_private_dir(&dir)?;
     for name in names {
         let from = legacy_home.join(name);
         if std::fs::symlink_metadata(&from).is_err() {
@@ -621,33 +632,6 @@ pub fn archive_legacy(legacy_home: &Path, names: &[&str], now: i64) -> Result<Pa
         })?;
     }
     Ok(dir)
-}
-
-/// First-run migration of the v2 config: [`read_v2`], then archive `config.json` under
-/// `<legacy_home>/migrated-<ts>/`. The caller saves the returned config.
-///
-/// Only `config.json` moves. `credentials.json` stays where it is until its key has
-/// been imported by the credential store; moving it here would log the user out.
-/// If the config is invalid the error names the key and nothing is moved.
-pub fn migrate_v2(legacy_home: &Path) -> Result<Option<Config>> {
-    migrate_v2_at(legacy_home, unix_now())
-}
-
-/// [`migrate_v2`] with an explicit clock (epoch seconds), for tests.
-pub fn migrate_v2_at(legacy_home: &Path, now: i64) -> Result<Option<Config>> {
-    let Some(config) = read_v2(legacy_home)? else {
-        return Ok(None);
-    };
-    archive_legacy(legacy_home, &["config.json"], now)?;
-    Ok(Some(config))
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

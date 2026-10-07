@@ -11,9 +11,7 @@
 //! (containers, tests). The v2 Node CLI used `~/.kenari` (or `KENARI_HOME`) with
 //! `config.json` and `credentials.json` directly inside: see [`Paths::legacy_home`].
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
 
 use crate::{Error, Result};
 
@@ -173,81 +171,6 @@ impl Paths {
     pub fn backups_dir(&self) -> PathBuf {
         self.state.join("backups")
     }
-}
-
-fn file_error(path: &Path, what: &str, cause: &std::io::Error) -> Error {
-    Error::File {
-        path: path.to_path_buf(),
-        message: format!("{what}: {cause}"),
-    }
-}
-
-/// Create `dir` and any missing parents, mode 0700 on Unix. Our directories can hold
-/// keys, so they are never group- or world-readable.
-pub fn create_private_dir(dir: &Path) -> Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(dir)
-        .map_err(|e| file_error(dir, "cannot create directory", &e))
-}
-
-/// Write `contents` to `path` so a reader never sees a half-written file: a temp file
-/// in the same directory (so the rename stays on one filesystem), flushed, then renamed
-/// over the target. Mode 0600 on Unix, missing parent directories created 0700.
-///
-/// A symlinked `path` is written through to its target. Dotfile managers link
-/// `config.toml` into a repo, and renaming over the link would silently replace their
-/// link with a regular file.
-pub fn write_private_atomic(path: &Path, contents: &[u8]) -> Result<()> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    let target = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path)
-            .map_err(|e| file_error(path, "is a symlink to a path that cannot be resolved", &e))?,
-        _ => path.to_path_buf(),
-    };
-    let parent = match target.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    create_private_dir(&parent)?;
-
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = parent.join(format!(
-        ".{name}.kenari-{}-{}.tmp",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let written = options.open(&tmp).and_then(|mut file| {
-        file.write_all(contents)?;
-        file.sync_all()
-    });
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(file_error(&target, "cannot write", &e));
-    }
-    if let Err(e) = std::fs::rename(&tmp, &target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(file_error(&target, "cannot replace", &e));
-    }
-    Ok(())
 }
 
 /// A fake environment for tests in this crate and its dependents.
@@ -478,68 +401,5 @@ mod tests {
         };
         assert_eq!(env.os(), expected);
         assert_eq!(env.var("KENARI_TEST_SURELY_UNSET_VARIABLE"), None);
-    }
-
-    #[test]
-    fn atomic_write_creates_parents_and_replaces_without_leftovers() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a").join("b").join("config.toml");
-        write_private_atomic(&file, b"one").unwrap();
-        write_private_atomic(&file, b"two").unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), b"two");
-        let names: Vec<_> = std::fs::read_dir(file.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("config.toml")]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn atomic_write_is_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("sub").join("secret");
-        write_private_atomic(&file, b"kn-secret").unwrap();
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&file), 0o600);
-        assert_eq!(mode(file.parent().unwrap()), 0o700);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn atomic_write_goes_through_a_symlink_instead_of_replacing_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("dotfiles").join("config.toml");
-        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
-        std::fs::write(&real, "old").unwrap();
-        let link = dir.path().join("config.toml");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        write_private_atomic(&link, b"new").unwrap();
-        assert!(std::fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(std::fs::read(&real).unwrap(), b"new");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn atomic_write_failure_names_the_path_and_leaves_no_temp_file() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let locked = dir.path().join("locked");
-        std::fs::create_dir(&locked).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
-        // root ignores directory permissions, so only assert when the dir is really locked.
-        let result = write_private_atomic(&locked.join("f"), b"x");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
-        match result {
-            Err(e) => {
-                assert!(e.to_string().contains("locked"), "{e}");
-                assert_eq!(std::fs::read_dir(&locked).unwrap().count(), 0);
-            }
-            Ok(()) => assert!(std::fs::read(locked.join("f")).is_ok()),
-        }
     }
 }
