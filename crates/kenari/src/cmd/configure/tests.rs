@@ -480,3 +480,33 @@ fn the_picker_offers_the_models_of_the_resolved_preset() {
         configure_interactively(harness("grok"), &Roles::new(), &mut prompt, &mut plain).unwrap();
     assert_eq!(roles["main"], fixed("paid-one", None));
 }
+
+// R56 / AW8: a preset that matches nothing is said plainly. It never silently offers the
+// whole catalog; the person may choose to see every chat model.
+#[test]
+fn an_empty_preset_is_stated_and_the_whole_catalog_is_offered_only_when_asked_for() {
+    let paid_only = || Fixed(vec![model("paid-one", None)]);
+    let free = || Preset::Named(kenari_core::model::PresetName::Free);
+
+    // Declined: the error names the preset, and nothing is chosen.
+    let mut list = Resolved(paid_only(), free());
+    let mut prompt = Scripted::new(&["2", "n"]);
+    let result = configure_interactively(harness("grok"), &Roles::new(), &mut prompt, &mut list);
+    let shown = prompt.transcript.join("\n");
+    assert!(shown.contains("no models match preset free"), "{shown}");
+    assert!(
+        !shown.contains("kenari/paid-one"),
+        "not listed unasked: {shown}"
+    );
+    assert!(err(result).contains("no models match preset free"));
+
+    // Accepted: every chat model is listed and one can be picked.
+    let mut list = Resolved(paid_only(), free());
+    let mut prompt = Scripted::new(&["2", "y", "1", ""]);
+    let roles =
+        configure_interactively(harness("grok"), &Roles::new(), &mut prompt, &mut list).unwrap();
+    assert_eq!(roles["main"], fixed("paid-one", None));
+    let shown = prompt.transcript.join("\n");
+    assert!(shown.contains("no models match preset free"), "{shown}");
+    assert!(shown.contains("kenari/paid-one"), "{shown}");
+}

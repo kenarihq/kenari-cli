@@ -719,7 +719,22 @@ fn pick_fixed_model(
         }
     }
     if list.is_empty() {
-        list = all.iter().collect();
+        // R56: said plainly, and the whole chat catalog is offered only when asked for.
+        let label = match &preset {
+            Preset::Named(name) => name.as_str().to_string(),
+            Preset::Ids(ids) => ids.join(", "),
+        };
+        let message = format!("no models match preset {label}");
+        prompt.say(&message);
+        if !ask_yes_no(prompt, "Show all chat models instead?", false)? {
+            return Err(Error::msg(format!(
+                "{message}. Choose another preset (`preset` under [defaults] or [harness.{id}]), or answer y to see every chat model"
+            )));
+        }
+        list = all.iter().filter(|m| m.is_chat()).collect();
+        if list.is_empty() {
+            return Err(Error::msg("the Kenari catalog has no chat models"));
+        }
     }
     let items: Vec<String> = list.iter().map(|m| model_line(m)).collect();
     let default_index = current_model
