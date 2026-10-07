@@ -486,3 +486,38 @@ fn render_makes_readable_toml() {
     assert!(kenari_edit::render(Format::Toml, &json!([1])).is_err());
     assert!(kenari_edit::render(Format::Toml, &json!({"a": null})).is_err());
 }
+
+#[test]
+fn a_non_table_cannot_go_into_an_array_of_tables_and_the_error_says_so() {
+    let text = "[[s]]\nn = 1\n";
+    for edit in [
+        set("/s/0", json!(5)),
+        set("/s/1", json!("x")),
+        upsert("/s", "n", json!({"n": 2})),
+    ] {
+        let r = apply(Format::Toml, text, &[edit.clone()]);
+        match edit {
+            Edit::Upsert { .. } => assert!(r.is_ok()),
+            _ => {
+                let e = r.unwrap_err().to_string();
+                assert!(e.contains("array of tables can only hold tables"), "{e}");
+            }
+        }
+    }
+}
+
+#[test]
+fn reverting_into_an_inline_array_never_writes_array_of_tables_headers() {
+    // The array was inline in the file; once its table value is rebuilt from JSON the
+    // editor must not turn it into `[[x]]` sections.
+    let text = "x = [1]\n";
+    let (out, applied) = tm(text, &[set("/x", json!([{"a": 1}]))]);
+    assert!(out.contains("[[x]]"), "{out}");
+    let back = revert(Format::Toml, &out, &applied).unwrap();
+    assert_eq!(back, text);
+    let text = "[t]\nx = [{ a = 1 }]\n";
+    let (out, applied) = tm(text, &[set("/t", json!(1))]);
+    let back = revert(Format::Toml, &out, &applied).unwrap();
+    assert!(!back.contains("[["), "{back}");
+    assert_eq!(doc(&back), doc(text));
+}

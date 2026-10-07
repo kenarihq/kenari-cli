@@ -25,8 +25,26 @@
 //!   `previous == written`, so a second `apply` is a no-op in text. Fold such a result
 //!   into the manifest with [`Applied::merge`], which keeps the first `previous`.
 //!
-//! Revert puts back removed keys at the end of their object (array elements at the
-//! end of the array), not at their old position.
+//! Where the contract bends (each is covered by a test):
+//! - A removed key goes back at the end of its object, and a removed array element at
+//!   its old index, not at its old position among the object's keys. `Edit::Remove` also
+//!   takes the comment trailing the removed line; revert does not bring that comment back.
+//! - JSON/JSONC: an empty object written over several lines (`{` newline `}`) comes back
+//!   from a revert as `{}`, because both fill to the same text. A document that held only
+//!   comments gets a trailing newline when kenari creates its root value.
+//! - TOML: `toml_edit` cannot keep CRLF, so the file's endings are put back around it; a
+//!   file with mixed endings keeps them on the untouched lines at its start and end and
+//!   takes the dominant one for the lines in between. A replaced `[table]` is restored
+//!   from its value, so comments inside it are not; replaced plain values are restored
+//!   exactly. Comment lines directly above a key leave with the key. An array of tables
+//!   (`[[x]]`) can only hold tables, and `null` has no TOML spelling: both are errors that
+//!   say so.
+//!
+//! The edits mean the same in every format. `Set` replaces what is at the pointer and
+//! creates missing parents as objects; `Merge` sets only the leaves it is given;
+//! `Upsert` replaces the array element whose `key` field matches, else appends; `-` as
+//! the last pointer segment appends to an array. All edits in one `apply` succeed or the
+//! call fails and returns nothing.
 
 mod engine;
 mod jsonc;
