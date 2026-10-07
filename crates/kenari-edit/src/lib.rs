@@ -49,12 +49,15 @@
 mod engine;
 mod jsonc;
 mod plain;
-mod pointer;
+pub mod pointer;
 mod syntax;
 mod toml;
+mod value;
 
 use kenari_plan::{Edit, Format};
 use serde_json::Value;
+
+pub use value::apply_value;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditError {
