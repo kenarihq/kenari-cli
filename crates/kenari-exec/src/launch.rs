@@ -24,7 +24,7 @@ use kenari_core::paths::{Os, Paths};
 use kenari_core::{Error, Result};
 use kenari_plan::{Arg, EnvValue, LaunchPlan, NoticeLevel, Part, TempId, KEY_PLACEHOLDER};
 
-use crate::probe::{host_os, own_exclusions, process_env, resolve_program, Env};
+use crate::probe::{host_os, own_exclusions, process_env, resolve_program, without_key, Env};
 use crate::shadow::Shadow;
 use crate::store::file_err;
 
@@ -153,10 +153,12 @@ pub(crate) fn launch_with(
         env_set.push((name.clone(), text));
     }
 
-    // The inherited environment as it is, non-Unicode values included, then the plan's
-    // removals, then its assignments.
+    // The inherited environment as it is, non-Unicode values included, minus the Kenari
+    // key under any name (R35: the harness gets it only from an explicit `EnvValue::Key`,
+    // never by inheritance), then the plan's removals, then its assignments.
+    let inherited = without_key(host.env, key, host.os);
     let mut command = std::process::Command::new(&program);
-    command.args(&args).env_clear().envs(host.env);
+    command.args(&args).env_clear().envs(&inherited);
     for name in &plan.env_remove {
         command.env_remove(name);
     }

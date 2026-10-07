@@ -103,6 +103,39 @@ fn configure_claude(rig: &Rig, overrides: &[(&str, &str)], extra: &[&str]) {
     rig.home.configure("claude", &all);
 }
 
+// R35: the Kenari key in the environment (the supported way to supply it) reaches
+// neither the commands kenari runs to detect the harness nor the harness itself, unless
+// the plan hands it over explicitly. All slots are native here, so nothing may carry it.
+#[test]
+fn an_ambient_kenari_key_reaches_neither_the_probe_commands_nor_the_session() {
+    let rig = Rig::new(&["claude"]);
+    configure_claude(&rig, &[], &[]);
+    let path = rig.home.scenario_file(&json!({ "requests": [] }));
+    let probes = rig.home.path().join("probes.jsonl");
+    rig.home
+        .kenari_with_path(&rig.bin, &["claude"])
+        .env("KENARI_API_KEY", KEY)
+        .env("MY_COPY_OF_THE_KEY", KEY)
+        .env("FAKE_HARNESS_SCENARIO", path)
+        .env("FAKE_HARNESS_REPORT", rig.home.report_file())
+        .env("FAKE_HARNESS_PROBE_REPORT", &probes)
+        .assert()
+        .success();
+
+    let session = rig.home.report();
+    let env = session["env"].as_object().unwrap();
+    assert!(!env.contains_key("KENARI_API_KEY"), "session env: {env:?}");
+    assert!(
+        !env.contains_key("MY_COPY_OF_THE_KEY"),
+        "session env: {env:?}"
+    );
+    assert!(!session.to_string().contains(KEY), "{session}");
+
+    let text = std::fs::read_to_string(&probes).expect("detection ran `claude --version`");
+    assert!(!text.is_empty());
+    assert!(!text.contains(KEY), "a probe saw the key: {text}");
+}
+
 // ---- Claude Code ----
 
 #[test]

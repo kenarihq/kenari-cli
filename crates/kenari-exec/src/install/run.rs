@@ -17,8 +17,8 @@ use kenari_core::{Error, Result};
 use super::secret::redact;
 use crate::manifest::{ProgramRecord, UndoRecord};
 use crate::probe::{
-    host_os, own_exclusions, process_env, resolve_binary, run_with_timeout, Env, RunFailure,
-    SpawnTarget,
+    host_os, own_exclusions, process_env, resolve_binary, run_with_timeout, without_key, Env,
+    RunFailure, SpawnTarget,
 };
 
 /// How long a harness's own CLI may run before kenari gives up on it.
@@ -72,7 +72,9 @@ pub(super) fn run_command(
         ProgramRecord::Name(n) => resolve_binary(n, &machine.env, machine.os, &machine.exclude)?,
     };
     let target = SpawnTarget::new(file, args.iter().map(OsString::from));
-    let captured = run_with_timeout(&target, &machine.env, timeout).map_err(|e| match e {
+    // R35: the command is not handed the key it was not given.
+    let env = without_key(&machine.env, Some(key), machine.os);
+    let captured = run_with_timeout(&target, &env, timeout).map_err(|e| match e {
         RunFailure::Spawn(e) if e.kind() == io::ErrorKind::NotFound => Error::msg(format!(
             "{name} was not found. Install it and make sure it is on your PATH, then run kenari again"
         )),

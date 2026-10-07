@@ -1,5 +1,6 @@
 //! `kenari harnesses`, and the detection the other commands share.
 
+use kenari_core::credentials::ApiKey;
 use kenari_core::paths::{EnvSource, RealEnv};
 use kenari_core::Result;
 use kenari_exec::probe::RealProbe;
@@ -23,16 +24,22 @@ pub struct Row {
     pub tested: Option<bool>,
 }
 
-/// The probe every detection goes through: this machine, minus kenari's own shims.
-pub fn real_probe(ctx: &Ctx) -> RealProbe {
+/// The probe every detection goes through: this machine, minus kenari's own shims. The
+/// commands it runs never inherit the Kenari key (R35): `KENARI_API_KEY` is dropped by
+/// name, and a variable holding `key` is dropped too when the caller has it.
+pub fn real_probe(ctx: &Ctx, key: Option<&ApiKey>) -> RealProbe {
     let home = RealEnv
         .home_dir()
         .unwrap_or_else(|| ctx.paths.legacy_home.clone());
-    RealProbe::from_process(home, &[ctx.paths.legacy_home.join("bin")])
+    let probe = RealProbe::from_process(home, &[ctx.paths.legacy_home.join("bin")]);
+    match key {
+        Some(key) => probe.without_key(key.expose()),
+        None => probe,
+    }
 }
 
 pub fn detect_all(ctx: &Ctx) -> Vec<Row> {
-    let probe = real_probe(ctx);
+    let probe = real_probe(ctx, None);
     kenari_harnesses::all()
         .iter()
         .map(|h| {

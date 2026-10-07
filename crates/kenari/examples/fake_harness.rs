@@ -40,6 +40,15 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let kind = args.next().unwrap_or_default();
     let rest: Vec<String> = args.collect();
+    let is_session = !matches!(
+        (kind.as_str(), rest.first().map(String::as_str)),
+        ("claude" | "codex", Some("--version"))
+            | ("codex", Some("login"))
+            | ("codex", Some("debug"))
+    );
+    if !is_session {
+        record_probe_env(&kind, &rest);
+    }
     match (kind.as_str(), rest.first().map(String::as_str)) {
         ("claude", Some("--version")) => println!("2.1.290 (Claude Code)"),
         ("codex", Some("--version")) => println!("codex-cli 0.144.1"),
@@ -50,6 +59,24 @@ fn main() {
             eprintln!("fake_harness: unknown kind `{kind}`");
             std::process::exit(64);
         }
+    }
+}
+
+/// A detection command (`--version`, `login status`, `debug models`) appends the
+/// environment it was run with to `FAKE_HARNESS_PROBE_REPORT`, one JSON line each, so a
+/// test can assert on what kenari hands the commands it runs before the session.
+fn record_probe_env(kind: &str, args: &[String]) {
+    let Ok(path) = std::env::var("FAKE_HARNESS_PROBE_REPORT") else {
+        return;
+    };
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let line = json!({"kind": kind, "args": args, "env": env});
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
     }
 }
 

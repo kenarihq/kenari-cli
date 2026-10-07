@@ -525,3 +525,78 @@ fn probe_output_keeps_up_to_the_callers_limit_and_reports_truncation() {
     assert_eq!(tiny.text.len(), 1000);
     assert!(tiny.truncated);
 }
+
+// R35: a probe runs the harness's own commands (`--version`, `login status`, a catalog
+// dump). None of them gets the Kenari key by inheritance, whatever the variable is
+// called, and the other variables still arrive.
+#[cfg(unix)]
+#[test]
+fn a_probe_never_hands_the_kenari_key_to_the_command_it_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("tool");
+    write_exec(
+        &tool,
+        "#!/bin/sh\necho \"named=[$KENARI_API_KEY] copy=[$MY_COPY] other=[$OTHER]\"\n",
+    );
+    let probe = RealProbe::new(
+        "/home/test".into(),
+        strings(&[
+            ("PATH", dir.path().to_str().unwrap()),
+            ("KENARI_API_KEY", "kn-ambient123456789"),
+            ("MY_COPY", "kn-ambient123456789"),
+            ("OTHER", "kept"),
+        ]),
+        Os::Linux,
+    )
+    .without_key("kn-ambient123456789");
+    let out = probe.output(&tool, &[], SMALL_OUTPUT).unwrap().text;
+    assert_eq!(out, "named=[] copy=[] other=[kept]\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_probe_without_a_known_key_still_drops_the_named_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("tool");
+    write_exec(&tool, "#!/bin/sh\necho \"named=[$KENARI_API_KEY]\"\n");
+    let probe = RealProbe::new(
+        "/home/test".into(),
+        strings(&[
+            ("PATH", dir.path().to_str().unwrap()),
+            ("KENARI_API_KEY", "kn-ambient123456789"),
+        ]),
+        Os::Linux,
+    );
+    assert_eq!(
+        probe.output(&tool, &[], SMALL_OUTPUT).unwrap().text,
+        "named=[]\n"
+    );
+    // The snapshot itself is untouched: the lookup API still answers what was set.
+    assert_eq!(
+        probe.env("KENARI_API_KEY").as_deref(),
+        Some("kn-ambient123456789")
+    );
+}
+
+#[test]
+fn without_key_drops_the_named_variable_and_every_copy_of_the_key() {
+    let e = env(&[
+        ("KENARI_API_KEY", "kn-aaaaaaaaaaaa"),
+        ("A", "kn-aaaaaaaaaaaa"),
+        ("B", "kn-aaaaaaaaaaaa-and-more"),
+        ("C", "x"),
+    ]);
+    let with_key = without_key(&e, Some("kn-aaaaaaaaaaaa"), Os::Linux);
+    let names: Vec<_> = with_key.keys().map(|k| k.to_str().unwrap()).collect();
+    assert_eq!(names, ["B", "C"], "only an exact copy is a copy");
+    let no_key = without_key(&e, None, Os::Linux);
+    let names: Vec<_> = no_key.keys().map(|k| k.to_str().unwrap()).collect();
+    assert_eq!(names, ["A", "B", "C"]);
+    // Windows names are case-insensitive.
+    let win = env(&[("Kenari_Api_Key", "z"), ("PATH", "p")]);
+    assert_eq!(without_key(&win, None, Os::Windows).len(), 1);
+    assert_eq!(without_key(&win, None, Os::Linux).len(), 2);
+    // An empty key never matches empty values.
+    let empty = env(&[("E", "")]);
+    assert_eq!(without_key(&empty, Some(""), Os::Linux).len(), 1);
+}

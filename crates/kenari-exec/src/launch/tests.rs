@@ -262,6 +262,67 @@ fn env_is_inherited_then_removed_then_set() {
     assert_eq!(fs::read_to_string(&out).unwrap(), "kept|unset|n|set wins\n");
 }
 
+// R35: the harness gets the key only from an explicit `EnvValue::Key`. The ambient
+// `KENARI_API_KEY` and any other variable holding the key are not inherited, so a plan
+// that routes a slot natively never hands the key to the harness (and through it to a
+// provider).
+#[cfg(unix)]
+#[test]
+fn the_ambient_key_is_not_inherited_by_the_harness() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    sb.env
+        .insert("KENARI_API_KEY".into(), "kn-ambient123456789".into());
+    sb.env
+        .insert("COPY_OF_KEY".into(), "kn-ambient123456789".into());
+    let out = sb.path("env.out");
+    let plan = sh(&format!(
+        "echo \"named=[$KENARI_API_KEY] copy=[$COPY_OF_KEY] keep=[$KEEP]\" > {}",
+        out.display()
+    ));
+    assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        "named=[] copy=[] keep=[kept]\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_named_variable_is_dropped_even_when_no_key_is_known() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    sb.env
+        .insert("KENARI_API_KEY".into(), "kn-ambient123456789".into());
+    let out = sb.path("env.out");
+    let plan = sh(&format!(
+        "echo \"named=[$KENARI_API_KEY]\" > {}",
+        out.display()
+    ));
+    assert_eq!(sb.run_ok(plan, None), 0);
+    assert_eq!(fs::read_to_string(&out).unwrap(), "named=[]\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_explicit_key_value_still_reaches_the_harness() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    sb.env
+        .insert("KENARI_API_KEY".into(), "kn-ambient123456789".into());
+    let out = sb.path("env.out");
+    let plan = sh(&format!(
+        "echo \"named=[$KENARI_API_KEY]\" > {}",
+        out.display()
+    ))
+    .env("KENARI_API_KEY", EnvValue::Key);
+    assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        "named=[kn-ambient123456789]\n"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn the_key_stand_in_and_paths_resolve_into_the_env() {

@@ -83,7 +83,13 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         kenari_harnesses::find(&opts.harness).ok_or_else(|| unknown_harness(&opts.harness))?;
     let meta = harness.meta();
 
-    let probe = real_probe(ctx);
+    // Resolved first only so the probe commands can be kept from inheriting it (R35); a
+    // malformed key is reported where it always was, after detection.
+    let key = ctx.key();
+    let probe = real_probe(
+        ctx,
+        key.as_ref().ok().and_then(Option::as_ref).map(|(k, _)| k),
+    );
     let detection = harness.detect(&probe, Depth::Full);
     if !detection.installed {
         return Err(Error::msg(format!(
@@ -135,7 +141,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     // A native-only launch needs no login and no model list. Anything that sends a
     // request to Kenari needs both.
     let needs_kenari = routed.as_ref().is_none_or(routing::routes_to_kenari);
-    let key = ctx.key()?.map(|(key, _)| key);
+    let key = key?.map(|(key, _)| key);
     if needs_kenari && routed.is_some() && key.is_none() && !opts.dry_run {
         return Err(Error::LoginRequired);
     }

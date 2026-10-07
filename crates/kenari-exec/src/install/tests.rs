@@ -1281,6 +1281,28 @@ fn a_command_that_hangs_is_stopped() {
     );
 }
 
+// R35: a harness's own CLI run during install does not inherit the key either.
+#[cfg(unix)]
+#[test]
+fn an_install_command_does_not_inherit_the_key() {
+    let mut f = fx();
+    f.machine.env.insert("KENARI_API_KEY".into(), KEY.into());
+    f.machine.env.insert("COPY_OF_KEY".into(), KEY.into());
+    f.machine.env.insert("KEEP_ME".into(), "kept".into());
+    let ran = run_command(
+        &f.machine,
+        &ProgramRecord::Name("sh".into()),
+        &[
+            "-c".into(),
+            "echo \"named=[$KENARI_API_KEY] copy=[$COPY_OF_KEY] keep=[$KEEP_ME]\"".into(),
+        ],
+        KEY,
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(ran.output, "named=[] copy=[] keep=[kept]");
+}
+
 // ---- links and manual steps ---------------------------------------------------------
 
 #[test]

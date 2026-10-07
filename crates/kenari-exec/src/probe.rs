@@ -13,6 +13,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kenari_core::endpoint::KEY_ENV;
 use kenari_core::paths::Os;
 use kenari_core::{Error, Result};
 use kenari_plan::{Probe, ProbeOutput, Program};
@@ -38,6 +39,24 @@ pub(crate) type Env = BTreeMap<OsString, OsString>;
 /// The running process's whole environment, nothing dropped.
 pub(crate) fn process_env() -> Env {
     std::env::vars_os().collect()
+}
+
+/// `env` as a child may see it (R35): without `KENARI_API_KEY` and without any variable
+/// whose value is the current Kenari key. A child gets the key only from an explicit
+/// `EnvValue::Key`, never by inheriting it.
+pub(crate) fn without_key(env: &Env, key: Option<&str>, os: Os) -> Env {
+    let key = key.filter(|k| !k.is_empty());
+    env.iter()
+        .filter(|(name, value)| {
+            let named = name.to_str().is_some_and(|n| match os {
+                Os::Windows => n.eq_ignore_ascii_case(KEY_ENV),
+                _ => n == KEY_ENV,
+            });
+            let copy = key.is_some_and(|k| value.to_str() == Some(k));
+            !named && !copy
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 /// An environment from text pairs (tests, and callers that only have Unicode).
@@ -380,6 +399,8 @@ pub struct RealProbe {
     env: Env,
     os: Os,
     exclude: Vec<PathBuf>,
+    /// The current Kenari key, when the caller has it: no child inherits it (R35).
+    key: Option<String>,
 }
 
 impl RealProbe {
@@ -389,6 +410,7 @@ impl RealProbe {
             env: env_from_strings(&env),
             os,
             exclude: Vec::new(),
+            key: None,
         }
     }
 
@@ -400,7 +422,15 @@ impl RealProbe {
             env: process_env(),
             os: host_os(),
             exclude: own_exclusions(shim_dirs),
+            key: None,
         }
+    }
+
+    /// Tell the probe the current Kenari key, so a variable holding it is not passed to
+    /// the commands it runs either. `KENARI_API_KEY` is never passed, key or not.
+    pub fn without_key(mut self, key: &str) -> RealProbe {
+        self.key = Some(key.to_string());
+        self
     }
 
     pub fn exclude(mut self, path: impl Into<PathBuf>) -> RealProbe {
@@ -420,7 +450,8 @@ impl Probe for RealProbe {
     /// or does not finish in 5 s.
     fn output(&self, binary: &Path, args: &[&str], limit: usize) -> Option<ProbeOutput> {
         let target = SpawnTarget::new(binary, args.iter().map(OsString::from));
-        let captured = run_with_limit(&target, &self.env, OUTPUT_TIMEOUT, limit).ok()?;
+        let env = without_key(&self.env, self.key.as_deref(), self.os);
+        let captured = run_with_limit(&target, &env, OUTPUT_TIMEOUT, limit).ok()?;
         let mut text = String::from_utf8_lossy(&captured.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&captured.stderr));
         Some(ProbeOutput {
