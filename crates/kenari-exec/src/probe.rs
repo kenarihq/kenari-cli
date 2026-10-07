@@ -13,7 +13,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kenari_core::endpoint::KEY_ENV;
+use kenari_core::endpoint::{is_launch_key_env, LEGACY_KEY_ENVS};
 use kenari_core::paths::Os;
 use kenari_core::{Error, Result};
 use kenari_plan::{Probe, ProbeOutput, Program};
@@ -41,17 +41,29 @@ pub(crate) fn process_env() -> Env {
     std::env::vars_os().collect()
 }
 
-/// `env` as a child may see it (R35): without `KENARI_API_KEY` and without any variable
+/// Whether `name` is a variable the Kenari key travels under, or ever did (R81): a legacy
+/// name (`KENARI_API_KEY`) or one shaped like a per-launch name. Windows folds case.
+pub(crate) fn is_key_name(name: &str, os: Os) -> bool {
+    let matches = |candidate: &str| match os {
+        Os::Windows => name.eq_ignore_ascii_case(candidate),
+        _ => name == candidate,
+    };
+    LEGACY_KEY_ENVS.iter().any(|n| matches(n))
+        || is_launch_key_env(&match os {
+            Os::Windows => name.to_ascii_uppercase(),
+            _ => name.to_string(),
+        })
+}
+
+/// `env` as a child may see it (R35, R81): without `KENARI_API_KEY`, without a variable
+/// named like a per-launch key (a stale one from a nested run) and without any variable
 /// whose value is the current Kenari key. A child gets the key only from an explicit
 /// `EnvValue::Key`, never by inheriting it.
 pub(crate) fn without_key(env: &Env, key: Option<&str>, os: Os) -> Env {
     let key = key.filter(|k| !k.is_empty());
     env.iter()
         .filter(|(name, value)| {
-            let named = name.to_str().is_some_and(|n| match os {
-                Os::Windows => n.eq_ignore_ascii_case(KEY_ENV),
-                _ => n == KEY_ENV,
-            });
+            let named = name.to_str().is_some_and(|n| is_key_name(n, os));
             let copy = key.is_some_and(|k| value.to_str() == Some(k));
             !named && !copy
         })

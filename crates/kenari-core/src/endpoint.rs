@@ -100,8 +100,46 @@ impl KeyRef {
     }
 }
 
-/// The environment variable every env-reference syntax points at.
+/// The variable name users know: `kenari env` documents it and the credential lookup
+/// reads it. A launched harness must NOT receive the key under this name (R81): a
+/// configuration file the user wrote can name it (`${KENARI_API_KEY}`, `{env:..}`,
+/// `key_env: ..`) and the harness would resolve it. The executor removes it from the
+/// child environment; harnesses take the name for this launch from
+/// `SharedCx::key_env` instead. The constant stays for the user-facing messages and
+/// until every harness module has moved over.
 pub const KEY_ENV: &str = "KENARI_API_KEY";
+
+/// Every name the Kenari key has ever been exported under to a child. The old Node CLI
+/// exported none (it used stand-in credentials and set only `KENARI_ROUTER_CHILD`,
+/// `KENARI_BASE_URL`-style settings), so this is `KEY_ENV` alone.
+pub const LEGACY_KEY_ENVS: &[&str] = &[KEY_ENV];
+
+/// The prefix of a per-launch key variable name.
+pub const KEY_ENV_PREFIX: &str = "KENARI_KEY_";
+
+/// A name for the key variable of one launch: [`KEY_ENV_PREFIX`] and 16 random uppercase
+/// hex characters (R81). Nothing a user wrote before the launch can name it, so a static
+/// reference in an inherited file resolves to nothing.
+pub fn new_key_env() -> crate::Result<String> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|e| {
+        crate::Error::msg(format!(
+            "the system random source failed ({e}). Check that /dev/urandom is readable, then run the command again"
+        ))
+    })?;
+    let mut name = String::from(KEY_ENV_PREFIX);
+    for b in bytes {
+        name.push_str(&format!("{b:02X}"));
+    }
+    Ok(name)
+}
+
+/// Whether `name` has the shape [`new_key_env`] produces.
+pub fn is_launch_key_env(name: &str) -> bool {
+    name.strip_prefix(KEY_ENV_PREFIX).is_some_and(|hex| {
+        hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
@@ -216,5 +254,19 @@ mod tests {
         for p in Protocol::ALL {
             assert_eq!(Protocol::from_wire_name(p.wire_name()), Some(p));
         }
+    }
+
+    #[test]
+    fn a_launch_key_name_is_the_prefix_and_sixteen_uppercase_hex_digits() {
+        let a = new_key_env().unwrap();
+        let b = new_key_env().unwrap();
+        assert!(a.starts_with("KENARI_KEY_"), "{a}");
+        assert_eq!(a.len(), "KENARI_KEY_".len() + 16, "{a}");
+        assert!(is_launch_key_env(&a), "{a}");
+        assert_ne!(a, b, "two launches must not share a name");
+        assert!(!is_launch_key_env(KEY_ENV));
+        assert!(!is_launch_key_env("KENARI_KEY_0123456789abcdef"));
+        assert!(!is_launch_key_env("KENARI_KEY_0123456789ABCDEF0"));
+        assert!(!LEGACY_KEY_ENVS.iter().any(|n| is_launch_key_env(n)));
     }
 }

@@ -265,6 +265,7 @@ impl World {
             choices: &self.choices,
             client: "kenari/0.1.0",
             attribution: true,
+            key_env: TEST_KEY_ENV,
         }
     }
 
@@ -295,6 +296,9 @@ impl World {
 /// Stand-ins for the values only the executor knows, readable in assertions.
 pub const ROUTER: &str = "http://127.0.0.1:9";
 pub const TOKEN: &str = "capability";
+/// The per-launch key variable name the testkit's `SharedCx` carries (R81): fixed so
+/// snapshots stay stable, shaped like a real one (`kenari_core::endpoint::is_launch_key_env`).
+pub const TEST_KEY_ENV: &str = "KENARI_KEY_0123456789ABCDEF";
 pub const STAND_IN: &str = "stand-in-token";
 pub const RUN_DIR: &str = "/run/kenari/1-ab";
 

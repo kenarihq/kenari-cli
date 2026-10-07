@@ -705,3 +705,27 @@ fn without_key_drops_the_named_variable_and_every_copy_of_the_key() {
     let empty = env(&[("E", "")]);
     assert_eq!(without_key(&empty, Some(""), Os::Linux).len(), 1);
 }
+
+// R81: a per-launch name is a key name too, so a stale one is never inherited.
+#[test]
+fn without_key_also_drops_names_shaped_like_a_launch_key() {
+    let e = env(&[
+        ("KENARI_KEY_0123456789ABCDEF", "z"),
+        ("KENARI_KEY_short", "z"),
+        ("kenari_key_0123456789abcdef", "z"),
+        ("PATH", "p"),
+    ]);
+    let linux: Vec<_> = without_key(&e, None, Os::Linux)
+        .keys()
+        .map(|k| k.to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        linux,
+        ["KENARI_KEY_short", "PATH", "kenari_key_0123456789abcdef"]
+    );
+    let win: Vec<_> = without_key(&e, None, Os::Windows)
+        .keys()
+        .map(|k| k.to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(win, ["KENARI_KEY_short", "PATH"]);
+}

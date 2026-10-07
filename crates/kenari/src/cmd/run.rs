@@ -193,6 +193,8 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let client = format!("kenari/{}", env!("CARGO_PKG_VERSION"));
     let attribution_on = config.defaults.attribution.unwrap_or(true);
+    // R81: new for every launch, so no file written before it can name the variable.
+    let key_env = kenari_core::endpoint::new_key_env()?;
     let build = |choices: &Choices| -> std::result::Result<
         (kenari_plan::LaunchPlan, Vec<(String, String)>),
         PlanError,
@@ -208,6 +210,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
             choices,
             client: &client,
             attribution: attribution_on,
+            key_env: &key_env,
         };
         let attribution = shared.attribution_headers(meta.id, &detection);
         let cx = LaunchCx {

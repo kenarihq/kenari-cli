@@ -67,6 +67,7 @@ impl Sandbox {
             state: &self.state,
             router: RouterInputs::default(),
             exclude: &self.exclude,
+            strict_key_env: true,
         }
     }
 
@@ -316,14 +317,99 @@ fn an_explicit_key_value_still_reaches_the_harness() {
         .insert("KENARI_API_KEY".into(), "kn-ambient123456789".into());
     let out = sb.path("env.out");
     let plan = sh(&format!(
-        "echo \"named=[$KENARI_API_KEY]\" > {}",
+        "echo \"legacy=[$KENARI_API_KEY] launch=[$KENARI_KEY_0123456789ABCDEF]\" > {}",
         out.display()
     ))
-    .env("KENARI_API_KEY", EnvValue::Key);
+    .env("KENARI_KEY_0123456789ABCDEF", EnvValue::Key);
     assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
     assert_eq!(
         fs::read_to_string(&out).unwrap(),
-        "named=[kn-ambient123456789]\n"
+        "legacy=[] launch=[kn-ambient123456789]\n"
+    );
+}
+
+// R81: a reference a user wrote to `KENARI_API_KEY` (`${KENARI_API_KEY}`, `{env:..}`,
+// `key_env: ..`) must resolve to nothing, so the executor removes the name from the child
+// environment whatever the plan did, including a plan that assigns the key to it.
+#[cfg(unix)]
+#[test]
+fn the_legacy_key_name_is_removed_even_when_the_plan_assigns_it() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("env.out");
+    let plan = sh(&format!(
+        "echo \"legacy=[$KENARI_API_KEY] via_value=[$VIA_VALUE] launch=[$KENARI_KEY_0123456789ABCDEF]\" > {}",
+        out.display()
+    ))
+    .env("KENARI_API_KEY", EnvValue::Key)
+    .env_lit("KENARI_API_KEY", "kn-literal-copy123456")
+    .env("KENARI_KEY_0123456789ABCDEF", EnvValue::Key);
+    assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        "legacy=[] via_value=[] launch=[kn-ambient123456789]\n"
+    );
+}
+
+// The transition mode (modules not yet on `SharedCx::key_env`) still delivers an explicit
+// assignment, and still drops the inherited one.
+#[cfg(unix)]
+#[test]
+fn the_transition_mode_keeps_only_what_the_plan_assigns() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    sb.env
+        .insert("KENARI_API_KEY".into(), "kn-ambient123456789".into());
+    let out = sb.path("env.out");
+    let plan = sh(&format!(
+        "echo \"legacy=[$KENARI_API_KEY]\" > {}",
+        out.display()
+    ));
+    let mut host = sb.host();
+    host.strict_key_env = false;
+    let mut diag = Vec::new();
+    assert_eq!(
+        launch_with(&plan, Some("kn-ambient123456789"), &host, &mut diag).unwrap(),
+        0
+    );
+    assert_eq!(fs::read_to_string(&out).unwrap(), "legacy=[]\n");
+    let out2 = sb.path("env2.out");
+    let plan = sh(&format!(
+        "echo \"legacy=[$KENARI_API_KEY]\" > {}",
+        out2.display()
+    ))
+    .env("KENARI_API_KEY", EnvValue::Key);
+    assert_eq!(
+        launch_with(&plan, Some("kn-ambient123456789"), &host, &mut diag).unwrap(),
+        0
+    );
+    assert_eq!(
+        fs::read_to_string(&out2).unwrap(),
+        "legacy=[kn-ambient123456789]\n"
+    );
+}
+
+// R81: a per-launch name left in kenari's own environment (a nested `kenari` run inside a
+// harness) is not handed on to the next harness, whatever it holds.
+#[cfg(unix)]
+#[test]
+fn a_stale_launch_key_name_is_not_inherited() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    sb.env.insert(
+        "KENARI_KEY_FEDCBA9876543210".into(),
+        "something-else".into(),
+    );
+    sb.env.insert("KENARI_KEYSTONE".into(), "kept".into());
+    let out = sb.path("env.out");
+    let plan = sh(&format!(
+        "echo \"stale=[$KENARI_KEY_FEDCBA9876543210] other=[$KENARI_KEYSTONE]\" > {}",
+        out.display()
+    ));
+    assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        "stale=[] other=[kept]\n"
     );
 }
 
@@ -1396,6 +1482,7 @@ fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
             state: &state,
             router: RouterInputs::default(),
             exclude: &[],
+            strict_key_env: true,
         };
         launch_with(&first, None, &host, &mut io::sink())
     });

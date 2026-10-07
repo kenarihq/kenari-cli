@@ -47,6 +47,14 @@ pub struct SharedCx<'a> {
     pub client: &'a str,
     /// `[defaults] attribution`. When false, no `X-Kenari-Client` header anywhere.
     pub attribution: bool,
+    /// The name of the environment variable that carries the Kenari key in this launch
+    /// (R81): `KENARI_KEY_` and 16 random uppercase hex characters, new for every launch
+    /// (`kenari_core::endpoint::new_key_env`). A harness uses it in every reference it
+    /// writes (`{env:NAME}`, `$NAME`, `${NAME}`, `key_env`, `envKey`, `api_key_env_var`,
+    /// `apiKeyEnv`, `env: [NAME]`) and in the `.env(name, EnvValue::Key)` assignment,
+    /// never the `KEY_ENV` constant. The executor removes `KENARI_API_KEY` from the
+    /// child environment, so a reference a user wrote to that name resolves to nothing.
+    pub key_env: &'a str,
 }
 
 impl<'a> SharedCx<'a> {
