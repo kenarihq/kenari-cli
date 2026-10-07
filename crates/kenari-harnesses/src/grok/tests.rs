@@ -1,0 +1,383 @@
+//! Ports of the Grok Build cases of `grok.test.js`, `v2-runtime-supervisor.test.js`
+//! and `cli.test.js` (kenarihq/cli), same names in snake_case with their lesson
+//! comments, plus plan snapshots over the shared catalog fixtures.
+//!
+//! The Node CLI resolved the login method at launch. Here that is `detect` (through
+//! the probe) and the launch reads the result from `Detection::extra`.
+
+use std::path::PathBuf;
+
+use kenari_plan::{Harness, NoticeLevel, Program};
+use serde_json::{json, Value};
+
+use super::*;
+use crate::testkit::{
+    all_notice_text, catalog, model, notice_texts, render_args, FakeProbe, World, ROUTER, STAND_IN,
+};
+
+fn grok_extra(native: Option<&str>) -> Value {
+    json!({ "native_override": null, "login": native.map(|_| "auth-json"), "native_base": native })
+}
+
+fn fixed(id: &str) -> Value {
+    json!({ "main": { "model": id } })
+}
+
+fn world(ids: &[&str], roles: Value, native: Option<&str>) -> World {
+    World::new(ids.iter().map(|id| model(id, None)).collect())
+        .roles(roles)
+        .extra(grok_extra(native))
+}
+
+fn launch(w: &World, args: &[&str]) -> LaunchPlan {
+    w.launch(&Grok, args).expect("a valid launch")
+}
+
+#[test]
+fn grok_adapter_only_detects_installation_and_never_edits_config() {
+    // The JS adapter looked at the home directory; detection now looks for the binary,
+    // and GROK_HOME only locates the config and auth files. The probe cannot write, so
+    // the file is checked to be what it was.
+    let config = "/home/u/grok/config.toml";
+    let bare = FakeProbe::new().with_env("GROK_HOME", "/home/u/grok");
+    let detection = Grok.detect(&bare);
+    assert!(!detection.installed);
+    assert_eq!(
+        detection.config_paths,
+        vec![
+            PathBuf::from(config),
+            PathBuf::from("/home/u/grok/auth.json")
+        ]
+    );
+
+    let found = bare
+        .with_binary("grok")
+        .with_file(config, "models.default = \"grok-build\"\n");
+    let detection = Grok.detect(&found);
+    assert!(detection.installed);
+    assert_eq!(detection.config_paths[0], PathBuf::from(config));
+    assert_eq!(Grok.meta().id, "grok");
+    assert_eq!(Grok.meta().name, "Grok Build");
+    assert_eq!(
+        found.files[&PathBuf::from(config)],
+        "models.default = \"grok-build\"\n"
+    );
+}
+
+#[test]
+fn detection_without_grok_home_looks_in_the_home_directory() {
+    assert_eq!(
+        Grok.detect(&FakeProbe::new()).config_paths[0],
+        PathBuf::from("/home/u/.grok/config.toml")
+    );
+}
+
+#[test]
+fn a_version_banner_that_is_not_semver_is_kept_as_raw_text() {
+    let p = FakeProbe::new().with_binary("grok").with_output(
+        "grok",
+        "--version",
+        "grok build 2026.10 nightly\n",
+    );
+    let detection = Grok.detect(&p);
+    assert_eq!(detection.version.unwrap().to_string(), "2026.10.0");
+    let p =
+        FakeProbe::new()
+            .with_binary("grok")
+            .with_output("grok", "--version", "Grok Build (dev)\n");
+    let detection = Grok.detect(&p);
+    assert_eq!(detection.version, None);
+    assert_eq!(detection.version_raw.as_deref(), Some("Grok Build (dev)"));
+}
+
+#[test]
+fn grok_launch_points_the_chat_proxy_at_the_router_and_pins_the_default_model() {
+    let w = world(&["glm-5-2"], fixed("glm-5-2"), Some(CHAT_PROXY_ORIGIN))
+        .env("PATH", "/bin")
+        .env("XAI_API_KEY", "user-key");
+    let plan = launch(&w, &["-p", "hello"]);
+    assert_eq!(render_args(&plan), ["-p", "hello"]);
+    let env = w.resolved_env(&plan);
+    assert_eq!(env["GROK_CLI_CHAT_PROXY_BASE_URL"], format!("{ROUTER}/v1"));
+    assert_eq!(env["GROK_MODELS_BASE_URL"], format!("{ROUTER}/v1"));
+    assert_eq!(env["GROK_DEFAULT_MODEL"], "kenari/glm-5-2");
+    assert_eq!(env["XAI_API_KEY"], STAND_IN);
+    assert_eq!(env["GROK_XAI_API_BASE_URL"], format!("{ROUTER}/v1"));
+}
+
+#[test]
+fn grok_api_key_native_also_overrides_grok_xai_api_base_url_and_keeps_the_user_key() {
+    let w = world(&[], json!({}), Some(API_ORIGIN))
+        .env("PATH", "/bin")
+        .env("XAI_API_KEY", "xai-user");
+    let env = w.resolved_env(&launch(&w, &[]));
+    assert_eq!(env["GROK_CLI_CHAT_PROXY_BASE_URL"], format!("{ROUTER}/v1"));
+    assert_eq!(env["GROK_XAI_API_BASE_URL"], format!("{ROUTER}/v1"));
+    assert_eq!(env.get("GROK_MODELS_BASE_URL"), None);
+    assert_eq!(env.get("GROK_DEFAULT_MODEL"), None);
+    assert_eq!(env["XAI_API_KEY"], "xai-user");
+}
+
+#[test]
+fn a_chat_proxy_login_leaves_the_api_base_url_alone() {
+    let w =
+        world(&[], json!({}), Some(CHAT_PROXY_ORIGIN)).env("GROK_XAI_API_BASE_URL", "https://mine");
+    let plan = launch(&w, &[]);
+    let env = w.resolved_env(&plan);
+    assert_eq!(env["GROK_XAI_API_BASE_URL"], "https://mine");
+    // Not replaced, so not reported as ignored.
+    assert!(plan.notices.is_empty(), "{:?}", plan.notices);
+}
+
+#[test]
+fn grok_routes_every_slot_and_env_conflict_reporting() {
+    let routes_every_slot = |roles: Value, ids: &[&str]| {
+        let w = world(ids, roles, Some(CHAT_PROXY_ORIGIN));
+        let plan = launch(&w, &[]);
+        w.resolved_env(&plan).contains_key("GROK_MODELS_BASE_URL")
+    };
+    assert!(routes_every_slot(fixed("a"), &["a"]));
+    assert!(!routes_every_slot(json!({}), &[]));
+    assert!(!routes_every_slot(json!({"main": "native"}), &[]));
+
+    let w = world(&["a"], fixed("a"), None)
+        .env(
+            "GROK_CLI_CHAT_PROXY_BASE_URL",
+            "https://cli-chat-proxy.grok.com/v1",
+        )
+        .env("PATH", "/bin");
+    let plan = launch(&w, &[]);
+    assert!(
+        notice_texts(&plan, NoticeLevel::Warning)[0]
+            .starts_with("ignoring GROK_CLI_CHAT_PROXY_BASE_URL from your environment"),
+        "{:?}",
+        plan.notices
+    );
+    let w = world(&["a"], fixed("a"), None).env("GROK_DEFAULT_MODEL", "");
+    assert!(!all_notice_text(&launch(&w, &[])).contains("ignoring"));
+}
+
+#[test]
+fn a_users_own_default_model_still_applies_when_main_is_native_and_is_not_reported() {
+    // Reporting a variable as ignored when it is not would be wrong: only what the
+    // launch actually replaces is named.
+    let w = world(&[], json!({}), Some(CHAT_PROXY_ORIGIN)).env("GROK_DEFAULT_MODEL", "grok-4-7");
+    let plan = launch(&w, &[]);
+    assert_eq!(w.resolved_env(&plan)["GROK_DEFAULT_MODEL"], "grok-4-7");
+    assert!(plan.notices.is_empty());
+    let w =
+        world(&["a"], fixed("a"), Some(CHAT_PROXY_ORIGIN)).env("GROK_DEFAULT_MODEL", "grok-4-7");
+    let plan = launch(&w, &[]);
+    assert_eq!(w.resolved_env(&plan)["GROK_DEFAULT_MODEL"], "kenari/a");
+    assert!(all_notice_text(&plan).contains("ignoring GROK_DEFAULT_MODEL"));
+}
+
+#[test]
+fn resolve_grok_native_base_prefers_override_then_auth_json_then_xai_api_key() {
+    let bin = || {
+        FakeProbe::new()
+            .with_binary("grok")
+            .with_env("GROK_HOME", "/home/u/grok")
+    };
+    let native = |p: &FakeProbe| Grok.detect(p).extra["native_base"].clone();
+    assert_eq!(
+        native(&bin().with_env("KENARI_GROK_NATIVE_BASE_URL", "https://example.test///")),
+        "https://example.test"
+    );
+    assert!(native(&bin()).is_null());
+    assert_eq!(native(&bin().with_env("XAI_API_KEY", "xai-1")), API_ORIGIN);
+    assert_eq!(
+        native(
+            &bin()
+                .with_env("XAI_API_KEY", "xai-1")
+                .with_file("/home/u/grok/auth.json", "{}")
+        ),
+        CHAT_PROXY_ORIGIN
+    );
+    // The override outranks both.
+    assert_eq!(
+        native(
+            &bin()
+                .with_env("XAI_API_KEY", "xai-1")
+                .with_file("/home/u/grok/auth.json", "{}")
+                .with_env("KENARI_GROK_NATIVE_BASE_URL", "https://example.test/")
+        ),
+        "https://example.test"
+    );
+    // A blank key is no key.
+    assert!(native(&bin().with_env("XAI_API_KEY", "  ")).is_null());
+}
+
+#[test]
+fn all_kenari_grok_launches_with_only_a_kenari_login() {
+    let w = world(&["glm-5-2"], fixed("glm-5-2"), None);
+    let plan = launch(&w, &["--version"]);
+    assert_eq!(
+        notice_texts(&plan, NoticeLevel::Info),
+        ["main -> kenari/glm-5-2  effort unknown (gateway reports no capability)"]
+    );
+    assert!(!all_notice_text(&plan).contains("subagents"));
+    assert!(!all_notice_text(&plan).contains("grok login"));
+    // Nothing native is reachable, so the native upstream is just the default origin.
+    assert_eq!(
+        plan.router.unwrap().native_base.as_deref(),
+        Some(API_ORIGIN)
+    );
+}
+
+#[test]
+fn all_kenari_grok_honors_the_native_override_for_its_upstream() {
+    let w = World::new(vec![model("a", None)])
+        .roles(fixed("a"))
+        .extra(json!({
+            "native_override": "https://proxy.example", "login": "override",
+            "native_base": "https://proxy.example"
+        }));
+    let plan = launch(&w, &[]);
+    assert_eq!(
+        plan.router.as_ref().unwrap().native_base.as_deref(),
+        Some("https://proxy.example")
+    );
+    // The override is not the API origin, but a stand-in key still needs the router.
+    let env = w.resolved_env(&plan);
+    assert_eq!(env["GROK_XAI_API_BASE_URL"], format!("{ROUTER}/v1"));
+}
+
+#[test]
+fn native_grok_still_needs_a_grok_login() {
+    let w = world(&[], json!({"main": "native"}), None);
+    let err = w.launch(&Grok, &["--version"]).unwrap_err().to_string();
+    assert!(err.contains("grok login"), "{err}");
+    // With an XAI_API_KEY, detection finds a login method and the launch goes ahead.
+    let p = FakeProbe::new()
+        .with_binary("grok")
+        .with_env("XAI_API_KEY", "xai-test");
+    let w = World::new(vec![]).detection(Grok.detect(&p));
+    assert!(w.launch(&Grok, &["--version"]).is_ok());
+}
+
+#[test]
+fn grok_launch_reports_overridden_grok_environment_variables() {
+    let w = world(&["glm-5-2"], fixed("glm-5-2"), None).env(
+        "GROK_CLI_CHAT_PROXY_BASE_URL",
+        "https://cli-chat-proxy.grok.com/v1",
+    );
+    let plan = launch(&w, &["--version"]);
+    assert!(
+        all_notice_text(&plan).contains("ignoring GROK_CLI_CHAT_PROXY_BASE_URL"),
+        "{:?}",
+        plan.notices
+    );
+}
+
+#[test]
+fn grok_automation_copies_matching_slots_and_rejects_a_mismatch() {
+    // Grok's subagents inherit the parent model, so the slot always follows main.
+    let w = world(&["glm-5-2"], fixed("glm-5-2"), None);
+    let config = launch(&w, &[]).router.unwrap().hooks_config;
+    assert_eq!(
+        config["roles"],
+        json!({
+            "main": {"mode": "fixed", "model": "kenari/glm-5-2"},
+            "subagents": {"mode": "fixed", "model": "kenari/glm-5-2"},
+        })
+    );
+    // A migrated config holds an equal copy, which is accepted.
+    let equal = json!({"main": {"model": "glm-5-2"}, "subagents": {"model": "glm-5-2"}});
+    assert!(world(&["glm-5-2"], equal, None).launch(&Grok, &[]).is_ok());
+    let native = json!({"main": "native", "subagents": "native"});
+    assert!(world(&[], native, Some(CHAT_PROXY_ORIGIN))
+        .launch(&Grok, &[])
+        .is_ok());
+
+    let err = world(
+        &["glm-5-2"],
+        json!({"main": "native", "subagents": {"model": "glm-5-2"}}),
+        Some(CHAT_PROXY_ORIGIN),
+    )
+    .launch(&Grok, &[])
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("inherit the parent model"), "{err}");
+    // And the banner never lists the follow-the-parent slot.
+    assert!(!all_notice_text(&launch(&w, &[])).contains("subagents"));
+}
+
+#[test]
+fn grok_pins_effort_on_main_and_follows_it_for_subagents() {
+    let w = world(
+        &["glm-5-2"],
+        json!({"main": {"model": "glm-5-2", "effort": "xhigh"}}),
+        None,
+    );
+    let config = launch(&w, &[]).router.unwrap().hooks_config;
+    assert_eq!(config["effort_pins"], json!({"glm-5-2": "xhigh"}));
+}
+
+#[test]
+fn the_router_is_told_where_native_and_kenari_requests_go() {
+    let w = world(&[], json!({}), Some(CHAT_PROXY_ORIGIN));
+    let spec = launch(&w, &[]).router.unwrap();
+    assert_eq!(spec.hooks, "grok");
+    assert_eq!(spec.kenari_base, "https://kenari.id");
+    assert_eq!(spec.native_base.as_deref(), Some(CHAT_PROXY_ORIGIN));
+    assert!(!spec.capability_token);
+    assert_eq!(WEB_SEARCH_TOOL, "kenari:web_search");
+}
+
+#[test]
+fn the_program_is_the_detected_binary_when_there_is_one() {
+    let p = FakeProbe::new()
+        .with_binary("grok")
+        .with_env("XAI_API_KEY", "k");
+    let w = World::new(vec![]).detection(Grok.detect(&p));
+    assert_eq!(
+        launch(&w, &[]).program,
+        Program::Path("/usr/bin/grok".into())
+    );
+}
+
+#[test]
+fn meta_options_and_guide_describe_grok_build() {
+    let keys: Vec<_> = Grok.options().specs.iter().map(|s| s.key).collect();
+    assert_eq!(keys, ["roles.main", "roles.subagents"]);
+    assert!(Grok.tested().matches(&"0.1.0".parse().unwrap()));
+    let w = world(&[], json!({}), None);
+    let text = Grok.guide(&w.shared()).steps.join("\n");
+    assert!(text.contains("kenari grok"));
+    assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'));
+}
+
+#[test]
+fn snapshot_native_only_on_every_catalog() {
+    for name in ["rich", "sparse", "empty"] {
+        let w = World::new(catalog(name)).extra(grok_extra(Some(CHAT_PROXY_ORIGIN)));
+        insta::assert_json_snapshot!(format!("native_only_{name}"), launch(&w, &["-p", "hi"]));
+    }
+}
+
+#[test]
+fn snapshot_native_with_an_xai_api_key_login() {
+    let w = World::new(catalog("rich"))
+        .extra(json!({"native_override": null, "login": "xai-api-key", "native_base": API_ORIGIN}))
+        .env("XAI_API_KEY", "xai-user");
+    insta::assert_json_snapshot!(launch(&w, &[]));
+}
+
+#[test]
+fn snapshot_all_kenari_on_the_rich_catalog() {
+    let w = World::new(catalog("rich"))
+        .roles(fixed("claude-fable-5"))
+        .extra(grok_extra(None));
+    insta::assert_json_snapshot!(launch(&w, &[]));
+}
+
+#[test]
+fn snapshot_all_kenari_pinned_on_the_live_catalog_with_a_stale_environment() {
+    let mut w = World::new(catalog("live"))
+        .roles(json!({"main": {"model": "grok-4-7", "effort": "high"}}))
+        .extra(grok_extra(Some(CHAT_PROXY_ORIGIN)))
+        .env("GROK_DEFAULT_MODEL", "grok-4-6");
+    w.trace = true;
+    insta::assert_json_snapshot!(launch(&w, &[]));
+}

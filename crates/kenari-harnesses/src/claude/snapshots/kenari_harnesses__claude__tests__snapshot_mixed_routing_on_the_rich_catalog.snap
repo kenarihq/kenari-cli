@@ -1,0 +1,138 @@
+---
+source: crates/kenari-harnesses/src/claude/tests.rs
+expression: "launch(&w, &[])"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "claude"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "ANTHROPIC_BASE_URL",
+      {
+        "kind": "router-url",
+        "value": {
+          "suffix": ""
+        }
+      }
+    ],
+    [
+      "CLAUDE_CODE_GATEWAY_HINT_HEADERS",
+      {
+        "kind": "lit",
+        "value": "1"
+      }
+    ],
+    [
+      "CLAUDE_CODE_NO_MODEL_FALLBACK",
+      {
+        "kind": "lit",
+        "value": "1"
+      }
+    ],
+    [
+      "ANTHROPIC_CUSTOM_HEADERS",
+      {
+        "kind": "concat",
+        "value": [
+          {
+            "kind": "lit",
+            "value": "X-Kenari-Capability: "
+          },
+          {
+            "kind": "router-token"
+          }
+        ]
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/claude-fable-5"
+      }
+    ],
+    [
+      "CLAUDE_CODE_SUBAGENT_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/agnes-2-0-flash:free"
+      }
+    ],
+    [
+      "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+      {
+        "kind": "lit",
+        "value": "kenari/agnes-2-0-flash:free"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+      {
+        "kind": "lit",
+        "value": "claude-fable-5"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION",
+      {
+        "kind": "lit",
+        "value": "Kenari claude-fable-5"
+      }
+    ]
+  ],
+  "env_remove": [
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_SMALL_FAST_MODEL"
+  ],
+  "temp_files": [],
+  "shadow_home": null,
+  "router": {
+    "native_base": "https://api.anthropic.com",
+    "kenari_base": "https://kenari.id",
+    "hooks": "claude",
+    "hooks_config": {
+      "roles": {
+        "main": {
+          "mode": "native"
+        },
+        "opus": {
+          "mode": "native"
+        },
+        "sonnet": {
+          "mode": "fixed",
+          "model": "kenari/claude-fable-5",
+          "effort": "max"
+        },
+        "haiku": {
+          "mode": "native"
+        },
+        "fable": {
+          "mode": "native"
+        },
+        "subagents": {
+          "mode": "fixed",
+          "model": "kenari/agnes-2-0-flash:free"
+        }
+      },
+      "effort_pins": {
+        "claude-fable-5": "max"
+      }
+    },
+    "capability_token": true,
+    "trace": false
+  },
+  "notices": [
+    {
+      "level": "info",
+      "text": "sonnet    -> kenari/claude-fable-5        effort max (pinned; model offers low, medium, high, xhigh, max)"
+    },
+    {
+      "level": "info",
+      "text": "subagents -> kenari/agnes-2-0-flash:free  effort unsupported"
+    }
+  ]
+}

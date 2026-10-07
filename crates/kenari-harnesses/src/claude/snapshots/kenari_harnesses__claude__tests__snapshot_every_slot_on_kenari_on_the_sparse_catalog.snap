@@ -1,0 +1,250 @@
+---
+source: crates/kenari-harnesses/src/claude/tests.rs
+expression: "launch(&w, &[\"--bare\", \"-p\", \"hi\"])"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "claude"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "--bare"
+    },
+    {
+      "kind": "lit",
+      "value": "-p"
+    },
+    {
+      "kind": "lit",
+      "value": "hi"
+    }
+  ],
+  "env_set": [
+    [
+      "ANTHROPIC_BASE_URL",
+      {
+        "kind": "router-url",
+        "value": {
+          "suffix": ""
+        }
+      }
+    ],
+    [
+      "CLAUDE_CODE_GATEWAY_HINT_HEADERS",
+      {
+        "kind": "lit",
+        "value": "1"
+      }
+    ],
+    [
+      "CLAUDE_CODE_NO_MODEL_FALLBACK",
+      {
+        "kind": "lit",
+        "value": "1"
+      }
+    ],
+    [
+      "ANTHROPIC_CUSTOM_HEADERS",
+      {
+        "kind": "concat",
+        "value": [
+          {
+            "kind": "lit",
+            "value": "X-Kenari-Capability: "
+          },
+          {
+            "kind": "router-token"
+          }
+        ]
+      }
+    ],
+    [
+      "ANTHROPIC_API_KEY",
+      {
+        "kind": "stand-in"
+      }
+    ],
+    [
+      "CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS",
+      {
+        "kind": "lit",
+        "value": "1"
+      }
+    ],
+    [
+      "ANTHROPIC_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_OPUS_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_FABLE_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/glm-5-2"
+      }
+    ],
+    [
+      "CLAUDE_CODE_SUBAGENT_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/glm-5-2"
+      }
+    ],
+    [
+      "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+      {
+        "kind": "lit",
+        "value": "kenari/glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+      {
+        "kind": "lit",
+        "value": "glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
+      {
+        "kind": "lit",
+        "value": "Kenari glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+      {
+        "kind": "lit",
+        "value": "glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION",
+      {
+        "kind": "lit",
+        "value": "Kenari glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+      {
+        "kind": "lit",
+        "value": "glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION",
+      {
+        "kind": "lit",
+        "value": "Kenari glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
+      {
+        "kind": "lit",
+        "value": "glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION",
+      {
+        "kind": "lit",
+        "value": "Kenari glm-5-2"
+      }
+    ]
+  ],
+  "env_remove": [
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_SMALL_FAST_MODEL"
+  ],
+  "temp_files": [],
+  "shadow_home": null,
+  "router": {
+    "native_base": "https://api.anthropic.com",
+    "kenari_base": "https://kenari.id",
+    "hooks": "claude",
+    "hooks_config": {
+      "roles": {
+        "main": {
+          "mode": "fixed",
+          "model": "kenari/glm-5-2"
+        },
+        "opus": {
+          "mode": "fixed",
+          "model": "kenari/glm-5-2"
+        },
+        "sonnet": {
+          "mode": "fixed",
+          "model": "kenari/glm-5-2"
+        },
+        "haiku": {
+          "mode": "fixed",
+          "model": "kenari/glm-5-2"
+        },
+        "fable": {
+          "mode": "fixed",
+          "model": "kenari/glm-5-2"
+        },
+        "subagents": {
+          "mode": "fixed",
+          "model": "kenari/glm-5-2"
+        }
+      },
+      "effort_pins": {}
+    },
+    "capability_token": true,
+    "trace": false
+  },
+  "notices": [
+    {
+      "level": "info",
+      "text": "main      -> kenari/glm-5-2  effort unknown (gateway reports no capability)"
+    },
+    {
+      "level": "info",
+      "text": "opus      -> kenari/glm-5-2  effort unknown (gateway reports no capability)"
+    },
+    {
+      "level": "info",
+      "text": "sonnet    -> kenari/glm-5-2  effort unknown (gateway reports no capability)"
+    },
+    {
+      "level": "info",
+      "text": "haiku     -> kenari/glm-5-2  effort unknown (gateway reports no capability)"
+    },
+    {
+      "level": "info",
+      "text": "fable     -> kenari/glm-5-2  effort unknown (gateway reports no capability)"
+    },
+    {
+      "level": "info",
+      "text": "subagents -> kenari/glm-5-2  effort unknown (gateway reports no capability)"
+    }
+  ]
+}

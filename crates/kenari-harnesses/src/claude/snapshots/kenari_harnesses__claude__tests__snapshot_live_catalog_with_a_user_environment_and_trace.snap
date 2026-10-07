@@ -1,0 +1,184 @@
+---
+source: crates/kenari-harnesses/src/claude/tests.rs
+expression: "launch(&w, &[])"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "claude"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "ANTHROPIC_BASE_URL",
+      {
+        "kind": "router-url",
+        "value": {
+          "suffix": ""
+        }
+      }
+    ],
+    [
+      "CLAUDE_CODE_GATEWAY_HINT_HEADERS",
+      {
+        "kind": "lit",
+        "value": "1"
+      }
+    ],
+    [
+      "CLAUDE_CODE_NO_MODEL_FALLBACK",
+      {
+        "kind": "lit",
+        "value": "1"
+      }
+    ],
+    [
+      "ANTHROPIC_CUSTOM_HEADERS",
+      {
+        "kind": "concat",
+        "value": [
+          {
+            "kind": "lit",
+            "value": "X-Team: blue\nX-Kenari-Capability: "
+          },
+          {
+            "kind": "router-token"
+          }
+        ]
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_OPUS_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/claude-opus-5-5"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/deepseek-v4-1-flash"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+      {
+        "kind": "lit",
+        "value": "claude-opus-5-5"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
+      {
+        "kind": "lit",
+        "value": "Kenari claude-opus-5-5"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+      {
+        "kind": "lit",
+        "value": "glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION",
+      {
+        "kind": "lit",
+        "value": "Kenari glm-5-2"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+      {
+        "kind": "lit",
+        "value": "deepseek-v4-1-flash"
+      }
+    ],
+    [
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION",
+      {
+        "kind": "lit",
+        "value": "Kenari deepseek-v4-1-flash"
+      }
+    ]
+  ],
+  "env_remove": [
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+    "ANTHROPIC_SMALL_FAST_MODEL"
+  ],
+  "temp_files": [],
+  "shadow_home": null,
+  "router": {
+    "native_base": "https://api.anthropic.com",
+    "kenari_base": "https://kenari.id",
+    "hooks": "claude",
+    "hooks_config": {
+      "roles": {
+        "main": {
+          "mode": "native"
+        },
+        "opus": {
+          "mode": "fixed",
+          "model": "kenari/claude-opus-5-5"
+        },
+        "sonnet": {
+          "mode": "fixed",
+          "model": "kenari/glm-5-2",
+          "effort": "xhigh"
+        },
+        "haiku": {
+          "mode": "fixed",
+          "model": "kenari/deepseek-v4-1-flash"
+        },
+        "fable": {
+          "mode": "native"
+        },
+        "subagents": {
+          "mode": "native"
+        }
+      },
+      "effort_pins": {
+        "glm-5-2": "xhigh"
+      }
+    },
+    "capability_token": true,
+    "trace": true
+  },
+  "notices": [
+    {
+      "level": "warning",
+      "text": "ignoring ANTHROPIC_BASE_URL from your environment; this session routes through kenari. Run kenari status to see the active routing."
+    },
+    {
+      "level": "warning",
+      "text": "ignoring settings.apiKeyHelper from Claude settings; this session routes through kenari. Run kenari status to see the active routing."
+    },
+    {
+      "level": "info",
+      "text": "opus   -> kenari/claude-opus-5-5      effort low, medium, high, xhigh, max"
+    },
+    {
+      "level": "info",
+      "text": "sonnet -> kenari/glm-5-2              effort xhigh (pinned; model offers high, xhigh)"
+    },
+    {
+      "level": "info",
+      "text": "haiku  -> kenari/deepseek-v4-1-flash  effort low, high, max"
+    },
+    {
+      "level": "warning",
+      "text": "Claude Code offers low through max; deepseek-v4-1-flash advertises only low, high, max, so the gateway adjusts the rest. Run kenari status to see which level was applied."
+    }
+  ]
+}

@@ -1,0 +1,92 @@
+---
+source: crates/kenari-harnesses/src/claude/tests.rs
+expression: "launch(&w, &[\"-p\", \"hi\"])"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "claude"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "-p"
+    },
+    {
+      "kind": "lit",
+      "value": "hi"
+    }
+  ],
+  "env_set": [
+    [
+      "ANTHROPIC_BASE_URL",
+      {
+        "kind": "router-url",
+        "value": {
+          "suffix": ""
+        }
+      }
+    ],
+    [
+      "CLAUDE_CODE_GATEWAY_HINT_HEADERS",
+      {
+        "kind": "lit",
+        "value": "1"
+      }
+    ],
+    [
+      "ANTHROPIC_CUSTOM_HEADERS",
+      {
+        "kind": "concat",
+        "value": [
+          {
+            "kind": "lit",
+            "value": "X-Kenari-Capability: "
+          },
+          {
+            "kind": "router-token"
+          }
+        ]
+      }
+    ]
+  ],
+  "env_remove": [
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+    "ANTHROPIC_SMALL_FAST_MODEL"
+  ],
+  "temp_files": [],
+  "shadow_home": null,
+  "router": {
+    "native_base": "https://api.anthropic.com",
+    "kenari_base": "https://kenari.id",
+    "hooks": "claude",
+    "hooks_config": {
+      "roles": {
+        "main": {
+          "mode": "native"
+        },
+        "opus": {
+          "mode": "native"
+        },
+        "sonnet": {
+          "mode": "native"
+        },
+        "haiku": {
+          "mode": "native"
+        },
+        "fable": {
+          "mode": "native"
+        },
+        "subagents": {
+          "mode": "native"
+        }
+      },
+      "effort_pins": {}
+    },
+    "capability_token": true,
+    "trace": false
+  },
+  "notices": []
+}

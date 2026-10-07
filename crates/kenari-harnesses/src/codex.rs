@@ -1,0 +1,529 @@
+//! Codex CLI. DESIGN.md §13: Flags (`-c`) plus Overlay (`model_catalog_json`) plus
+//! Router, mixed native and Kenari models.
+//!
+//! A port of `buildCodexLaunch`, `codexKenariModels` and `resolveCodexNativeBase` in
+//! kenarihq/cli `src/runtime/codex.js`. Codex is started with a provider of its own
+//! making (`kenari_router`) that points at the local router, with temporary `-c`
+//! overrides in front of the user's arguments. A generated model catalog adds the
+//! Kenari models to Codex's picker. Nothing is written to `~/.codex`.
+//!
+//! `detect` gathers, through the probe, what the plan needs and cannot look up itself:
+//! Codex's native model catalog (the entries of the generated one are cloned from it)
+//! and the login method (which decides where native requests go). They are stored in
+//! `Detection::extra`:
+//!
+//! ```json
+//! { "native_base": "https://chatgpt.com/backend-api/codex" | null,
+//!   "login": "override" | "chatgpt" | "api-key" | "env-api-key" | null,
+//!   "models": [ ...entries of `codex debug models`... ] }
+//! ```
+//!
+//! Router hooks `"codex"` get `{ "roles": ..., "effort_pins": ... }`, see [`crate::claude`].
+
+use kenari_core::config::Role;
+use kenari_core::{ModelSpec, Protocol, UrlStyle};
+use semver::{Version, VersionReq};
+use serde_json::{json, Map, Value};
+
+use kenari_plan::{
+    Arg, Detection, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta, OptionSchema,
+    OptionSpec, OptionValueKind, Part, PlanError, Probe, RouterSpec, SharedCx, Strategy, TempId,
+    Tier,
+};
+
+use crate::common::{
+    capability_notices, json_with_array, parse_version, program, state_dir, tidy_env,
+};
+use crate::roles::{Roles, SlotDef};
+
+pub struct Codex;
+
+static META: Meta = Meta {
+    id: "codex",
+    name: "Codex CLI",
+    aliases: &["codex-cli"],
+    kind: Kind::Cli,
+    lifecycle: Lifecycle::Active,
+    tier: Tier::One,
+    homepage: "https://github.com/openai/codex",
+    provider_docs: "https://kenari.id/en/docs/codex",
+    alternative: None,
+};
+
+pub const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+pub const API_BASE_URL: &str = "https://api.openai.com/v1";
+const ROUTER_PROVIDER: &str = "kenari_router";
+const CATALOG_ID: TempId = TempId("codex-catalog");
+
+fn slot_defs() -> Vec<SlotDef> {
+    vec![
+        SlotDef {
+            name: "main",
+            extras: &["picker"],
+            default: Role::Native,
+            help: "the session's model; picker adds the Kenari models to Codex's model picker",
+        },
+        SlotDef {
+            name: "review",
+            extras: &["inherit"],
+            default: Role::Inherit,
+            help: "the model for /review; inherit follows main",
+        },
+        SlotDef {
+            name: "subagents",
+            extras: &["inherit"],
+            default: Role::Inherit,
+            help: "the default model for subagents; inherit follows main",
+        },
+    ]
+}
+
+impl Harness for Codex {
+    fn meta(&self) -> &'static Meta {
+        &META
+    }
+
+    fn detect(&self, probe: &dyn Probe) -> Detection {
+        let home = state_dir(probe, "CODEX_HOME", ".codex");
+        let mut detection = Detection {
+            config_paths: vec![home.join("config.toml")],
+            ..Detection::default()
+        };
+        let Some(binary) = probe.which("codex") else {
+            return detection;
+        };
+        if let Some(output) = probe.output(&binary, &["--version"]) {
+            (detection.version, detection.version_raw) = parse_version(&output);
+        }
+        detection.installed = true;
+
+        let (native_base, login) = native_base(probe, &binary);
+        let models = native_models(probe, &binary);
+        detection.extra = json!({
+            "native_base": native_base,
+            "login": login,
+            "models": models,
+        });
+        detection.binary = Some(binary);
+        detection
+    }
+
+    /// The README's minimum tested version. The Node CLI documents no ceiling, so
+    /// there is none here either: the canary widens or narrows it.
+    fn tested(&self) -> VersionReq {
+        VersionReq::parse(">=0.144.1").expect("a valid range")
+    }
+
+    fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
+        &[Strategy::Flags, Strategy::Overlay, Strategy::Router]
+    }
+
+    fn options(&self) -> OptionSchema {
+        let defs = slot_defs();
+        let mut specs: Vec<OptionSpec> = ["roles.main", "roles.review", "roles.subagents"]
+            .into_iter()
+            .zip(&defs)
+            .map(|(key, def)| def.spec(key))
+            .collect();
+        specs.push(OptionSpec {
+            key: "preset",
+            kind: OptionValueKind::Preset,
+            help: "which Kenari models the picker lists: agentic, all, free, or a list",
+        });
+        OptionSchema { specs }
+    }
+
+    fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
+        let shared = &cx.shared;
+        reject_unsafe_overrides(cx.args)?;
+        let roles = Roles::resolve("codex", &shared.choices.options, &slot_defs())?;
+        roles.check_catalog(shared)?;
+
+        // Native requests go to whichever upstream the user's login speaks to. Codex
+        // sends its own credential to the router, which forwards it untouched.
+        let native = cx
+            .detection
+            .extra
+            .get("native_base")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                PlanError::Invalid("cannot determine Codex login method. Run: codex login".into())
+            })?;
+
+        let mut plan = LaunchPlan::new(program(cx.detection, "codex"));
+        let provider = |key: &str| format!("model_providers.{ROUTER_PROVIDER}.{key}");
+        plan.args
+            .extend(c_flag(format!("model_provider=\"{ROUTER_PROVIDER}\"")));
+        plan.args
+            .extend(c_flag(format!("{}=\"OpenAI\"", provider("name"))));
+        plan.args.extend([
+            Arg::Lit("-c".into()),
+            Arg::Concat(vec![
+                Part::Lit(format!("{}=\"", provider("base_url"))),
+                Part::RouterUrl { suffix: "" },
+                Part::Lit("\"".into()),
+            ]),
+        ]);
+        for line in [
+            format!("{}=\"responses\"", provider("wire_api")),
+            format!("{}=true", provider("requires_openai_auth")),
+            format!("{}=false", provider("supports_websockets")),
+            format!("{}=true", provider("supports_standalone_web_search")),
+            // The router has to read the model id before choosing an upstream, which a
+            // compressed body would hide.
+            "features.enable_request_compression=false".to_string(),
+        ] {
+            plan.args.extend(c_flag(line));
+        }
+
+        // Only a catalog that has Kenari models in it is worth generating: a picker
+        // that lists them, or a slot fixed to one. The Node CLI wrote it whenever a
+        // model cache happened to exist, even for an all-native setup.
+        if roles.routes_to_kenari() {
+            let models = kenari_models(&roles, shared.models(), shared);
+            let native_models = cx
+                .detection
+                .extra
+                .get("models")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let merged = merged_catalog(native_models, &models)?;
+            let contents = serde_json::to_string_pretty(&json!({ "models": merged }))
+                .expect("a JSON value always serializes")
+                + "\n";
+            plan = plan.temp(CATALOG_ID, "models.json", contents);
+            plan.args.extend([
+                Arg::Lit("-c".into()),
+                Arg::Concat(vec![
+                    Part::Lit("model_catalog_json=\"".into()),
+                    Part::TempPathToml(CATALOG_ID),
+                    Part::Lit("\"".into()),
+                ]),
+            ]);
+        }
+        for (slot, key) in [
+            ("main", "model"),
+            ("review", "review_model"),
+            ("subagents", "agents.default_subagent_model"),
+        ] {
+            if let Some((model, _)) = roles.fixed(slot) {
+                plan.args.extend(c_flag(format!(
+                    "{key}={}",
+                    toml_string(&format!("kenari/{model}"))
+                )));
+            }
+        }
+        plan.args
+            .extend(cx.args.iter().map(|a| Arg::Lit(a.clone())));
+        tidy_env(&mut plan);
+
+        plan.notices
+            .extend(capability_notices(&roles, shared.catalog, false));
+        plan.router = Some(RouterSpec {
+            native_base: Some(native.to_string()),
+            kenari_base: shared
+                .gateway
+                .base_url(Protocol::OpenAiResponses, UrlStyle::V1),
+            hooks: "codex",
+            hooks_config: roles.hooks_config(),
+            capability_token: false,
+            trace: cx.trace,
+        });
+        Ok(plan)
+    }
+
+    fn guide(&self, cx: &SharedCx<'_>) -> Guide {
+        let base = cx.gateway.base_url(Protocol::OpenAiResponses, UrlStyle::V1);
+        let model = cx
+            .choices
+            .model
+            .clone()
+            .unwrap_or_else(|| "step-3-7-flash:free".to_string());
+        Guide {
+            steps: vec![
+                format!(
+                    "Codex CLI talks to Kenari through a custom provider. Recent Codex versions only use the Responses API format, so the provider must point at /v1/responses. Create or edit ~/.codex/config.toml:\n\nmodel = \"{model}\"\nmodel_provider = \"kenari\"\n\n[model_providers.kenari]\nname = \"kenari\"\nbase_url = \"{base}\"\nwire_api = \"responses\"\nenv_key = \"KENARI_API_KEY\"\nrequires_openai_auth = false"
+                ),
+                "base_url must be exactly the address above: unlike Claude Code, Codex needs the /v1, and a doubled or missing /v1 is a 405. wire_api must be responses, Codex no longer accepts chat. env_key is the name of the environment variable that holds your key.".into(),
+                "Create an API key under API Keys in the Kenari dashboard and export it in the shell that runs Codex: export KENARI_API_KEY=kn-...".into(),
+                "To keep the key in ~/.codex/auth.json instead, set requires_openai_auth = true, remove the env_key line, and store the key with: printenv KENARI_API_KEY | codex login --with-api-key. The file then holds { \"OPENAI_API_KEY\": \"kn-...\" }, the field is named that way because Codex uses the name for any API key.".into(),
+                "Start codex and send a short prompt. A reply means the connection works.".into(),
+                "`kenari codex` does this per session without editing config.toml, and can keep native models in the same picker as Kenari ones.".into(),
+            ],
+            links: vec![
+                (
+                    "Codex on Kenari".into(),
+                    "https://kenari.id/en/docs/codex".into(),
+                ),
+                (
+                    "Responses API".into(),
+                    "https://kenari.id/en/docs/responses".into(),
+                ),
+                ("kenari CLI".into(), "https://kenari.id/en/docs/cli".into()),
+            ],
+        }
+    }
+}
+
+/// `-c <value>`: one temporary config override.
+fn c_flag(value: String) -> [Arg; 2] {
+    [Arg::Lit("-c".into()), Arg::Lit(value)]
+}
+
+/// A TOML basic string, the way the Node CLI wrote every override (`JSON.stringify`).
+fn toml_string(value: &str) -> String {
+    serde_json::to_string(value).expect("a string always serializes")
+}
+
+/// Where native requests go, and how it was decided. Order: the override variable,
+/// then what `codex login status` says, then an `OPENAI_API_KEY` in the environment.
+fn native_base(
+    probe: &dyn Probe,
+    binary: &std::path::Path,
+) -> (Option<String>, Option<&'static str>) {
+    if let Some(url) = probe.env("KENARI_CODEX_NATIVE_BASE_URL") {
+        if !url.trim().is_empty() {
+            return (Some(url), Some("override"));
+        }
+    }
+    let output = probe
+        .output(binary, &["login", "status"])
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if output.contains("logged in using chatgpt") {
+        return (Some(CHATGPT_BASE_URL.to_string()), Some("chatgpt"));
+    }
+    if output.contains("logged in using an api key") || output.contains("logged in using api key") {
+        return (Some(API_BASE_URL.to_string()), Some("api-key"));
+    }
+    if probe
+        .env("OPENAI_API_KEY")
+        .is_some_and(|key| !key.trim().is_empty())
+    {
+        return (Some(API_BASE_URL.to_string()), Some("env-api-key"));
+    }
+    (None, None)
+}
+
+/// Codex's own model catalog: `codex debug models`, else the one bundled in the
+/// binary. Empty when neither can be read.
+fn native_models(probe: &dyn Probe, binary: &std::path::Path) -> Vec<Value> {
+    for args in [
+        &["debug", "models"][..],
+        &["debug", "models", "--bundled"][..],
+    ] {
+        let Some(output) = probe.output(binary, args) else {
+            continue;
+        };
+        if let Some(Value::Object(mut parsed)) = json_with_array(&output, "models") {
+            if let Some(Value::Array(models)) = parsed.remove("models") {
+                return models;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Flags that would let a session leave the router, or switch off what the router
+/// depends on. The router has to see each request's model id before choosing an
+/// upstream, and a body compressed by Codex hides it.
+fn reject_unsafe_overrides(args: &[String]) -> Result<(), PlanError> {
+    let unsafe_override =
+        |what: &str| PlanError::Invalid(format!("unsafe Codex routing override: {what}"));
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--enable" {
+            if args.get(i + 1).map(String::as_str) == Some("enable_request_compression") {
+                return Err(unsafe_override("enable_request_compression"));
+            }
+            i += 2;
+            continue;
+        }
+        if arg == "--enable=enable_request_compression" {
+            return Err(unsafe_override("enable_request_compression"));
+        }
+        if arg == "--oss" || arg == "--local-provider" || arg.starts_with("--local-provider=") {
+            return Err(unsafe_override(arg));
+        }
+        // `--config=k=v` and `-ck=v` carry the override in the argument itself; `-c k=v`
+        // and `--config k=v` carry it in the next one. clap accepts the attached short
+        // form, which the Node CLI did not look for.
+        let inline = arg.strip_prefix("--config=").or_else(|| {
+            arg.strip_prefix("-c")
+                .filter(|rest| !rest.is_empty() && !arg.starts_with("--"))
+        });
+        let value = match inline {
+            Some(value) => value,
+            None if arg == "-c" || arg == "--config" => {
+                args.get(i + 1).map(String::as_str).unwrap_or("")
+            }
+            None => {
+                i += 1;
+                continue;
+            }
+        };
+        let key = value.split('=').next().unwrap_or("").trim();
+        if matches!(
+            key,
+            "model_provider"
+                | "openai_base_url"
+                | "model_catalog_json"
+                | "features.enable_request_compression"
+        ) || key.starts_with("model_providers.")
+        {
+            return Err(unsafe_override(key));
+        }
+        if inline.is_none() {
+            i += 1;
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// The models the generated catalog adds: the preset's, plus any model a slot is fixed
+/// to that the preset leaves out (a fixed slot must resolve).
+fn kenari_models<'a>(
+    roles: &Roles,
+    preset: Vec<&'a ModelSpec>,
+    cx: &'a SharedCx<'_>,
+) -> Vec<&'a ModelSpec> {
+    let mut models = preset;
+    for fixed in roles.fixed_slots() {
+        if !models.iter().any(|m| m.id == fixed.model) {
+            if let Some(spec) = cx.model(fixed.model) {
+                models.push(spec);
+            }
+        }
+    }
+    models
+}
+
+fn merged_catalog(native: &[Value], kenari: &[&ModelSpec]) -> Result<Vec<Value>, PlanError> {
+    let added = kenari_entries(kenari, native)?;
+    let mut merged = native.to_vec();
+    merged.extend(added);
+    Ok(merged)
+}
+
+fn normalize_id(id: &str) -> String {
+    id.replace('.', "-")
+}
+
+/// Catalog entries for Kenari models, each cloned from the native entry with the same
+/// slug (dots read as dashes) or else from the first native entry.
+///
+/// Port of `codexKenariModels`. The gateway's reasoning options replace the template's:
+/// `None` (not published) keeps the template's levels, and an explicit empty list means
+/// the model has none.
+pub(crate) fn kenari_entries(
+    models: &[&ModelSpec],
+    native: &[Value],
+) -> Result<Vec<Value>, PlanError> {
+    let Some(fallback) = native.first() else {
+        if models.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Err(PlanError::Invalid(
+            "cannot read the Codex native model catalog. Run: codex debug models".into(),
+        ));
+    };
+    let base_priority = native
+        .iter()
+        .filter_map(|m| m.get("priority").and_then(Value::as_i64))
+        .fold(0, i64::max);
+    let mut entries = Vec::with_capacity(models.len());
+    for (index, model) in models.iter().enumerate() {
+        let wanted = normalize_id(&model.id);
+        let template = native
+            .iter()
+            .find(|n| {
+                n.get("slug")
+                    .and_then(Value::as_str)
+                    .is_some_and(|slug| normalize_id(slug) == wanted)
+            })
+            .unwrap_or(fallback);
+        let efforts: Vec<String> = match &model.reasoning.efforts {
+            None => template
+                .get("supported_reasoning_levels")
+                .and_then(Value::as_array)
+                .map(|levels| {
+                    levels
+                        .iter()
+                        .filter_map(|l| l.get("effort").and_then(Value::as_str))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Some(list) => list.iter().map(|e| e.as_str().to_string()).collect(),
+        };
+        let mut entry: Map<String, Value> = template.as_object().cloned().unwrap_or_default();
+        entry.insert("slug".into(), json!(format!("kenari/{}", model.id)));
+        entry.insert("display_name".into(), json!(format!("Kenari {}", model.id)));
+        entry.insert(
+            "description".into(),
+            json!(format!("Kenari route for {}", model.id)),
+        );
+        // `efforts[0] || (efforts.length ? template default : undefined)`. An absent
+        // default is an absent key: Codex reads a missing field as "no default level".
+        match efforts.first().filter(|e| !e.is_empty()) {
+            Some(first) => {
+                entry.insert("default_reasoning_level".into(), json!(first));
+            }
+            None if !efforts.is_empty() => {
+                if let Some(default) = template.get("default_reasoning_level") {
+                    entry.insert("default_reasoning_level".into(), default.clone());
+                } else {
+                    entry.shift_remove("default_reasoning_level");
+                }
+            }
+            None => {
+                entry.shift_remove("default_reasoning_level");
+            }
+        }
+        entry.insert(
+            "supported_reasoning_levels".into(),
+            Value::Array(
+                efforts
+                    .iter()
+                    .map(|e| json!({ "effort": e, "description": format!("{e} reasoning") }))
+                    .collect(),
+            ),
+        );
+        entry.insert("visibility".into(), json!("list"));
+        entry.insert("supported_in_api".into(), json!(true));
+        entry.insert("priority".into(), json!(base_priority + index as i64 + 1));
+        for key in ["context_window", "max_context_window"] {
+            // `model.context_limit || template.context_window`; undefined drops the key.
+            match model
+                .context
+                .filter(|c| *c > 0)
+                .map(|c| json!(c))
+                .or_else(|| template.get(key).cloned())
+            {
+                Some(value) => {
+                    entry.insert(key.into(), value);
+                }
+                None => {
+                    entry.shift_remove(key);
+                }
+            }
+        }
+        entry.insert("upgrade".into(), Value::Null);
+        // Kenari-routed models must use classic top-level function tools. The gpt-5.6
+        // templates carry OpenAI-private harness modes: in code_mode Codex sends an
+        // empty tools array and hides the real definitions in an "additional_tools"
+        // input item that only OpenAI's own backend expands, so the model ends up with
+        // no tools.
+        entry.shift_remove("tool_mode");
+        entry.shift_remove("multi_agent_version");
+        entry.insert("use_responses_lite".into(), json!(false));
+        entries.push(Value::Object(entry));
+    }
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod tests;
