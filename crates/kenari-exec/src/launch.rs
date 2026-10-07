@@ -39,7 +39,12 @@ pub fn launch(plan: &LaunchPlan, key: Option<&ApiKey>, paths: &Paths) -> Result<
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect();
     let exclude = own_exclusions(&[paths.legacy_home.join("bin")]);
-    let host = Host { env: &env, os: host_os(), runtime: &paths.runtime, exclude: &exclude };
+    let host = Host {
+        env: &env,
+        os: host_os(),
+        runtime: &paths.runtime,
+        exclude: &exclude,
+    };
     launch_with(plan, key.map(ApiKey::expose), &host, &mut io::stderr())
 }
 
@@ -52,7 +57,12 @@ pub(crate) struct Host<'a> {
     pub exclude: &'a [PathBuf],
 }
 
-pub(crate) fn launch_with(plan: &LaunchPlan, key: Option<&str>, host: &Host<'_>, diag: &mut dyn Write) -> Result<i32> {
+pub(crate) fn launch_with(
+    plan: &LaunchPlan,
+    key: Option<&str>,
+    host: &Host<'_>,
+    diag: &mut dyn Write,
+) -> Result<i32> {
     reject_router(plan)?;
     if key.is_none() && plan.env_set.iter().any(|(_, v)| *v == EnvValue::Key) {
         return Err(Error::LoginRequired);
@@ -66,14 +76,22 @@ pub(crate) fn launch_with(plan: &LaunchPlan, key: Option<&str>, host: &Host<'_>,
     let mut temp_paths: BTreeMap<&'static str, PathBuf> = BTreeMap::new();
     for file in &plan.temp_files {
         let path = run.path().join(&temp_names[file.id.0]);
-        write_private(&path, substitute_key(&file.contents, key)?.as_bytes()).map_err(|e| file_err(&path, e))?;
+        write_private(&path, substitute_key(&file.contents, key)?.as_bytes())
+            .map_err(|e| file_err(&path, e))?;
         temp_paths.insert(file.id.0, path);
     }
     let shadow = match &plan.shadow_home {
-        Some(spec) => Some(Shadow::build_with_key(spec, &run.path().join(SHADOW_DIR), key)?),
+        Some(spec) => Some(Shadow::build_with_key(
+            spec,
+            &run.path().join(SHADOW_DIR),
+            key,
+        )?),
         None => None,
     };
-    let resolver = Resolver { temp_paths: &temp_paths, shadow: shadow.as_ref().map(Shadow::path) };
+    let resolver = Resolver {
+        temp_paths: &temp_paths,
+        shadow: shadow.as_ref().map(Shadow::path),
+    };
 
     let mut args: Vec<OsString> = Vec::with_capacity(plan.args.len());
     for arg in &plan.args {
@@ -96,7 +114,9 @@ pub(crate) fn launch_with(plan: &LaunchPlan, key: Option<&str>, host: &Host<'_>,
                 Some(s) => s.clone(),
                 None => stand_in.insert(new_stand_in()?).clone(),
             },
-            EnvValue::RouterUrl { .. } | EnvValue::RouterToken => unreachable!("rejected by reject_router"),
+            EnvValue::RouterUrl { .. } | EnvValue::RouterToken => {
+                unreachable!("rejected by reject_router")
+            }
         };
         env_set.push((name.clone(), text));
     }
@@ -124,7 +144,9 @@ pub(crate) fn launch_with(plan: &LaunchPlan, key: Option<&str>, host: &Host<'_>,
     // and leave the harness running without its parent.
     let forwarding = Forwarding::register()?;
     let mut child = command.spawn().map_err(|e| spawn_error(&program, &e))?;
-    let status = forwarding.run(&mut child).map_err(|e| Error::msg(format!("waiting for {} failed: {e}", program.display())))?;
+    let status = forwarding
+        .run(&mut child)
+        .map_err(|e| Error::msg(format!("waiting for {} failed: {e}", program.display())))?;
 
     if let Some(shadow) = &shadow {
         for outcome in shadow.write_back() {
@@ -139,14 +161,20 @@ pub(crate) fn launch_with(plan: &LaunchPlan, key: Option<&str>, host: &Host<'_>,
 
 fn spawn_error(program: &Path, e: &io::Error) -> Error {
     if e.kind() == io::ErrorKind::NotFound {
-        Error::msg(format!("could not start {}: it does not exist. Install it, then run: kenari doctor", program.display()))
+        Error::msg(format!(
+            "could not start {}: it does not exist. Install it, then run: kenari doctor",
+            program.display()
+        ))
     } else {
         Error::msg(format!("could not start {}: {e}", program.display()))
     }
 }
 
 fn reject_router(plan: &LaunchPlan) -> Result<()> {
-    let uses_url = plan.env_set.iter().any(|(_, v)| matches!(v, EnvValue::RouterUrl { .. } | EnvValue::RouterToken));
+    let uses_url = plan
+        .env_set
+        .iter()
+        .any(|(_, v)| matches!(v, EnvValue::RouterUrl { .. } | EnvValue::RouterToken));
     if plan.router.is_some() || uses_url {
         return Err(Error::msg(
             "the router arrives in M2: this launch needs it (mixed routing, catalog rewriting or --trace), so it cannot run yet",
@@ -163,7 +191,10 @@ fn temp_names(plan: &LaunchPlan) -> Result<BTreeMap<&'static str, String>> {
         let simple = !file.name.is_empty()
             && file.name != "."
             && file.name != ".."
-            && !file.name.chars().any(|c| std::path::is_separator(c) || c == '\0');
+            && !file
+                .name
+                .chars()
+                .any(|c| std::path::is_separator(c) || c == '\0');
         if !simple || file.name == LOCK_FILE || file.name == SHADOW_DIR {
             return Err(Error::msg(format!(
                 "the plan names a temp file `{}`, which is not a plain file name",
@@ -171,7 +202,10 @@ fn temp_names(plan: &LaunchPlan) -> Result<BTreeMap<&'static str, String>> {
             )));
         }
         if ids.insert(file.id.0, file.name.clone()).is_some() || !names.insert(&file.name) {
-            return Err(Error::msg(format!("the plan defines the temp file `{}` twice", file.id.0)));
+            return Err(Error::msg(format!(
+                "the plan defines the temp file `{}` twice",
+                file.id.0
+            )));
         }
     }
     Ok(ids)
@@ -184,25 +218,32 @@ struct Resolver<'a> {
 
 impl Resolver<'_> {
     fn temp(&self, id: TempId) -> Result<String> {
-        let path = self
-            .temp_paths
-            .get(id.0)
-            .ok_or_else(|| Error::msg(format!("the plan refers to the temp file `{}` but does not define it", id.0)))?;
+        let path = self.temp_paths.get(id.0).ok_or_else(|| {
+            Error::msg(format!(
+                "the plan refers to the temp file `{}` but does not define it",
+                id.0
+            ))
+        })?;
         utf8(path)
     }
 
     fn shadow(&self) -> Result<String> {
         match self.shadow {
             Some(path) => utf8(path),
-            None => Err(Error::msg("the plan refers to the shadow home but does not define one")),
+            None => Err(Error::msg(
+                "the plan refers to the shadow home but does not define one",
+            )),
         }
     }
 }
 
 fn utf8(path: &Path) -> Result<String> {
-    path.to_str()
-        .map(str::to_string)
-        .ok_or_else(|| Error::msg(format!("{} is not valid UTF-8, so a harness cannot be given it", path.display())))
+    path.to_str().map(str::to_string).ok_or_else(|| {
+        Error::msg(format!(
+            "{} is not valid UTF-8, so a harness cannot be given it",
+            path.display()
+        ))
+    })
 }
 
 fn resolve_program(program: &Program, host: &Host<'_>) -> Result<PathBuf> {
@@ -219,12 +260,16 @@ fn new_stand_in() -> Result<String> {
 /// `bytes` random bytes as `2 * bytes` hex characters.
 fn random_hex(bytes: usize) -> Result<String> {
     let mut buf = vec![0u8; bytes];
-    getrandom::fill(&mut buf).map_err(|e| Error::msg(format!("the system random source failed: {e}")))?;
+    getrandom::fill(&mut buf)
+        .map_err(|e| Error::msg(format!("the system random source failed: {e}")))?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn file_err(path: &Path, e: io::Error) -> Error {
-    Error::File { path: path.to_path_buf(), message: e.to_string() }
+    Error::File {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    }
 }
 
 // ---- helpers shared with the shadow home ------------------------------------------
@@ -241,10 +286,15 @@ pub(crate) fn substitute_key(text: &str, key: Option<&str>) -> Result<String> {
 
 /// A new directory only the owner can enter. The parent must exist.
 pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
+    dir_builder(false).create(path)
+}
+
+fn dir_builder(recursive: bool) -> fs::DirBuilder {
     let mut builder = fs::DirBuilder::new();
+    builder.recursive(recursive);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)
+    builder
 }
 
 /// A new file only the owner can read. Fails if the path exists: nothing here ever
@@ -270,11 +320,9 @@ struct RunDir {
 impl RunDir {
     fn create(root: &Path) -> Result<RunDir> {
         if !root.is_dir() {
-            let mut builder = fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder.create(root).map_err(|e| file_err(root, e))?;
+            dir_builder(true)
+                .create(root)
+                .map_err(|e| file_err(root, e))?;
         }
         let path = root.join(format!("{}-{}", std::process::id(), random_hex(8)?));
         private_dir(&path).map_err(|e| file_err(&path, e))?;
@@ -286,7 +334,8 @@ impl RunDir {
             .create_new(true)
             .open(&lock_path)
             .map_err(|e| file_err(&lock_path, e))?;
-        FileExt::try_lock(&lock).map_err(|e| Error::msg(format!("{}: {e}", lock_path.display())))?;
+        FileExt::try_lock(&lock)
+            .map_err(|e| Error::msg(format!("{}: {e}", lock_path.display())))?;
         run.lock = Some(lock);
         Ok(run)
     }
@@ -308,12 +357,19 @@ impl Drop for RunDir {
 /// directories named `<pid>-<hex>` are considered, so anything else that lives in the
 /// runtime directory is left alone.
 pub fn sweep_stale(root: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
     let mut removed = Vec::new();
     for entry in entries.filter_map(|e| e.ok()) {
-        let Some(pid) = entry.file_name().to_str().and_then(parse_run_dir_name) else { continue };
+        let Some(pid) = entry.file_name().to_str().and_then(parse_run_dir_name) else {
+            continue;
+        };
         let path = entry.path();
-        if !entry.file_type().is_ok_and(|t| t.is_dir()) || pid == std::process::id() || !is_stale(&path, pid) {
+        if !entry.file_type().is_ok_and(|t| t.is_dir())
+            || pid == std::process::id()
+            || !is_stale(&path, pid)
+        {
             continue;
         }
         if fs::remove_dir_all(&path).is_ok() {
@@ -336,7 +392,11 @@ fn parse_run_dir_name(name: &str) -> Option<u32> {
 }
 
 fn is_stale(dir: &Path, pid: u32) -> bool {
-    match fs::OpenOptions::new().read(true).write(true).open(dir.join(LOCK_FILE)) {
+    match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join(LOCK_FILE))
+    {
         Ok(lock) => match FileExt::try_lock(&lock) {
             Ok(()) => {
                 let _ = FileExt::unlock(&lock);
@@ -351,14 +411,23 @@ fn is_stale(dir: &Path, pid: u32) -> bool {
 
 #[cfg(unix)]
 fn no_lock_file_means_dead(_dir: &Path, pid: u32) -> bool {
-    let Some(pid) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else { return true };
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return true;
+    };
     // EPERM means it exists but belongs to someone else: alive.
     matches!(rustix::process::test_kill_process(pid), Err(e) if e == rustix::io::Errno::SRCH)
 }
 
 #[cfg(windows)]
 fn no_lock_file_means_dead(dir: &Path, _pid: u32) -> bool {
-    fs::metadata(dir).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > ORPHAN_AGE)
+    fs::metadata(dir)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > ORPHAN_AGE)
 }
 
 // ---- signals and exit codes -------------------------------------------------------
@@ -389,7 +458,11 @@ impl ForwardedSignal {
 // termination is what they mean anyway. On POSIX all four are real signals and a
 // resize has to reach the TUI for it to redraw.
 pub fn forwarded_signals(os: Os) -> Vec<ForwardedSignal> {
-    let mut signals = vec![ForwardedSignal::Int, ForwardedSignal::Term, ForwardedSignal::Hup];
+    let mut signals = vec![
+        ForwardedSignal::Int,
+        ForwardedSignal::Term,
+        ForwardedSignal::Hup,
+    ];
     if os != Os::Windows {
         signals.push(ForwardedSignal::Winch);
     }
@@ -490,6 +563,9 @@ impl Forwarding {
 
 #[cfg(test)]
 mod tests {
+    // Most tests run `/bin/sh`; on Windows only the pure ones apply.
+    #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
     use super::*;
     use kenari_plan::{NoticeLevel, ShadowContent, ShadowFile, ShadowSpec};
     use std::sync::{Mutex, MutexGuard};
@@ -518,11 +594,21 @@ mod tests {
             env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
             env.insert("KEEP".to_string(), "kept".to_string());
             env.insert("DROP".to_string(), "dropped".to_string());
-            Sandbox { dir, runtime, env, exclude: Vec::new() }
+            Sandbox {
+                dir,
+                runtime,
+                env,
+                exclude: Vec::new(),
+            }
         }
 
         fn host(&self) -> Host<'_> {
-            Host { env: &self.env, os: host_os(), runtime: &self.runtime, exclude: &self.exclude }
+            Host {
+                env: &self.env,
+                os: host_os(),
+                runtime: &self.runtime,
+                exclude: &self.exclude,
+            }
         }
 
         fn path(&self, name: &str) -> PathBuf {
@@ -542,14 +628,18 @@ mod tests {
 
         fn leftovers(&self) -> Vec<String> {
             match fs::read_dir(&self.runtime) {
-                Ok(read) => read.map(|e| e.unwrap().file_name().into_string().unwrap()).collect(),
+                Ok(read) => read
+                    .map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect(),
                 Err(_) => Vec::new(),
             }
         }
     }
 
     fn sh(script: &str) -> LaunchPlan {
-        LaunchPlan::new(Program::Path("/bin/sh".into())).arg("-c").arg(script)
+        LaunchPlan::new(Program::Path("/bin/sh".into()))
+            .arg("-c")
+            .arg(script)
     }
 
     // ---- signals and exit codes ----
@@ -559,9 +649,20 @@ mod tests {
     // mean termination on both, so they are forwarded everywhere.
     #[test]
     fn a_resize_is_forwarded_on_posix_and_withheld_on_windows() {
-        let names = |os| forwarded_signals(os).into_iter().map(ForwardedSignal::name).collect::<Vec<_>>();
-        assert_eq!(names(Os::MacOs), ["SIGINT", "SIGTERM", "SIGHUP", "SIGWINCH"]);
-        assert_eq!(names(Os::Linux), ["SIGINT", "SIGTERM", "SIGHUP", "SIGWINCH"]);
+        let names = |os| {
+            forwarded_signals(os)
+                .into_iter()
+                .map(ForwardedSignal::name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(Os::MacOs),
+            ["SIGINT", "SIGTERM", "SIGHUP", "SIGWINCH"]
+        );
+        assert_eq!(
+            names(Os::Linux),
+            ["SIGINT", "SIGTERM", "SIGHUP", "SIGWINCH"]
+        );
         assert_eq!(names(Os::Windows), ["SIGINT", "SIGTERM", "SIGHUP"]);
     }
 
@@ -631,7 +732,11 @@ mod tests {
     fn termination_signals_are_forwarded_to_the_harness() {
         let _guard = serial();
         use rustix::process::Signal;
-        for (name, signal, code) in [("TERM", Signal::TERM, 11), ("INT", Signal::INT, 12), ("HUP", Signal::HUP, 13)] {
+        for (name, signal, code) in [
+            ("TERM", Signal::TERM, 11),
+            ("INT", Signal::INT, 12),
+            ("HUP", Signal::HUP, 13),
+        ] {
             let sb = Sandbox::new();
             let (ready, out) = (sb.path("ready"), sb.path("out"));
             let plan = sh(&trap_script(&ready, &out, name, code));
@@ -675,11 +780,14 @@ mod tests {
         let _guard = serial();
         let sb = Sandbox::new();
         let out = sb.path("env.out");
-        let plan = sh(&format!("echo \"$KEEP|${{DROP-unset}}|$NEW|$OVERRIDDEN\" > {}", out.display()))
-            .unset("DROP")
-            .unset("OVERRIDDEN")
-            .env_lit("NEW", "n")
-            .env_lit("OVERRIDDEN", "set wins");
+        let plan = sh(&format!(
+            "echo \"$KEEP|${{DROP-unset}}|$NEW|$OVERRIDDEN\" > {}",
+            out.display()
+        ))
+        .unset("DROP")
+        .unset("OVERRIDDEN")
+        .env_lit("NEW", "n")
+        .env_lit("OVERRIDDEN", "set wins");
         assert_eq!(sb.run_ok(plan, None), 0);
         assert_eq!(fs::read_to_string(&out).unwrap(), "kept|unset|n|set wins\n");
     }
@@ -699,9 +807,16 @@ mod tests {
         .env("S2", EnvValue::StandIn)
         .env("T", EnvValue::TempPath(TempId("cfg")))
         .env("H", EnvValue::ShadowHome)
-        .temp(TempId("cfg"), "cfg.json", "{\"key\":\"{{kenari:api-key}}\"}");
+        .temp(
+            TempId("cfg"),
+            "cfg.json",
+            "{\"key\":\"{{kenari:api-key}}\"}",
+        );
         let mut plan = plan;
-        plan.shadow_home = Some(ShadowSpec { real: sb.path("nohome"), files: vec![] });
+        plan.shadow_home = Some(ShadowSpec {
+            real: sb.path("nohome"),
+            files: vec![],
+        });
         plan.args.push(Arg::TempPath(TempId("cfg")));
         plan.args.push(Arg::ShadowHome);
         assert_eq!(sb.run_ok(plan, Some("kn-test-key")), 0);
@@ -714,7 +829,11 @@ mod tests {
         assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_ne!(lines[1], "kn-test-key");
         assert_eq!(lines[1], lines[2], "two uses in one launch agree");
-        assert!(lines[3].ends_with("/cfg.json") && lines[3].contains(&std::process::id().to_string()), "{}", lines[3]);
+        assert!(
+            lines[3].ends_with("/cfg.json") && lines[3].contains(&std::process::id().to_string()),
+            "{}",
+            lines[3]
+        );
         assert!(lines[4].ends_with("/home"), "{}", lines[4]);
     }
 
@@ -739,10 +858,20 @@ mod tests {
         let _guard = serial();
         let sb = Sandbox::new();
         let out = sb.path("args.out");
-        let plan = LaunchPlan::new(Program::Path("/bin/sh".into()))
-            .args(["-c", &format!("printf '%s|' \"$@\" > {}", out.display()), "argv0", "a b", "--flag=\"x\"", "$HOME", ""]);
+        let plan = LaunchPlan::new(Program::Path("/bin/sh".into())).args([
+            "-c",
+            &format!("printf '%s|' \"$@\" > {}", out.display()),
+            "argv0",
+            "a b",
+            "--flag=\"x\"",
+            "$HOME",
+            "",
+        ]);
         sb.run_ok(plan, None);
-        assert_eq!(fs::read_to_string(&out).unwrap(), "a b|--flag=\"x\"|$HOME||");
+        assert_eq!(
+            fs::read_to_string(&out).unwrap(),
+            "a b|--flag=\"x\"|$HOME||"
+        );
     }
 
     // ---- temp files and the run dir ----
@@ -755,13 +884,16 @@ mod tests {
         let sb = Sandbox::new();
         let out = sb.path("report");
         let plan = sh(&format!(
-            "d=\"$(dirname \"$CFG\")\"; printf '%s\\n%s\\n%s\\n' \"$(cat \"$CFG\")\" \"$(stat -c %a \"$CFG\")\" \"$(stat -c %a \"$d\")\" > {}",
+            "d=\"$(dirname \"$CFG\")\"; printf '%s\\n%s\\n%s\\n' \"$(cat \"$CFG\")\" \"$(ls -ld \"$CFG\" | cut -c1-10)\" \"$(ls -ld \"$d\" | cut -c1-10)\" > {}",
             out.display()
         ))
         .env("CFG", EnvValue::TempPath(TempId("cfg")))
         .temp(TempId("cfg"), "settings.json", "{\"apiKey\":\"{{kenari:api-key}}\"}");
         assert_eq!(sb.run_ok(plan, Some("kn-secret")), 0);
-        assert_eq!(fs::read_to_string(&out).unwrap(), "{\"apiKey\":\"kn-secret\"}\n600\n700\n");
+        assert_eq!(
+            fs::read_to_string(&out).unwrap(),
+            "{\"apiKey\":\"kn-secret\"}\n-rw-------\ndrwx------\n"
+        );
         assert!(sb.leftovers().is_empty(), "{:?}", sb.leftovers());
         let _ = fs::metadata(&sb.runtime).unwrap().permissions().mode();
     }
@@ -778,7 +910,10 @@ mod tests {
             None,
         );
         let err = result.unwrap_err().to_string();
-        assert!(err.contains("does-not-exist") && err.contains("kenari doctor"), "{err}");
+        assert!(
+            err.contains("does-not-exist") && err.contains("kenari doctor"),
+            "{err}"
+        );
         assert!(sb.leftovers().is_empty(), "{:?}", sb.leftovers());
     }
 
@@ -788,7 +923,15 @@ mod tests {
         let _guard = serial();
         let sb = Sandbox::new();
         let out = sb.path("d");
-        sb.run_ok(sh(&format!("basename \"$(dirname \"$F\")\" > {}", out.display())).env("F", EnvValue::TempPath(TempId("f"))).temp(TempId("f"), "f", ""), None);
+        sb.run_ok(
+            sh(&format!(
+                "basename \"$(dirname \"$F\")\" > {}",
+                out.display()
+            ))
+            .env("F", EnvValue::TempPath(TempId("f")))
+            .temp(TempId("f"), "f", ""),
+            None,
+        );
         let name = fs::read_to_string(&out).unwrap();
         let name = name.trim();
         assert_eq!(parse_run_dir_name(name), Some(std::process::id()), "{name}");
@@ -814,12 +957,20 @@ mod tests {
         let mut plan = sh(&script).env("H", EnvValue::ShadowHome);
         plan.shadow_home = Some(ShadowSpec {
             real: real.clone(),
-            files: vec![ShadowFile { rel: "models.json".into(), content: ShadowContent::Replace { contents: "kenari".into() } }],
+            files: vec![ShadowFile {
+                rel: "models.json".into(),
+                content: ShadowContent::Replace {
+                    contents: "kenari".into(),
+                },
+            }],
         });
         assert_eq!(sb.run_ok(plan, None), 0);
         assert_eq!(fs::read_to_string(&out).unwrap(), "oldkenari");
         assert_eq!(fs::read_to_string(real.join("auth.json")).unwrap(), "new\n");
-        assert_eq!(fs::read_to_string(real.join("models.json")).unwrap(), "user models");
+        assert_eq!(
+            fs::read_to_string(real.join("models.json")).unwrap(),
+            "user models"
+        );
         assert!(sb.leftovers().is_empty());
     }
 
@@ -833,9 +984,15 @@ mod tests {
         fs::create_dir_all(real.join("sessions")).unwrap();
         fs::write(real.join("sessions/s"), "precious").unwrap();
         let mut plan = sh("exit 0");
-        plan.shadow_home = Some(ShadowSpec { real: real.clone(), files: vec![] });
+        plan.shadow_home = Some(ShadowSpec {
+            real: real.clone(),
+            files: vec![],
+        });
         sb.run_ok(plan, None);
-        assert_eq!(fs::read_to_string(real.join("sessions/s")).unwrap(), "precious");
+        assert_eq!(
+            fs::read_to_string(real.join("sessions/s")).unwrap(),
+            "precious"
+        );
         assert!(sb.leftovers().is_empty());
     }
 
@@ -847,12 +1004,21 @@ mod tests {
         let real = sb.path("real-home");
         fs::create_dir(&real).unwrap();
         fs::write(real.join("a"), "old").unwrap();
-        let script = format!("echo s > \"$H/t\"; mv \"$H/t\" \"$H/a\"; echo other > {}/a", real.display());
+        let script = format!(
+            "echo s > \"$H/t\"; mv \"$H/t\" \"$H/a\"; echo other > {}/a",
+            real.display()
+        );
         let mut plan = sh(&script).env("H", EnvValue::ShadowHome);
-        plan.shadow_home = Some(ShadowSpec { real: real.clone(), files: vec![] });
+        plan.shadow_home = Some(ShadowSpec {
+            real: real.clone(),
+            files: vec![],
+        });
         let (result, diag) = sb.run(plan, None);
         assert_eq!(result.unwrap(), 0);
-        assert!(diag.contains("warning:") && diag.contains("a.kenari-conflict"), "{diag}");
+        assert!(
+            diag.contains("warning:") && diag.contains("a.kenari-conflict"),
+            "{diag}"
+        );
         assert_eq!(fs::read_to_string(real.join("a")).unwrap(), "other\n");
     }
 
@@ -869,7 +1035,10 @@ mod tests {
             .notice(NoticeLevel::Warning, "opencode 2.0 is newer than tested");
         let (result, diag) = sb.run(plan, None);
         assert_eq!(result.unwrap(), 0);
-        assert_eq!(diag, "note: using the Kenari model glm-5-2\nwarning: opencode 2.0 is newer than tested\n");
+        assert_eq!(
+            diag,
+            "note: using the Kenari model glm-5-2\nwarning: opencode 2.0 is newer than tested\n"
+        );
     }
 
     // ---- refusals ----
@@ -903,7 +1072,10 @@ mod tests {
         let sb = Sandbox::new();
         let (result, _) = sb.run(sh("exit 0").env("K", EnvValue::Key), None);
         assert!(matches!(result.unwrap_err(), Error::LoginRequired));
-        let (result, _) = sb.run(sh("exit 0").temp(TempId("c"), "c", "{{kenari:api-key}}"), None);
+        let (result, _) = sb.run(
+            sh("exit 0").temp(TempId("c"), "c", "{{kenari:api-key}}"),
+            None,
+        );
         assert!(matches!(result.unwrap_err(), Error::LoginRequired));
         assert!(sb.leftovers().is_empty());
     }
@@ -912,15 +1084,43 @@ mod tests {
     fn a_plan_with_a_dangling_reference_or_bad_temp_name_is_rejected() {
         let sb = Sandbox::new();
         let cases: Vec<(LaunchPlan, &str)> = vec![
-            (sh("x").env("T", EnvValue::TempPath(TempId("nope"))), "does not define it"),
-            (sh("x").env("H", EnvValue::ShadowHome), "does not define one"),
-            (sh("x").temp(TempId("a"), "../escape", ""), "not a plain file name"),
-            (sh("x").temp(TempId("a"), "dir/file", ""), "not a plain file name"),
+            (
+                sh("x").env("T", EnvValue::TempPath(TempId("nope"))),
+                "does not define it",
+            ),
+            (
+                sh("x").env("H", EnvValue::ShadowHome),
+                "does not define one",
+            ),
+            (
+                sh("x").temp(TempId("a"), "../escape", ""),
+                "not a plain file name",
+            ),
+            (
+                sh("x").temp(TempId("a"), "dir/file", ""),
+                "not a plain file name",
+            ),
             (sh("x").temp(TempId("a"), "", ""), "not a plain file name"),
-            (sh("x").temp(TempId("a"), ".lock", ""), "not a plain file name"),
-            (sh("x").temp(TempId("a"), "home", ""), "not a plain file name"),
-            (sh("x").temp(TempId("a"), "one", "").temp(TempId("a"), "two", ""), "twice"),
-            (sh("x").temp(TempId("a"), "same", "").temp(TempId("b"), "same", ""), "twice"),
+            (
+                sh("x").temp(TempId("a"), ".lock", ""),
+                "not a plain file name",
+            ),
+            (
+                sh("x").temp(TempId("a"), "home", ""),
+                "not a plain file name",
+            ),
+            (
+                sh("x")
+                    .temp(TempId("a"), "one", "")
+                    .temp(TempId("a"), "two", ""),
+                "twice",
+            ),
+            (
+                sh("x")
+                    .temp(TempId("a"), "same", "")
+                    .temp(TempId("b"), "same", ""),
+                "twice",
+            ),
         ];
         for (plan, expect) in cases {
             let (result, _) = sb.run(plan, Some("kn-x"));
@@ -945,7 +1145,11 @@ mod tests {
         let out = sb.path("who");
         for (dir, who) in [(&shims, "shim"), (&bin, "real")] {
             let file = dir.join("tool");
-            fs::write(&file, format!("#!/bin/sh\necho {who} > {}\n", out.display())).unwrap();
+            fs::write(
+                &file,
+                format!("#!/bin/sh\necho {who} > {}\n", out.display()),
+            )
+            .unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let path = std::env::join_paths([&shims, &bin]).unwrap();
@@ -960,7 +1164,10 @@ mod tests {
         let sb = Sandbox::new();
         let (result, _) = sb.run(LaunchPlan::new(Program::Name("no-such-harness-xyz")), None);
         let err = result.unwrap_err().to_string();
-        assert!(err.contains("no-such-harness-xyz") && err.contains("not found on PATH"), "{err}");
+        assert!(
+            err.contains("no-such-harness-xyz") && err.contains("not found on PATH"),
+            "{err}"
+        );
         assert!(sb.leftovers().is_empty());
     }
 
@@ -970,7 +1177,18 @@ mod tests {
     fn run_dir_names_are_recognised_strictly() {
         assert_eq!(parse_run_dir_name("123-abcdef0123456789"), Some(123));
         assert_eq!(parse_run_dir_name("1-a"), Some(1));
-        for bad in ["", "-abc", "123-", "123", "abc-def0", "123-xyz", "12 3-ab", "123-ab-cd", "router.sock", ".lock"] {
+        for bad in [
+            "",
+            "-abc",
+            "123-",
+            "123",
+            "abc-def0",
+            "123-xyz",
+            "12 3-ab",
+            "123-ab-cd",
+            "router.sock",
+            ".lock",
+        ] {
             assert_eq!(parse_run_dir_name(bad), None, "{bad:?}");
         }
     }
@@ -982,7 +1200,9 @@ mod tests {
         let dead = root.path().join("2147483000-aaaaaaaaaaaaaaaa");
         fs::create_dir(&dead).unwrap();
         fs::write(dead.join("settings.json"), "x").unwrap();
-        let mine = root.path().join(format!("{}-bbbbbbbbbbbbbbbb", std::process::id()));
+        let mine = root
+            .path()
+            .join(format!("{}-bbbbbbbbbbbbbbbb", std::process::id()));
         fs::create_dir(&mine).unwrap();
         // pid 1 is alive and not ours.
         let alive = root.path().join("1-cccccccccccccccc");
@@ -1049,7 +1269,12 @@ mod tests {
         let runtime = sb.runtime.clone();
         let env = sb.env.clone();
         let handle = std::thread::spawn(move || {
-            let host = Host { env: &env, os: host_os(), runtime: &runtime, exclude: &[] };
+            let host = Host {
+                env: &env,
+                os: host_os(),
+                runtime: &runtime,
+                exclude: &[],
+            };
             launch_with(&first, None, &host, &mut io::sink())
         });
         wait_for(&ready);
@@ -1066,8 +1291,14 @@ mod tests {
     #[test]
     fn substitute_key_only_needs_a_key_when_the_placeholder_is_present() {
         assert_eq!(substitute_key("plain", None).unwrap(), "plain");
-        assert_eq!(substitute_key("a {{kenari:api-key}} b {{kenari:api-key}}", Some("kn-1")).unwrap(), "a kn-1 b kn-1");
-        assert!(matches!(substitute_key("{{kenari:api-key}}", None), Err(Error::LoginRequired)));
+        assert_eq!(
+            substitute_key("a {{kenari:api-key}} b {{kenari:api-key}}", Some("kn-1")).unwrap(),
+            "a kn-1 b kn-1"
+        );
+        assert!(matches!(
+            substitute_key("{{kenari:api-key}}", None),
+            Err(Error::LoginRequired)
+        ));
     }
 
     #[cfg(unix)]
@@ -1087,5 +1318,31 @@ mod tests {
     fn random_hex_has_the_requested_length_and_is_not_constant() {
         assert_eq!(random_hex(24).unwrap().len(), 48);
         assert_ne!(random_hex(16).unwrap(), random_hex(16).unwrap());
+    }
+
+    // The public entry point reads the real environment and Paths.
+    #[cfg(unix)]
+    #[test]
+    fn launch_runs_under_paths_runtime_with_the_process_environment() {
+        let _guard = serial();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: dir.path().join("config"),
+            state: dir.path().join("state"),
+            cache: dir.path().join("cache"),
+            runtime: dir.path().join("run"),
+            legacy_home: dir.path().join(".kenari"),
+        };
+        let out = dir.path().join("out");
+        let plan = sh(&format!(
+            "echo \"$(dirname \"$F\")\" > {}; exit 4",
+            out.display()
+        ))
+        .env("F", EnvValue::TempPath(TempId("f")))
+        .temp(TempId("f"), "f", "");
+        assert_eq!(launch(&plan, None, &paths).unwrap(), 4);
+        let used = fs::read_to_string(&out).unwrap();
+        assert!(Path::new(used.trim()).starts_with(&paths.runtime), "{used}");
+        assert_eq!(fs::read_dir(&paths.runtime).unwrap().count(), 0);
     }
 }

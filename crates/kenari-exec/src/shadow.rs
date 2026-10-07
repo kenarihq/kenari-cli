@@ -78,23 +78,36 @@ enum Stamp {
     Missing,
     Dir,
     Other,
-    File { len: u64, modified: Option<SystemTime>, hash: Option<u64> },
+    File {
+        len: u64,
+        modified: Option<SystemTime>,
+        hash: Option<u64>,
+    },
 }
 
 fn stamp(path: &Path) -> Stamp {
-    let Ok(meta) = fs::metadata(path) else { return Stamp::Missing };
+    let Ok(meta) = fs::metadata(path) else {
+        return Stamp::Missing;
+    };
     if meta.is_dir() {
         return Stamp::Dir;
     }
     if !meta.is_file() {
         return Stamp::Other;
     }
-    let hash = (meta.len() <= HASH_LIMIT).then(|| fs::read(path).ok()).flatten().map(|bytes| {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        bytes.hash(&mut h);
-        h.finish()
-    });
-    Stamp::File { len: meta.len(), modified: meta.modified().ok(), hash }
+    let hash = (meta.len() <= HASH_LIMIT)
+        .then(|| fs::read(path).ok())
+        .flatten()
+        .map(|bytes| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut h);
+            h.finish()
+        });
+    Stamp::File {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        hash,
+    }
 }
 
 #[derive(Debug)]
@@ -115,8 +128,16 @@ pub enum Writeback {
     Created { rel: PathBuf },
     /// The real entry changed during the session. It was left alone and the session's
     /// version was saved as `saved`.
-    Conflict { rel: PathBuf, real: PathBuf, saved: PathBuf },
-    Failed { rel: PathBuf, real: PathBuf, message: String },
+    Conflict {
+        rel: PathBuf,
+        real: PathBuf,
+        saved: PathBuf,
+    },
+    Failed {
+        rel: PathBuf,
+        real: PathBuf,
+        message: String,
+    },
 }
 
 impl Writeback {
@@ -155,7 +176,11 @@ impl Shadow {
         Shadow::build_with_key(spec, root, key.map(ApiKey::expose))
     }
 
-    pub(crate) fn build_with_key(spec: &ShadowSpec, root: &Path, key: Option<&str>) -> Result<Shadow> {
+    pub(crate) fn build_with_key(
+        spec: &ShadowSpec,
+        root: &Path,
+        key: Option<&str>,
+    ) -> Result<Shadow> {
         build_with(spec, root, key, &EditCodec, LinkMode::Auto)
     }
 
@@ -173,7 +198,9 @@ impl Shadow {
     }
 
     fn write_back_dir(&self, shadow_dir: &Path, rel_dir: &Path, out: &mut Vec<Writeback>) {
-        let Ok(read) = fs::read_dir(shadow_dir) else { return };
+        let Ok(read) = fs::read_dir(shadow_dir) else {
+            return;
+        };
         let mut names: Vec<OsString> = read.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
         names.sort();
         for name in names {
@@ -182,7 +209,9 @@ impl Shadow {
                 continue;
             }
             let path = shadow_dir.join(&name);
-            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
             if is_link(&path, &meta) {
                 continue;
             }
@@ -196,9 +225,17 @@ impl Shadow {
                     continue;
                 }
             }
+            // Sockets, fifos and the like are not state worth saving, and copying a
+            // fifo would block.
+            if !(meta.is_file() || meta.is_dir()) {
+                continue;
+            }
             let real = self.real.join(&rel);
             let outcome = match record {
-                Some(rec) if meta.is_file() && rec.stamp != Stamp::Other => {
+                Some(rec)
+                    if meta.is_file()
+                        && matches!(rec.stamp, Stamp::File { .. } | Stamp::Missing) =>
+                {
                     if stamp(&real) == rec.stamp {
                         restore(&path, &real, &rel)
                     } else {
@@ -208,14 +245,13 @@ impl Shadow {
                 // A linked directory replaced by a real one cannot be compared
                 // cheaply, and merging two trees silently is worse than keeping both.
                 Some(_) => conflict(&path, &real, &rel),
-                None if (meta.is_file() || meta.is_dir()) => {
+                None => {
                     if fs::symlink_metadata(&real).is_err() {
                         create(&path, &real, &rel)
                     } else {
                         conflict(&path, &real, &rel)
                     }
                 }
-                None => continue,
             };
             out.push(outcome);
         }
@@ -239,8 +275,14 @@ fn restore(shadow: &Path, real: &Path, rel: &Path) -> Writeback {
     // link would sever it, so the write goes to what it points at.
     let dest = dunce::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
     match replace_file(shadow, &dest) {
-        Ok(()) => Writeback::Restored { rel: rel.to_path_buf() },
-        Err(e) => Writeback::Failed { rel: rel.to_path_buf(), real: real.to_path_buf(), message: e.to_string() },
+        Ok(()) => Writeback::Restored {
+            rel: rel.to_path_buf(),
+        },
+        Err(e) => Writeback::Failed {
+            rel: rel.to_path_buf(),
+            real: real.to_path_buf(),
+            message: e.to_string(),
+        },
     }
 }
 
@@ -256,8 +298,14 @@ fn create(shadow: &Path, real: &Path, rel: &Path) -> Writeback {
         }
     })();
     match result {
-        Ok(()) => Writeback::Created { rel: rel.to_path_buf() },
-        Err(e) => Writeback::Failed { rel: rel.to_path_buf(), real: real.to_path_buf(), message: e.to_string() },
+        Ok(()) => Writeback::Created {
+            rel: rel.to_path_buf(),
+        },
+        Err(e) => Writeback::Failed {
+            rel: rel.to_path_buf(),
+            real: real.to_path_buf(),
+            message: e.to_string(),
+        },
     }
 }
 
@@ -283,8 +331,16 @@ fn conflict(shadow: &Path, real: &Path, rel: &Path) -> Writeback {
         }
     })();
     match result {
-        Ok(()) => Writeback::Conflict { rel: rel.to_path_buf(), real: real.to_path_buf(), saved },
-        Err(e) => Writeback::Failed { rel: rel.to_path_buf(), real: real.to_path_buf(), message: e.to_string() },
+        Ok(()) => Writeback::Conflict {
+            rel: rel.to_path_buf(),
+            real: real.to_path_buf(),
+            saved,
+        },
+        Err(e) => Writeback::Failed {
+            rel: rel.to_path_buf(),
+            real: real.to_path_buf(),
+            message: e.to_string(),
+        },
     }
 }
 
@@ -335,7 +391,10 @@ pub(crate) fn build_with(
     for file in &spec.files {
         let rel = validate_rel(&file.rel)?;
         if !owned.insert(rel.clone()) {
-            return Err(Error::msg(format!("the plan lists {} twice", rel.display())));
+            return Err(Error::msg(format!(
+                "the plan lists {} twice",
+                rel.display()
+            )));
         }
     }
     // `a` and `a/b` cannot both be files.
@@ -373,7 +432,9 @@ pub(crate) fn build_with(
         let user_file = real.join(&rel);
         let text = match &file.content {
             ShadowContent::Replace { contents } => contents.clone(),
-            ShadowContent::Merge { format, edits } => merged_text(codec, *format, &user_file, edits)?,
+            ShadowContent::Merge { format, edits } => {
+                merged_text(codec, *format, &user_file, edits)?
+            }
             ShadowContent::ShellAppend { append } => shell_append(&user_file, append),
         };
         let text = substitute_key(&text, key)?;
@@ -390,7 +451,9 @@ fn mirror(
     owned: &[PathBuf],
     mode: LinkMode,
 ) -> Result<()> {
-    let Ok(read) = fs::read_dir(real_dir) else { return Ok(()) };
+    let Ok(read) = fs::read_dir(real_dir) else {
+        return Ok(());
+    };
     let mut names: Vec<OsString> = read.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
     names.sort();
     for name in names {
@@ -415,13 +478,24 @@ fn mirror(
         }
         let stamp_at_launch = stamp(&real_entry);
         let copied = link_entry(&real_entry, &shadow_entry, &stamp_at_launch, mode)?;
-        shadow.links.insert(rel, LinkRecord { stamp: stamp_at_launch, copied });
+        shadow.links.insert(
+            rel,
+            LinkRecord {
+                stamp: stamp_at_launch,
+                copied,
+            },
+        );
     }
     Ok(())
 }
 
 /// Link `real` at `shadow`; returns the stamp of the copy when a copy was made.
-fn link_entry(real: &Path, shadow: &Path, real_stamp: &Stamp, mode: LinkMode) -> Result<Option<Stamp>> {
+fn link_entry(
+    real: &Path,
+    shadow: &Path,
+    real_stamp: &Stamp,
+    mode: LinkMode,
+) -> Result<Option<Stamp>> {
     let is_dir = *real_stamp == Stamp::Dir;
     let copy_file = || -> Result<Option<Stamp>> {
         fs::copy(real, shadow).map_err(|e| file_err(shadow, e))?;
@@ -452,8 +526,8 @@ fn make_link(target: &Path, link: &Path, is_dir: bool) -> io::Result<()> {
 }
 
 fn validate_rel(rel: &Path) -> Result<PathBuf> {
-    let ok = !rel.as_os_str().is_empty()
-        && rel.components().all(|c| matches!(c, Component::Normal(_)));
+    let ok =
+        !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, Component::Normal(_)));
     if !ok {
         return Err(Error::msg(format!(
             "the plan owns {}, which is not a path inside the harness's home",
@@ -476,7 +550,12 @@ fn shell_append(user_file: &Path, append: &str) -> String {
     text
 }
 
-fn merged_text(codec: &dyn Codec, format: Format, user_file: &Path, edits: &[Edit]) -> Result<String> {
+fn merged_text(
+    codec: &dyn Codec,
+    format: Format,
+    user_file: &Path,
+    edits: &[Edit],
+) -> Result<String> {
     let mut doc = match fs::read_to_string(user_file) {
         Ok(text) if text.trim().is_empty() => Value::Object(Map::new()),
         Ok(text) => codec.parse(format, &text).map_err(|e| {
@@ -493,7 +572,10 @@ fn merged_text(codec: &dyn Codec, format: Format, user_file: &Path, edits: &[Edi
 }
 
 fn file_err(path: &Path, e: io::Error) -> Error {
-    Error::File { path: path.to_path_buf(), message: e.to_string() }
+    Error::File {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    }
 }
 
 // ---- JSON-value edits -------------------------------------------------------------
@@ -510,8 +592,9 @@ pub(crate) fn apply_edits(doc: &mut Value, edits: &[Edit]) -> Result<()> {
                 match tokens.split_last() {
                     None => *doc = value.clone(),
                     Some((last, parents)) => {
-                        let parent = descend(doc, parents, true, pointer)?
-                            .ok_or_else(|| Error::msg(format!("{pointer}: cannot create the parents")))?;
+                        let parent = descend(doc, parents, true, pointer)?.ok_or_else(|| {
+                            Error::msg(format!("{pointer}: cannot create the parents"))
+                        })?;
                         put(parent, last, value.clone(), pointer)?;
                     }
                 }
@@ -542,18 +625,26 @@ pub(crate) fn apply_edits(doc: &mut Value, edits: &[Edit]) -> Result<()> {
                     _ => {}
                 }
             }
-            Edit::Upsert { pointer, key, value } => {
+            Edit::Upsert {
+                pointer,
+                key,
+                value,
+            } => {
                 let target = descend(doc, &tokens(pointer)?, true, pointer)?
                     .ok_or_else(|| Error::msg(format!("{pointer}: cannot create the parents")))?;
                 if target.is_null() {
                     *target = Value::Array(Vec::new());
                 }
                 let Value::Array(items) = target else {
-                    return Err(Error::msg(format!("{pointer}: expected a list to upsert into")));
+                    return Err(Error::msg(format!(
+                        "{pointer}: expected a list to upsert into"
+                    )));
                 };
-                let id = value
-                    .get(*key)
-                    .ok_or_else(|| Error::msg(format!("{pointer}: the value to upsert has no `{key}` field")))?;
+                let id = value.get(*key).ok_or_else(|| {
+                    Error::msg(format!(
+                        "{pointer}: the value to upsert has no `{key}` field"
+                    ))
+                })?;
                 match items.iter_mut().find(|item| item.get(*key) == Some(id)) {
                     Some(slot) => *slot = value.clone(),
                     None => items.push(value.clone()),
@@ -571,14 +662,24 @@ fn tokens(pointer: &str) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
     let Some(rest) = pointer.strip_prefix('/') else {
-        return Err(Error::msg(format!("{pointer}: a JSON pointer starts with /")));
+        return Err(Error::msg(format!(
+            "{pointer}: a JSON pointer starts with /"
+        )));
     };
-    Ok(rest.split('/').map(|t| t.replace("~1", "/").replace("~0", "~")).collect())
+    Ok(rest
+        .split('/')
+        .map(|t| t.replace("~1", "/").replace("~0", "~"))
+        .collect())
 }
 
 /// Walk to `tokens`. With `create`, missing or null objects on the way are created;
 /// without it, a missing step gives `None`. Existing scalars are never overwritten.
-fn descend<'a>(doc: &'a mut Value, tokens: &[String], create: bool, pointer: &str) -> Result<Option<&'a mut Value>> {
+fn descend<'a>(
+    doc: &'a mut Value,
+    tokens: &[String],
+    create: bool,
+    pointer: &str,
+) -> Result<Option<&'a mut Value>> {
     let mut at = doc;
     for token in tokens {
         if create && at.is_null() {
@@ -595,15 +696,20 @@ fn descend<'a>(doc: &'a mut Value, tokens: &[String], create: bool, pointer: &st
                     }
                 }
             }
-            Value::Array(items) => match token.parse::<usize>().ok().and_then(|i| items.get_mut(i)) {
+            Value::Array(items) => match token.parse::<usize>().ok().and_then(|i| items.get_mut(i))
+            {
                 Some(next) => next,
                 None if create => {
-                    return Err(Error::msg(format!("{pointer}: {token} is not an index of an existing list")))
+                    return Err(Error::msg(format!(
+                        "{pointer}: {token} is not an index of an existing list"
+                    )))
                 }
                 None => return Ok(None),
             },
             _ if create => {
-                return Err(Error::msg(format!("{pointer}: cannot step into {token}, the value there is not an object")))
+                return Err(Error::msg(format!(
+                    "{pointer}: cannot step into {token}, the value there is not an object"
+                )))
             }
             _ => return Ok(None),
         };
@@ -622,9 +728,17 @@ fn put(parent: &mut Value, token: &str, value: Value, pointer: &str) -> Result<(
         Value::Array(items) if token == "-" => items.push(value),
         Value::Array(items) => match token.parse::<usize>().ok().filter(|i| *i < items.len()) {
             Some(i) => items[i] = value,
-            None => return Err(Error::msg(format!("{pointer}: {token} is not an index of an existing list"))),
+            None => {
+                return Err(Error::msg(format!(
+                    "{pointer}: {token} is not an index of an existing list"
+                )))
+            }
         },
-        _ => return Err(Error::msg(format!("{pointer}: the value there is not an object"))),
+        _ => {
+            return Err(Error::msg(format!(
+                "{pointer}: the value there is not an object"
+            )))
+        }
     }
     Ok(())
 }
@@ -664,15 +778,26 @@ mod tests {
     }
 
     fn owned(rel: &str, content: ShadowContent) -> ShadowFile {
-        ShadowFile { rel: rel.into(), content }
+        ShadowFile {
+            rel: rel.into(),
+            content,
+        }
     }
 
     fn replace(rel: &str, text: &str) -> ShadowFile {
-        owned(rel, ShadowContent::Replace { contents: text.into() })
+        owned(
+            rel,
+            ShadowContent::Replace {
+                contents: text.into(),
+            },
+        )
     }
 
     fn spec(real: &Path, files: Vec<ShadowFile>) -> ShadowSpec {
-        ShadowSpec { real: real.to_path_buf(), files }
+        ShadowSpec {
+            real: real.to_path_buf(),
+            files,
+        }
     }
 
     struct Fixture {
@@ -687,11 +812,22 @@ mod tests {
         fs::create_dir(&real).unwrap();
         let root = dir.path().join("run").join("home");
         fs::create_dir(dir.path().join("run")).unwrap();
-        Fixture { real, root, _dir: dir }
+        Fixture {
+            real,
+            root,
+            _dir: dir,
+        }
     }
 
     fn build(f: &Fixture, files: Vec<ShadowFile>) -> Shadow {
-        build_with(&spec(&f.real, files), &f.root, None, &JsonCodec, LinkMode::Auto).unwrap()
+        build_with(
+            &spec(&f.real, files),
+            &f.root,
+            None,
+            &JsonCodec,
+            LinkMode::Auto,
+        )
+        .unwrap()
     }
 
     fn read(p: &Path) -> String {
@@ -710,16 +846,31 @@ mod tests {
         let out = edited(
             json!({"keep": 1, "a": {"b": "old"}}),
             vec![
-                Edit::Set { pointer: "/a/b".into(), value: json!("new") },
-                Edit::Set { pointer: "/x/y/z".into(), value: json!(1) },
+                Edit::Set {
+                    pointer: "/a/b".into(),
+                    value: json!("new"),
+                },
+                Edit::Set {
+                    pointer: "/x/y/z".into(),
+                    value: json!(1),
+                },
             ],
         );
-        assert_eq!(out, json!({"keep": 1, "a": {"b": "new"}, "x": {"y": {"z": 1}}}));
+        assert_eq!(
+            out,
+            json!({"keep": 1, "a": {"b": "new"}, "x": {"y": {"z": 1}}})
+        );
     }
 
     #[test]
     fn set_unescapes_pointer_tokens() {
-        let out = edited(json!({}), vec![Edit::Set { pointer: "/a~1b/c~0d".into(), value: json!(true) }]);
+        let out = edited(
+            json!({}),
+            vec![Edit::Set {
+                pointer: "/a~1b/c~0d".into(),
+                value: json!(true),
+            }],
+        );
         assert_eq!(out, json!({"a/b": {"c~d": true}}));
     }
 
@@ -740,7 +891,13 @@ mod tests {
 
     #[test]
     fn merge_creates_a_missing_target() {
-        let out = edited(json!({}), vec![Edit::Merge { pointer: "/a/b".into(), value: json!({"c": 1}) }]);
+        let out = edited(
+            json!({}),
+            vec![Edit::Merge {
+                pointer: "/a/b".into(),
+                value: json!({"c": 1}),
+            }],
+        );
         assert_eq!(out, json!({"a": {"b": {"c": 1}}}));
     }
 
@@ -749,10 +906,18 @@ mod tests {
         let out = edited(
             json!({"a": {"b": 1, "c": 2}, "list": [1, 2, 3]}),
             vec![
-                Edit::Remove { pointer: "/a/b".into() },
-                Edit::Remove { pointer: "/nope/deeper".into() },
-                Edit::Remove { pointer: "/list/1".into() },
-                Edit::Remove { pointer: "/list/9".into() },
+                Edit::Remove {
+                    pointer: "/a/b".into(),
+                },
+                Edit::Remove {
+                    pointer: "/nope/deeper".into(),
+                },
+                Edit::Remove {
+                    pointer: "/list/1".into(),
+                },
+                Edit::Remove {
+                    pointer: "/list/9".into(),
+                },
             ],
         );
         assert_eq!(out, json!({"a": {"c": 2}, "list": [1, 3]}));
@@ -760,32 +925,79 @@ mod tests {
 
     #[test]
     fn upsert_replaces_the_element_with_the_same_key_or_appends() {
-        let first = vec![Edit::Upsert { pointer: "/models".into(), key: "id", value: json!({"id": "k", "v": 2}) }];
-        let out = edited(json!({"models": [{"id": "a"}, {"id": "k", "v": 1}]}), first.clone());
+        let first = vec![Edit::Upsert {
+            pointer: "/models".into(),
+            key: "id",
+            value: json!({"id": "k", "v": 2}),
+        }];
+        let out = edited(
+            json!({"models": [{"id": "a"}, {"id": "k", "v": 1}]}),
+            first.clone(),
+        );
         assert_eq!(out, json!({"models": [{"id": "a"}, {"id": "k", "v": 2}]}));
         let out = edited(json!({"models": [{"id": "a"}]}), first.clone());
         assert_eq!(out, json!({"models": [{"id": "a"}, {"id": "k", "v": 2}]}));
-        assert_eq!(edited(json!({}), first), json!({"models": [{"id": "k", "v": 2}]}));
+        assert_eq!(
+            edited(json!({}), first),
+            json!({"models": [{"id": "k", "v": 2}]})
+        );
     }
 
     #[test]
     fn edits_refuse_to_overwrite_scalars_on_the_way_and_say_where() {
         let mut doc = json!({"a": 5});
-        let err = apply_edits(&mut doc, &[Edit::Set { pointer: "/a/b".into(), value: json!(1) }]).unwrap_err();
+        let err = apply_edits(
+            &mut doc,
+            &[Edit::Set {
+                pointer: "/a/b".into(),
+                value: json!(1),
+            }],
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("/a/b"), "{err}");
-        let err = apply_edits(&mut doc, &[Edit::Upsert { pointer: "/a".into(), key: "id", value: json!({"id": 1}) }])
-            .unwrap_err();
+        let err = apply_edits(
+            &mut doc,
+            &[Edit::Upsert {
+                pointer: "/a".into(),
+                key: "id",
+                value: json!({"id": 1}),
+            }],
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("list"), "{err}");
-        let err = apply_edits(&mut json!({}), &[Edit::Upsert { pointer: "/l".into(), key: "id", value: json!({}) }])
-            .unwrap_err();
+        let err = apply_edits(
+            &mut json!({}),
+            &[Edit::Upsert {
+                pointer: "/l".into(),
+                key: "id",
+                value: json!({}),
+            }],
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("`id`"), "{err}");
-        let err = apply_edits(&mut json!({}), &[Edit::Set { pointer: "a".into(), value: json!(1) }]).unwrap_err();
+        let err = apply_edits(
+            &mut json!({}),
+            &[Edit::Set {
+                pointer: "a".into(),
+                value: json!(1),
+            }],
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("starts with /"), "{err}");
     }
 
     #[test]
     fn set_with_the_empty_pointer_replaces_the_document() {
-        assert_eq!(edited(json!({"a": 1}), vec![Edit::Set { pointer: "".into(), value: json!({"b": 2}) }]), json!({"b": 2}));
+        assert_eq!(
+            edited(
+                json!({"a": 1}),
+                vec![Edit::Set {
+                    pointer: "".into(),
+                    value: json!({"b": 2})
+                }]
+            ),
+            json!({"b": 2})
+        );
     }
 
     // ---- building ----
@@ -801,11 +1013,17 @@ mod tests {
         let shadow = build(&f, vec![replace("models.json", "{\"kenari\":true}")]);
 
         let auth = f.root.join("auth.json");
-        assert!(fs::symlink_metadata(&auth).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&auth)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(fs::read_link(&auth).unwrap(), f.real.join("auth.json"));
         assert_eq!(read(&auth), "secret");
         let sessions = f.root.join("sessions");
-        assert!(fs::symlink_metadata(&sessions).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&sessions)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(read(&sessions.join("one.jsonl")), "s1");
         // The owned file is a regular file with the plan's content; the user's file is
         // not touched.
@@ -821,7 +1039,10 @@ mod tests {
     fn owned_files_and_the_home_are_private() {
         use std::os::unix::fs::PermissionsExt;
         let f = fixture();
-        build(&f, vec![replace("a.json", "{}"), replace("deep/er/b.json", "{}")]);
+        build(
+            &f,
+            vec![replace("a.json", "{}"), replace("deep/er/b.json", "{}")],
+        );
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&f.root), 0o700);
         assert_eq!(mode(&f.root.join("a.json")), 0o600);
@@ -832,7 +1053,14 @@ mod tests {
     fn a_missing_real_home_gives_a_shadow_with_only_the_owned_files() {
         let f = fixture();
         let real = f.real.join("not-yet");
-        let shadow = build_with(&spec(&real, vec![replace("a/b.json", "x")]), &f.root, None, &JsonCodec, LinkMode::Auto).unwrap();
+        let shadow = build_with(
+            &spec(&real, vec![replace("a/b.json", "x")]),
+            &f.root,
+            None,
+            &JsonCodec,
+            LinkMode::Auto,
+        )
+        .unwrap();
         assert_eq!(read(&f.root.join("a/b.json")), "x");
         assert!(shadow.write_back().is_empty());
         assert!(!real.exists(), "nothing to save, so nothing is created");
@@ -848,7 +1076,10 @@ mod tests {
         fs::write(providers.join("kenari.json"), "old kenari").unwrap();
         fs::write(f.real.join("config/other.yaml"), "o").unwrap();
         fs::write(f.real.join("top.txt"), "t").unwrap();
-        build(&f, vec![replace("config/custom_providers/kenari.json", "new kenari")]);
+        build(
+            &f,
+            vec![replace("config/custom_providers/kenari.json", "new kenari")],
+        );
 
         // `config` and `custom_providers` are real directories in the shadow ...
         for dir in ["config", "config/custom_providers"] {
@@ -857,11 +1088,25 @@ mod tests {
         }
         // ... holding links to everything else the user has there.
         assert_eq!(read(&f.root.join("config/other.yaml")), "o");
-        assert_eq!(read(&f.root.join("config/custom_providers/mine.json")), "mine");
-        assert!(fs::symlink_metadata(f.root.join("config/custom_providers/mine.json")).unwrap().file_type().is_symlink());
-        assert_eq!(read(&f.root.join("config/custom_providers/kenari.json")), "new kenari");
+        assert_eq!(
+            read(&f.root.join("config/custom_providers/mine.json")),
+            "mine"
+        );
+        assert!(
+            fs::symlink_metadata(f.root.join("config/custom_providers/mine.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            read(&f.root.join("config/custom_providers/kenari.json")),
+            "new kenari"
+        );
         assert_eq!(read(&providers.join("kenari.json")), "old kenari");
-        assert!(fs::symlink_metadata(f.root.join("top.txt")).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(f.root.join("top.txt"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[cfg(unix)]
@@ -890,20 +1135,33 @@ mod tests {
     #[test]
     fn merge_applies_edits_to_the_users_file_and_leaves_that_file_alone() {
         let f = fixture();
-        fs::write(f.real.join("models.json"), r#"{"providers":{"mine":{"u":1}},"theme":"dark"}"#).unwrap();
+        fs::write(
+            f.real.join("models.json"),
+            r#"{"providers":{"mine":{"u":1}},"theme":"dark"}"#,
+        )
+        .unwrap();
         build(
             &f,
             vec![owned(
                 "models.json",
                 ShadowContent::Merge {
                     format: Format::Json,
-                    edits: vec![Edit::Set { pointer: "/providers/kenari".into(), value: json!({"u": 2}) }],
+                    edits: vec![Edit::Set {
+                        pointer: "/providers/kenari".into(),
+                        value: json!({"u": 2}),
+                    }],
                 },
             )],
         );
         let merged: Value = serde_json::from_str(&read(&f.root.join("models.json"))).unwrap();
-        assert_eq!(merged, json!({"providers": {"mine": {"u": 1}, "kenari": {"u": 2}}, "theme": "dark"}));
-        assert_eq!(read(&f.real.join("models.json")), r#"{"providers":{"mine":{"u":1}},"theme":"dark"}"#);
+        assert_eq!(
+            merged,
+            json!({"providers": {"mine": {"u": 1}, "kenari": {"u": 2}}, "theme": "dark"})
+        );
+        assert_eq!(
+            read(&f.real.join("models.json")),
+            r#"{"providers":{"mine":{"u":1}},"theme":"dark"}"#
+        );
     }
 
     #[test]
@@ -912,22 +1170,49 @@ mod tests {
         fs::write(f.real.join("blank.json"), "  \n").unwrap();
         let edit = |p: &str| ShadowContent::Merge {
             format: Format::Json,
-            edits: vec![Edit::Set { pointer: p.into(), value: json!(1) }],
+            edits: vec![Edit::Set {
+                pointer: p.into(),
+                value: json!(1),
+            }],
         };
-        build(&f, vec![owned("missing.json", edit("/a")), owned("blank.json", edit("/b"))]);
-        assert_eq!(serde_json::from_str::<Value>(&read(&f.root.join("missing.json"))).unwrap(), json!({"a": 1}));
-        assert_eq!(serde_json::from_str::<Value>(&read(&f.root.join("blank.json"))).unwrap(), json!({"b": 1}));
+        build(
+            &f,
+            vec![
+                owned("missing.json", edit("/a")),
+                owned("blank.json", edit("/b")),
+            ],
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&read(&f.root.join("missing.json"))).unwrap(),
+            json!({"a": 1})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&read(&f.root.join("blank.json"))).unwrap(),
+            json!({"b": 1})
+        );
     }
 
     #[test]
     fn merge_refuses_a_file_it_cannot_parse_and_says_what_to_do() {
         let f = fixture();
         fs::write(f.real.join("models.json"), "{ not json").unwrap();
-        let content = ShadowContent::Merge { format: Format::Json, edits: vec![] };
-        let err = build_with(&spec(&f.real, vec![owned("models.json", content)]), &f.root, None, &JsonCodec, LinkMode::Auto)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("models.json") && err.contains("Fix or move"), "{err}");
+        let content = ShadowContent::Merge {
+            format: Format::Json,
+            edits: vec![],
+        };
+        let err = build_with(
+            &spec(&f.real, vec![owned("models.json", content)]),
+            &f.root,
+            None,
+            &JsonCodec,
+            LinkMode::Auto,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("models.json") && err.contains("Fix or move"),
+            "{err}"
+        );
         assert_eq!(read(&f.real.join("models.json")), "{ not json");
     }
 
@@ -938,11 +1223,27 @@ mod tests {
         build(
             &f,
             vec![
-                owned("crushrc", ShadowContent::ShellAppend { append: "export KENARI=1".into() }),
-                owned("fresh", ShadowContent::ShellAppend { append: "export KENARI=2\n".into() }),
+                owned(
+                    "crushrc",
+                    ShadowContent::ShellAppend {
+                        append: "export KENARI=1".into(),
+                    },
+                ),
+                owned(
+                    "fresh",
+                    ShadowContent::ShellAppend {
+                        append: "export KENARI=2\n".into(),
+                    },
+                ),
             ],
         );
-        assert_eq!(read(&f.root.join("crushrc")), format!("source '{}'\nexport KENARI=1\n", f.real.join("crushrc").display()));
+        assert_eq!(
+            read(&f.root.join("crushrc")),
+            format!(
+                "source '{}'\nexport KENARI=1\n",
+                f.real.join("crushrc").display()
+            )
+        );
         assert_eq!(read(&f.root.join("fresh")), "export KENARI=2\n");
     }
 
@@ -953,36 +1254,82 @@ mod tests {
         fs::create_dir(&odd).unwrap();
         fs::write(odd.join("rc"), "").unwrap();
         let text = shell_append(&odd.join("rc"), "x\n");
-        assert!(text.starts_with(&format!("source '{}/it'\\''s here/rc'\n", dir.path().display())), "{text}");
+        assert!(
+            text.starts_with(&format!(
+                "source '{}/it'\\''s here/rc'\n",
+                dir.path().display()
+            )),
+            "{text}"
+        );
     }
 
     #[test]
     fn the_key_placeholder_is_filled_in_owned_files_and_needs_a_key() {
         let f = fixture();
-        let files = || vec![replace("a.json", &format!("{{\"k\":\"{}\"}}", kenari_plan::KEY_PLACEHOLDER))];
-        let err = build_with(&spec(&f.real, files()), &f.root, None, &JsonCodec, LinkMode::Auto).unwrap_err();
+        let files = || {
+            vec![replace(
+                "a.json",
+                &format!("{{\"k\":\"{}\"}}", kenari_plan::KEY_PLACEHOLDER),
+            )]
+        };
+        let err = build_with(
+            &spec(&f.real, files()),
+            &f.root,
+            None,
+            &JsonCodec,
+            LinkMode::Auto,
+        )
+        .unwrap_err();
         assert!(matches!(err, Error::LoginRequired), "{err}");
         fs::remove_dir_all(&f.root).ok();
-        build_with(&spec(&f.real, files()), &f.root, Some("kn-abcdefghijklmnop"), &JsonCodec, LinkMode::Auto).unwrap();
-        assert_eq!(read(&f.root.join("a.json")), "{\"k\":\"kn-abcdefghijklmnop\"}");
+        build_with(
+            &spec(&f.real, files()),
+            &f.root,
+            Some("kn-abcdefghijklmnop"),
+            &JsonCodec,
+            LinkMode::Auto,
+        )
+        .unwrap();
+        assert_eq!(
+            read(&f.root.join("a.json")),
+            "{\"k\":\"kn-abcdefghijklmnop\"}"
+        );
     }
 
     #[test]
     fn bad_owned_paths_are_rejected_before_anything_is_created() {
         let f = fixture();
         for rel in ["", "/etc/passwd", "../escape", "a/../../b", "./"] {
-            let err = build_with(&spec(&f.real, vec![replace(rel, "x")]), &f.root, None, &JsonCodec, LinkMode::Auto)
-                .unwrap_err()
-                .to_string();
+            let err = build_with(
+                &spec(&f.real, vec![replace(rel, "x")]),
+                &f.root,
+                None,
+                &JsonCodec,
+                LinkMode::Auto,
+            )
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("not a path inside"), "{rel:?}: {err}");
         }
-        let dup = build_with(&spec(&f.real, vec![replace("a", "1"), replace("a", "2")]), &f.root, None, &JsonCodec, LinkMode::Auto)
-            .unwrap_err()
-            .to_string();
+        let dup = build_with(
+            &spec(&f.real, vec![replace("a", "1"), replace("a", "2")]),
+            &f.root,
+            None,
+            &JsonCodec,
+            LinkMode::Auto,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(dup.contains("twice"), "{dup}");
-        let both = build_with(&spec(&f.real, vec![replace("a", "1"), replace("a/b", "2")]), &f.root, None, &JsonCodec, LinkMode::Auto)
-            .unwrap_err()
-            .to_string();
+        let both = build_with(
+            &spec(&f.real, vec![replace("a", "1"), replace("a/b", "2")]),
+            &f.root,
+            None,
+            &JsonCodec,
+            LinkMode::Auto,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(both.contains("both as a file and as a directory"), "{both}");
         assert!(!f.root.exists());
     }
@@ -1005,11 +1352,19 @@ mod tests {
         let shadow = build(&f, vec![]);
         atomic_save(&f.root.join("auth.json"), "refreshed token");
         let outcome = shadow.write_back();
-        assert_eq!(outcome, vec![Writeback::Restored { rel: "auth.json".into() }]);
+        assert_eq!(
+            outcome,
+            vec![Writeback::Restored {
+                rel: "auth.json".into()
+            }]
+        );
         assert_eq!(read(&f.real.join("auth.json")), "refreshed token");
         assert!(!f.real.join("auth.json.kenari-conflict").exists());
         // No temp file is left behind in the user's directory.
-        let names: Vec<_> = fs::read_dir(&f.real).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let names: Vec<_> = fs::read_dir(&f.real)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(names, vec![OsString::from("auth.json")]);
     }
 
@@ -1048,7 +1403,12 @@ mod tests {
         let mtime = fs::metadata(&real).unwrap().modified().unwrap();
         atomic_save(&f.root.join("a.json"), "session");
         fs::write(&real, "bbbb").unwrap();
-        fs::File::options().write(true).open(&real).unwrap().set_modified(mtime).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&real)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
         assert!(matches!(shadow.write_back()[0], Writeback::Conflict { .. }));
         assert_eq!(read(&real), "bbbb");
     }
@@ -1110,7 +1470,14 @@ mod tests {
         let outcome = shadow.write_back();
         assert_eq!(
             outcome,
-            vec![Writeback::Created { rel: "auth.json".into() }, Writeback::Created { rel: "sessions".into() }]
+            vec![
+                Writeback::Created {
+                    rel: "auth.json".into()
+                },
+                Writeback::Created {
+                    rel: "sessions".into()
+                }
+            ]
         );
         assert_eq!(read(&f.real.join("auth.json")), "first login");
         assert_eq!(read(&f.real.join("sessions/s1.jsonl")), "line");
@@ -1133,11 +1500,26 @@ mod tests {
     fn a_missing_real_home_is_created_when_the_session_made_something_to_keep() {
         let f = fixture();
         let real = f.real.join("later");
-        let shadow = build_with(&spec(&real, vec![replace("models.json", "k")]), &f.root, None, &JsonCodec, LinkMode::Auto).unwrap();
+        let shadow = build_with(
+            &spec(&real, vec![replace("models.json", "k")]),
+            &f.root,
+            None,
+            &JsonCodec,
+            LinkMode::Auto,
+        )
+        .unwrap();
         fs::write(f.root.join("auth.json"), "login").unwrap();
-        assert_eq!(shadow.write_back(), vec![Writeback::Created { rel: "auth.json".into() }]);
+        assert_eq!(
+            shadow.write_back(),
+            vec![Writeback::Created {
+                rel: "auth.json".into()
+            }]
+        );
         assert_eq!(read(&real.join("auth.json")), "login");
-        assert!(!real.join("models.json").exists(), "owned files stay in the shadow");
+        assert!(
+            !real.join("models.json").exists(),
+            "owned files stay in the shadow"
+        );
     }
 
     #[cfg(unix)]
@@ -1153,13 +1535,23 @@ mod tests {
         assert_eq!(
             outcome,
             vec![
-                Writeback::Created { rel: "config/new.txt".into() },
-                Writeback::Restored { rel: "config/settings.toml".into() },
+                Writeback::Created {
+                    rel: "config/new.txt".into()
+                },
+                Writeback::Restored {
+                    rel: "config/settings.toml".into()
+                },
             ]
         );
-        assert_eq!(read(&f.real.join("config/settings.toml")), "saved by harness");
+        assert_eq!(
+            read(&f.real.join("config/settings.toml")),
+            "saved by harness"
+        );
         assert_eq!(read(&f.real.join("config/new.txt")), "n");
-        assert!(!f.real.join("config/providers").exists(), "an empty directory made for an owned file is not saved");
+        assert!(
+            !f.real.join("config/providers").exists(),
+            "an empty directory made for an owned file is not saved"
+        );
     }
 
     #[cfg(unix)]
@@ -1191,7 +1583,10 @@ mod tests {
         let shadow = build(&f, vec![]);
         atomic_save(&f.root.join("auth.json"), "new");
         assert!(matches!(shadow.write_back()[0], Writeback::Restored { .. }));
-        assert!(fs::symlink_metadata(f.real.join("auth.json")).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(f.real.join("auth.json"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(read(&repo.join("auth.json")), "new");
     }
 
@@ -1210,7 +1605,10 @@ mod tests {
             assert!(outcome[0].warning().unwrap().contains("could not save"));
         } else {
             // Running as root ignores directory permissions.
-            assert!(matches!(outcome[0], Writeback::Restored { .. }), "{outcome:?}");
+            assert!(
+                matches!(outcome[0], Writeback::Restored { .. }),
+                "{outcome:?}"
+            );
         }
     }
 
@@ -1224,9 +1622,25 @@ mod tests {
         fs::write(f.real.join("edited.json"), "old").unwrap();
         fs::write(f.real.join("raced.json"), "old").unwrap();
         fs::create_dir(f.real.join("dir")).unwrap();
-        let shadow = build_with(&spec(&f.real, vec![]), &f.root, None, &JsonCodec, LinkMode::CopyFiles).unwrap();
-        assert!(fs::symlink_metadata(f.root.join("same.json")).unwrap().file_type().is_file());
-        assert!(fs::symlink_metadata(f.root.join("dir")).unwrap().file_type().is_symlink(), "directories stay links");
+        let shadow = build_with(
+            &spec(&f.real, vec![]),
+            &f.root,
+            None,
+            &JsonCodec,
+            LinkMode::CopyFiles,
+        )
+        .unwrap();
+        assert!(fs::symlink_metadata(f.root.join("same.json"))
+            .unwrap()
+            .file_type()
+            .is_file());
+        assert!(
+            fs::symlink_metadata(f.root.join("dir"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "directories stay links"
+        );
         fs::write(f.root.join("edited.json"), "new").unwrap();
         fs::write(f.root.join("raced.json"), "session").unwrap();
         fs::write(f.real.join("raced.json"), "meanwhile").unwrap();
@@ -1242,8 +1656,57 @@ mod tests {
     fn warnings_exist_only_for_outcomes_that_need_attention() {
         assert_eq!(Writeback::Restored { rel: "a".into() }.warning(), None);
         assert_eq!(Writeback::Created { rel: "a".into() }.warning(), None);
-        let failed = Writeback::Failed { rel: "a".into(), real: "/r/a".into(), message: "disk full".into() };
+        let failed = Writeback::Failed {
+            rel: "a".into(),
+            real: "/r/a".into(),
+            message: "disk full".into(),
+        };
         let text = failed.warning().unwrap();
-        assert!(text.contains("/r/a") && text.contains("disk full"), "{text}");
+        assert!(
+            text.contains("/r/a") && text.contains("disk full"),
+            "{text}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_replaced_by_a_file_is_a_conflict_not_a_failed_rename() {
+        let f = fixture();
+        fs::create_dir(f.real.join("sessions")).unwrap();
+        let shadow = build(&f, vec![]);
+        fs::remove_file(f.root.join("sessions")).unwrap();
+        fs::write(f.root.join("sessions"), "now a file").unwrap();
+        assert!(matches!(shadow.write_back()[0], Writeback::Conflict { .. }));
+        assert!(f.real.join("sessions").is_dir());
+        assert_eq!(read(&f.real.join("sessions.kenari-conflict")), "now a file");
+    }
+
+    // Copying a fifo would block forever, and a socket is not state.
+    #[cfg(unix)]
+    #[test]
+    fn special_files_the_session_creates_are_ignored() {
+        let f = fixture();
+        let shadow = build(&f, vec![]);
+        let made = std::process::Command::new("mkfifo")
+            .arg(f.root.join("pipe"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(shadow.write_back().is_empty());
+        assert!(!f.real.join("pipe").exists());
+    }
+
+    // A second conflict must replace the first rather than fail on it.
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_conflict_file_is_replaced_by_the_newer_one() {
+        let f = fixture();
+        fs::write(f.real.join("a"), "old").unwrap();
+        fs::write(f.real.join("a.kenari-conflict"), "from an earlier session").unwrap();
+        let shadow = build(&f, vec![]);
+        atomic_save(&f.root.join("a"), "this session");
+        fs::write(f.real.join("a"), "edited").unwrap();
+        assert!(matches!(shadow.write_back()[0], Writeback::Conflict { .. }));
+        assert_eq!(read(&f.real.join("a.kenari-conflict")), "this session");
     }
 }

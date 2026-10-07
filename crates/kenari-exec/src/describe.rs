@@ -41,15 +41,25 @@ pub fn describe_launch(plan: &LaunchPlan) -> String {
         let _ = writeln!(out, "environment removed: {}", plan.env_remove.join(", "));
     }
     if !plan.temp_files.is_empty() {
-        let _ = writeln!(out, "temporary files (private, deleted when the session ends):");
+        let _ = writeln!(
+            out,
+            "temporary files (private, deleted when the session ends):"
+        );
         for file in &plan.temp_files {
             let _ = writeln!(out, "  {} -> {}", temp_text(file.id), file.name);
             indent_block(&mut out, &file.contents, "    | ");
         }
     }
     if let Some(shadow) = &plan.shadow_home {
-        let _ = writeln!(out, "shadow home: a mirror of {} made of links", shadow.real.display());
-        let _ = writeln!(out, "  your own files stay visible; the session may save changes back to them");
+        let _ = writeln!(
+            out,
+            "shadow home: a mirror of {} made of links",
+            shadow.real.display()
+        );
+        let _ = writeln!(
+            out,
+            "  your own files stay visible; the session may save changes back to them"
+        );
         for file in &shadow.files {
             match &file.content {
                 ShadowContent::Replace { contents } => {
@@ -57,20 +67,32 @@ pub fn describe_launch(plan: &LaunchPlan) -> String {
                     indent_block(&mut out, contents, "    | ");
                 }
                 ShadowContent::Merge { format, edits } => {
-                    let _ = writeln!(out, "  {} is your file with these {format:?} edits applied:", file.rel.display());
+                    let _ = writeln!(
+                        out,
+                        "  {} is your file with these {format:?} edits applied:",
+                        file.rel.display()
+                    );
                     for edit in edits {
                         let _ = writeln!(out, "    {}", edit_text(edit));
                     }
                 }
                 ShadowContent::ShellAppend { append } => {
-                    let _ = writeln!(out, "  {} sources your file, then adds:", file.rel.display());
+                    let _ = writeln!(
+                        out,
+                        "  {} sources your file, then adds:",
+                        file.rel.display()
+                    );
                     indent_block(&mut out, append, "    | ");
                 }
             }
         }
     }
     if let Some(router) = &plan.router {
-        let _ = writeln!(out, "router: {} hooks, forwards Kenari requests to {}", router.hooks, router.kenari_base);
+        let _ = writeln!(
+            out,
+            "router: {} hooks, forwards Kenari requests to {}",
+            router.hooks, router.kenari_base
+        );
         if let Some(native) = &router.native_base {
             let _ = writeln!(out, "  other requests go to {native}");
         }
@@ -117,14 +139,20 @@ fn edit_text(edit: &Edit) -> String {
         Edit::Set { pointer, value } => format!("set {pointer} = {value}"),
         Edit::Merge { pointer, value } => format!("merge into {pointer}: {value}"),
         Edit::Remove { pointer } => format!("remove {pointer}"),
-        Edit::Upsert { pointer, key, value } => format!("upsert into {pointer} by {key}: {value}"),
+        Edit::Upsert {
+            pointer,
+            key,
+            value,
+        } => format!("upsert into {pointer} by {key}: {value}"),
     }
 }
 
 /// Quote only what a shell would split or interpret, so simple values stay readable.
 fn quote(text: &str) -> String {
     let plain = !text.is_empty()
-        && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c));
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c));
     if plain {
         text.to_string()
     } else {
@@ -151,7 +179,10 @@ mod tests {
         let mut plan = LaunchPlan::new(Program::Name("opencode"))
             .args(["-m", "kenari/glm-5-2", "two words", "it's"])
             .env("KENARI_API_KEY", EnvValue::Key)
-            .env("OPENCODE_CONFIG_CONTENT", EnvValue::TempPath(TempId("overlay")))
+            .env(
+                "OPENCODE_CONFIG_CONTENT",
+                EnvValue::TempPath(TempId("overlay")),
+            )
             .env("AUTH", EnvValue::StandIn)
             .env("HOME_OVERRIDE", EnvValue::ShadowHome)
             .env_lit("MODE", "kenari")
@@ -162,15 +193,33 @@ mod tests {
         plan.shadow_home = Some(ShadowSpec {
             real: "/home/u/.pi/agent".into(),
             files: vec![
-                ShadowFile { rel: "models.json".into(), content: ShadowContent::Replace { contents: "{}".into() } },
+                ShadowFile {
+                    rel: "models.json".into(),
+                    content: ShadowContent::Replace {
+                        contents: "{}".into(),
+                    },
+                },
                 ShadowFile {
                     rel: "settings.json".into(),
                     content: ShadowContent::Merge {
                         format: Format::Json,
-                        edits: vec![Edit::Set { pointer: "/a".into(), value: json!(1) }, Edit::Remove { pointer: "/b".into() }],
+                        edits: vec![
+                            Edit::Set {
+                                pointer: "/a".into(),
+                                value: json!(1),
+                            },
+                            Edit::Remove {
+                                pointer: "/b".into(),
+                            },
+                        ],
                     },
                 },
-                ShadowFile { rel: "crushrc".into(), content: ShadowContent::ShellAppend { append: "export A=1".into() } },
+                ShadowFile {
+                    rel: "crushrc".into(),
+                    content: ShadowContent::ShellAppend {
+                        append: "export A=1".into(),
+                    },
+                },
             ],
         });
         plan
@@ -225,8 +274,14 @@ mod tests {
             trace: true,
         });
         let text = describe_launch(&plan);
-        assert!(text.contains("router: claude hooks, forwards Kenari requests to https://kenari.id"), "{text}");
-        assert!(text.contains("other requests go to https://api.anthropic.com"), "{text}");
+        assert!(
+            text.contains("router: claude hooks, forwards Kenari requests to https://kenari.id"),
+            "{text}"
+        );
+        assert!(
+            text.contains("other requests go to https://api.anthropic.com"),
+            "{text}"
+        );
         assert!(text.contains("logged locally"), "{text}");
     }
 
@@ -248,14 +303,21 @@ mod tests {
     // it, and showing it tells the user a copy will be made.
     #[test]
     fn the_key_placeholder_is_shown_as_is() {
-        let plan = LaunchPlan::new(Program::Name("x")).temp(TempId("c"), "c.json", "{\"k\":\"{{kenari:api-key}}\"}");
+        let plan = LaunchPlan::new(Program::Name("x")).temp(
+            TempId("c"),
+            "c.json",
+            "{\"k\":\"{{kenari:api-key}}\"}",
+        );
         assert!(describe_launch(&plan).contains("{{kenari:api-key}}"));
     }
 
     #[test]
     fn the_json_description_is_the_plan_and_round_trips_through_serde() {
         let json = describe_launch_json(&plan());
-        assert_eq!(json["program"], json!({"kind": "name", "value": "opencode"}));
+        assert_eq!(
+            json["program"],
+            json!({"kind": "name", "value": "opencode"})
+        );
         assert_eq!(json["args"][0], json!({"kind": "lit", "value": "-m"}));
         assert_eq!(json["temp_files"][0]["name"], "overlay.json");
         assert_eq!(json["shadow_home"]["real"], "/home/u/.pi/agent");

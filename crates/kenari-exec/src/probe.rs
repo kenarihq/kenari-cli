@@ -38,11 +38,18 @@ pub(crate) fn host_os() -> Os {
 /// Environment lookup that follows the platform's rules. Windows variable names are
 /// case-insensitive and PATH is routinely spelled `Path`; an exact match wins so a
 /// map with both spellings stays deterministic. Empty counts as unset.
-pub(crate) fn env_get<'a>(env: &'a BTreeMap<String, String>, name: &str, os: Os) -> Option<&'a str> {
+pub(crate) fn env_get<'a>(
+    env: &'a BTreeMap<String, String>,
+    name: &str,
+    os: Os,
+) -> Option<&'a str> {
     let exact = env.get(name).map(String::as_str);
     let found = match (exact, os) {
         (Some(v), _) => Some(v),
-        (None, Os::Windows) => env.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()),
+        (None, Os::Windows) => env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str()),
         (None, _) => None,
     };
     found.filter(|v| !v.is_empty())
@@ -89,7 +96,12 @@ pub struct SpawnTarget {
 
 // A .cmd or .bat is a script for the command interpreter, not an image CreateProcess
 // can load, so it goes through cmd.exe with the file as an argument.
-pub fn spawn_target(binary: &Path, args: &[OsString], env: &BTreeMap<String, String>, os: Os) -> SpawnTarget {
+pub fn spawn_target(
+    binary: &Path,
+    args: &[OsString],
+    env: &BTreeMap<String, String>,
+    os: Os,
+) -> SpawnTarget {
     let script = binary
         .extension()
         .and_then(OsStr::to_str)
@@ -98,9 +110,15 @@ pub fn spawn_target(binary: &Path, args: &[OsString], env: &BTreeMap<String, Str
         let comspec = env_get(env, "ComSpec", os).unwrap_or("cmd.exe");
         let mut full: Vec<OsString> = vec!["/d".into(), "/c".into(), binary.as_os_str().to_owned()];
         full.extend(args.iter().cloned());
-        return SpawnTarget { file: PathBuf::from(comspec), args: full };
+        return SpawnTarget {
+            file: PathBuf::from(comspec),
+            args: full,
+        };
     }
-    SpawnTarget { file: binary.to_path_buf(), args: args.to_vec() }
+    SpawnTarget {
+        file: binary.to_path_buf(),
+        args: args.to_vec(),
+    }
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -108,7 +126,9 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 fn is_runnable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else { return false };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
     if !meta.is_file() {
         return false;
     }
@@ -126,26 +146,40 @@ fn is_runnable(path: &Path) -> bool {
 /// directories (anything found directly inside them) that must never be returned:
 /// kenari's own executable and its shim directory, so `kenari opencode` cannot find
 /// the shim that points back at itself. Returns the real path, as the v2 CLI did.
-pub fn resolve_binary(name: &str, env: &BTreeMap<String, String>, os: Os, exclude: &[PathBuf]) -> Result<PathBuf> {
+pub fn resolve_binary(
+    name: &str,
+    env: &BTreeMap<String, String>,
+    os: Os,
+    exclude: &[PathBuf],
+) -> Result<PathBuf> {
     if name.is_empty() || name.chars().any(std::path::is_separator) {
         if !name.is_empty() && Path::new(name).exists() {
             return Ok(PathBuf::from(name));
         }
-        return Err(Error::msg(format!("{} was not found", if name.is_empty() { "(missing name)" } else { name })));
+        return Err(Error::msg(format!(
+            "{} was not found",
+            if name.is_empty() {
+                "(missing name)"
+            } else {
+                name
+            }
+        )));
     }
     let excluded: Vec<PathBuf> = exclude.iter().map(|p| canonical(p)).collect();
     let path_var = env_get(env, "PATH", os).unwrap_or("");
     let mut searched: Vec<String> = Vec::new();
     for dir in std::env::split_paths(path_var).filter(|d| !d.as_os_str().is_empty()) {
         let dir_real = canonical(&dir);
-        let dir_excluded = excluded.iter().any(|e| *e == dir_real);
+        let dir_excluded = excluded.contains(&dir_real);
         for candidate_name in binary_candidates(name, env, os) {
             let candidate = dir.join(&candidate_name);
             searched.push(candidate.display().to_string());
             if dir_excluded {
                 continue;
             }
-            let Ok(real) = dunce::canonicalize(&candidate) else { continue };
+            let Ok(real) = dunce::canonicalize(&candidate) else {
+                continue;
+            };
             if excluded.contains(&real) || !is_runnable(&real) {
                 continue;
             }
@@ -154,7 +188,11 @@ pub fn resolve_binary(name: &str, env: &BTreeMap<String, String>, os: Os, exclud
     }
     Err(Error::msg(format!(
         "{name} was not found on PATH (searched {}). Install it, then run: kenari doctor",
-        if searched.is_empty() { "an empty PATH".to_string() } else { searched.join(", ") }
+        if searched.is_empty() {
+            "an empty PATH".to_string()
+        } else {
+            searched.join(", ")
+        }
     )))
 }
 
@@ -179,7 +217,12 @@ pub struct RealProbe {
 
 impl RealProbe {
     pub fn new(home: PathBuf, env: BTreeMap<String, String>, os: Os) -> RealProbe {
-        RealProbe { home, env, os, exclude: Vec::new() }
+        RealProbe {
+            home,
+            env,
+            os,
+            exclude: Vec::new(),
+        }
     }
 
     /// The running process: its environment, this OS, and kenari's own executable
@@ -188,7 +231,12 @@ impl RealProbe {
         let env = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
             .collect();
-        RealProbe { home, env, os: host_os(), exclude: own_exclusions(shim_dirs) }
+        RealProbe {
+            home,
+            env,
+            os: host_os(),
+            exclude: own_exclusions(shim_dirs),
+        }
     }
 
     pub fn exclude(mut self, path: impl Into<PathBuf>) -> RealProbe {
@@ -223,7 +271,9 @@ impl Probe for RealProbe {
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -278,7 +328,10 @@ mod tests {
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     // npm installs `tool`, `tool.cmd` and `tool.ps1` side by side. Windows can only
@@ -287,13 +340,25 @@ mod tests {
     // Windows behaviour is covered from any machine.
     #[test]
     fn binary_candidates_asks_for_the_windows_extensions_and_leaves_posix_alone() {
-        assert_eq!(binary_candidates("claude", &env(&[]), Os::Linux), ["claude"]);
-        assert_eq!(binary_candidates("claude", &env(&[]), Os::MacOs), ["claude"]);
+        assert_eq!(
+            binary_candidates("claude", &env(&[]), Os::Linux),
+            ["claude"]
+        );
+        assert_eq!(
+            binary_candidates("claude", &env(&[]), Os::MacOs),
+            ["claude"]
+        );
         // PATHEXT order is preserved, and each extension is offered in both cases
         // because PATHEXT is uppercase while npm writes the shim in lowercase.
         assert_eq!(
             binary_candidates("claude", &env(&[("PATHEXT", ".EXE;.CMD")]), Os::Windows),
-            ["claude.EXE", "claude.exe", "claude.CMD", "claude.cmd", "claude"]
+            [
+                "claude.EXE",
+                "claude.exe",
+                "claude.CMD",
+                "claude.cmd",
+                "claude"
+            ]
         );
         let order = binary_candidates("claude", &env(&[]), Os::Windows);
         // An executable beats a script, and the bare name is the last resort rather
@@ -305,9 +370,15 @@ mod tests {
         let unique: std::collections::BTreeSet<_> = order.iter().collect();
         assert_eq!(unique.len(), order.len(), "no duplicate candidates");
         // A lowercase PATHEXT entry must not produce the same name twice.
-        assert_eq!(binary_candidates("claude", &env(&[("PATHEXT", ".cmd")]), Os::Windows), ["claude.cmd", "claude"]);
+        assert_eq!(
+            binary_candidates("claude", &env(&[("PATHEXT", ".cmd")]), Os::Windows),
+            ["claude.cmd", "claude"]
+        );
         // A name that already carries an extension is taken as given.
-        assert_eq!(binary_candidates("claude.cmd", &env(&[]), Os::Windows), ["claude.cmd"]);
+        assert_eq!(
+            binary_candidates("claude.cmd", &env(&[]), Os::Windows),
+            ["claude.cmd"]
+        );
     }
 
     // Windows spells the variable `Path`; an exact PATHEXT of the wrong case must
@@ -315,9 +386,16 @@ mod tests {
     #[test]
     fn env_lookup_is_case_insensitive_only_on_windows() {
         let e = env(&[("pathext", ".EXE")]);
-        assert_eq!(binary_candidates("t", &e, Os::Windows), ["t.EXE", "t.exe", "t"]);
+        assert_eq!(
+            binary_candidates("t", &e, Os::Windows),
+            ["t.EXE", "t.exe", "t"]
+        );
         assert_eq!(env_get(&e, "PATHEXT", Os::Linux), None);
-        assert_eq!(env_get(&env(&[("PATH", "")]), "PATH", Os::Linux), None, "empty counts as unset");
+        assert_eq!(
+            env_get(&env(&[("PATH", "")]), "PATH", Os::Linux),
+            None,
+            "empty counts as unset"
+        );
     }
 
     #[cfg(unix)]
@@ -333,11 +411,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_exec(&dir.path().join("tool"), "#!/usr/bin/env node\n");
         write_exec(&dir.path().join("tool.cmd"), "@echo off\r\n");
-        let e = env(&[("PATH", dir.path().to_str().unwrap()), ("PATHEXT", ".COM;.EXE;.BAT;.CMD")]);
+        let e = env(&[
+            ("PATH", dir.path().to_str().unwrap()),
+            ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
+        ]);
         // Windows filesystems are case insensitive, so the name comes back in
         // whatever case PATHEXT asked for. Compare lowercased.
         let found = resolve_binary("tool", &e, Os::Windows, &[]).unwrap();
-        assert_eq!(found.file_name().unwrap().to_str().unwrap().to_lowercase(), "tool.cmd");
+        assert_eq!(
+            found.file_name().unwrap().to_str().unwrap().to_lowercase(),
+            "tool.cmd"
+        );
         // Same directory, POSIX: the bare shim is the runnable one.
         let found = resolve_binary("tool", &e, Os::Linux, &[]).unwrap();
         assert_eq!(found.file_name().unwrap(), "tool");
@@ -353,7 +437,10 @@ mod tests {
         let bare = dir.path().join("tool");
         write_exec(&bare, "binary\n");
         let e = env(&[("PATH", dir.path().to_str().unwrap())]);
-        assert_eq!(resolve_binary("tool", &e, Os::Windows, &[]).unwrap(), dunce::canonicalize(&bare).unwrap());
+        assert_eq!(
+            resolve_binary("tool", &e, Os::Windows, &[]).unwrap(),
+            dunce::canonicalize(&bare).unwrap()
+        );
     }
 
     #[cfg(unix)]
@@ -365,7 +452,10 @@ mod tests {
         let e = env(&[("PATH", dir.path().to_str().unwrap())]);
         let err = resolve_binary("tool", &e, Os::Linux, std::slice::from_ref(&first)).unwrap_err();
         assert!(err.to_string().contains("not found"), "{err}");
-        assert_eq!(resolve_binary("tool", &e, Os::Linux, &[]).unwrap(), dunce::canonicalize(&first).unwrap());
+        assert_eq!(
+            resolve_binary("tool", &e, Os::Linux, &[]).unwrap(),
+            dunce::canonicalize(&first).unwrap()
+        );
     }
 
     // The shim directory is excluded as a whole: a shim may be a script or a copy
@@ -380,7 +470,10 @@ mod tests {
         let path = std::env::join_paths([shims.path(), real.path()]).unwrap();
         let e = env(&[("PATH", path.to_str().unwrap())]);
         let found = resolve_binary("tool", &e, Os::Linux, &[shims.path().to_path_buf()]).unwrap();
-        assert_eq!(found, dunce::canonicalize(real.path().join("tool")).unwrap());
+        assert_eq!(
+            found,
+            dunce::canonicalize(real.path().join("tool")).unwrap()
+        );
     }
 
     #[cfg(unix)]
@@ -400,10 +493,17 @@ mod tests {
     #[test]
     fn resolve_binary_names_what_it_searched_and_what_to_run() {
         let e = env(&[("PATH", "/nonexistent-a:/nonexistent-b")]);
-        let msg = resolve_binary("nope", &e, Os::Linux, &[]).unwrap_err().to_string();
-        assert!(msg.contains("/nonexistent-a/nope") && msg.contains("/nonexistent-b/nope"), "{msg}");
+        let msg = resolve_binary("nope", &e, Os::Linux, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains("/nonexistent-a/nope") && msg.contains("/nonexistent-b/nope"),
+            "{msg}"
+        );
         assert!(msg.contains("kenari doctor"), "{msg}");
-        let msg = resolve_binary("nope", &env(&[]), Os::Linux, &[]).unwrap_err().to_string();
+        let msg = resolve_binary("nope", &env(&[]), Os::Linux, &[])
+            .unwrap_err()
+            .to_string();
         assert!(msg.contains("empty PATH"), "{msg}");
         assert!(resolve_binary("", &env(&[]), Os::Linux, &[]).is_err());
     }
@@ -414,35 +514,78 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("x");
         std::fs::write(&file, "").unwrap();
-        assert_eq!(resolve_binary(file.to_str().unwrap(), &env(&[]), Os::Linux, &[]).unwrap(), file);
+        assert_eq!(
+            resolve_binary(file.to_str().unwrap(), &env(&[]), Os::Linux, &[]).unwrap(),
+            file
+        );
         assert!(resolve_binary("/definitely/not/here", &env(&[]), Os::Linux, &[]).is_err());
     }
 
     #[test]
     fn spawn_target_routes_a_script_through_the_interpreter_and_everything_else_directly() {
         let e = env(&[("ComSpec", "C:\\Windows\\System32\\cmd.exe")]);
-        for script in ["C:\\npm\\claude.cmd", "C:\\npm\\claude.CMD", "C:\\npm\\claude.bat"] {
-            let target = spawn_target(Path::new(script), &["-p".into(), "hello".into()], &e, Os::Windows);
+        for script in [
+            "C:\\npm\\claude.cmd",
+            "C:\\npm\\claude.CMD",
+            "C:\\npm\\claude.bat",
+        ] {
+            let target = spawn_target(
+                Path::new(script),
+                &["-p".into(), "hello".into()],
+                &e,
+                Os::Windows,
+            );
             assert_eq!(target.file, PathBuf::from("C:\\Windows\\System32\\cmd.exe"));
-            let expected: Vec<OsString> = ["/d", "/c", script, "-p", "hello"].into_iter().map(Into::into).collect();
+            let expected: Vec<OsString> = ["/d", "/c", script, "-p", "hello"]
+                .into_iter()
+                .map(Into::into)
+                .collect();
             assert_eq!(target.args, expected);
         }
         // A real executable needs no interpreter, and neither does anything on POSIX.
         assert_eq!(
-            spawn_target(Path::new("C:\\Program Files\\claude.exe"), &["-p".into()], &e, Os::Windows),
-            SpawnTarget { file: "C:\\Program Files\\claude.exe".into(), args: vec!["-p".into()] }
+            spawn_target(
+                Path::new("C:\\Program Files\\claude.exe"),
+                &["-p".into()],
+                &e,
+                Os::Windows
+            ),
+            SpawnTarget {
+                file: "C:\\Program Files\\claude.exe".into(),
+                args: vec!["-p".into()]
+            }
         );
         assert_eq!(
-            spawn_target(Path::new("/usr/local/bin/claude"), &["-p".into()], &env(&[]), Os::MacOs),
-            SpawnTarget { file: "/usr/local/bin/claude".into(), args: vec!["-p".into()] }
+            spawn_target(
+                Path::new("/usr/local/bin/claude"),
+                &["-p".into()],
+                &env(&[]),
+                Os::MacOs
+            ),
+            SpawnTarget {
+                file: "/usr/local/bin/claude".into(),
+                args: vec!["-p".into()]
+            }
         );
         // A .cmd on POSIX is just a file.
-        assert_eq!(spawn_target(Path::new("a.cmd"), &[], &env(&[]), Os::Linux).file, PathBuf::from("a.cmd"));
+        assert_eq!(
+            spawn_target(Path::new("a.cmd"), &[], &env(&[]), Os::Linux).file,
+            PathBuf::from("a.cmd")
+        );
         // Falls back to cmd.exe when ComSpec is absent.
-        assert_eq!(spawn_target(Path::new("a.cmd"), &[], &env(&[]), Os::Windows).file, PathBuf::from("cmd.exe"));
+        assert_eq!(
+            spawn_target(Path::new("a.cmd"), &[], &env(&[]), Os::Windows).file,
+            PathBuf::from("cmd.exe")
+        );
         // Windows names the variable case-insensitively.
         assert_eq!(
-            spawn_target(Path::new("a.cmd"), &[], &env(&[("COMSPEC", "X:\\cmd.exe")]), Os::Windows).file,
+            spawn_target(
+                Path::new("a.cmd"),
+                &[],
+                &env(&[("COMSPEC", "X:\\cmd.exe")]),
+                Os::Windows
+            )
+            .file,
             PathBuf::from("X:\\cmd.exe")
         );
     }
@@ -457,7 +600,10 @@ mod tests {
         let script = dir.path().join("probe.cmd");
         std::fs::write(&script, "@echo off\r\necho GOT %1\r\nexit /b 7\r\n").unwrap();
         let target = spawn_target(&script, &["a & b".into()], &BTreeMap::new(), Os::Windows);
-        let out = Command::new(&target.file).args(&target.args).output().unwrap();
+        let out = Command::new(&target.file)
+            .args(&target.args)
+            .output()
+            .unwrap();
         assert_eq!(out.status.code(), Some(7));
         assert!(String::from_utf8_lossy(&out.stdout).contains("GOT \"a & b\""));
     }
@@ -476,7 +622,10 @@ mod tests {
         let tool = dir.path().join("tool");
         write_exec(&tool, "#!/bin/sh\necho out-$1\necho err >&2\nexit 3\n");
         let probe = probe_with_path(dir.path());
-        assert_eq!(probe.output(&tool, &["--version"]).as_deref(), Some("out---version\nerr\n"));
+        assert_eq!(
+            probe.output(&tool, &["--version"]).as_deref(),
+            Some("out---version\nerr\n")
+        );
     }
 
     #[cfg(unix)]
@@ -505,12 +654,15 @@ mod tests {
     fn probe_output_gives_up_after_five_seconds() {
         let dir = tempfile::tempdir().unwrap();
         let tool = dir.path().join("tool");
-        write_exec(&tool, "#!/bin/sh\nexec sleep 30\n");
+        write_exec(&tool, "#!/bin/sh\nexec /bin/sleep 30\n");
         let probe = probe_with_path(dir.path());
         let started = Instant::now();
         assert_eq!(probe.output(&tool, &[]), None);
         let took = started.elapsed();
-        assert!(took >= Duration::from_secs(5) && took < Duration::from_secs(10), "{took:?}");
+        assert!(
+            took >= Duration::from_secs(5) && took < Duration::from_secs(10),
+            "{took:?}"
+        );
     }
 
     #[test]
@@ -543,8 +695,16 @@ mod tests {
         write_exec(&shims.path().join("pi"), "#!/bin/sh\n");
         write_exec(&real.path().join("pi"), "#!/bin/sh\n");
         let path = std::env::join_paths([shims.path(), real.path()]).unwrap();
-        let probe = RealProbe::new("/h".into(), env(&[("PATH", path.to_str().unwrap())]), Os::Linux).exclude(shims.path());
-        assert_eq!(probe.which("pi"), Some(dunce::canonicalize(real.path().join("pi")).unwrap()));
+        let probe = RealProbe::new(
+            "/h".into(),
+            env(&[("PATH", path.to_str().unwrap())]),
+            Os::Linux,
+        )
+        .exclude(shims.path());
+        assert_eq!(
+            probe.which("pi"),
+            Some(dunce::canonicalize(real.path().join("pi")).unwrap())
+        );
         assert_eq!(probe.which("absent"), None);
     }
 
