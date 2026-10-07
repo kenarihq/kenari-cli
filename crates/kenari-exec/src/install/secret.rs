@@ -36,25 +36,27 @@ pub(crate) fn substitute(text: &str, key: &str) -> String {
     text.replace(KEY_PLACEHOLDER, key)
 }
 
+/// Whether a string, or an object's member name, in `value` holds the placeholder.
 pub(crate) fn value_has_placeholder(value: &Value) -> bool {
     match value {
         Value::String(s) => s.contains(KEY_PLACEHOLDER),
         Value::Array(items) => items.iter().any(value_has_placeholder),
-        Value::Object(map) => map.values().any(value_has_placeholder),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| k.contains(KEY_PLACEHOLDER) || value_has_placeholder(v)),
         _ => false,
     }
 }
 
-/// `value` with every string passed through `f`.
+/// `value` with every string, and every object's member name, passed through `f`: a
+/// key can be spelled as either (A12).
 fn map_strings(value: &Value, f: &dyn Fn(&str) -> String) -> Value {
     match value {
         Value::String(s) => Value::String(f(s)),
         Value::Array(items) => Value::Array(items.iter().map(|v| map_strings(v, f)).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| (k.clone(), map_strings(v, f)))
-                .collect(),
-        ),
+        Value::Object(map) => {
+            Value::Object(map.iter().map(|(k, v)| (f(k), map_strings(v, f))).collect())
+        }
         other => other.clone(),
     }
 }
@@ -206,12 +208,48 @@ fn matches_rotated(written: &Value, current: &Value, captured: &mut Vec<String>)
                     .all(|(x, y)| matches_rotated(x, y, captured))
         }
         (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(k, x)| b.get(k).is_some_and(|y| matches_rotated(x, y, captured)))
+            a.len() == b.len() && members_match_rotated(a, b, captured)
         }
         (w, c) => w == c,
     }
+}
+
+/// The members of `written` against those of `current`: a name without the placeholder
+/// must be there as it is, one with it (the key as a member name) is matched against the
+/// names left over.
+fn members_match_rotated(
+    written: &serde_json::Map<String, Value>,
+    current: &serde_json::Map<String, Value>,
+    captured: &mut Vec<String>,
+) -> bool {
+    let plain = |k: &String| !k.contains(KEY_PLACEHOLDER);
+    let mut claimed: Vec<&String> = Vec::new();
+    for (name, value) in written.iter().filter(|(k, _)| plain(k)) {
+        let Some((found, theirs)) = current.get_key_value(name) else {
+            return false;
+        };
+        if !matches_rotated(value, theirs, captured) {
+            return false;
+        }
+        claimed.push(found);
+    }
+    for (name, value) in written.iter().filter(|(k, _)| !plain(k)) {
+        let hit = current.iter().find_map(|(candidate, theirs)| {
+            if claimed.contains(&candidate) {
+                return None;
+            }
+            let mut found = Vec::new();
+            (text_matches_rotated(name, candidate, &mut found)
+                && matches_rotated(value, theirs, &mut found))
+            .then_some((candidate, found))
+        });
+        let Some((candidate, found)) = hit else {
+            return false;
+        };
+        claimed.push(candidate);
+        captured.extend(found);
+    }
+    true
 }
 
 fn text_matches_rotated(written: &str, current: &str, captured: &mut Vec<String>) -> bool {
@@ -252,6 +290,49 @@ pub(crate) fn rotation(drift: &Drift) -> Option<Option<String>> {
     let current = drift.current.as_ref()?;
     let mut captured = Vec::new();
     matches_rotated(&drift.written, current, &mut captured).then(|| captured.into_iter().next())
+}
+
+/// Whether `recorded` (a value from the manifest, which may hold the placeholder) is what
+/// `current` holds, a rotated key in the placeholder's place included.
+pub(crate) fn same_up_to_key(recorded: &Value, current: &Value) -> bool {
+    matches_rotated(recorded, current, &mut Vec::new())
+}
+
+/// The key a file holds where an upserted element's identity is the placeholder (G3).
+/// Such an element cannot be looked up by the record's identity, and there may be no
+/// other place that shows the key. The element is the one whose identity looks like the
+/// recorded one, and among several, the one that also looks like what kenari wrote.
+pub(crate) fn key_from_identity(applied: &Applied, doc: &Value) -> Option<String> {
+    for change in &applied.changes {
+        let Some(element) = change
+            .element
+            .as_ref()
+            .filter(|e| value_has_placeholder(&e.id))
+        else {
+            continue;
+        };
+        let Some(Value::Array(items)) = doc.pointer(&change.pointer) else {
+            continue;
+        };
+        let by_identity: Vec<(bool, Vec<String>)> = items
+            .iter()
+            .filter_map(|item| {
+                let mut found = Vec::new();
+                matches_rotated(&element.id, item.get(&element.key)?, &mut found).then(|| {
+                    let whole = matches_rotated(&change.written, item, &mut Vec::new());
+                    (whole, found)
+                })
+            })
+            .collect();
+        let pick = by_identity
+            .iter()
+            .find(|(whole, _)| *whole)
+            .or_else(|| (by_identity.len() == 1).then(|| &by_identity[0]));
+        if let Some(key) = pick.and_then(|(_, found)| found.first()) {
+            return Some(key.clone());
+        }
+    }
+    None
 }
 
 /// Whether `bytes` hold key-shaped text.
@@ -454,5 +535,76 @@ mod tests {
         assert!(holds_key(format!("{{\"k\":\"{KEY}\"}}").as_bytes()));
         assert!(!holds_key(b"{\"k\":\"kn-short\"}"));
         assert!(!holds_key(&[0xff, 0xfe]));
+    }
+
+    // A12: the key as an object's member name is hidden and comes back like a value.
+    #[test]
+    fn the_key_as_a_member_name_is_hidden_restored_and_matched_when_rotated() {
+        let applied = Applied {
+            changes: vec![Change {
+                pointer: "/providers".into(),
+                previous: Some(json!({ KEY: {"url": "old"}, "other": 1 })),
+                previous_raw: None,
+                written: json!({ KEY: {"apiKey": KEY}, "n": 1 }),
+                created_parent: false,
+                element: None,
+                parent_raw: None,
+            }],
+        };
+        let hidden = placeholderize(&applied, KEY);
+        let text = serde_json::to_string(&hidden).unwrap();
+        assert!(!text.contains(KEY), "{text}");
+        assert!(hidden.changes[0].written.get(KEY_PLACEHOLDER).is_some());
+        assert!(value_has_placeholder(&hidden.changes[0].written));
+        let back = restorable(&hidden, Some(KEY)).unwrap();
+        assert_eq!(back.changes[0].previous, applied.changes[0].previous);
+
+        // The file holds a rotated key in the same places: not drift, and the key is found.
+        let rotated = "kn-ffffffffffffffff";
+        let drift = |current: Value| Drift {
+            pointer: "/providers".into(),
+            written: hidden.changes[0].written.clone(),
+            current: Some(current),
+        };
+        assert_eq!(
+            rotation(&drift(json!({ rotated: {"apiKey": rotated}, "n": 1 }))),
+            Some(Some(rotated.to_string()))
+        );
+        assert!(rotation(&drift(json!({ "somebody": {"apiKey": rotated}, "n": 1 }))).is_none());
+        assert!(rotation(&drift(json!({ rotated: {"apiKey": rotated}, "n": 2 }))).is_none());
+    }
+
+    // G3: the key is found from the element it identifies.
+    #[test]
+    fn the_key_is_found_from_the_element_it_identifies() {
+        let applied = Applied {
+            changes: vec![Change {
+                pointer: "/keys".into(),
+                previous: None,
+                previous_raw: None,
+                written: json!({"id": KEY_PLACEHOLDER, "note": "kenari"}),
+                created_parent: false,
+                element: Some(Element {
+                    key: "id".into(),
+                    id: json!(KEY_PLACEHOLDER),
+                }),
+                parent_raw: None,
+            }],
+        };
+        let other = "kn-eeeeeeeeeeeeeeee";
+        // Two key-shaped identities: the one that also looks like kenari's element wins.
+        let doc = json!({"keys": [
+            {"id": other, "note": "theirs"},
+            {"id": KEY, "note": "kenari"},
+        ]});
+        assert_eq!(key_from_identity(&applied, &doc), Some(KEY.to_string()));
+        // Only one candidate: it is taken even if its other fields were edited.
+        let edited = json!({"keys": [{"id": "mine"}, {"id": KEY, "note": "edited"}]});
+        assert_eq!(key_from_identity(&applied, &edited), Some(KEY.to_string()));
+        // Two candidates, neither like kenari's element: no guess.
+        let unclear = json!({"keys": [{"id": other, "note": "a"}, {"id": KEY, "note": "b"}]});
+        assert_eq!(key_from_identity(&applied, &unclear), None);
+        assert_eq!(key_from_identity(&applied, &json!({"keys": []})), None);
+        assert_eq!(key_from_identity(&applied, &json!({})), None);
     }
 }

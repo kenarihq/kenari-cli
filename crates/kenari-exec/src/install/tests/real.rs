@@ -14,7 +14,7 @@ use std::time::Duration;
 use kenari_plan::{Edit, Format, InstallPlan, Op, Program, SecretCopy, KEY_PLACEHOLDER};
 use serde_json::{json, Value};
 
-use super::{fx, key_opts, opts, owned, plan, read, secret, sh, Fx, KEY};
+use super::{fx, key_opts, lit, opts, owned, plan, read, secret, sh, Fx, KEY};
 use crate::describe::describe_install;
 use crate::install::run::Machine;
 use crate::install::{self, Action, InstallOpts, Tx};
@@ -1153,4 +1153,409 @@ fn a_remove_that_stopped_between_an_undo_and_its_checkpoint_resumes() {
     assert!(!owned_file.exists());
     assert_eq!(read(&target), SETTINGS);
     assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
+}
+
+// ---- round 3: resumable remove, the key in names and ids, rotation (N4, G2, A12, G3, G4) ----
+
+/// The harness record's undo of its last op cannot be saved as done.
+#[cfg(unix)]
+fn fail_the_checkpoint_that_empties(harness: &'static str) {
+    crate::manifest::fault::fail_saves_where(move |m| {
+        m.harnesses
+            .get(harness)
+            .is_some_and(|r| r.removing && r.ops.is_empty())
+    });
+}
+
+/// N4 (Astra verify2): after installing, the user edits a setting kenari does not own.
+/// Remove reverts only kenari's keys and keeps that edit, but its checkpoint cannot be
+/// saved. The re-run finds a file that no longer matches the whole-file hash from before
+/// the install, and used to report kenari's own, already reverted keys as drift.
+#[test]
+fn a_resumed_remove_accepts_a_patch_it_already_reverted_beside_a_sibling_the_user_edited() {
+    let f = fx();
+    let target = f.write("settings.jsonc", SETTINGS);
+    let owned_file = f.file("kenari.json");
+    // The patch is undone first (reverse order), then the owned file.
+    let p = plan(vec![
+        owned(&owned_file, "{\"a\":1}\n"),
+        jsonc(&target, kenari_edits()),
+    ]);
+    install_real(&f, "zed", &p, &opts()).unwrap();
+    let theme = "\"theme\": \"dark\"";
+    let edited = read(&target).replace(theme, "\"theme\": \"light\"");
+    fs::write(&target, &edited).unwrap();
+    let expected = SETTINGS.replace(theme, "\"theme\": \"light\"");
+
+    // The first checkpoint (one op left, still removing) cannot be saved.
+    crate::manifest::fault::fail_saves_where(|m| {
+        m.harnesses
+            .get("zed")
+            .is_some_and(|r| r.removing && r.ops.len() == 1)
+    });
+    let first = install::remove("zed", &f.paths, &opts());
+    crate::manifest::fault::clear();
+    assert!(first.is_err());
+    assert_eq!(
+        read(&target),
+        expected,
+        "the user's sibling edit stays and kenari's keys are gone"
+    );
+
+    let report = install::remove("zed", &f.paths, &opts())
+        .expect("kenari's own, already reverted keys are not drift");
+    assert_eq!(read(&target), expected);
+    assert!(!owned_file.exists());
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
+}
+
+/// N4: an undo that rewrote an earlier value (the setting existed before kenari) is also
+/// recognised as done: the key is back to the user's own value, not absent.
+#[test]
+fn a_resumed_remove_accepts_a_key_that_is_back_to_the_users_value() {
+    let f = fx();
+    let original = "{\n  \"theme\": \"dark\",\n  \"model\": \"mine\"\n}\n";
+    let target = f.write("settings.json", original);
+    let owned_file = f.file("kenari.json");
+    let p = plan(vec![
+        owned(&owned_file, "{\"a\":1}\n"),
+        jsonc(
+            &target,
+            vec![Edit::Set {
+                pointer: "/model".into(),
+                value: json!("kenari/glm-5"),
+            }],
+        ),
+    ]);
+    install_real(&f, "zed", &p, &opts()).unwrap();
+    let edited = read(&target).replace("\"dark\"", "\"light\"");
+    fs::write(&target, &edited).unwrap();
+    crate::manifest::fault::fail_saves_where(|m| {
+        m.harnesses
+            .get("zed")
+            .is_some_and(|r| r.removing && r.ops.len() == 1)
+    });
+    assert!(install::remove("zed", &f.paths, &opts()).is_err());
+    crate::manifest::fault::clear();
+    assert_eq!(read(&target), original.replace("\"dark\"", "\"light\""));
+
+    install::remove("zed", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&target), original.replace("\"dark\"", "\"light\""));
+}
+
+/// A value the user really changed is still drift on a resume: only a key that is back
+/// to the user's own value (or absent) counts as already reverted.
+#[test]
+fn a_resumed_remove_still_stops_on_a_value_the_user_changed() {
+    let f = fx();
+    let target = f.write("settings.jsonc", SETTINGS);
+    let owned_file = f.file("kenari.json");
+    // The owned file is undone first, the patch is still to do.
+    let p = plan(vec![
+        jsonc(&target, kenari_edits()),
+        owned(&owned_file, "{\"a\":1}\n"),
+    ]);
+    install_real(&f, "zed", &p, &opts()).unwrap();
+    crate::manifest::fault::fail_saves_where(|m| {
+        m.harnesses
+            .get("zed")
+            .is_some_and(|r| r.removing && r.ops.len() == 1)
+    });
+    assert!(install::remove("zed", &f.paths, &opts()).is_err());
+    crate::manifest::fault::clear();
+    assert!(!owned_file.exists(), "the first undo happened");
+
+    let edited = read(&target).replace("kenari/glm-5", "somebody-elses");
+    fs::write(&target, &edited).unwrap();
+    let err = install::remove("zed", &f.paths, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("/model") && err.contains("--force"), "{err}");
+    assert_eq!(read(&target), edited, "nothing was touched");
+}
+
+/// N4: an undo command recorded as run is not run again. Remove stopped between the
+/// undo and its checkpoint; the re-run used to schedule the same undo once more, and an
+/// undo that removes one entry from a list removes an unrelated second one.
+#[cfg(unix)]
+#[test]
+fn a_resumed_remove_never_runs_an_undo_command_a_second_time() {
+    let f = fx();
+    let log = f.file("undo.log");
+    fs::create_dir_all(f.file("")).unwrap();
+    let owned_file = f.file("kenari.json");
+    let undo = sh(
+        "echo undone >> \"$0\"",
+        &[lit(log.to_str().unwrap())],
+        vec![],
+        None,
+    );
+    let run = sh("true", &[], vec![], Some(undo));
+    let p = plan(vec![run, owned(&owned_file, "{\"a\":1}\n")]);
+    install_real(&f, "zed", &p, &opts()).unwrap();
+
+    // The undo runs, then the checkpoint that records it cannot be saved.
+    fail_the_checkpoint_that_empties("zed");
+    let first = install::remove("zed", &f.paths, &opts());
+    crate::manifest::fault::clear();
+    assert!(first.is_err());
+    assert_eq!(read(&log), "undone\n");
+    assert_eq!(
+        manifest_json(&f)["harnesses"]["zed"]["undo_started"],
+        json!(true),
+        "the record says the undo was started"
+    );
+
+    let report = install::remove("zed", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&log), "undone\n", "the undo ran a second time");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("did not run it again")),
+        "says what it skipped and why: {:?}",
+        report.warnings
+    );
+    assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
+}
+
+/// N4: the undo is recorded as started before it runs. When that cannot be saved the
+/// command does not run at all, and the next remove runs it once.
+#[cfg(unix)]
+#[test]
+fn an_undo_command_does_not_run_when_the_record_that_it_started_cannot_be_saved() {
+    let f = fx();
+    let log = f.file("undo.log");
+    fs::create_dir_all(f.file("")).unwrap();
+    let undo = sh(
+        "echo undone >> \"$0\"",
+        &[lit(log.to_str().unwrap())],
+        vec![],
+        None,
+    );
+    install_real(
+        &f,
+        "zed",
+        &plan(vec![sh("true", &[], vec![], Some(undo))]),
+        &opts(),
+    )
+    .unwrap();
+
+    crate::manifest::fault::fail_saves_where(|m| {
+        m.harnesses.get("zed").is_some_and(|r| r.undo_started)
+    });
+    let first = install::remove("zed", &f.paths, &opts());
+    crate::manifest::fault::clear();
+    let error = first.unwrap_err().to_string();
+    assert!(error.contains("did not run the undo"), "{error}");
+    assert!(!log.exists(), "the command ran without a record of it");
+
+    install::remove("zed", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&log), "undone\n");
+}
+
+/// N4: an undo that failed did not happen, so the next remove runs it.
+#[cfg(unix)]
+#[test]
+fn an_undo_command_that_failed_is_run_again_by_the_next_remove() {
+    let f = fx();
+    let log = f.file("undo.log");
+    let gate = f.file("gate");
+    fs::create_dir_all(f.file("")).unwrap();
+    let undo = sh(
+        "[ -f \"$1\" ] && echo undone >> \"$0\"",
+        &[lit(log.to_str().unwrap()), lit(gate.to_str().unwrap())],
+        vec![],
+        None,
+    );
+    let p = plan(vec![sh("true", &[], vec![], Some(undo))]);
+    install_real(&f, "zed", &p, &opts()).unwrap();
+
+    assert!(install::remove("zed", &f.paths, &opts()).is_err());
+    assert!(!log.exists());
+    fs::write(&gate, "").unwrap();
+    let report = install::remove("zed", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&log), "undone\n", "the failed undo is tried again");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
+}
+
+/// Every backup under kenari's state that holds `KEY`.
+fn key_bearing_backups(f: &Fx, target: &Path) -> Vec<PathBuf> {
+    store::list_backups(&f.paths, target)
+        .into_iter()
+        .filter(|b| fs::read_to_string(b).is_ok_and(|t| t.contains(KEY)))
+        .collect()
+}
+
+/// G2: remove reverts a file that holds the key, which takes a backup that holds it too.
+/// The checkpoint then cannot be saved, so the manifest on disk never heard of that
+/// backup. On the re-run the file is already reverted and the backup was never found:
+/// `logout` and `remove` could not purge it.
+#[cfg(unix)]
+#[test]
+fn a_backup_taken_by_a_remove_whose_checkpoint_failed_is_never_left_untracked() {
+    let f = fx();
+    let target = f.write("providers.json", "{\n  \"mine\": true\n}\n");
+    install_real(&f, "cline", &key_plan(&target), &key_opts()).unwrap();
+    assert!(
+        key_bearing_backups(&f, &target).is_empty(),
+        "the install backed up a file without the key"
+    );
+
+    fail_the_checkpoint_that_empties("cline");
+    let first = install::remove("cline", &f.paths, &opts());
+    crate::manifest::fault::clear();
+    let error = first.unwrap_err().to_string();
+    assert_eq!(read(&target), "{\n  \"mine\": true\n}\n", "it did revert");
+
+    // Whatever holds the key must be on the disk manifest, or be gone.
+    let disk = Manifest::read(&f.paths).unwrap();
+    let tracked: Vec<PathBuf> = disk
+        .harnesses
+        .values()
+        .flat_map(|r| r.secret_copies.iter())
+        .chain(disk.pending_purge.iter())
+        .map(|c| c.path.clone())
+        .collect();
+    for backup in key_bearing_backups(&f, &target) {
+        assert!(
+            tracked.contains(&backup),
+            "{} holds the key and the manifest does not know it: {error}",
+            backup.display()
+        );
+    }
+
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    install::purge_key_backups(&f.paths, &opts()).unwrap();
+    assert!(
+        key_bearing_backups(&f, &target).is_empty(),
+        "a key-bearing backup outlived remove and logout"
+    );
+}
+
+/// A12: a key the user's file already held as an object's member name is not in the
+/// manifest either, and remove still gives the file back exactly.
+#[test]
+fn the_key_as_a_member_name_never_reaches_the_manifest_and_remove_restores_it() {
+    let f = fx();
+    let original = format!(
+        "{{\n  \"providers\": {{ \"{KEY}\": {{ \"url\": \"old\", \"{KEY}\": 1 }} }},\n  \"mine\": true\n}}\n"
+    );
+    let target = f.write("providers.json", &original);
+    let mut p = plan(vec![jsonc(
+        &target,
+        vec![Edit::Set {
+            pointer: "/providers".into(),
+            value: json!({"kenari": {"apiKey": KEY_PLACEHOLDER}}),
+        }],
+    )]);
+    p.secret_copies = vec![secret(&target)];
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+    let manifest = fs::read_to_string(f.paths.manifest_file()).unwrap();
+    assert!(
+        !manifest.contains(KEY) && !manifest.contains("abcdef1234567890"),
+        "the key is in the manifest as a member name: {manifest}"
+    );
+    // A second install, and a rotation, keep it out too.
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+    assert!(!fs::read_to_string(f.paths.manifest_file())
+        .unwrap()
+        .contains(KEY));
+
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&target), original, "the user's own bytes come back");
+}
+
+/// The plan of G3: its only trace of the key is an upserted element's identity.
+fn identity_only_plan(target: &Path) -> InstallPlan {
+    let mut p = plan(vec![jsonc(
+        target,
+        vec![Edit::Upsert {
+            pointer: "/keys".into(),
+            key: "id",
+            value: json!({"id": KEY_PLACEHOLDER, "note": "kenari"}),
+        }],
+    )]);
+    p.secret_copies = vec![secret(target)];
+    p
+}
+
+const IDENTITY_ORIGINAL: &str = "{\n  \"keys\": [{ \"id\": \"mine\", \"note\": \"x\" }]\n}\n";
+
+/// G3: remove has no key, and the record's element identity is the placeholder. It must
+/// find the element by what the file holds, not fail for want of a key it could read.
+#[test]
+fn an_upsert_whose_identity_is_only_the_key_is_removed_without_a_key() {
+    let f = fx();
+    let target = f.write("keys.json", IDENTITY_ORIGINAL);
+    install_real(&f, "cline", &identity_only_plan(&target), &key_opts()).unwrap();
+    assert!(read(&target).contains(KEY));
+    assert!(!fs::read_to_string(f.paths.manifest_file())
+        .unwrap()
+        .contains(KEY));
+
+    install::remove("cline", &f.paths, &opts()).expect("remove finds its element without a key");
+    assert_eq!(read(&target), IDENTITY_ORIGINAL);
+    assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
+}
+
+/// G3: a sync under a rotated key must find the element the old key identifies, replace
+/// it, and leave the user's own element alone.
+#[test]
+fn an_upsert_whose_identity_is_only_the_key_syncs_under_a_rotated_key() {
+    let f = fx();
+    let target = f.write("keys.json", IDENTITY_ORIGINAL);
+    let p = identity_only_plan(&target);
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+
+    let rotated = "kn-ZZZZZZZZ99999999zzzz";
+    install::sync("cline", &p, rotated, &f.paths, &key_opts())
+        .expect("the element the old key identifies is found");
+    let text = read(&target);
+    assert!(text.contains(rotated) && !text.contains(KEY), "{text}");
+    assert!(
+        text.contains("\"mine\""),
+        "the user's element is untouched: {text}"
+    );
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&target), IDENTITY_ORIGINAL);
+}
+
+/// G4: the user's own value held the key K1 when they installed; a sync under K2 must
+/// not turn that before-image into K2.
+#[test]
+fn syncing_under_a_new_key_keeps_the_users_before_image_that_held_the_old_one() {
+    let f = fx();
+    let original = format!("{{\n  \"pinned\": \"{KEY}\",\n  \"mine\": true\n}}\n");
+    let target = f.write("providers.json", &original);
+    let mut p = plan(vec![jsonc(
+        &target,
+        vec![
+            Edit::Set {
+                pointer: "/pinned".into(),
+                value: json!("kenari-owned"),
+            },
+            Edit::Merge {
+                pointer: "/providers/kenari".into(),
+                value: json!({"apiKey": KEY_PLACEHOLDER}),
+            },
+        ],
+    )]);
+    p.secret_copies = vec![secret(&target)];
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+
+    let rotated = "kn-ZZZZZZZZ99999999zzzz";
+    install::sync("cline", &p, rotated, &f.paths, &key_opts()).unwrap();
+    assert!(read(&target).contains(rotated));
+    let manifest = fs::read_to_string(f.paths.manifest_file()).unwrap();
+    assert!(!manifest.contains(rotated), "the current key: {manifest}");
+
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(
+        read(&target),
+        original,
+        "the value the user had held the old key, not the new one"
+    );
 }

@@ -19,8 +19,12 @@
 //! `removing` and saved before the first undo, and each completed undo is saved as it
 //! happens, so a failure at any point (an undo that fails, a manifest that cannot be
 //! saved at the end) leaves a record that says exactly what is left. Running `remove`
-//! again resumes it, and an undo that was done but not yet saved is recognised as done.
-//! `install` and `sync` refuse a harness in that state.
+//! again resumes it, and an undo that was done but not yet saved is recognised as done:
+//! a file that is already back to the user's values, whatever else was edited in it
+//! since, and an undo command that the record says was started, which is never run a
+//! second time (N4). A backup taken by an undo whose checkpoint then cannot be saved is
+//! deleted rather than left unrecorded (G2). `install` and `sync` refuse a harness in
+//! that state.
 //!
 //! Re-applying over an existing record (`sync`, or `install` run twice) first reverts
 //! the old patch against the file and applies the new one on top, so the recorded
@@ -1089,6 +1093,7 @@ fn apply_plan(
             ops,
             secret_copies,
             removing: false,
+            undo_started: false,
         },
     );
     if let Err(error) = locked.save(paths) {
@@ -1121,6 +1126,51 @@ fn apply_plan(
         }
     }
     Ok(report)
+}
+
+/// The record of the harness a `remove` is working through.
+fn removal_record<'a>(locked: &'a mut LockedManifest, harness_id: &str) -> &'a mut HarnessRecord {
+    locked
+        .manifest_mut()
+        .harnesses
+        .get_mut(harness_id)
+        .expect("the record is being removed by this run")
+}
+
+/// Save the manifest after an op of a `remove`. The key-bearing backups taken since the
+/// last save are in no manifest on disk if this fails, so neither `remove` nor `logout`
+/// could ever purge them: they are deleted now instead (G2), and the ones that cannot be
+/// deleted are returned for the user. What the retry will find is a file that is already
+/// reverted and no backup of it, which is what it should find.
+fn save_tracking_backups(
+    locked: &LockedManifest,
+    paths: &Paths,
+    tx: &Tx<'_>,
+    saved: &mut usize,
+) -> std::result::Result<(), (Error, Vec<String>)> {
+    let result = locked.save(paths);
+    let untracked = &tx.key_backups[*saved..];
+    *saved = tx.key_backups.len();
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let problems = untracked
+                .iter()
+                .filter_map(|kept| {
+                    store::remove_file(&kept.backup)
+                        .err()
+                        .map(|e| purge_failure(&kept.backup, &e))
+                })
+                .collect();
+            Err((error, problems))
+        }
+    }
+}
+
+fn add_problems(text: &mut String, problems: &[String]) {
+    for problem in problems {
+        text.push_str(&format!("\n  - {problem}"));
+    }
 }
 
 /// Undo `harness_id`, write-ahead (R26). The record is saved as `removing` before the
@@ -1174,12 +1224,26 @@ fn remove_with(
         resuming: record.removing,
     };
     // Every drift check happens before the first change, so a stop leaves things as
-    // they were.
+    // they were. The undo command of the last op may have been started by a run that
+    // stopped before it could record that it finished: a command is not idempotent, so
+    // it is not run again (N4).
     let cleanups: Vec<Cleanup> = record
         .ops
         .iter()
         .rev()
-        .map(|op| prepare_undo(&prep, op, true))
+        .enumerate()
+        .map(|(i, op)| match op {
+            OpRecord::Run {
+                command,
+                undo: Some(undo),
+            } if i == 0 && record.undo_started => Ok(Cleanup::Forget {
+                warning: Some(format!(
+                    "an earlier `kenari remove {harness_id}` started the undo of `{command}` and stopped before it recorded that it finished, so kenari did not run it again. If it did not finish, run it yourself: {}",
+                    show_undo(undo)
+                )),
+            }),
+            _ => prepare_undo(&prep, op, true),
+        })
         .collect::<Result<_>>()?;
 
     if opts.dry_run {
@@ -1199,14 +1263,24 @@ fn remove_with(
     locked.save(paths)?;
 
     let mut tx = Tx::new(paths, opts, machine, "");
+    // Backups in the record in memory, and the ones the manifest on disk knows of.
     let mut recorded_backups = 0;
+    let mut saved_backups = 0;
     for cleanup in &cleanups {
+        if matches!(cleanup, Cleanup::Undo { .. }) {
+            // Write ahead again: a command that ran and whose checkpoint then failed
+            // must be known to have been started (N4). If this cannot be saved the
+            // command does not run.
+            removal_record(locked, harness_id).undo_started = true;
+            if let Err(error) = locked.save(paths) {
+                removal_record(locked, harness_id).undo_started = false;
+                return Err(Error::Message(format!(
+                    "{error}\nkenari did not run the undo command, because it could not save its progress first. {finish}"
+                )));
+            }
+        }
         let outcome = tx.perform_cleanup(cleanup, &mut report);
-        let rec = locked
-            .manifest_mut()
-            .harnesses
-            .get_mut(harness_id)
-            .expect("the record is being removed by this run");
+        let rec = removal_record(locked, harness_id);
         // Keep telling where the key is, whatever happened.
         for kept in &tx.key_backups[recorded_backups..] {
             rec.secret_copies.push(backup_record(
@@ -1215,19 +1289,29 @@ fn remove_with(
             ));
         }
         recorded_backups = tx.key_backups.len();
+        // A command that failed did not happen: the next remove may run it.
+        rec.undo_started = false;
         if let Err(error) = outcome {
             // The op that failed, and the ones before it, stay recorded.
-            let _ = locked.save(paths);
-            return Err(Error::Message(format!(
+            let mut text = format!(
                 "{error}\nkenari stopped part way. What was already undone stays undone; {finish}"
-            )));
+            );
+            if let Err((_, problems)) =
+                save_tracking_backups(locked, paths, &tx, &mut saved_backups)
+            {
+                add_problems(&mut text, &problems);
+            }
+            return Err(Error::Message(text));
         }
         // Checkpoint: this undo is done, and the last op is the one it undid.
         rec.ops.pop();
-        if let Err(error) = locked.save(paths) {
-            return Err(Error::Message(format!(
-                "{error}\nkenari undid that but could not save its progress. {finish}"
-            )));
+        if let Err((error, problems)) =
+            save_tracking_backups(locked, paths, &tx, &mut saved_backups)
+        {
+            let mut text =
+                format!("{error}\nkenari undid that but could not save its progress. {finish}");
+            add_problems(&mut text, &problems);
+            return Err(Error::Message(text));
         }
     }
 

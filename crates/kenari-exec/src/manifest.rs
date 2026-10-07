@@ -71,6 +71,13 @@ pub struct HarnessRecord {
     /// stopped. `install` and `sync` refuse a harness in this state.
     #[serde(default, skip_serializing_if = "is_false")]
     pub removing: bool,
+    /// While `removing`: the undo command of the last op in `ops` was started and not
+    /// yet recorded as finished. A command is not idempotent (it may remove one entry
+    /// from a list), so a re-run that finds this set does not run it again and says so
+    /// (N4). Saved before the command runs, cleared when the op is popped or the command
+    /// failed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub undo_started: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -396,6 +403,7 @@ mod tests {
                     },
                 ],
                 removing: false,
+                undo_started: false,
             },
         );
         m

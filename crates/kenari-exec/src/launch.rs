@@ -189,6 +189,12 @@ pub(crate) fn launch_with(
                     failed.error,
                     failed.path.display()
                 );
+                if !failed.marked {
+                    let _ = writeln!(
+                        diag,
+                        "warning: nothing could be written to mark it as one to keep either, so a later kenari may delete it. Copy what you need out of it now"
+                    );
+                }
             }
         }
     } else {

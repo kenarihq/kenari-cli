@@ -79,13 +79,21 @@ Runs after FX-core and FX-edit land.
 
 Astra's round-2 verification (`.review/verify2.astra.md`): A3, A5, A6, A7, A9, A11, N1, N2 and N3 are verified fixed, and A8 is accepted by R19. Still open, each a release blocker for 1.0 (nothing is released yet, so M1 merges to `main` with these tracked here):
 
-1. A10: a failed preservation can still end with a sweep deleting the only session copy.
-2. G1: writing the preservation marker can truncate a symlink target.
-3. A12, G2: the current key can remain in manifest member names, or in a backup left untracked after a checkpoint failure.
-4. N4: a resumed `remove` can repeat a non-idempotent undo or reject an already-completed patch.
-5. G4: key rotation rewrites the user's historical before-image.
-6. G3: key-only `Upsert` identities block normal removal.
+1. A10: a failed preservation can still end with a sweep deleting the only session copy. Fixed in `kenari-exec` (R31).
+2. G1: writing the preservation marker can truncate a symlink target. Fixed in `kenari-exec` (R31).
+3. A12, G2: the current key can remain in manifest member names, or in a backup left untracked after a checkpoint failure. Fixed in `kenari-exec` (R32, R33).
+4. N4: a resumed `remove` can repeat a non-idempotent undo or reject an already-completed patch. Fixed in `kenari-exec` (R33).
+5. G4: key rotation rewrites the user's historical before-image. Fixed in `kenari-exec` (R32).
+6. G3: key-only `Upsert` identities block normal removal. Fixed in `kenari-exec` (R32).
 7. G5: the new directory warnings print unredacted text on stderr.
 8. A4: overlapping child-after-parent histories in `Applied::merge` still give false drift.
 9. A2 (test only): the forced-file logout regression must go through `clear_all` with `KENARI_CREDENTIAL_STORE=file` set.
 10. A1 (test only): the MSRV CI job must read `rust-version` from `Cargo.toml` and fail on a mismatch.
+
+### Round 3 decisions (`kenari-exec`)
+
+| # | Decision |
+|---|---|
+| R31 | **Keeping a run directory is durable and never writes through a link** (A10, G1). `keep` marks the directory while it still holds the lock: first by renaming its own lock file to `<id>.keep` beside the directory (a rename needs no new inode and no data block, so it works on a full disk), then, if that fails, by making `.kenari-keep` inside it with `create_new`, which neither follows nor truncates a link at that name. Any entry at either path, a dangling link included, counts as a mark. The sweep looks for a mark before the lock and again once it holds it. When nothing could be marked and the rename failed too, the warning says a later kenari may delete the directory. A `.keep` whose directory is gone is removed by the sweep. |
+| R32 | **The key is hidden in object member names, and the key a revert puts back is the one the file holds** (A12, G3, G4). `placeholderize` and `restorable` map member names like values, and rotation matching understands a placeholder in a name. A revert restores the user's own values with the key found in the file where kenari wrote it, and only without one with the key it was given, so a sync under a new key does not rewrite the before-image. When the key is only an upserted element's identity, it is found from the element whose identity and shape match. After a sync under a new key the manifest holds the user's old value with the old key in it verbatim, which R20 allows (it is the user's value and no longer kenari's current key). |
+| R33 | **`remove` resumes without repeating or rejecting its own work** (N4, G2). The record gains `undo_started`, saved before an undo command runs and cleared when the op is popped or the command failed. A re-run that finds it set does not run the command again and says so (at most once, since whether it finished is not knowable). An undo command is not run at all when that record cannot be saved. A patch is recognised as already reverted when the file equals the recorded pre-image, or when every key kenari set is back to the user's value or absent, whatever else was edited in the file. A key-bearing backup taken by an undo whose checkpoint cannot be saved is deleted (the file is already reverted, and `remove` purges these anyway), and one that cannot be deleted is named in the error. |
