@@ -16,7 +16,8 @@
 //! router. Each reads what the real one reads and reports it, so a test can see what the
 //! plan put where the harness looks:
 //!
-//! - `opencode` (Env): `OPENCODE_CONFIG_CONTENT` and `KENARI_API_KEY` from the environment;
+//! - `opencode` (Env): `OPENCODE_CONFIG_CONTENT` and the key variable its `env` list names
+//!   (a name made for the launch, R81);
 //! - `qwen` (Overlay): the temp file `QWEN_CODE_SYSTEM_SETTINGS_PATH` names, read while the
 //!   session runs, with its mode;
 //! - `aider` (Flags): `--model`, `--openai-api-base` and the three files its flags name
@@ -421,13 +422,12 @@ fn family_session(kind: &str, args: &[String]) {
             let model = model.strip_prefix("kenari/").unwrap_or(model).to_string();
             let provider = &config["provider"]["kenari"];
             let headers = string_map(&provider["options"]["headers"]);
+            // The key is in the variable the provider's `env` list names, as OpenCode
+            // finds it.
+            let key_var = provider["env"][0].as_str().unwrap_or_default().to_string();
+            report["key_var"] = json!(key_var);
             if let Some(base) = provider["api"].as_str() {
-                target = Some((
-                    base.to_string(),
-                    model,
-                    env.get("KENARI_API_KEY").cloned(),
-                    headers,
-                ));
+                target = Some((base.to_string(), model, env.get(&key_var).cloned(), headers));
             }
         }
         "qwen" => {
@@ -456,6 +456,7 @@ fn family_session(kind: &str, args: &[String]) {
                 .find(|m| m["id"] == model.as_str())
                 .cloned()
                 .unwrap_or(Value::Null);
+            report["key_var"] = entry["envKey"].clone();
             if let Some(base) = entry["baseUrl"].as_str() {
                 let key = entry["envKey"]
                     .as_str()
@@ -508,12 +509,28 @@ fn family_session(kind: &str, args: &[String]) {
             let dir = env.get("PI_CODING_AGENT_DIR").cloned().unwrap_or_default();
             report["dir"] = json!(dir);
             report["listing"] = listing(&dir);
-            // No file of the session's own may hold the key: it is in the environment only.
+            report["models_file"] = file_report(&format!("{dir}/models.json"));
+            // `apiKey` is a reference to a variable (`$NAME`), resolved here as Pi
+            // resolves it. No file of the session's own may hold the key: it is in the
+            // environment only.
+            let reference = report["models_file"]["contents"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .and_then(|doc| {
+                    doc["providers"]["kenari"]["apiKey"]
+                        .as_str()
+                        .map(str::to_string)
+                });
+            let key_var = reference
+                .as_deref()
+                .and_then(|r| r.strip_prefix('$'))
+                .unwrap_or_default()
+                .to_string();
+            report["key_var"] = json!(key_var);
             report["files_with_the_key"] = json!(env
-                .get("KENARI_API_KEY")
+                .get(&key_var)
                 .map(|key| files_containing(std::path::Path::new(&dir), key))
                 .unwrap_or_default());
-            report["models_file"] = file_report(&format!("{dir}/models.json"));
             // The user's own file, read through the link the plan left in place.
             report["settings_before"] =
                 json!(std::fs::read_to_string(format!("{dir}/settings.json")).ok());

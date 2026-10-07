@@ -70,7 +70,6 @@ pub fn launch(
         state: &paths.state,
         router: *router,
         exclude: &exclude,
-        strict_key_env: STRICT_KEY_ENV,
     };
     launch_with(plan, key.map(ApiKey::expose), &host, &mut io::stderr())
 }
@@ -89,18 +88,7 @@ pub(crate) struct Host<'a> {
     pub state: &'a Path,
     pub router: RouterInputs<'a>,
     pub exclude: &'a [PathBuf],
-    /// R81: also remove the legacy key names from what the plan itself assigns, not
-    /// only from what the child would inherit. See [`STRICT_KEY_ENV`].
-    pub strict_key_env: bool,
 }
-
-/// R81 transition switch. A harness module that has moved to `SharedCx::key_env` never
-/// assigns `KENARI_API_KEY`, so removing it after the plan's assignments changes nothing
-/// for it. Modules still on the `KEY_ENV` constant do assign it, and stop working under
-/// `true`. Flip this to `true` (and delete the switch) in the change that moves the last
-/// module; `the_legacy_key_name_is_removed_even_when_the_plan_assigns_it` already pins
-/// the strict behaviour.
-const STRICT_KEY_ENV: bool = false;
 
 pub(crate) fn launch_with(
     plan: &LaunchPlan,
@@ -193,10 +181,8 @@ pub(crate) fn launch_with(
     }
     // R81: whatever the plan did, the legacy names do not reach the child, so a reference
     // to one that a user wrote in a file the harness loads resolves to nothing.
-    if host.strict_key_env {
-        for name in kenari_core::endpoint::LEGACY_KEY_ENVS {
-            command.env_remove(name);
-        }
+    for name in kenari_core::endpoint::LEGACY_KEY_ENVS {
+        command.env_remove(name);
     }
 
     for notice in &plan.notices {

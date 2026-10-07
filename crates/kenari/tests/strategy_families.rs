@@ -3,7 +3,7 @@
 //!
 //! | family | harness | what the stand-in reads |
 //! |---|---|---|
-//! | Env | OpenCode | `OPENCODE_CONFIG_CONTENT` and `KENARI_API_KEY` |
+//! | Env | OpenCode | `OPENCODE_CONFIG_CONTENT` and the key variable its `env` list names |
 //! | Overlay | Qwen Code | the private temp file `QWEN_CODE_SYSTEM_SETTINGS_PATH` names |
 //! | Flags | Aider | the arguments and the three files they name |
 //! | ShadowHome | Pi | `PI_CODING_AGENT_DIR`, a mirror of the user's directory |
@@ -95,6 +95,23 @@ fn assert_request(rig: &Rig, harness_and_version: &str) {
     );
 }
 
+/// The variable the key travels in (R81): `KENARI_KEY_` and 16 uppercase hex digits, the
+/// one the harness's own configuration names, holding the key; the old `KENARI_API_KEY`
+/// is not in the child's environment at all.
+fn assert_key_variable(report: &Value) -> String {
+    let name = report["key_var"].as_str().unwrap_or_default().to_string();
+    assert!(
+        kenari_core::endpoint::is_launch_key_env(&name),
+        "the configuration names {name:?}"
+    );
+    assert_eq!(report["env"][&name], KEY);
+    assert!(
+        report["env"].get("KENARI_API_KEY").is_none(),
+        "the legacy name reached the child"
+    );
+    name
+}
+
 fn response_status(report: &Value) -> u64 {
     report["responses"][0]["status"].as_u64().unwrap_or(0)
 }
@@ -113,10 +130,14 @@ fn env_family_the_config_and_the_key_reach_the_child_as_variables_and_nothing_is
         .assert()
         .success();
     let report = rig.home.report();
-    assert_eq!(report["env"]["KENARI_API_KEY"], KEY);
+    let name = assert_key_variable(&report);
     let config = &report["config"];
     assert_eq!(config["model"], "kenari/glm-5-2");
-    assert_eq!(config["provider"]["kenari"]["env"][0], "KENARI_API_KEY");
+    assert_eq!(config["provider"]["kenari"]["env"][0], name.as_str());
+    assert_eq!(
+        config["provider"]["kenari"]["options"]["apiKey"],
+        format!("{{env:{name}}}")
+    );
     // The config names the variable; the key is not in it.
     assert!(!report["env"]["OPENCODE_CONFIG_CONTENT"]
         .as_str()
@@ -157,7 +178,11 @@ fn overlay_family_a_private_temp_file_reaches_the_child_and_is_deleted_after_it(
     let settings: Value = serde_json::from_str(text).unwrap();
     assert_eq!(settings["model"]["name"], "glm-5-2");
     assert_eq!(settings["security"]["auth"]["selectedType"], "openai");
-    assert_eq!(report["env"]["KENARI_API_KEY"], KEY);
+    let name = assert_key_variable(&report);
+    assert_eq!(
+        settings["modelProviders"]["openai"][0]["envKey"],
+        name.as_str()
+    );
     assert_eq!(report["args"], json!(["-p", "hi"]));
     assert_eq!(response_status(&report), 200);
     assert_request(&rig, "qwen/0.25.0");
@@ -264,13 +289,13 @@ fn shadow_home_family_the_mirror_reaches_the_child_and_what_it_saves_is_written_
         models["providers"]["kenari"]["baseUrl"],
         format!("{}/v1", rig.gateway.url())
     );
-    assert_eq!(models["providers"]["kenari"]["apiKey"], "$KENARI_API_KEY");
+    let name = assert_key_variable(&report);
+    assert_eq!(models["providers"]["kenari"]["apiKey"], format!("${name}"));
     assert!(
         models["providers"]["mine"].is_object(),
         "the user's provider is kept"
     );
     assert_eq!(report["files_with_the_key"], json!([]));
-    assert_eq!(report["env"]["KENARI_API_KEY"], KEY);
     let args = report["args"].as_array().unwrap();
     assert_eq!(
         args[..4],

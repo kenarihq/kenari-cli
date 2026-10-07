@@ -67,7 +67,6 @@ impl Sandbox {
             state: &self.state,
             router: RouterInputs::default(),
             exclude: &self.exclude,
-            strict_key_env: true,
         }
     }
 
@@ -348,44 +347,6 @@ fn the_legacy_key_name_is_removed_even_when_the_plan_assigns_it() {
     assert_eq!(
         fs::read_to_string(&out).unwrap(),
         "legacy=[] via_value=[] launch=[kn-ambient123456789]\n"
-    );
-}
-
-// The transition mode (modules not yet on `SharedCx::key_env`) still delivers an explicit
-// assignment, and still drops the inherited one.
-#[cfg(unix)]
-#[test]
-fn the_transition_mode_keeps_only_what_the_plan_assigns() {
-    let _guard = serial();
-    let mut sb = Sandbox::new();
-    sb.env
-        .insert("KENARI_API_KEY".into(), "kn-ambient123456789".into());
-    let out = sb.path("env.out");
-    let plan = sh(&format!(
-        "echo \"legacy=[$KENARI_API_KEY]\" > {}",
-        out.display()
-    ));
-    let mut host = sb.host();
-    host.strict_key_env = false;
-    let mut diag = Vec::new();
-    assert_eq!(
-        launch_with(&plan, Some("kn-ambient123456789"), &host, &mut diag).unwrap(),
-        0
-    );
-    assert_eq!(fs::read_to_string(&out).unwrap(), "legacy=[]\n");
-    let out2 = sb.path("env2.out");
-    let plan = sh(&format!(
-        "echo \"legacy=[$KENARI_API_KEY]\" > {}",
-        out2.display()
-    ))
-    .env("KENARI_API_KEY", EnvValue::Key);
-    assert_eq!(
-        launch_with(&plan, Some("kn-ambient123456789"), &host, &mut diag).unwrap(),
-        0
-    );
-    assert_eq!(
-        fs::read_to_string(&out2).unwrap(),
-        "legacy=[kn-ambient123456789]\n"
     );
 }
 
@@ -1479,7 +1440,6 @@ fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
             state: &state,
             router: RouterInputs::default(),
             exclude: &[],
-            strict_key_env: true,
         };
         launch_with(&first, None, &host, &mut io::sink())
     });

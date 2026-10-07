@@ -68,6 +68,19 @@ fn field<'a>(report: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {name}= line in:\n{report}"))
 }
 
+/// The variable the key travelled in (R81): a name made for the launch, holding the key,
+/// with the old `KENARI_API_KEY` not in the child's environment at all.
+fn key_variable(report: &str) -> String {
+    let name = field(report, "keyvar").to_string();
+    assert!(
+        kenari_core::endpoint::is_launch_key_env(&name),
+        "keyvar={name:?} in:\n{report}"
+    );
+    assert_eq!(field(report, "key"), KEY);
+    assert_eq!(field(report, "legacy"), "[]", "{report}");
+    name
+}
+
 /// Everything after the `<marker>` line, up to the next line that starts with `=== `.
 fn section(report: &str, marker: &str) -> String {
     report
@@ -82,7 +95,10 @@ fn section(report: &str, marker: &str) -> String {
 const DROID: &str = r#"
 {
   echo "args=$*"
-  echo "key=$KENARI_API_KEY"
+  KV=$(env | sed -n 's/^\(KENARI_KEY_[0-9A-F]\{16\}\)=.*/\1/p')
+  echo "keyvar=$KV"
+  echo "key=$(printenv "$KV")"
+  echo "legacy=[$KENARI_API_KEY]"
   echo "perms=$(ls -l "$2" | cut -c1-10)"
   echo "file=$2"
   echo "=== settings"
@@ -98,13 +114,14 @@ fn droid_starts_with_a_private_settings_file_that_names_the_key_by_reference() {
 
     assert!(field(&report, "args").starts_with("--settings "));
     assert!(field(&report, "args").ends_with(" exec say hi"));
-    assert_eq!(field(&report, "key"), KEY);
+    let name = key_variable(&report);
     assert_eq!(field(&report, "perms"), "-rw-------");
     let settings: Value = serde_json::from_str(&section(&report, "settings")).unwrap();
     assert_eq!(settings["model"], "custom:glm-5-2");
     let models = settings["customModels"].as_array().unwrap();
     assert!(models.len() > 20, "{} models", models.len());
-    assert!(models.iter().all(|m| m["apiKey"] == "${KENARI_API_KEY}"));
+    let reference = format!("${{{name}}}");
+    assert!(models.iter().all(|m| m["apiKey"] == reference.as_str()));
     let claude = models
         .iter()
         .find(|m| m["model"] == "claude-sonnet-5")
@@ -155,7 +172,10 @@ fn droids_interactive_login_requirement_is_said_before_it_takes_the_terminal() {
 const QWEN: &str = r#"
 {
   echo "args=$*"
-  echo "key=$KENARI_API_KEY"
+  KV=$(env | sed -n 's/^\(KENARI_KEY_[0-9A-F]\{16\}\)=.*/\1/p')
+  echo "keyvar=$KV"
+  echo "key=$(printenv "$KV")"
+  echo "legacy=[$KENARI_API_KEY]"
   echo "file=$QWEN_CODE_SYSTEM_SETTINGS_PATH"
   echo "perms=$(ls -l "$QWEN_CODE_SYSTEM_SETTINGS_PATH" | cut -c1-10)"
   echo "=== settings"
@@ -171,14 +191,14 @@ fn qwen_reads_a_private_system_settings_file_and_the_key_from_its_environment() 
 
     // No `--auth-type` and no `--model`: the file selects both.
     assert_eq!(field(&report, "args"), "-p say hi --yolo");
-    assert_eq!(field(&report, "key"), KEY);
+    let name = key_variable(&report);
     assert_eq!(field(&report, "perms"), "-rw-------");
     let settings: Value = serde_json::from_str(&section(&report, "settings")).unwrap();
     assert_eq!(settings["security"]["auth"]["selectedType"], "openai");
     assert_eq!(settings["model"]["name"], "glm-5-2");
     let openai = settings["modelProviders"]["openai"].as_array().unwrap();
     let glm = openai.iter().find(|m| m["id"] == "glm-5-2").unwrap();
-    assert_eq!(glm["envKey"], "KENARI_API_KEY");
+    assert_eq!(glm["envKey"], name.as_str());
     assert_eq!(glm["wireApi"], "chat-completions");
     assert!(glm["baseUrl"].as_str().unwrap().ends_with("/v1"));
     let anthropic = settings["modelProviders"]["anthropic"].as_array().unwrap();
@@ -229,7 +249,10 @@ fn qwen_keeps_the_users_own_providers_and_says_when_it_cannot_read_them() {
 const GOOSE: &str = r#"
 {
   echo "args=$*"
-  echo "key=$KENARI_API_KEY"
+  KV=$(env | sed -n 's/^\(KENARI_KEY_[0-9A-F]\{16\}\)=.*/\1/p')
+  echo "keyvar=$KV"
+  echo "key=$(printenv "$KV")"
+  echo "legacy=[$KENARI_API_KEY]"
   echo "provider=$GOOSE_PROVIDER"
   echo "model=$GOOSE_MODEL"
   echo "xdg=$XDG_CONFIG_HOME"
@@ -265,7 +288,7 @@ fn goose_sees_a_mirror_of_the_users_config_with_the_owned_providers_added() {
     let report = rig.run("goose", GOOSE, &[], &["session"]);
 
     assert_eq!(field(&report, "args"), "session");
-    assert_eq!(field(&report, "key"), KEY);
+    let name = key_variable(&report);
     assert_eq!(field(&report, "provider"), "kenari");
     assert_eq!(field(&report, "model"), "glm-5-2");
     assert_eq!(field(&report, "root"), "unset");
@@ -288,7 +311,7 @@ fn goose_sees_a_mirror_of_the_users_config_with_the_owned_providers_added() {
     assert!(section(&report, "other").lines().any(|l| l == "other"));
     let provider: Value = serde_json::from_str(&section(&report, "kenari.json")).unwrap();
     assert_eq!(provider["engine"], "openai");
-    assert_eq!(provider["api_key_env"], "KENARI_API_KEY");
+    assert_eq!(provider["api_key_env"], name.as_str());
     assert_eq!(provider["dynamic_models"], false);
     // The origin, and the path the plan sets (Goose would otherwise choose Responses by
     // model name): a `base_path` replaces the path of the URL.
@@ -391,7 +414,10 @@ fn tree(dir: &Path) -> Vec<String> {
 const HERMES: &str = r#"
 {
   echo "args=$*"
-  echo "key=$KENARI_API_KEY"
+  KV=$(env | sed -n 's/^\(KENARI_KEY_[0-9A-F]\{16\}\)=.*/\1/p')
+  echo "keyvar=$KV"
+  echo "key=$(printenv "$KV")"
+  echo "legacy=[$KENARI_API_KEY]"
   echo "home=$HERMES_HOME"
   echo "provider_env=${HERMES_INFERENCE_PROVIDER:-unset}"
   echo "=== dotenv"
@@ -416,7 +442,7 @@ fn hermes_finds_a_dotenv_without_the_stale_key_and_selectors_and_the_real_one_is
 
     let report = rig.run("hermes", HERMES, &[], &["-z", "hi"]);
 
-    assert_eq!(field(&report, "key"), KEY);
+    let name = key_variable(&report);
     assert_eq!(field(&report, "provider_env"), "unset");
     assert_ne!(Path::new(field(&report, "home")), hermes);
     let seen = section(&report, "dotenv");
@@ -431,7 +457,7 @@ fn hermes_finds_a_dotenv_without_the_stale_key_and_selectors_and_the_real_one_is
     }
     assert!(seen.lines().any(|l| l == "WORK_KEY=work-secret"), "{seen}");
     assert!(seen.contains("two words"), "{seen}");
-    assert!(section(&report, "config.yaml").contains("key_env: KENARI_API_KEY"));
+    assert!(section(&report, "config.yaml").contains(&format!("key_env: {name}")));
     assert_eq!(
         std::fs::read_to_string(hermes.join(".env")).unwrap(),
         dotenv,
