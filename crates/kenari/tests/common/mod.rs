@@ -218,6 +218,20 @@ pub fn dead_origin() -> String {
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
+/// Whether the example binary has to be (re)built: it is missing, or its source was
+/// changed after it was built. A targeted `cargo test -p kenari --test e2e` does not build
+/// examples, so an executable that merely exists can be an old one, and the tests would
+/// pass against a producer that is not the one in the tree (R50).
+pub fn fake_harness_is_stale(binary: &Path, source: &Path) -> bool {
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    match (modified(binary), modified(source)) {
+        (None, _) => true,
+        (Some(built), Some(edited)) => edited > built,
+        // No source to compare with (a packaged test run): what is built is what there is.
+        (Some(_), None) => false,
+    }
+}
+
 /// Where the `fake_harness` example was built, building it first when `cargo test` was
 /// asked for one test target only (which does not build examples).
 pub fn fake_harness_binary() -> PathBuf {
@@ -228,7 +242,10 @@ pub fn fake_harness_binary() -> PathBuf {
     let name = format!("fake_harness{}", std::env::consts::EXE_SUFFIX);
     let path = profile_dir.join("examples").join(name);
     BUILD.call_once(|| {
-        if path.exists() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples")
+            .join("fake_harness.rs");
+        if !fake_harness_is_stale(&path, &source) {
             return;
         }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -443,9 +460,32 @@ pub struct Terminal {
     pub output: String,
 }
 
-/// Whether `script(1)` is there to give a command a terminal.
+/// Whether `script(1)` is there to give a command a terminal, and is the util-linux one
+/// the tests' command line is written for (R50). macOS has `/usr/bin/script` too, but it
+/// is the BSD tool and takes neither `-e` nor `-c`.
 pub fn have_a_terminal_tool() -> bool {
-    Path::new("/usr/bin/script").exists()
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let script = Path::new("/usr/bin/script");
+        script.exists()
+            && std::process::Command::new(script)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map(|out| {
+                    script_is_util_linux(&format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    ))
+                })
+                .unwrap_or(false)
+    })
+}
+
+/// Whether the text `script --version` printed is util-linux's.
+pub fn script_is_util_linux(version_output: &str) -> bool {
+    version_output.contains("util-linux")
 }
 
 impl Home {

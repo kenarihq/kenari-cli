@@ -1238,3 +1238,51 @@ fn a_launch_of_an_unconfigured_harness_in_a_terminal_configures_it_first_and_the
         Some("native")
     );
 }
+
+// R50: the interactive tests drive `script -qec <command> /dev/null`, which is util-linux's
+// spelling. macOS ships a BSD `script` at the same path, and the tests must skip there
+// instead of failing on the wrapper.
+#[test]
+fn only_util_linux_script_counts_as_a_terminal_tool() {
+    assert!(script_is_util_linux("script from util-linux 2.41.5\n"));
+    assert!(script_is_util_linux("script from util-linux 2.39\n"));
+    // What BSD `script --version` prints: its usage line.
+    assert!(!script_is_util_linux(
+        "script: illegal option -- -\nusage: script [-aeFkqr] [-t time] [file [command ...]]\n"
+    ));
+    assert!(!script_is_util_linux(""));
+}
+
+// R50: an example binary that exists is not necessarily current.
+#[test]
+fn the_fake_harness_is_rebuilt_when_its_source_is_newer_than_the_binary() {
+    use std::time::{Duration, SystemTime};
+    let dir = tempfile::tempdir().unwrap();
+    let (binary, source) = (
+        dir.path().join("fake_harness"),
+        dir.path().join("fake_harness.rs"),
+    );
+    assert!(fake_harness_is_stale(&binary, &source), "no binary yet");
+    std::fs::write(&binary, "").unwrap();
+    std::fs::write(&source, "").unwrap();
+    let now = SystemTime::now();
+    let set = |path: &Path, at: SystemTime| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    };
+    set(&binary, now);
+    set(&source, now - Duration::from_secs(60));
+    assert!(
+        !fake_harness_is_stale(&binary, &source),
+        "built after the last edit"
+    );
+    set(&source, now + Duration::from_secs(60));
+    assert!(
+        fake_harness_is_stale(&binary, &source),
+        "edited after the build"
+    );
+}
