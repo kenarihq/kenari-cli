@@ -86,6 +86,48 @@ fn write_exec(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// `probe.output(tool, args, limit)` for a tool [`write_exec`] has just written: tried
+/// again while it "cannot start", up to about two seconds. `None` also means a program
+/// that is not there at all, so this is only for tools that are.
+#[cfg(unix)]
+fn output_of(
+    probe: &RealProbe,
+    tool: &Path,
+    args: &[&str],
+    limit: usize,
+) -> Option<kenari_plan::ProbeOutput> {
+    for _ in 0..100 {
+        if let Some(out) = probe.output(tool, args, limit) {
+            return Some(out);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+// R70: the flake. A script written a moment ago can fail to start with ETXTBSY ("text file
+// busy") when another test thread forks in the instant its write descriptor is open: the
+// child holds a copy until it execs. Writing and closing first does not close that window,
+// so the exec is retried. Held open here on purpose, so the race is deterministic.
+#[cfg(unix)]
+#[test]
+fn a_script_that_is_busy_for_writing_is_retried_until_it_can_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("tool");
+    write_exec(&tool, "#!/bin/sh\necho ran\n");
+    let probe = probe_with_path(dir.path());
+    let held = std::fs::OpenOptions::new().write(true).open(&tool).unwrap();
+    // The premise: while somebody holds it open for writing, one attempt cannot start it.
+    assert_eq!(probe.output(&tool, &[], SMALL_OUTPUT), None);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    let out = output_of(&probe, &tool, &[], SMALL_OUTPUT).expect("started once it was free");
+    assert_eq!(out.text, "ran\n");
+    release.join().unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn resolve_binary_prefers_the_runnable_windows_shim_over_the_bare_one() {
@@ -217,8 +259,7 @@ fn probe_output_returns_stdout_then_stderr_whatever_the_exit_status() {
     write_exec(&tool, "#!/bin/sh\necho out-$1\necho err >&2\nexit 3\n");
     let probe = probe_with_path(dir.path());
     assert_eq!(
-        probe
-            .output(&tool, &["--version"], SMALL_OUTPUT)
+        output_of(&probe, &tool, &["--version"], SMALL_OUTPUT)
             .map(|o| o.text)
             .as_deref(),
         Some("out---version\nerr\n")
@@ -236,7 +277,7 @@ fn probe_output_has_no_stdin_and_only_the_snapshot_environment() {
         "#!/bin/sh\nread line; echo \"stdin=[$line]\"; echo \"var=$KENARI_TEST_VAR home=$HOME\"\n",
     );
     let probe = probe_with_path(dir.path());
-    let out = probe.output(&tool, &[], SMALL_OUTPUT).unwrap().text;
+    let out = output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap().text;
     // HOME is whatever the snapshot says, not the test runner's.
     assert_eq!(out, "stdin=[]\nvar=yes home=/home/test\n");
 }
@@ -259,9 +300,17 @@ fn probe_output_gives_up_after_five_seconds() {
     let tool = dir.path().join("tool");
     write_exec(&tool, "#!/bin/sh\nexec /bin/sleep 30\n");
     let probe = probe_with_path(dir.path());
-    let started = Instant::now();
-    assert_eq!(probe.output(&tool, &[], SMALL_OUTPUT), None);
-    let took = started.elapsed();
+    // A start that failed at once (the busy script of R70) is not the give-up: try again.
+    let mut took = Duration::ZERO;
+    for _ in 0..100 {
+        let started = Instant::now();
+        assert_eq!(probe.output(&tool, &[], SMALL_OUTPUT), None);
+        took = started.elapsed();
+        if took >= Duration::from_secs(1) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(
         took >= Duration::from_secs(5) && took < Duration::from_secs(10),
         "{took:?}"
@@ -569,15 +618,15 @@ fn probe_output_keeps_up_to_the_callers_limit_and_reports_truncation() {
     );
     let probe = probe_with_path(dir.path());
 
-    let whole = probe.output(&tool, &[], 1024 * 1024).unwrap();
+    let whole = output_of(&probe, &tool, &[], 1024 * 1024).unwrap();
     assert_eq!(whole.text.len(), 300_000);
     assert!(!whole.truncated);
 
-    let small = probe.output(&tool, &[], SMALL_OUTPUT).unwrap();
+    let small = output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap();
     assert_eq!(small.text.len(), SMALL_OUTPUT);
     assert!(small.truncated);
 
-    let tiny = probe.output(&tool, &[], 1000).unwrap();
+    let tiny = output_of(&probe, &tool, &[], 1000).unwrap();
     assert_eq!(tiny.text.len(), 1000);
     assert!(tiny.truncated);
 }
@@ -605,7 +654,7 @@ fn a_probe_never_hands_the_kenari_key_to_the_command_it_runs() {
         Os::Linux,
     )
     .without_key("kn-ambient123456789");
-    let out = probe.output(&tool, &[], SMALL_OUTPUT).unwrap().text;
+    let out = output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap().text;
     assert_eq!(out, "named=[] copy=[] other=[kept]\n");
 }
 
@@ -624,7 +673,7 @@ fn a_probe_without_a_known_key_still_drops_the_named_variable() {
         Os::Linux,
     );
     assert_eq!(
-        probe.output(&tool, &[], SMALL_OUTPUT).unwrap().text,
+        output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap().text,
         "named=[]\n"
     );
     // The snapshot itself is untouched: the lookup API still answers what was set.
