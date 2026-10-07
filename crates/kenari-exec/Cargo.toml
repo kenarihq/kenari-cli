@@ -14,6 +14,20 @@ kenari-edit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+dunce.workspace = true
+fs4.workspace = true
+getrandom.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+signal-hook.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ctrlc.workspace = true
+junction.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

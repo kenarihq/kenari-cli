@@ -24,6 +24,14 @@ serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 url = { version = "2", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
+signal-hook = "0.4"
+fs4 = "1"
+getrandom = "0.4"
+junction = "2"
+dunce = "1"
+ctrlc = "3"
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
