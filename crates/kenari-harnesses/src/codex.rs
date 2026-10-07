@@ -26,9 +26,9 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
-    Arg, Detection, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta, OptionSchema,
-    OptionSpec, OptionValueKind, Part, PlanError, Probe, RouterSpec, SharedCx, Strategy, TempId,
-    Tier,
+    Arg, Depth, Detection, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
+    OptionSchema, OptionSpec, OptionValueKind, Part, PlanError, Probe, RouterSpec, SharedCx,
+    Strategy, TempId, Tier, SMALL_OUTPUT,
 };
 
 use crate::common::{
@@ -83,7 +83,8 @@ impl Harness for Codex {
         &META
     }
 
-    fn detect(&self, probe: &dyn Probe) -> Detection {
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
+        let _ = depth;
         let home = state_dir(probe, "CODEX_HOME", ".codex");
         let mut detection = Detection {
             config_paths: vec![home.join("config.toml")],
@@ -92,7 +93,10 @@ impl Harness for Codex {
         let Some(binary) = probe.which("codex") else {
             return detection;
         };
-        if let Some(output) = probe.output(&binary, &["--version"]) {
+        if let Some(output) = probe
+            .output(&binary, &["--version"], SMALL_OUTPUT)
+            .map(|o| o.text)
+        {
             (detection.version, detection.version_raw) = parse_version(&output);
         }
         detection.installed = true;
@@ -110,8 +114,8 @@ impl Harness for Codex {
 
     /// The README's minimum tested version. The Node CLI documents no ceiling, so
     /// there is none here either: the canary widens or narrows it.
-    fn tested(&self) -> VersionReq {
-        VersionReq::parse(">=0.144.1").expect("a valid range")
+    fn tested(&self) -> Option<VersionReq> {
+        Some(VersionReq::parse(">=0.144.1").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
@@ -288,7 +292,8 @@ fn native_base(
         }
     }
     let output = probe
-        .output(binary, &["login", "status"])
+        .output(binary, &["login", "status"], SMALL_OUTPUT)
+        .map(|o| o.text)
         .unwrap_or_default()
         .to_ascii_lowercase();
     if output.contains("logged in using chatgpt") {
@@ -313,7 +318,7 @@ fn native_models(probe: &dyn Probe, binary: &std::path::Path) -> Vec<Value> {
         &["debug", "models"][..],
         &["debug", "models", "--bundled"][..],
     ] {
-        let Some(output) = probe.output(binary, args) else {
+        let Some(output) = probe.output(binary, args, SMALL_OUTPUT).map(|o| o.text) else {
             continue;
         };
         if let Some(Value::Object(mut parsed)) = json_with_array(&output, "models") {

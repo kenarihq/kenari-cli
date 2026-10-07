@@ -16,11 +16,13 @@ pub mod probe;
 
 pub use context::Choices;
 pub use context::{InstallCx, LaunchCx, SharedCx};
-pub use harness::{Detection, Guide, Harness, Kind, Lifecycle, Meta, PlanError, Strategy, Tier};
+pub use harness::{
+    Depth, Detection, Guide, Harness, Kind, Lifecycle, Meta, PlanError, Strategy, Tier,
+};
 pub use install::{Edit, Format, InstallPlan, Op, SecretCopy, KEY_PLACEHOLDER};
 pub use launch::{
     Arg, EnvValue, LaunchPlan, Notice, NoticeLevel, Part, Program, RouterSpec, ShadowContent,
     ShadowFile, ShadowSpec, TempFile, TempId,
 };
 pub use options::{OptionSchema, OptionSpec, OptionValueKind};
-pub use probe::Probe;
+pub use probe::{Probe, ProbeOutput, SMALL_OUTPUT};

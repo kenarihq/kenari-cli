@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use kenari_plan::{Harness, NoticeLevel, PlanError, Probe};
+use kenari_plan::{Depth, Harness, NoticeLevel, PlanError, Probe};
 use serde_json::{json, Value};
 
 use super::*;
@@ -47,7 +47,7 @@ fn claude_adapter_only_detects_installation_and_never_edits_settings() {
     // the file is checked to be byte for byte what it was.
     let settings = "/home/u/claude/settings.json";
     let probe = FakeProbe::new().with_env("CLAUDE_CONFIG_DIR", "/home/u/claude");
-    let detection = Claude.detect(&probe);
+    let detection = Claude.detect(&probe, Depth::Full);
     assert!(!detection.installed);
     assert_eq!(detection.config_paths, vec![PathBuf::from(settings)]);
 
@@ -55,7 +55,7 @@ fn claude_adapter_only_detects_installation_and_never_edits_settings() {
         .with_binary("claude")
         .with_file(settings, "{\"theme\":\"dark\"}\n")
         .with_output("claude", "--version", "2.1.290 (Claude Code)\n");
-    let detection = Claude.detect(&probe);
+    let detection = Claude.detect(&probe, Depth::Full);
     assert!(detection.installed);
     assert_eq!(detection.binary, Some(PathBuf::from("/usr/bin/claude")));
     assert_eq!(detection.config_paths, vec![PathBuf::from(settings)]);
@@ -72,7 +72,7 @@ fn claude_adapter_only_detects_installation_and_never_edits_settings() {
 
 #[test]
 fn detection_without_claude_config_dir_looks_in_the_home_directory() {
-    let detection = Claude.detect(&FakeProbe::new());
+    let detection = Claude.detect(&FakeProbe::new(), Depth::Full);
     assert_eq!(
         detection.config_paths,
         vec![PathBuf::from("/home/u/.claude/settings.json")]
@@ -86,7 +86,7 @@ fn an_unparsable_version_is_kept_as_raw_text() {
         "--version",
         "Claude Code (nightly)\n",
     );
-    let detection = Claude.detect(&probe);
+    let detection = Claude.detect(&probe, Depth::Full);
     assert!(detection.installed);
     assert_eq!(detection.version, None);
     assert_eq!(
@@ -371,7 +371,7 @@ fn claude_settings_env_and_api_key_helper_are_reported_and_left_untouched() {
     let probe = FakeProbe::new()
         .with_binary("claude")
         .with_file(settings, text);
-    let detection = Claude.detect(&probe);
+    let detection = Claude.detect(&probe, Depth::Full);
     assert_eq!(
         detection.extra["settings_conflicts"],
         json!(["settings.env.ANTHROPIC_API_KEY", "settings.apiKeyHelper"])
@@ -662,7 +662,7 @@ fn the_program_is_the_detected_binary_when_there_is_one() {
         kenari_plan::Program::Name("claude")
     );
     let probe = FakeProbe::new().with_binary("claude");
-    let w = world(&[], json!({})).detection(Claude.detect(&probe));
+    let w = world(&[], json!({})).detection(Claude.detect(&probe, Depth::Full));
     assert_eq!(
         launch(&w, &[]).program,
         kenari_plan::Program::Path("/usr/bin/claude".into())
@@ -684,8 +684,14 @@ fn meta_options_and_guide_describe_claude_code() {
             "roles.subagents"
         ]
     );
-    assert!(Claude.tested().matches(&"2.1.282".parse().unwrap()));
-    assert!(!Claude.tested().matches(&"2.1.100".parse().unwrap()));
+    assert!(Claude
+        .tested()
+        .unwrap()
+        .matches(&"2.1.282".parse().unwrap()));
+    assert!(!Claude
+        .tested()
+        .unwrap()
+        .matches(&"2.1.100".parse().unwrap()));
     assert!(Claude.strategies(None).iter().all(|s| s.is_launch()));
     let w = world(&[], json!({}));
     let guide = Claude.guide(&w.shared());

@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use kenari_core::{ModelSpec, Preset};
-use kenari_plan::{Harness, NoticeLevel};
+use kenari_plan::{Depth, Harness, NoticeLevel};
 use serde_json::{json, Value};
 
 use super::*;
@@ -73,7 +73,7 @@ fn codex_adapter_only_detects_installation_and_never_edits_config() {
     // is checked to be what it was.
     let config = "/home/u/codex/config.toml";
     let bare = FakeProbe::new().with_env("CODEX_HOME", "/home/u/codex");
-    let detection = Codex.detect(&bare);
+    let detection = Codex.detect(&bare, Depth::Full);
     assert!(!detection.installed);
     assert!(
         detection.extra.is_null(),
@@ -85,7 +85,7 @@ fn codex_adapter_only_detects_installation_and_never_edits_config() {
         .with_binary("codex")
         .with_file(config, "approval_policy = \"never\"\n")
         .with_output("codex", "--version", "codex-cli 0.144.1\n");
-    let detection = Codex.detect(&found);
+    let detection = Codex.detect(&found, Depth::Full);
     assert!(detection.installed);
     assert_eq!(detection.config_paths, vec![PathBuf::from(config)]);
     assert_eq!(detection.version.unwrap().to_string(), "0.144.1");
@@ -98,7 +98,7 @@ fn codex_adapter_only_detects_installation_and_never_edits_config() {
 #[test]
 fn detection_without_codex_home_looks_in_the_home_directory() {
     assert_eq!(
-        Codex.detect(&FakeProbe::new()).config_paths,
+        Codex.detect(&FakeProbe::new(), Depth::Full).config_paths,
         vec![PathBuf::from("/home/u/.codex/config.toml")]
     );
 }
@@ -359,7 +359,7 @@ fn codex_native_upstream_follows_the_active_login_method() {
         ("API key", "Logged in using an API key\n", API_BASE_URL),
     ] {
         let p = probe().with_output("codex", "login status", output);
-        let detection = Codex.detect(&p);
+        let detection = Codex.detect(&p, Depth::Full);
         assert_eq!(detection.extra["native_base"], expected, "{name}");
         assert!(
             p.asked
@@ -373,7 +373,7 @@ fn codex_native_upstream_follows_the_active_login_method() {
 #[test]
 fn codex_native_upstream_override_and_api_key_fallback_are_deterministic() {
     let p = probe().with_env("KENARI_CODEX_NATIVE_BASE_URL", "https://proxy.example/v1");
-    let detection = Codex.detect(&p);
+    let detection = Codex.detect(&p, Depth::Full);
     assert_eq!(detection.extra["native_base"], "https://proxy.example/v1");
     assert_eq!(detection.extra["login"], "override");
     assert!(
@@ -386,13 +386,16 @@ fn codex_native_upstream_override_and_api_key_fallback_are_deterministic() {
         "login status",
         "Not logged in",
     );
-    assert_eq!(Codex.detect(&p).extra["native_base"], API_BASE_URL);
+    assert_eq!(
+        Codex.detect(&p, Depth::Full).extra["native_base"],
+        API_BASE_URL
+    );
 }
 
 #[test]
 fn codex_native_upstream_fails_closed_when_login_method_is_unknown() {
     let p = probe().with_output("codex", "login status", "Not logged in");
-    let detection = Codex.detect(&p);
+    let detection = Codex.detect(&p, Depth::Full);
     assert!(detection.extra["native_base"].is_null());
     let w = World::new(vec![]).detection(detection);
     let err = w.launch(&Codex, &[]).unwrap_err().to_string();
@@ -406,7 +409,7 @@ fn the_native_catalog_is_read_from_debug_models_then_the_bundled_one() {
     let wrapped = format!("{{\"models\":{}}}", native_models());
     let live = probe().with_output("codex", "debug models", &format!("WARNING: x\n{wrapped}\n"));
     assert_eq!(
-        Codex.detect(&live).extra["models"]
+        Codex.detect(&live, Depth::Full).extra["models"]
             .as_array()
             .unwrap()
             .len(),
@@ -422,7 +425,7 @@ fn the_native_catalog_is_read_from_debug_models_then_the_bundled_one() {
             "{\"models\":[{\"slug\":\"x\"}]}",
         );
     assert_eq!(
-        Codex.detect(&both).extra["models"]
+        Codex.detect(&both, Depth::Full).extra["models"]
             .as_array()
             .unwrap()
             .len(),
@@ -442,7 +445,10 @@ fn the_native_catalog_is_read_from_debug_models_then_the_bundled_one() {
             p = p.with_output("codex", "debug models", text);
         }
         assert_eq!(
-            Codex.detect(&p).extra["models"].as_array().unwrap().len(),
+            Codex.detect(&p, Depth::Full).extra["models"]
+                .as_array()
+                .unwrap()
+                .len(),
             2,
             "{failing:?}"
         );
@@ -450,7 +456,10 @@ fn the_native_catalog_is_read_from_debug_models_then_the_bundled_one() {
     }
 
     // Neither: no models, which only matters once a catalog is needed.
-    assert_eq!(Codex.detect(&probe()).extra["models"], json!([]));
+    assert_eq!(
+        Codex.detect(&probe(), Depth::Full).extra["models"],
+        json!([])
+    );
 }
 
 #[test]
@@ -550,8 +559,8 @@ fn meta_options_and_guide_describe_codex() {
         keys,
         ["roles.main", "roles.review", "roles.subagents", "preset"]
     );
-    assert!(Codex.tested().matches(&"0.144.1".parse().unwrap()));
-    assert!(!Codex.tested().matches(&"0.143.0".parse().unwrap()));
+    assert!(Codex.tested().unwrap().matches(&"0.144.1".parse().unwrap()));
+    assert!(!Codex.tested().unwrap().matches(&"0.143.0".parse().unwrap()));
     let w = world(vec![], json!({}));
     let text = Codex.guide(&w.shared()).steps.join("\n");
     assert!(

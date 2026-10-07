@@ -12,7 +12,7 @@ use kenari_core::paths::{EnvSource, RealEnv};
 use kenari_core::{Effort, Error, ModelSpec, Preset, Result};
 use kenari_exec::describe::describe_launch;
 use kenari_exec::launch::{launch, RouterInputs};
-use kenari_plan::{Choices, Harness, LaunchCx, SharedCx};
+use kenari_plan::{Choices, Depth, Harness, LaunchCx, SharedCx};
 
 use crate::cli::RunArgs;
 use crate::cmd::configure::configure_interactively_and_save;
@@ -84,7 +84,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     let meta = harness.meta();
 
     let probe = real_probe(ctx);
-    let detection = harness.detect(&probe);
+    let detection = harness.detect(&probe, Depth::Full);
     if !detection.installed {
         return Err(Error::msg(format!(
             "{} is not installed (no `{}` found on PATH). Install it, then run: kenari {}",
@@ -92,12 +92,16 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         )));
     }
     if let Some(version) = &detection.version {
-        if !harness.tested().matches(version) {
-            ctx.out.warn(&format!(
-                "{} {version} is outside the tested range ({}); continuing",
-                meta.name,
-                harness.tested()
-            ));
+        match harness.tested() {
+            Some(range) if !range.matches(version) => ctx.out.warn(&format!(
+                "{} {version} is outside the tested range ({range}); continuing",
+                meta.name
+            )),
+            Some(_) => {}
+            None => ctx.out.warn(&format!(
+                "{} {version} is not yet verified by the canary; continuing",
+                meta.name
+            )),
         }
     }
 

@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use kenari_plan::{Harness, NoticeLevel, Program};
+use kenari_plan::{Depth, Harness, NoticeLevel, Program};
 use serde_json::{json, Value};
 
 use super::*;
@@ -40,7 +40,7 @@ fn grok_adapter_only_detects_installation_and_never_edits_config() {
     // the file is checked to be what it was.
     let config = "/home/u/grok/config.toml";
     let bare = FakeProbe::new().with_env("GROK_HOME", "/home/u/grok");
-    let detection = Grok.detect(&bare);
+    let detection = Grok.detect(&bare, Depth::Full);
     assert!(!detection.installed);
     assert_eq!(
         detection.config_paths,
@@ -53,7 +53,7 @@ fn grok_adapter_only_detects_installation_and_never_edits_config() {
     let found = bare
         .with_binary("grok")
         .with_file(config, "models.default = \"grok-build\"\n");
-    let detection = Grok.detect(&found);
+    let detection = Grok.detect(&found, Depth::Full);
     assert!(detection.installed);
     assert_eq!(detection.config_paths[0], PathBuf::from(config));
     assert_eq!(Grok.meta().id, "grok");
@@ -67,7 +67,7 @@ fn grok_adapter_only_detects_installation_and_never_edits_config() {
 #[test]
 fn detection_without_grok_home_looks_in_the_home_directory() {
     assert_eq!(
-        Grok.detect(&FakeProbe::new()).config_paths[0],
+        Grok.detect(&FakeProbe::new(), Depth::Full).config_paths[0],
         PathBuf::from("/home/u/.grok/config.toml")
     );
 }
@@ -79,13 +79,13 @@ fn a_version_banner_that_is_not_semver_is_kept_as_raw_text() {
         "--version",
         "grok build 2026.10 nightly\n",
     );
-    let detection = Grok.detect(&p);
+    let detection = Grok.detect(&p, Depth::Full);
     assert_eq!(detection.version.unwrap().to_string(), "2026.10.0");
     let p =
         FakeProbe::new()
             .with_binary("grok")
             .with_output("grok", "--version", "Grok Build (dev)\n");
-    let detection = Grok.detect(&p);
+    let detection = Grok.detect(&p, Depth::Full);
     assert_eq!(detection.version, None);
     assert_eq!(detection.version_raw.as_deref(), Some("Grok Build (dev)"));
 }
@@ -179,7 +179,7 @@ fn resolve_grok_native_base_prefers_override_then_auth_json_then_xai_api_key() {
             .with_binary("grok")
             .with_env("GROK_HOME", "/home/u/grok")
     };
-    let native = |p: &FakeProbe| Grok.detect(p).extra["native_base"].clone();
+    let native = |p: &FakeProbe| Grok.detect(p, Depth::Full).extra["native_base"].clone();
     assert_eq!(
         native(&bin().with_env("KENARI_GROK_NATIVE_BASE_URL", "https://example.test///")),
         "https://example.test"
@@ -252,7 +252,7 @@ fn native_grok_still_needs_a_grok_login() {
     let p = FakeProbe::new()
         .with_binary("grok")
         .with_env("XAI_API_KEY", "xai-test");
-    let w = World::new(vec![]).detection(Grok.detect(&p));
+    let w = World::new(vec![]).detection(Grok.detect(&p, Depth::Full));
     assert!(w.launch(&Grok, &["--version"]).is_ok());
 }
 
@@ -330,7 +330,7 @@ fn the_program_is_the_detected_binary_when_there_is_one() {
     let p = FakeProbe::new()
         .with_binary("grok")
         .with_env("XAI_API_KEY", "k");
-    let w = World::new(vec![]).detection(Grok.detect(&p));
+    let w = World::new(vec![]).detection(Grok.detect(&p, Depth::Full));
     assert_eq!(
         launch(&w, &[]).program,
         Program::Path("/usr/bin/grok".into())
@@ -341,7 +341,7 @@ fn the_program_is_the_detected_binary_when_there_is_one() {
 fn meta_options_and_guide_describe_grok_build() {
     let keys: Vec<_> = Grok.options().specs.iter().map(|s| s.key).collect();
     assert_eq!(keys, ["roles.main", "roles.subagents"]);
-    assert!(Grok.tested().matches(&"0.1.0".parse().unwrap()));
+    assert!(Grok.tested().unwrap().matches(&"0.1.0".parse().unwrap()));
     let w = world(&[], json!({}), None);
     let text = Grok.guide(&w.shared()).steps.join("\n");
     assert!(text.contains("kenari grok"));

@@ -23,8 +23,8 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Value};
 
 use kenari_plan::{
-    Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta, OptionSchema,
-    PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier,
+    Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
+    OptionSchema, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
 };
 
 use crate::common::{
@@ -75,7 +75,8 @@ impl Harness for Grok {
         &META
     }
 
-    fn detect(&self, probe: &dyn Probe) -> Detection {
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
+        let _ = depth;
         let home = state_dir(probe, "GROK_HOME", ".grok");
         let auth = home.join("auth.json");
         let mut detection = Detection {
@@ -85,7 +86,10 @@ impl Harness for Grok {
         let Some(binary) = probe.which("grok") else {
             return detection;
         };
-        if let Some(output) = probe.output(&binary, &["--version"]) {
+        if let Some(output) = probe
+            .output(&binary, &["--version"], SMALL_OUTPUT)
+            .map(|o| o.text)
+        {
             (detection.version, detection.version_raw) = parse_version(&output);
         }
         detection.installed = true;
@@ -117,8 +121,8 @@ impl Harness for Grok {
 
     /// The Node CLI records no tested Grok version anywhere (README, commits, tests),
     /// so every version counts as tested until the canary has run.
-    fn tested(&self) -> VersionReq {
-        VersionReq::STAR
+    fn tested(&self) -> Option<VersionReq> {
+        Some(VersionReq::STAR)
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {

@@ -214,11 +214,15 @@ mod tests {
             fn meta(&self) -> &'static kenari_plan::Meta {
                 kenari_harnesses::find("claude").unwrap().meta()
             }
-            fn detect(&self, _: &dyn kenari_plan::Probe) -> kenari_plan::Detection {
+            fn detect(
+                &self,
+                _: &dyn kenari_plan::Probe,
+                _: kenari_plan::Depth,
+            ) -> kenari_plan::Detection {
                 Default::default()
             }
-            fn tested(&self) -> semver::VersionReq {
-                semver::VersionReq::STAR
+            fn tested(&self) -> Option<semver::VersionReq> {
+                None
             }
             fn strategies(&self, _: Option<&semver::Version>) -> &'static [kenari_plan::Strategy] {
                 &[]

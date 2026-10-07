@@ -24,8 +24,8 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Value};
 
 use kenari_plan::{
-    Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta, OptionSchema,
-    Part, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier,
+    Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
+    OptionSchema, Part, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
 };
 
 use crate::common::{
@@ -114,7 +114,8 @@ impl Harness for Claude {
         &META
     }
 
-    fn detect(&self, probe: &dyn Probe) -> Detection {
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
+        let _ = depth;
         let dir = state_dir(probe, "CLAUDE_CONFIG_DIR", ".claude");
         let settings = dir.join("settings.json");
         let mut detection = Detection {
@@ -124,7 +125,10 @@ impl Harness for Claude {
         let Some(binary) = probe.which("claude") else {
             return detection;
         };
-        if let Some(output) = probe.output(&binary, &["--version"]) {
+        if let Some(output) = probe
+            .output(&binary, &["--version"], SMALL_OUTPUT)
+            .map(|o| o.text)
+        {
             (detection.version, detection.version_raw) = parse_version(&output);
         }
         detection.installed = true;
@@ -142,8 +146,8 @@ impl Harness for Claude {
     /// The README's minimum tested version is 2.1.206; 2.1.282 is the release the Node
     /// CLI's last Claude fix targeted (background requests carry built-in ids,
     /// `--bare` reads only `ANTHROPIC_API_KEY`).
-    fn tested(&self) -> VersionReq {
-        VersionReq::parse(">=2.1.206, <2.2.0").expect("a valid range")
+    fn tested(&self) -> Option<VersionReq> {
+        Some(VersionReq::parse(">=2.1.206, <2.2.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {

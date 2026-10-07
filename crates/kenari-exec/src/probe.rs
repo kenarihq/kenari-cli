@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use kenari_core::paths::Os;
 use kenari_core::{Error, Result};
-use kenari_plan::{Probe, Program};
+use kenari_plan::{Probe, ProbeOutput, Program};
 
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
@@ -256,7 +256,7 @@ struct Pipe {
     eof: bool,
 }
 
-fn drain<R: Read + Send + 'static>(reader: R) -> Arc<Mutex<Pipe>> {
+fn drain<R: Read + Send + 'static>(reader: R, limit: usize) -> Arc<Mutex<Pipe>> {
     let shared = Arc::new(Mutex::new(Pipe::default()));
     let writer = Arc::clone(&shared);
     std::thread::spawn(move || {
@@ -268,7 +268,7 @@ fn drain<R: Read + Send + 'static>(reader: R) -> Arc<Mutex<Pipe>> {
                 Ok(n) => n,
             };
             let mut pipe = writer.lock().unwrap_or_else(|e| e.into_inner());
-            let room = CAPTURE_LIMIT.saturating_sub(pipe.bytes.len());
+            let room = limit.saturating_sub(pipe.bytes.len());
             pipe.bytes.extend_from_slice(&chunk[..n.min(room)]);
             // Past the limit the rest is read and dropped, so the child never blocks.
             pipe.overflowed |= n > room;
@@ -292,6 +292,16 @@ pub(crate) fn run_with_timeout(
     env: &Env,
     timeout: Duration,
 ) -> std::result::Result<Captured, RunFailure> {
+    run_with_limit(target, env, timeout, CAPTURE_LIMIT)
+}
+
+/// [`run_with_timeout`] keeping at most `limit` bytes of each stream.
+pub(crate) fn run_with_limit(
+    target: &SpawnTarget,
+    env: &Env,
+    timeout: Duration,
+    limit: usize,
+) -> std::result::Result<Captured, RunFailure> {
     let mut command = Command::new(&target.file);
     command
         .args(&target.args)
@@ -310,8 +320,8 @@ pub(crate) fn run_with_timeout(
         let _ = child.wait();
         return Err(RunFailure::Spawn(io::Error::other("no pipes")));
     };
-    let out = drain(stdout);
-    let err = drain(stderr);
+    let out = drain(stdout, limit);
+    let err = drain(stderr, limit);
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -404,15 +414,19 @@ impl Probe for RealProbe {
         resolve_binary(name, &self.env, self.os, &self.exclude).ok()
     }
 
-    /// stdout then stderr (version banners go to either), whatever the exit status:
+    /// stdout then stderr (version banners go to either), at most `limit` bytes of each,
+    /// whatever the exit status:
     /// `codex login status` exits 1 and says why. None when the program cannot start
     /// or does not finish in 5 s.
-    fn output(&self, binary: &Path, args: &[&str]) -> Option<String> {
+    fn output(&self, binary: &Path, args: &[&str], limit: usize) -> Option<ProbeOutput> {
         let target = SpawnTarget::new(binary, args.iter().map(OsString::from));
-        let captured = run_with_timeout(&target, &self.env, OUTPUT_TIMEOUT).ok()?;
+        let captured = run_with_limit(&target, &self.env, OUTPUT_TIMEOUT, limit).ok()?;
         let mut text = String::from_utf8_lossy(&captured.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&captured.stderr));
-        Some(text)
+        Some(ProbeOutput {
+            text,
+            truncated: captured.incomplete,
+        })
     }
 
     fn exists(&self, path: &Path) -> bool {

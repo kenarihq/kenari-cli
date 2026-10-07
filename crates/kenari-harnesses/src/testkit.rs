@@ -11,7 +11,7 @@ use kenari_core::paths::Os;
 use kenari_core::{Effort, ModelSpec};
 use kenari_plan::{
     Arg, Choices, Detection, EnvValue, Harness, LaunchCx, LaunchPlan, Notice, NoticeLevel, Part,
-    PlanError, Probe, SharedCx,
+    PlanError, Probe, ProbeOutput, SharedCx,
 };
 use serde_json::{json, Value};
 
@@ -94,11 +94,23 @@ impl Probe for FakeProbe {
         self.binaries.get(name).cloned()
     }
 
-    fn output(&self, binary: &Path, args: &[&str]) -> Option<String> {
+    fn output(&self, binary: &Path, args: &[&str], limit: usize) -> Option<ProbeOutput> {
         let name = binary.file_name()?.to_string_lossy().into_owned();
         let line = args.join(" ");
         self.asked.borrow_mut().push(format!("run {name} {line}"));
-        self.outputs.get(&(name, line)).cloned()
+        let text = self.outputs.get(&(name, line))?;
+        // Like the real probe: at most `limit` bytes are kept, and the cut is reported.
+        if text.len() <= limit {
+            return Some(ProbeOutput::complete(text.clone()));
+        }
+        let mut end = limit;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(ProbeOutput {
+            text: text[..end].to_string(),
+            truncated: true,
+        })
     }
 
     fn exists(&self, path: &Path) -> bool {
