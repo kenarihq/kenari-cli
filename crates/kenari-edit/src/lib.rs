@@ -129,6 +129,13 @@ pub struct Change {
     /// Set when the change is an array element written by `Edit::Upsert`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element: Option<Element>,
+    /// When the change was inserted into an empty container (JSON and JSONC), that
+    /// container's original text, such as `{\r\n}`, so revert can put it back byte for
+    /// byte: an empty container spelled differently fills the same way, so the spelling
+    /// cannot be recovered from the result. Absent when the container held anything or
+    /// kenari created it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_raw: Option<String>,
 }
 
 /// A present key is `Some`, even when it holds `null` (serde would read that as `None`).
@@ -151,15 +158,31 @@ impl Applied {
     /// what is on disk now: a parent kenari created and later wrote explicitly is a
     /// value it answers for). Without this a re-apply, which reports the value it found
     /// as `previous`, would make revert restore kenari's own old value instead of the
-    /// user's. Changes only the later apply made are appended.
+    /// user's. A matching record keeps its place, and records after it that lie under the
+    /// rewritten value are dropped: the later write superseded them. Changes only the
+    /// later apply made are appended.
     pub fn merge(&mut self, later: Applied) {
         for ch in later.changes {
-            match self
+            let at = self
                 .changes
-                .iter_mut()
-                .find(|c| c.pointer == ch.pointer && c.element == ch.element)
-            {
-                Some(first) => {
+                .iter()
+                .position(|c| c.pointer == ch.pointer && c.element == ch.element);
+            match at {
+                Some(i) => {
+                    // The record keeps its place. Records after it that sit under the
+                    // rewritten value were made inside what this one replaced: the
+                    // later write superseded them, and the value that stays on disk is
+                    // the one `written` below, so keeping them would make drift expect
+                    // a stale inner value. Those before it stay: it recorded their
+                    // result as what it replaced.
+                    if ch.element.is_none() {
+                        let tail = self.changes.split_off(i + 1);
+                        self.changes.extend(
+                            tail.into_iter()
+                                .filter(|c| !within(&c.pointer, &ch.pointer)),
+                        );
+                    }
+                    let first = &mut self.changes[i];
                     first.written = ch.written;
                     first.created_parent = ch.created_parent;
                 }
@@ -167,6 +190,14 @@ impl Applied {
             }
         }
     }
+}
+
+/// Whether `pointer` is `parent` or lies below it (by whole segments).
+fn within(pointer: &str, parent: &str) -> bool {
+    pointer == parent
+        || pointer
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Keys the user changed after kenari wrote them.

@@ -192,6 +192,7 @@ mod tests {
                 written: json!({"apiKey": KEY, "n": [KEY, 1], "url": "x"}),
                 created_parent: false,
                 element: None,
+                parent_raw: None,
             }],
         };
         let hidden = placeholderize(&applied, KEY);
