@@ -1516,6 +1516,11 @@ fn merge_back_creates_the_real_file_when_there_was_none() {
         json_of(&f.real.join("crush.json")),
         json!({"providers": {"new": {"api_key": "k"}}})
     );
+    // A file the harness made where there was none is its own, byte for byte.
+    assert_eq!(
+        read(&f.real.join("crush.json")),
+        r#"{"providers":{"new":{"api_key":"k"}}}"#
+    );
 }
 
 #[test]

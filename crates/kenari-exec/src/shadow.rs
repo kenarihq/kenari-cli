@@ -423,9 +423,12 @@ impl Shadow {
         if stamp(real) != merge.launch {
             return Some(conflict(path, real, rel));
         }
+        // A file the harness made where there was none is its own, as it wrote it.
+        if merge.launch == Stamp::Missing {
+            return Some(create(path, real, rel));
+        }
         // Through a link, as a native save would (R19).
         let dest = dunce::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
-        let existed = merge.launch != Stamp::Missing;
         let result = (|| -> Result<bool> {
             let current = match fs::read_to_string(&dest) {
                 Ok(text) if !text.trim().is_empty() => kenari_edit::parse(merge.format, &text)
@@ -436,7 +439,7 @@ impl Shadow {
             };
             let mut merged = current.clone();
             apply_changes(&merge.base, &session, &mut merged);
-            if merged == current && existed {
+            if merged == current {
                 return Ok(false);
             }
             let text = kenari_edit::render(merge.format, &merged)
@@ -450,10 +453,7 @@ impl Shadow {
         })();
         match result {
             Ok(false) => None,
-            Ok(true) if existed => Some(Outcome::Done(Writeback::Restored {
-                rel: rel.to_path_buf(),
-            })),
-            Ok(true) => Some(Outcome::Done(Writeback::Created {
+            Ok(true) => Some(Outcome::Done(Writeback::Restored {
                 rel: rel.to_path_buf(),
             })),
             Err(e) => Some(Outcome::Failed(e.to_string())),
