@@ -120,8 +120,8 @@ impl Harness for Codex {
         detection
     }
 
-    /// The README's minimum tested version, bounded below the next minor: an initial
-    /// range, widened by the canary (DESIGN.md §10). A release past it launches with a
+    /// The oldest version tested, bounded below the next minor: an initial range,
+    /// widened by the canary (DESIGN.md §10). A release past it launches with a
     /// warning instead of claiming it was tested.
     fn tested(&self) -> Option<VersionReq> {
         Some(VersionReq::parse(">=0.144.1, <0.145.0").expect("a valid range"))

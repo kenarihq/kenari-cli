@@ -146,7 +146,7 @@ impl Harness for Claude {
         detection
     }
 
-    /// The README's minimum tested version is 2.1.206; 2.1.282 is the release the Node
+    /// 2.1.206 is the oldest version tested; 2.1.282 is the release the Node
     /// CLI's last Claude fix targeted (background requests carry built-in ids,
     /// `--bare` reads only `ANTHROPIC_API_KEY`). Bounded below the next minor: an
     /// initial range, widened by the canary (DESIGN.md §10).
