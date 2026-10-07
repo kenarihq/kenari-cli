@@ -330,9 +330,7 @@ fn a_config_or_dotenv_that_aider_applies_after_the_plan_refuses_the_launch_namin
             .to_string();
         assert!(err.contains(path) && err.contains(names), "{err}");
         // The message names the file and the setting, never what is in it.
-        for secret in ["org-1"] {
-            assert!(!err.contains(secret), "{err}");
-        }
+        assert!(!err.contains("org-1"), "{err}");
         assert!(err.contains("kenari does not modify"), "{err}");
     }
 }
