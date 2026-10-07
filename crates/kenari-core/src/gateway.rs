@@ -56,10 +56,38 @@ impl Client {
     /// `key` is sent as a bearer token when present. Honors `HTTPS_PROXY`/`ALL_PROXY`
     /// from the environment, which people behind corporate proxies need.
     pub fn new(gateway: Gateway, key: Option<ApiKey>) -> Client {
-        Client::build(gateway, key, true, Timeouts { connect: CONNECT_TIMEOUT, total: TOTAL_TIMEOUT })
+        Client::build(
+            gateway,
+            key,
+            true,
+            Timeouts {
+                connect: CONNECT_TIMEOUT,
+                total: TOTAL_TIMEOUT,
+            },
+        )
     }
 
-    fn build(gateway: Gateway, key: Option<ApiKey>, proxy_from_env: bool, timeouts: Timeouts) -> Client {
+    /// A client that ignores proxy variables in the environment, for tests that talk to
+    /// 127.0.0.1 and must not depend on the developer's shell.
+    #[cfg(test)]
+    pub(crate) fn direct(gateway: Gateway, key: Option<ApiKey>) -> Client {
+        Client::build(
+            gateway,
+            key,
+            false,
+            Timeouts {
+                connect: CONNECT_TIMEOUT,
+                total: TOTAL_TIMEOUT,
+            },
+        )
+    }
+
+    fn build(
+        gateway: Gateway,
+        key: Option<ApiKey>,
+        proxy_from_env: bool,
+        timeouts: Timeouts,
+    ) -> Client {
         let mut config = ureq::Agent::config_builder()
             .timeout_connect(Some(timeouts.connect))
             .timeout_global(Some(timeouts.total))
@@ -71,7 +99,11 @@ impl Client {
         if !proxy_from_env {
             config = config.proxy(None);
         }
-        Client { agent: config.build().into(), gateway, key }
+        Client {
+            agent: config.build().into(),
+            gateway,
+            key,
+        }
     }
 
     pub fn gateway(&self) -> &Gateway {
@@ -92,13 +124,19 @@ impl Client {
 
     /// GET `path` as JSON. `what` names the thing in errors ("catalog", "account").
     fn get_json(&self, path: &str, what: &str, key: Option<&ApiKey>) -> Result<Value> {
-        let mut request = self.agent.get(&self.url(path)).header("accept", "application/json");
+        let mut request = self
+            .agent
+            .get(&self.url(path))
+            .header("accept", "application/json");
         if let Some(key) = key {
             request = request.header("authorization", format!("Bearer {}", key.expose()));
         }
         let mut response = request.call().map_err(|e| self.unreachable(&e))?;
         let status = response.status().as_u16();
-        let body = response.body_mut().read_to_string().map_err(|e| self.unreachable(&e))?;
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| self.unreachable(&e))?;
         check(status, &body, what)?;
         serde_json::from_str(&body)
             .map_err(|_| Error::msg(format!("Kenari {what} response is not valid JSON")))
@@ -113,7 +151,11 @@ impl Client {
     fn account<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
         let key = self.key.as_ref().ok_or(Error::LoginRequired)?;
         let body = self.get_json(path, "account", Some(key))?;
-        serde_json::from_value(body).map_err(|e| Error::msg(format!("Kenari account response is not what was documented: {e}")))
+        serde_json::from_value(body).map_err(|e| {
+            Error::msg(format!(
+                "Kenari account response is not what was documented: {e}"
+            ))
+        })
     }
 
     /// `GET /v1/account/balance`.
@@ -150,7 +192,10 @@ impl Client {
             .send_json(&payload)
             .map_err(|e| self.unreachable(&e))?;
         let status = response.status().as_u16();
-        let body = response.body_mut().read_to_string().map_err(|e| self.unreachable(&e))?;
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| self.unreachable(&e))?;
         if !(200..300).contains(&status) {
             let message = body.trim();
             return Err(if message.is_empty() {
@@ -162,9 +207,14 @@ impl Client {
         let grant: GrantWire = serde_json::from_str(&body)
             .map_err(|_| Error::msg("Kenari login response is not valid JSON"))?;
         let key = ApiKey::parse(&grant.key).map_err(|_| {
-            Error::msg(format!("Kenari returned a key that does not look right. Create one at {KEYS_URL}"))
+            Error::msg(format!(
+                "Kenari returned a key that does not look right. Create one at {KEYS_URL}"
+            ))
         })?;
-        Ok(CliGrant { key, prefix: grant.prefix.filter(|p| !p.is_empty()) })
+        Ok(CliGrant {
+            key,
+            prefix: grant.prefix.filter(|p| !p.is_empty()),
+        })
     }
 }
 
@@ -195,8 +245,14 @@ fn check(status: u16, body: &str, what: &str) -> Result<()> {
             .map(str::to_string)
     };
     if status == 403 && what == "account" {
-        if let Some(code) = field("code").filter(|c| c == "restricted_key_not_allowed" || c == "shared_key_not_allowed") {
-            let kind = if code.starts_with("shared") { "shared" } else { "restricted" };
+        if let Some(code) = field("code")
+            .filter(|c| c == "restricted_key_not_allowed" || c == "shared_key_not_allowed")
+        {
+            let kind = if code.starts_with("shared") {
+                "shared"
+            } else {
+                "restricted"
+            };
             return Err(Error::msg(format!(
                 "this is a {kind} key, which cannot read account details. \
                  Use an unrestricted key from your own account: {KEYS_URL}"
@@ -211,7 +267,9 @@ fn check(status: u16, body: &str, what: &str) -> Result<()> {
         .filter(|m| !m.is_empty())
         .map(|m| format!(": {m}"))
         .unwrap_or_default();
-    Err(Error::msg(format!("Kenari {what} error (HTTP {status}){detail}")))
+    Err(Error::msg(format!(
+        "Kenari {what} error (HTTP {status}){detail}"
+    )))
 }
 
 #[derive(Deserialize)]
@@ -270,10 +328,14 @@ pub struct Windows {
 impl Windows {
     /// `(label, window)` for each present window, shortest first.
     pub fn present(&self) -> Vec<(&'static str, &QuotaWindow)> {
-        [("five_hour", &self.five_hour), ("week", &self.week), ("month", &self.month)]
-            .into_iter()
-            .filter_map(|(name, w)| w.as_ref().map(|w| (name, w)))
-            .collect()
+        [
+            ("five_hour", &self.five_hour),
+            ("week", &self.week),
+            ("month", &self.month),
+        ]
+        .into_iter()
+        .filter_map(|(name, w)| w.as_ref().map(|w| (name, w)))
+        .collect()
     }
 }
 
@@ -328,7 +390,10 @@ pub(crate) mod test_server {
 
     impl Recorded {
         pub fn header(&self, name: &str) -> Option<&str> {
-            self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+            self.headers
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
         }
     }
 
@@ -378,7 +443,9 @@ pub(crate) mod test_server {
                         break;
                     }
                     let Ok(mut stream) = stream else { continue };
-                    let Some(request) = read_request(&mut stream) else { continue };
+                    let Some(request) = read_request(&mut stream) else {
+                        continue;
+                    };
                     log.lock().unwrap().push(request.clone());
                     let reply = handler(&request);
                     std::thread::sleep(reply.delay);
@@ -395,7 +462,12 @@ pub(crate) mod test_server {
                     let _ = stream.write_all(reply.body.as_bytes());
                 }
             });
-            TestServer { addr, requests, stop, handle: Some(handle) }
+            TestServer {
+                addr,
+                requests,
+                stop,
+                handle: Some(handle),
+            }
         }
 
         pub fn origin(&self) -> String {
@@ -452,7 +524,12 @@ pub(crate) mod test_server {
             }
             body.extend_from_slice(&chunk[..n]);
         }
-        Some(Recorded { method, target, headers, body: String::from_utf8_lossy(&body).into_owned() })
+        Some(Recorded {
+            method,
+            target,
+            headers,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        })
     }
 }
 
@@ -470,7 +547,10 @@ mod tests {
             gateway,
             key.map(|k| ApiKey::parse(k).unwrap()),
             false,
-            Timeouts { connect: Duration::from_secs(2), total: Duration::from_secs(3) },
+            Timeouts {
+                connect: Duration::from_secs(2),
+                total: Duration::from_secs(3),
+            },
         )
     }
 
@@ -483,7 +563,12 @@ mod tests {
         let ua = user_agent();
         assert_eq!(
             ua,
-            format!("kenari/{} ({}; {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH)
+            format!(
+                "kenari/{} ({}; {})",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )
         );
     }
 
@@ -493,8 +578,14 @@ mod tests {
         let body = client_for(&server, Some(KEY)).models().unwrap();
         assert_eq!(body["data"][0]["id"], "glm-5-2");
         let seen = &server.recorded()[0];
-        assert_eq!((seen.method.as_str(), seen.target.as_str()), ("GET", "/v1/models"));
-        assert_eq!(seen.header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+        assert_eq!(
+            (seen.method.as_str(), seen.target.as_str()),
+            ("GET", "/v1/models")
+        );
+        assert_eq!(
+            seen.header("authorization"),
+            Some(format!("Bearer {KEY}").as_str())
+        );
         assert_eq!(seen.header("user-agent"), Some(user_agent().as_str()));
     }
 
@@ -519,7 +610,10 @@ mod tests {
         for status in [401u16, 403] {
             let server = TestServer::start(move |_| Reply::text(status, "nope"));
             let err = client_for(&server, Some(KEY)).models().unwrap_err();
-            assert!(matches!(err, Error::Unauthorized { status: s } if s == status), "{err:?}");
+            assert!(
+                matches!(err, Error::Unauthorized { status: s } if s == status),
+                "{err:?}"
+            );
             assert!(err.to_string().contains("kenari login"));
         }
     }
@@ -527,7 +621,10 @@ mod tests {
     #[test]
     fn other_statuses_name_the_status_and_the_gateways_message() {
         let server = TestServer::start(|_| {
-            Reply::json(429, r#"{"error":{"message":"slow down","code":"free_quota_rpm"}}"#)
+            Reply::json(
+                429,
+                r#"{"error":{"message":"slow down","code":"free_quota_rpm"}}"#,
+            )
         });
         let err = client_for(&server, None).models().unwrap_err().to_string();
         assert_eq!(err, "Kenari catalog error (HTTP 429): slow down");
@@ -546,9 +643,15 @@ mod tests {
             r.headers.push(("location".into(), location.clone()));
             r
         });
-        let err = client_for(&server, Some(KEY)).models().unwrap_err().to_string();
+        let err = client_for(&server, Some(KEY))
+            .models()
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("HTTP 302"), "{err}");
-        assert!(target.recorded().is_empty(), "the redirect target must never be contacted");
+        assert!(
+            target.recorded().is_empty(),
+            "the redirect target must never be contacted"
+        );
     }
 
     #[test]
@@ -565,7 +668,10 @@ mod tests {
         let client = client_for(&server, None);
         drop(server);
         let err = client.models().unwrap_err().to_string();
-        assert!(err.starts_with(&format!("cannot reach {origin}: ")), "{err}");
+        assert!(
+            err.starts_with(&format!("cannot reach {origin}: ")),
+            "{err}"
+        );
     }
 
     #[test]
@@ -580,10 +686,16 @@ mod tests {
             gateway,
             None,
             false,
-            Timeouts { connect: Duration::from_millis(500), total: Duration::from_millis(300) },
+            Timeouts {
+                connect: Duration::from_millis(500),
+                total: Duration::from_millis(300),
+            },
         );
         let err = client.models().unwrap_err().to_string();
-        assert!(err.starts_with("cannot reach ") && err.ends_with("timed out"), "{err}");
+        assert!(
+            err.starts_with("cannot reach ") && err.ends_with("timed out"),
+            "{err}"
+        );
     }
 
     // ----- account -----
@@ -608,7 +720,10 @@ mod tests {
         assert_eq!(balance.available_micro_idr, 24_998_500_000);
         assert_eq!(balance.currency, "IDR");
         assert_eq!(micro_idr_to_rp(balance.available_micro_idr), 24_998);
-        assert_eq!(server.recorded()[0].header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+        assert_eq!(
+            server.recorded()[0].header("authorization"),
+            Some(format!("Bearer {KEY}").as_str())
+        );
     }
 
     #[test]
@@ -638,7 +753,10 @@ mod tests {
         let quota = client_for(&server, Some(KEY)).quota().unwrap();
         assert!(quota.plan.is_none());
         let coupon = quota.coupon.unwrap();
-        assert_eq!((coupon.remaining_rp, coupon.scope_models), (None, vec!["glm-5-2".to_string()]));
+        assert_eq!(
+            (coupon.remaining_rp, coupon.scope_models),
+            (None, vec!["glm-5-2".to_string()])
+        );
     }
 
     #[test]
@@ -657,7 +775,10 @@ mod tests {
     fn account_calls_without_a_key_never_hit_the_network() {
         let server = account_server();
         let client = client_for(&server, None);
-        assert!(matches!(client.balance().unwrap_err(), Error::LoginRequired));
+        assert!(matches!(
+            client.balance().unwrap_err(),
+            Error::LoginRequired
+        ));
         assert!(matches!(client.quota().unwrap_err(), Error::LoginRequired));
         assert!(matches!(client.whoami().unwrap_err(), Error::LoginRequired));
         assert!(server.recorded().is_empty());
@@ -668,37 +789,62 @@ mod tests {
         // The balance docs: 401 has a short plain-text body, not JSON.
         let server = TestServer::start(|_| Reply::text(401, "invalid api key"));
         let err = client_for(&server, Some(KEY)).balance().unwrap_err();
-        assert!(matches!(err, Error::Unauthorized { status: 401 }), "{err:?}");
+        assert!(
+            matches!(err, Error::Unauthorized { status: 401 }),
+            "{err:?}"
+        );
     }
 
     #[test]
     fn restricted_and_shared_keys_are_told_why_not_to_log_in_again() {
-        for (code, word) in [("restricted_key_not_allowed", "restricted"), ("shared_key_not_allowed", "shared")] {
-            let body = format!(r#"{{"error":{{"message":"x","type":"permission_error","param":null,"code":"{code}"}}}}"#);
+        for (code, word) in [
+            ("restricted_key_not_allowed", "restricted"),
+            ("shared_key_not_allowed", "shared"),
+        ] {
+            let body = format!(
+                r#"{{"error":{{"message":"x","type":"permission_error","param":null,"code":"{code}"}}}}"#
+            );
             let server = TestServer::start(move |_| Reply::json(403, &body));
             let err = client_for(&server, Some(KEY)).balance().unwrap_err();
             let text = err.to_string();
             assert!(!matches!(err, Error::Unauthorized { .. }), "{text}");
-            assert!(text.contains(word) && text.contains("unrestricted"), "{text}");
+            assert!(
+                text.contains(word) && text.contains("unrestricted"),
+                "{text}"
+            );
         }
         // A 403 on the catalog is still a credential problem.
-        let server = TestServer::start(|_| Reply::json(403, r#"{"error":{"code":"restricted_key_not_allowed"}}"#));
-        assert!(matches!(client_for(&server, Some(KEY)).models().unwrap_err(), Error::Unauthorized { status: 403 }));
+        let server = TestServer::start(|_| {
+            Reply::json(403, r#"{"error":{"code":"restricted_key_not_allowed"}}"#)
+        });
+        assert!(matches!(
+            client_for(&server, Some(KEY)).models().unwrap_err(),
+            Error::Unauthorized { status: 403 }
+        ));
     }
 
     #[test]
     fn an_account_500_names_the_status() {
         let body = r#"{"error":{"message":"balance read failed","type":"api_error","code":"internal_error"}}"#;
         let server = TestServer::start(move |_| Reply::json(500, body));
-        let err = client_for(&server, Some(KEY)).balance().unwrap_err().to_string();
+        let err = client_for(&server, Some(KEY))
+            .balance()
+            .unwrap_err()
+            .to_string();
         assert_eq!(err, "Kenari account error (HTTP 500): balance read failed");
     }
 
     #[test]
     fn an_account_body_that_is_not_the_documented_shape_is_an_error() {
         let server = TestServer::start(|_| Reply::json(200, r#"{"balance":"lots"}"#));
-        let err = client_for(&server, Some(KEY)).balance().unwrap_err().to_string();
-        assert!(err.starts_with("Kenari account response is not what was documented"), "{err}");
+        let err = client_for(&server, Some(KEY))
+            .balance()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("Kenari account response is not what was documented"),
+            "{err}"
+        );
     }
 
     // ----- login code exchange -----
@@ -707,31 +853,51 @@ mod tests {
     fn exchange_posts_code_and_verifier_as_json_and_returns_the_key() {
         let body = format!(r#"{{"key":"{KEY}","prefix":"kn-f4ke…1234"}}"#);
         let server = TestServer::start(move |_| Reply::json(200, &body));
-        let grant = client_for(&server, None).exchange_cli_code("the-code", "the-verifier").unwrap();
+        let grant = client_for(&server, None)
+            .exchange_cli_code("the-code", "the-verifier")
+            .unwrap();
         assert_eq!(grant.key.expose(), KEY);
         assert_eq!(grant.prefix.as_deref(), Some("kn-f4ke…1234"));
         let seen = &server.recorded()[0];
-        assert_eq!((seen.method.as_str(), seen.target.as_str()), ("POST", "/api/cli-auth/token"));
-        assert!(seen.header("content-type").unwrap().starts_with("application/json"));
+        assert_eq!(
+            (seen.method.as_str(), seen.target.as_str()),
+            ("POST", "/api/cli-auth/token")
+        );
+        assert!(seen
+            .header("content-type")
+            .unwrap()
+            .starts_with("application/json"));
         let sent: Value = serde_json::from_str(&seen.body).unwrap();
-        assert_eq!(sent, serde_json::json!({"code": "the-code", "verifier": "the-verifier"}));
+        assert_eq!(
+            sent,
+            serde_json::json!({"code": "the-code", "verifier": "the-verifier"})
+        );
         assert_eq!(seen.header("user-agent"), Some(user_agent().as_str()));
     }
 
     #[test]
     fn exchange_failure_shows_the_gateways_own_words_or_the_status() {
         let server = TestServer::start(|_| Reply::text(400, "  code expired\n"));
-        let err = client_for(&server, None).exchange_cli_code("c", "v").unwrap_err().to_string();
+        let err = client_for(&server, None)
+            .exchange_cli_code("c", "v")
+            .unwrap_err()
+            .to_string();
         assert_eq!(err, "code expired");
         let server = TestServer::start(|_| Reply::text(500, ""));
-        let err = client_for(&server, None).exchange_cli_code("c", "v").unwrap_err().to_string();
+        let err = client_for(&server, None)
+            .exchange_cli_code("c", "v")
+            .unwrap_err()
+            .to_string();
         assert_eq!(err, "login failed (HTTP 500)");
     }
 
     #[test]
     fn exchange_rejects_a_key_that_is_not_a_kenari_key() {
         let server = TestServer::start(|_| Reply::json(200, r#"{"key":"sk-surprise"}"#));
-        let err = client_for(&server, None).exchange_cli_code("c", "v").unwrap_err().to_string();
+        let err = client_for(&server, None)
+            .exchange_cli_code("c", "v")
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("does not look right"), "{err}");
         assert!(!err.contains("sk-surprise"));
     }

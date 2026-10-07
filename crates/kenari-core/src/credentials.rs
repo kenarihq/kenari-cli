@@ -219,11 +219,16 @@ struct KeyFile {
 
 impl FileStore {
     pub fn new(paths: &Paths) -> FileStore {
-        FileStore { path: paths.credentials_file() }
+        FileStore {
+            path: paths.credentials_file(),
+        }
     }
 
     fn file_error(&self, message: impl Into<String>) -> Error {
-        Error::File { path: self.path.clone(), message: message.into() }
+        Error::File {
+            path: self.path.clone(),
+            message: message.into(),
+        }
     }
 }
 
@@ -245,8 +250,10 @@ impl CredentialStore for FileStore {
     }
 
     fn set(&self, key: &ApiKey) -> Result<()> {
-        let body = serde_json::to_string_pretty(&KeyFile { key: Some(key.expose().to_string()) })
-            .expect("a string field always serializes")
+        let body = serde_json::to_string_pretty(&KeyFile {
+            key: Some(key.expose().to_string()),
+        })
+        .expect("a string field always serializes")
             + "\n";
         write_private_atomic(&self.path, body.as_bytes())
     }
@@ -268,7 +275,10 @@ impl CredentialStore for FileStore {
 /// never leaves a half-written key. The file is created 0600 and the parent 0700.
 /// Refuses to replace a symlink: following one would write the key wherever it points.
 fn write_private_atomic(file: &Path, content: &[u8]) -> Result<()> {
-    let file_err = |message: String| Error::File { path: file.to_path_buf(), message };
+    let file_err = |message: String| Error::File {
+        path: file.to_path_buf(),
+        message,
+    };
     match fs::symlink_metadata(file) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(file_err(
@@ -281,10 +291,15 @@ fn write_private_atomic(file: &Path, content: &[u8]) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(file_err(e.to_string())),
     }
-    let dir = file.parent().ok_or_else(|| file_err("has no parent directory".into()))?;
+    let dir = file
+        .parent()
+        .ok_or_else(|| file_err("has no parent directory".into()))?;
     create_private_dir(dir).map_err(|e| file_err(e.to_string()))?;
 
-    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let tmp = dir.join(format!(".{name}.kenari-{}.tmp", std::process::id()));
     // A leftover from a crashed run. `create_new` below would refuse it, and refusing
     // is also what stops a planted symlink at this name from being written through.
@@ -308,18 +323,28 @@ fn write_private_atomic(file: &Path, content: &[u8]) -> Result<()> {
 #[cfg(unix)]
 fn open_private(path: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
 }
 
 #[cfg(not(unix))]
 fn open_private(path: &Path) -> std::io::Result<fs::File> {
-    fs::OpenOptions::new().write(true).create_new(true).open(path)
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 #[cfg(unix)]
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
     // `mode` only applies to directories we create; tighten one that already existed
     // (an earlier version, or `mkdir` by hand, may have left 0755).
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
@@ -356,7 +381,8 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
 // ---------------------------------------------------------------------------
 
 fn file_store_forced(env: &dyn EnvSource) -> bool {
-    env.var(STORE_ENV).is_some_and(|v| v.trim().eq_ignore_ascii_case("file"))
+    env.var(STORE_ENV)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("file"))
 }
 
 /// The store `kenari login` writes to and `kenari logout` clears: the file store when
@@ -404,7 +430,9 @@ pub(crate) fn resolve_key_with(
             Err(e) => return Err(e),
         }
     }
-    Ok(FileStore::new(paths).get()?.map(|key| (key, KeySource::File)))
+    Ok(FileStore::new(paths)
+        .get()?
+        .map(|key| (key, KeySource::File)))
 }
 
 #[derive(Deserialize)]
@@ -419,7 +447,12 @@ pub fn legacy_key(paths: &Paths) -> Result<Option<ApiKey>> {
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::File { path, message: e.to_string() }),
+        Err(e) => {
+            return Err(Error::File {
+                path,
+                message: e.to_string(),
+            })
+        }
     };
     let parsed: LegacyCredentials = serde_json::from_str(&raw).map_err(|_| Error::File {
         path: path.clone(),
@@ -447,7 +480,12 @@ mod tests {
     struct FakeEnv(HashMap<String, String>);
     impl FakeEnv {
         fn new(pairs: &[(&str, &str)]) -> FakeEnv {
-            FakeEnv(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+            FakeEnv(
+                pairs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            )
         }
     }
     impl EnvSource for FakeEnv {
@@ -479,10 +517,16 @@ mod tests {
     }
     impl FakeKeychain {
         fn with(key: Option<&str>) -> FakeKeychain {
-            FakeKeychain { key: RefCell::new(key.map(|k| ApiKey::parse(k).unwrap())), unavailable: false }
+            FakeKeychain {
+                key: RefCell::new(key.map(|k| ApiKey::parse(k).unwrap())),
+                unavailable: false,
+            }
         }
         fn broken() -> FakeKeychain {
-            FakeKeychain { key: RefCell::new(None), unavailable: true }
+            FakeKeychain {
+                key: RefCell::new(None),
+                unavailable: true,
+            }
         }
     }
     impl CredentialStore for FakeKeychain {
@@ -543,8 +587,14 @@ mod tests {
     fn short_keys_mask_everything_after_the_prefix() {
         assert_eq!(ApiKey::parse("kn-12345678").unwrap().masked(), "kn-…");
         // 15 chars after the prefix is still "short"; 16 is the first that reveals ends.
-        assert_eq!(ApiKey::parse("kn-123456789012345").unwrap().masked(), "kn-…");
-        assert_eq!(ApiKey::parse("kn-abcd12345678wxyz").unwrap().masked(), "kn-abcd…wxyz");
+        assert_eq!(
+            ApiKey::parse("kn-123456789012345").unwrap().masked(),
+            "kn-…"
+        );
+        assert_eq!(
+            ApiKey::parse("kn-abcd12345678wxyz").unwrap().masked(),
+            "kn-abcd…wxyz"
+        );
     }
 
     #[test]
@@ -555,7 +605,10 @@ mod tests {
 
     // ----- keychain mapping -----
 
-    struct FakeVault(RefCell<Vec<keyring::Result<String>>>, RefCell<Vec<keyring::Result<()>>>);
+    struct FakeVault(
+        RefCell<Vec<keyring::Result<String>>>,
+        RefCell<Vec<keyring::Result<()>>>,
+    );
     impl Vault for FakeVault {
         fn get(&self) -> keyring::Result<String> {
             self.0.borrow_mut().remove(0)
@@ -567,13 +620,24 @@ mod tests {
             self.1.borrow_mut().remove(0)
         }
     }
-    fn store_with(gets: Vec<keyring::Result<String>>, writes: Vec<keyring::Result<()>>) -> KeychainStore {
-        KeychainStore { vault: Ok(Box::new(FakeVault(RefCell::new(gets), RefCell::new(writes)))) }
+    fn store_with(
+        gets: Vec<keyring::Result<String>>,
+        writes: Vec<keyring::Result<()>>,
+    ) -> KeychainStore {
+        KeychainStore {
+            vault: Ok(Box::new(FakeVault(
+                RefCell::new(gets),
+                RefCell::new(writes),
+            ))),
+        }
     }
 
     #[test]
     fn keychain_no_entry_is_none_and_delete_false() {
-        let s = store_with(vec![Err(keyring::Error::NoEntry)], vec![Err(keyring::Error::NoEntry)]);
+        let s = store_with(
+            vec![Err(keyring::Error::NoEntry)],
+            vec![Err(keyring::Error::NoEntry)],
+        );
         assert_eq!(s.get().unwrap(), None);
         assert!(!s.delete().unwrap());
     }
@@ -594,10 +658,17 @@ mod tests {
         let s = store_with(vec![Err(failure())], vec![Err(failure())]);
         let err = s.get().unwrap_err();
         assert!(is_keychain_unavailable(&err), "{err}");
-        assert!(err.to_string().contains("KENARI_CREDENTIAL_STORE=file"), "{err}");
-        assert!(is_keychain_unavailable(&s.set(&ApiKey::parse(KEY).unwrap()).unwrap_err()));
+        assert!(
+            err.to_string().contains("KENARI_CREDENTIAL_STORE=file"),
+            "{err}"
+        );
+        assert!(is_keychain_unavailable(
+            &s.set(&ApiKey::parse(KEY).unwrap()).unwrap_err()
+        ));
 
-        let broken = KeychainStore { vault: Err("no default store".into()) };
+        let broken = KeychainStore {
+            vault: Err("no default store".into()),
+        };
         assert!(is_keychain_unavailable(&broken.get().unwrap_err()));
         assert!(!broken.is_available());
     }
@@ -655,7 +726,9 @@ mod tests {
         // A pre-existing, too-open config dir is tightened, not trusted.
         fs::create_dir_all(&paths.config).unwrap();
         fs::set_permissions(&paths.config, fs::Permissions::from_mode(0o755)).unwrap();
-        FileStore::new(&paths).set(&ApiKey::parse(KEY).unwrap()).unwrap();
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&paths.credentials_file()), 0o600);
         assert_eq!(mode(&paths.config), 0o700);
@@ -670,9 +743,21 @@ mod tests {
         let store = FileStore::new(&paths);
         store.set(&ApiKey::parse(KEY).unwrap()).unwrap();
         fs::set_permissions(paths.credentials_file(), fs::Permissions::from_mode(0o644)).unwrap();
-        store.set(&ApiKey::parse("kn-another12345678").unwrap()).unwrap();
-        assert_eq!(fs::metadata(paths.credentials_file()).unwrap().permissions().mode() & 0o777, 0o600);
-        let names: Vec<_> = fs::read_dir(&paths.config).unwrap().map(|e| e.unwrap().file_name()).collect();
+        store
+            .set(&ApiKey::parse("kn-another12345678").unwrap())
+            .unwrap();
+        assert_eq!(
+            fs::metadata(paths.credentials_file())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        let names: Vec<_> = fs::read_dir(&paths.config)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("credentials")]);
     }
 
@@ -685,7 +770,9 @@ mod tests {
         let real = dir.path().join("real.txt");
         fs::write(&real, "x").unwrap();
         std::os::unix::fs::symlink(&real, paths.credentials_file()).unwrap();
-        let err = FileStore::new(&paths).set(&ApiKey::parse(KEY).unwrap()).unwrap_err();
+        let err = FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap_err();
         assert!(err.to_string().contains("symlink"), "{err}");
         assert_eq!(fs::read_to_string(&real).unwrap(), "x");
     }
@@ -698,9 +785,13 @@ mod tests {
         fs::create_dir_all(&paths.config).unwrap();
         let victim = dir.path().join("victim.txt");
         fs::write(&victim, "keep").unwrap();
-        let tmp = paths.config.join(format!(".credentials.kenari-{}.tmp", std::process::id()));
+        let tmp = paths
+            .config
+            .join(format!(".credentials.kenari-{}.tmp", std::process::id()));
         std::os::unix::fs::symlink(&victim, &tmp).unwrap();
-        FileStore::new(&paths).set(&ApiKey::parse(KEY).unwrap()).unwrap();
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
         assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
         assert!(FileStore::new(&paths).get().unwrap().is_some());
     }
@@ -713,7 +804,10 @@ mod tests {
         let file = paths.credentials_file();
         fs::write(&file, "{oops").unwrap();
         let err = FileStore::new(&paths).get().unwrap_err().to_string();
-        assert!(err.contains("credentials") && err.contains("not valid JSON"), "{err}");
+        assert!(
+            err.contains("credentials") && err.contains("not valid JSON"),
+            "{err}"
+        );
 
         fs::write(&file, r#"{"key":"sk-wrong"}"#).unwrap();
         let err = FileStore::new(&paths).get().unwrap_err().to_string();
@@ -730,20 +824,33 @@ mod tests {
     fn resolve_prefers_env_then_keychain_then_file() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
-        FileStore::new(&paths).set(&ApiKey::parse("kn-fromfile12345678").unwrap()).unwrap();
+        FileStore::new(&paths)
+            .set(&ApiKey::parse("kn-fromfile12345678").unwrap())
+            .unwrap();
         let keychain = FakeKeychain::with(Some("kn-fromkeychain12345678"));
         let env = FakeEnv::new(&[("KENARI_API_KEY", "kn-fromenv123456789")]);
 
         let (key, source) = resolve_key_with(&env, &paths, &keychain).unwrap().unwrap();
-        assert_eq!((key.expose(), source), ("kn-fromenv123456789", KeySource::Env));
+        assert_eq!(
+            (key.expose(), source),
+            ("kn-fromenv123456789", KeySource::Env)
+        );
 
         let none = FakeEnv::new(&[]);
         let (key, source) = resolve_key_with(&none, &paths, &keychain).unwrap().unwrap();
-        assert_eq!((key.expose(), source), ("kn-fromkeychain12345678", KeySource::Keychain));
+        assert_eq!(
+            (key.expose(), source),
+            ("kn-fromkeychain12345678", KeySource::Keychain)
+        );
 
         let empty_keychain = FakeKeychain::with(None);
-        let (key, source) = resolve_key_with(&none, &paths, &empty_keychain).unwrap().unwrap();
-        assert_eq!((key.expose(), source), ("kn-fromfile12345678", KeySource::File));
+        let (key, source) = resolve_key_with(&none, &paths, &empty_keychain)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (key.expose(), source),
+            ("kn-fromfile12345678", KeySource::File)
+        );
     }
 
     #[test]
@@ -751,9 +858,12 @@ mod tests {
         // The container case: no Secret Service, credentials in the file store.
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
-        FileStore::new(&paths).set(&ApiKey::parse(KEY).unwrap()).unwrap();
-        let (key, source) =
-            resolve_key_with(&FakeEnv::new(&[]), &paths, &FakeKeychain::broken()).unwrap().unwrap();
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
+        let (key, source) = resolve_key_with(&FakeEnv::new(&[]), &paths, &FakeKeychain::broken())
+            .unwrap()
+            .unwrap();
         assert_eq!((key.expose(), source), (KEY, KeySource::File));
     }
 
@@ -761,7 +871,11 @@ mod tests {
     fn resolve_returns_none_when_nothing_is_stored() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
-        assert!(resolve_key_with(&FakeEnv::new(&[]), &paths, &FakeKeychain::broken()).unwrap().is_none());
+        assert!(
+            resolve_key_with(&FakeEnv::new(&[]), &paths, &FakeKeychain::broken())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -770,10 +884,16 @@ mod tests {
         let paths = paths_in(dir.path());
         let keychain = FakeKeychain::with(Some("kn-fromkeychain12345678"));
         let forced = FakeEnv::new(&[("KENARI_CREDENTIAL_STORE", "file")]);
-        assert!(resolve_key_with(&forced, &paths, &keychain).unwrap().is_none());
+        assert!(resolve_key_with(&forced, &paths, &keychain)
+            .unwrap()
+            .is_none());
         assert_eq!(default_store(&forced, &paths).kind(), KeySource::File);
-        FileStore::new(&paths).set(&ApiKey::parse(KEY).unwrap()).unwrap();
-        let (_, source) = resolve_key_with(&forced, &paths, &keychain).unwrap().unwrap();
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
+        let (_, source) = resolve_key_with(&forced, &paths, &keychain)
+            .unwrap()
+            .unwrap();
         assert_eq!(source, KeySource::File);
     }
 
@@ -781,9 +901,16 @@ mod tests {
     fn env_is_still_first_when_the_file_store_is_forced() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
-        FileStore::new(&paths).set(&ApiKey::parse(KEY).unwrap()).unwrap();
-        let env = FakeEnv::new(&[("KENARI_CREDENTIAL_STORE", "file"), ("KENARI_API_KEY", "kn-fromenv123456789")]);
-        let (_, source) = resolve_key_with(&env, &paths, &FakeKeychain::broken()).unwrap().unwrap();
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
+        let env = FakeEnv::new(&[
+            ("KENARI_CREDENTIAL_STORE", "file"),
+            ("KENARI_API_KEY", "kn-fromenv123456789"),
+        ]);
+        let (_, source) = resolve_key_with(&env, &paths, &FakeKeychain::broken())
+            .unwrap()
+            .unwrap();
         assert_eq!(source, KeySource::Env);
     }
 
@@ -791,13 +918,19 @@ mod tests {
     fn a_malformed_env_key_is_an_error_not_a_silent_fallthrough() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
-        FileStore::new(&paths).set(&ApiKey::parse(KEY).unwrap()).unwrap();
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
         let env = FakeEnv::new(&[("KENARI_API_KEY", "sk-wrong")]);
-        let err = resolve_key_with(&env, &paths, &FakeKeychain::broken()).unwrap_err().to_string();
+        let err = resolve_key_with(&env, &paths, &FakeKeychain::broken())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("KENARI_API_KEY"), "{err}");
         // Blank counts as unset.
         let blank = FakeEnv::new(&[("KENARI_API_KEY", "  ")]);
-        let (_, source) = resolve_key_with(&blank, &paths, &FakeKeychain::broken()).unwrap().unwrap();
+        let (_, source) = resolve_key_with(&blank, &paths, &FakeKeychain::broken())
+            .unwrap()
+            .unwrap();
         assert_eq!(source, KeySource::File);
     }
 
@@ -837,7 +970,10 @@ mod tests {
         fs::write(&file, "{}").unwrap();
         assert_eq!(legacy_key(&paths).unwrap(), None);
         fs::write(&file, "{oops").unwrap();
-        assert!(legacy_key(&paths).unwrap_err().to_string().contains("not valid JSON"));
+        assert!(legacy_key(&paths)
+            .unwrap_err()
+            .to_string()
+            .contains("not valid JSON"));
         fs::write(&file, r#"{"api_key":"sk-x"}"#).unwrap();
         assert!(legacy_key(&paths).is_err());
     }
