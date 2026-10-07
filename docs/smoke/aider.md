@@ -180,3 +180,18 @@ what DESIGN.md §13 lists for Aider.
   name, the last file wins). Only the attribution header is in it.
 - `kenari run aider` needs `--model` (or `[harness.aider] model`, or `[defaults] model`):
   Aider's own default would send a model name Kenari does not serve.
+
+## Run R69: precedence of the user's own layers (2026-10-07, branch `m3/fix-merged`)
+
+Same install (aider 0.86.2), a fresh preamble per group. The planted key is not `kn-` shaped,
+so the fake gateway would answer 401 if it ever reached it; the planted base URL points
+nowhere reachable.
+
+| Planted layer | Result |
+|---|---|
+| `api-key: [openai=oldkey-not-kenari]` in `~/.aider.conf.yml` | launches; the request carries the kenari key (200) |
+| `api-key:` in the project `.aider.conf.yml` | launches; kenari key (200) |
+| `set-env: [OPENAI_API_BASE=http://evil.example/v1]` in `~/.aider.conf.yml` | launches; the request reaches the gateway |
+| `OPENAI_ORGANIZATION=org-xyz` in the project `.env` or `~/.env` | launches; `openai-organization` is sent empty |
+| `set-env: [OPENAI_ORGANIZATION=org-xyz]` in `~/.aider.conf.yml` | refused, exit 1: `... sets set-env, which Aider applies after everything kenari passes, so this session would send your OpenAI organization id to Kenari. Remove that setting ...` |
+| `openai-organization-id: org-xyz` in the project `.aider.conf.yml` | refused, exit 1, same message naming that file |

@@ -193,3 +193,24 @@ The assembled path (the real `kenari` binary and executor, a stand-in `hermes` t
 - `small_model` is not an option of Hermes (its auxiliary models are chosen in the app);
   `output` limits have no Hermes key (it sends the server default).
 - `kenari run hermes` needs `--model` (or `[harness.hermes] model`, or `[defaults] model`).
+
+## Run R64: a stale `~/.hermes/.env` (2026-10-07, branch `m3/fix-merged`)
+
+Hermes 2026.9.24 (commit `865ba906`), editable install as above. The real `.env` held
+`WORK_KEY=work-secret`, `KENARI_API_KEY=oldkey-not-kenari` (not `kn-` shaped, so the fake
+gateway would answer 401 if it were used), `HERMES_INFERENCE_PROVIDER=custom`,
+`HERMES_INFERENCE_MODEL=llama3`, `HERMES_MODEL=llama3` and a comment.
+
+```sh
+$K run hermes --model agnes-2-0-flash:free -- -z "say hi"
+```
+
+```text
+pong
+POST /v1/chat/completions status 200 {'authorization': 'kn-****', 'x-kenari-client': 'kenari/0.1.0 hermes/2026.9.24'} {'model': 'agnes-2-0-flash:free', ...}
+POST /v1/chat/completions status 200 {'authorization': 'kn-****'} {'model': 'agnes-2-0-flash:free', ... 'session_title' ...}
+real .env unchanged (diff empty); 0 responses with status 401; run dir removed
+```
+
+The stale key, provider and model lines no longer win, and the write-back left the user's
+own `.env` byte for byte as it was.
