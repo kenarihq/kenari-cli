@@ -91,11 +91,22 @@ expression: "readable(&launch(&w, &[\"--message\", \"hi\"]))"
         {
           "kind": "key"
         }
+      ],
+      [
+        "AIDER_OPENAI_API_KEY",
+        {
+          "kind": "key"
+        }
+      ],
+      [
+        "AIDER_OPENAI_API_BASE",
+        {
+          "kind": "lit",
+          "value": "https://kenari.id/v1"
+        }
       ]
     ],
     "env_remove": [
-      "AIDER_OPENAI_API_KEY",
-      "AIDER_OPENAI_API_BASE",
       "OPENAI_ORGANIZATION",
       "OPENAI_ORG_ID"
     ],
@@ -108,7 +119,7 @@ expression: "readable(&launch(&w, &[\"--message\", \"hi\"]))"
       {
         "id": "aider-env",
         "name": "aider.env",
-        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\n"
+        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\n"
       },
       {
         "id": "aider-settings",
@@ -145,7 +156,7 @@ expression: "readable(&launch(&w, &[\"--message\", \"hi\"]))"
         "supports_reasoning": false
       }
     },
-    "aider.env": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\n",
+    "aider.env": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\n",
     "model-settings.yml": [
       {
         "name": "aider/extra_params",

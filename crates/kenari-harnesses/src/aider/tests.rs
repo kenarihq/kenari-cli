@@ -75,32 +75,17 @@ fn detection_finds_the_binary_and_reads_the_version() {
     assert!(!Aider.detect(&FakeProbe::new(), Depth::Full).installed);
 }
 
-// R45: Quick is the binary and the version; Full also looks at the user's config.
+// R45: nothing beyond the binary and the version decides a launch, so Quick asks no more
+// than Full does.
 #[test]
-fn quick_detection_runs_only_the_version_command_and_reads_no_file() {
-    let p = FakeProbe::new()
-        .with_binary("aider")
-        .with_output("aider", "--version", "aider 0.86.2\n")
-        .with_file("/home/u/.aider.conf.yml", "openai-api-key: sk-mine\n");
-    let detection = Aider.detect(&p, Depth::Quick);
-    assert!(detection.extra.is_null());
-    assert_eq!(*p.asked.borrow(), ["which aider", "run aider --version"]);
-    let full = Aider.detect(&p, Depth::Full);
-    assert_eq!(full.extra["conf_sets_openai_key"], true);
-}
-
-#[test]
-fn a_config_key_is_found_only_when_it_is_set_and_not_commented_out() {
-    for (text, expected) in [
-        ("openai-api-key: sk-1\n", true),
-        ("dark-mode: true\nopenai-api-key: sk-1  # mine\n", true),
-        ("#openai-api-key: sk-1\n", false),
-        ("openai-api-key:\n", false),
-        ("openai-api-key:   # unset\n", false),
-        ("openai-api-base: https://x\n", false),
-        ("", false),
-    ] {
-        assert_eq!(sets_openai_key(text), expected, "{text:?}");
+fn quick_and_full_detection_ask_the_same_two_questions() {
+    for depth in [Depth::Quick, Depth::Full] {
+        let p = FakeProbe::new()
+            .with_binary("aider")
+            .with_output("aider", "--version", "aider 0.86.2\n")
+            .with_file("/home/u/.aider.conf.yml", "openai-api-key: sk-mine\n");
+        Aider.detect(&p, depth);
+        assert_eq!(*p.asked.borrow(), ["which aider", "run aider --version"]);
     }
 }
 
@@ -187,19 +172,20 @@ fn the_base_url_follows_the_gateway() {
     assert!(temp(&plan, "aider-env").contains("OPENAI_API_BASE=http://127.0.0.1:9/v1\n"));
 }
 
-// Aider reads the key from OPENAI_API_KEY and nowhere else: the one EnvValue::Key is
-// under that name, and KENARI_API_KEY (which Aider never reads) is not set at all.
+// Aider reads the key from OPENAI_API_KEY, and its own --openai-api-key option (which
+// beats a config file) from AIDER_OPENAI_API_KEY: those are the two EnvValue::Keys, and
+// KENARI_API_KEY (which Aider never reads) is not set at all.
 #[test]
-fn the_key_is_in_openai_api_key_only_and_never_in_kenari_api_key() {
+fn the_key_is_in_aiders_two_key_variables_and_never_in_kenari_api_key() {
     let w = world("rich", Some("claude-fable-5"));
     let plan = launch(&w, &[]);
-    assert_eq!(keys(&plan), ["OPENAI_API_KEY"]);
+    assert_eq!(keys(&plan), ["OPENAI_API_KEY", "AIDER_OPENAI_API_KEY"]);
     assert!(!plan.env_set.iter().any(|(n, _)| n == "KENARI_API_KEY"));
     assert!(!w.resolved_env(&plan).contains_key("KENARI_API_KEY"));
 }
 
-// The key is never a literal anywhere in a plan: only the env reference and the one
-// placeholder, which sits in the env file and nowhere else.
+// The key is never a literal anywhere in a plan: only the env references and the two
+// placeholders (one per variable), which sit in the env file and nowhere else.
 #[test]
 fn the_placeholder_is_only_in_the_env_file_and_no_key_is_a_literal() {
     let plan = launch(&world("live", Some("glm-5-2")), &[]);
@@ -208,7 +194,7 @@ fn the_placeholder_is_only_in_the_env_file_and_no_key_is_a_literal() {
         assert_eq!(has, file.id.0 == "aider-env", "{}", file.name);
         assert!(!file.contents.contains("kn-"), "{}", file.name);
     }
-    assert_eq!(temp(&plan, "aider-env").matches(KEY_PLACEHOLDER).count(), 1);
+    assert_eq!(temp(&plan, "aider-env").matches(KEY_PLACEHOLDER).count(), 2);
     let text = serde_json::to_string(&plan).unwrap();
     assert!(!text.contains("kn-"), "{text}");
     for arg in render_args(&plan) {
@@ -224,21 +210,24 @@ fn the_env_file_restores_kenaris_values_after_any_dotenv_file() {
     let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
     assert_eq!(
         temp(&plan, "aider-env"),
-        format!("OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={KEY_PLACEHOLDER}\n")
+        format!(
+            "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={KEY_PLACEHOLDER}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={KEY_PLACEHOLDER}\n"
+        )
     );
 }
 
 #[test]
-fn settings_that_would_beat_the_environment_are_removed_from_it() {
+fn the_users_own_values_are_replaced_and_reported_and_their_organization_is_dropped() {
     let w = world("rich", Some("claude-fable-5"))
         .env("AIDER_OPENAI_API_KEY", "sk-mine")
         .env("OPENAI_ORGANIZATION", "org-1")
         .env("OPENAI_API_KEY", "sk-theirs");
     let plan = launch(&w, &[]);
     let env = w.resolved_env(&plan);
-    assert!(!env.contains_key("AIDER_OPENAI_API_KEY"));
     assert!(!env.contains_key("OPENAI_ORGANIZATION"));
     assert_eq!(env["OPENAI_API_KEY"], "<key>");
+    assert_eq!(env["AIDER_OPENAI_API_KEY"], "<key>");
+    assert_eq!(env["AIDER_OPENAI_API_BASE"], "https://kenari.id/v1");
     let warning = notice_texts(&plan, NoticeLevel::Warning).join("\n");
     assert!(
         warning.starts_with("ignoring OPENAI_API_KEY, OPENAI_ORGANIZATION and AIDER_OPENAI_API_KEY from your environment"),
@@ -250,18 +239,6 @@ fn settings_that_would_beat_the_environment_are_removed_from_it() {
 fn a_clean_environment_gets_no_notice() {
     let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
     assert!(plan.notices.is_empty(), "{:?}", plan.notices);
-}
-
-#[test]
-fn a_config_file_key_is_warned_about() {
-    let w = world("rich", Some("claude-fable-5")).extra(json!({"conf_sets_openai_key": true}));
-    let text = all_notice_text(&launch(&w, &[]));
-    assert!(
-        text.contains("~/.aider.conf.yml sets openai-api-key"),
-        "{text}"
-    );
-    let w = world("rich", Some("claude-fable-5")).extra(json!({"conf_sets_openai_key": false}));
-    assert!(!all_notice_text(&launch(&w, &[])).contains("aider.conf"));
 }
 
 #[test]

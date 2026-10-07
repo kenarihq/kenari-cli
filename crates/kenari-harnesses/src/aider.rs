@@ -9,25 +9,23 @@
 //!
 //! # The key
 //!
-//! Aider reads the key from `OPENAI_API_KEY` and from nowhere else a launcher can reach
-//! without writing the user's files, so the plan sets `OPENAI_API_KEY` to the Kenari key
-//! (`EnvValue::Key`) and does not set `KENARI_API_KEY`, which Aider never looks at. It is
-//! the one `EnvValue::Key` in the plan.
+//! Aider reads the key from `OPENAI_API_KEY`, and Aider's own option for it,
+//! `--openai-api-key`, has the environment variable `AIDER_OPENAI_API_KEY`. A key on the
+//! command line is never allowed, so the plan sets both variables to the Kenari key
+//! (`EnvValue::Key`) and does not set `KENARI_API_KEY`, which Aider never looks at. Those two
+//! are the only `EnvValue::Key`s in the plan, and they are the one key.
 //!
-//! Aider also loads `.env` files (home, git root, cwd) *after* the process environment and
-//! lets them override it, so a project `.env` holding the user's OpenAI key would silently
-//! win and send that key to Kenari. A generated `--env-file`, the last file Aider loads,
-//! carries the base URL and `KEY_PLACEHOLDER` again: a launch temp file (0600 inside the
-//! 0700 per-process run dir, deleted when the session ends), so Kenari's values win. The
-//! base URL is also passed as `--openai-api-base`, which beats config-file and `.env`
-//! values alike. Only an `openai-api-key:` line in a config file survives all of that
-//! (Aider applies those after the environment), and detection reports it.
-//!
-//! `detect` (Full only) records in `Detection::extra`:
-//!
-//! ```json
-//! { "conf_sets_openai_key": true | false }
-//! ```
+//! The second variable matters because of the order Aider applies its sources in: the
+//! process environment, then `.env` files (home, git root, cwd), which override it, then the
+//! option values (from flags, `AIDER_*` variables and `.aider.conf.yml`), which override the
+//! environment variable of the same name again. So a project `.env` holding the user's
+//! OpenAI key, or a config file with `openai-api-key:`, would silently win and send that key
+//! to Kenari. `AIDER_OPENAI_API_KEY` beats a config file, and a generated `--env-file`, the
+//! last `.env` Aider loads, repeats both variables and the base URL so Kenari's values also
+//! beat any `.env` (docs/smoke/aider.md shows the manual setup losing to a `.env` and
+//! to a config file, and this plan winning). The env file is a launch temp file (0600 inside
+//! the 0700 per-process run dir, deleted when the session ends) holding `KEY_PLACEHOLDER`.
+//! The base URL is also passed as `--openai-api-base`, which beats everything else.
 
 use kenari_core::{ModelSpec, Protocol, UrlStyle};
 use semver::{Version, VersionReq};
@@ -70,12 +68,13 @@ impl Harness for Aider {
         &META
     }
 
-    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
+    fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
+        // Nothing beyond the binary and its version decides a launch, so Quick and Full
+        // are the same.
         let home = probe.home();
-        let conf = home.join(".aider.conf.yml");
         let mut detection = Detection {
             config_paths: vec![
-                conf.clone(),
+                home.join(".aider.conf.yml"),
                 home.join(".env"),
                 home.join(".aider.model.settings.yml"),
                 home.join(".aider.model.metadata.json"),
@@ -93,13 +92,6 @@ impl Harness for Aider {
         }
         detection.installed = true;
         detection.binary = Some(binary);
-        if depth == Depth::Quick {
-            return detection;
-        }
-        let conf_sets_key = probe
-            .read_to_string(&conf)
-            .is_some_and(|text| sets_openai_key(&text));
-        detection.extra = json!({ "conf_sets_openai_key": conf_sets_key });
         detection
     }
 
@@ -143,15 +135,11 @@ impl Harness for Aider {
             )
             .temp(ENV_FILE, "aider.env", env_file(&base))
             .env("OPENAI_API_BASE", EnvValue::Lit(base.clone()))
-            .env("OPENAI_API_KEY", EnvValue::Key);
-        // Aider turns these into the same two settings after the environment is read, so
-        // an exported one would beat the variables above.
-        for name in [
-            "AIDER_OPENAI_API_KEY",
-            "AIDER_OPENAI_API_BASE",
-            "OPENAI_ORGANIZATION",
-            "OPENAI_ORG_ID",
-        ] {
+            .env("OPENAI_API_KEY", EnvValue::Key)
+            .env("AIDER_OPENAI_API_KEY", EnvValue::Key)
+            .env("AIDER_OPENAI_API_BASE", EnvValue::Lit(base.clone()));
+        // The user's organization id would be sent to Kenari as OpenAI-Organization.
+        for name in ["OPENAI_ORGANIZATION", "OPENAI_ORG_ID"] {
             plan = plan.unset(name);
         }
 
@@ -194,26 +182,20 @@ impl Harness for Aider {
         plan.args
             .extend(cx.args.iter().map(|a| Arg::Lit(a.clone())));
 
-        let conflicts: Vec<String> = ["OPENAI_API_KEY", "OPENAI_API_BASE", "OPENAI_ORGANIZATION"]
-            .into_iter()
-            .chain(["AIDER_OPENAI_API_KEY", "AIDER_OPENAI_API_BASE"])
-            .filter(|name| shared.env(name).is_some())
-            .map(str::to_string)
-            .collect();
+        let conflicts: Vec<String> = [
+            "OPENAI_API_KEY",
+            "OPENAI_API_BASE",
+            "OPENAI_ORGANIZATION",
+            "OPENAI_ORG_ID",
+            "AIDER_OPENAI_API_KEY",
+            "AIDER_OPENAI_API_BASE",
+        ]
+        .into_iter()
+        .filter(|name| shared.env(name).is_some())
+        .map(str::to_string)
+        .collect();
         plan.notices
             .extend(override_notice(&conflicts, "your environment"));
-        if cx
-            .detection
-            .extra
-            .get("conf_sets_openai_key")
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            plan.notices.push(notice(
-                NoticeLevel::Warning,
-                "~/.aider.conf.yml sets openai-api-key, and Aider applies config-file keys after the environment, so that key (not Kenari's) would be sent to Kenari. Remove the line, or run aider directly",
-            ));
-        }
         Ok(plan)
     }
 
@@ -231,7 +213,7 @@ impl Harness for Aider {
                     "Export the endpoint and the key in the shell that runs Aider:\n\nexport OPENAI_API_BASE={base}\nexport OPENAI_API_KEY=$KENARI_API_KEY\naider --model openai/{model}"
                 ),
                 "The openai/ prefix is required: Aider sends the part after it to Kenari as the model id. Aider never lists Kenari's models, so it warns \"Unknown context window size and costs\" until it is given a metadata file (--model-metadata-file) with the model's limits and whether it reads images. The warning is harmless.".into(),
-                "Aider loads .env files after the environment and lets them win: a .env in your project or home directory with OPENAI_API_KEY would send that key to Kenari. Keep Kenari's key out of other tools' .env files, and check for one before exporting.".into(),
+                "Aider loads .env files after the environment and lets them win: a .env in your project or home directory with OPENAI_API_KEY, or an openai-api-key line in .aider.conf.yml, would send that key to Kenari. Check for them before exporting.".into(),
                 "`kenari aider --model <id>` does all of this per session without exporting anything: it generates the metadata file for every model Kenari lists, sets the endpoint and key for that one process, and passes --weak-model when a small model is configured.".into(),
             ],
             links: vec![
@@ -320,21 +302,13 @@ fn settings(headers: &[(String, String)]) -> Value {
 
 /// The `--env-file` that restores Kenari's values after any `.env` file has had its say.
 fn env_file(base: &str) -> String {
-    format!("OPENAI_API_BASE={base}\nOPENAI_API_KEY={KEY_PLACEHOLDER}\n")
+    format!(
+        "OPENAI_API_BASE={base}\nOPENAI_API_KEY={KEY_PLACEHOLDER}\nAIDER_OPENAI_API_BASE={base}\nAIDER_OPENAI_API_KEY={KEY_PLACEHOLDER}\n"
+    )
 }
 
 fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).expect("a JSON value always serializes") + "\n"
-}
-
-/// Does an `.aider.conf.yml` set a non-empty `openai-api-key`?
-fn sets_openai_key(text: &str) -> bool {
-    text.lines().any(|line| {
-        line.strip_prefix("openai-api-key:").is_some_and(|rest| {
-            let value = rest.split('#').next().unwrap_or("").trim();
-            !value.is_empty()
-        })
-    })
 }
 
 #[cfg(test)]
