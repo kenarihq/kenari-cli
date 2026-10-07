@@ -98,7 +98,9 @@ pub(super) struct RouterSession {
     url: String,
     token: Option<String>,
     done: Arc<AtomicBool>,
-    events: Option<JoinHandle<()>>,
+    events: Option<JoinHandle<Vec<String>>>,
+    /// What the event thread had to say while the harness owned the terminal (R49).
+    warnings: Vec<String>,
     trace_file: Option<PathBuf>,
 }
 
@@ -136,7 +138,9 @@ impl RouterSession {
             let trace = trace_file.clone();
             std::thread::Builder::new()
                 .name("kenari-events".into())
-                .spawn(move || drain(&rx, &done, &state, trace.as_deref()))
+                .spawn(move || {
+                    fsx::collecting_warnings(|| drain(&rx, &done, &state, trace.as_deref())).1
+                })
         };
         let events = match drain {
             Ok(thread) => Some(thread),
@@ -157,6 +161,7 @@ impl RouterSession {
             handle: Some(handle),
             done,
             events,
+            warnings: Vec::new(),
             trace_file,
         })
     }
@@ -175,6 +180,11 @@ impl RouterSession {
         self.trace_file.as_deref()
     }
 
+    /// The warnings the event thread collected, once, after [`RouterSession::finish`].
+    pub(super) fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
+    }
+
     /// Close the port, cut whatever is still streaming, and finish the event thread
     /// after it has written what was already queued. Safe to call twice.
     pub(super) fn finish(&mut self) {
@@ -183,7 +193,9 @@ impl RouterSession {
         }
         self.done.store(true, Ordering::SeqCst);
         if let Some(thread) = self.events.take() {
-            let _ = thread.join();
+            if let Ok(lines) = thread.join() {
+                self.warnings.extend(lines);
+            }
         }
     }
 }

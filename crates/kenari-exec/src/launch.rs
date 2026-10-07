@@ -191,6 +191,10 @@ pub(crate) fn launch_with(
     // happens next.
     if let Some(router) = router.as_mut() {
         router.finish();
+        // Said now that the harness has the terminal no more, not while it did (R49).
+        for line in router.take_warnings() {
+            let _ = writeln!(diag, "{line}");
+        }
     }
     let status = waited.map_err(|e| {
         Error::msg(format!(

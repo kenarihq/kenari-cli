@@ -529,3 +529,62 @@ fn the_router_self_test_starts_answers_and_closes_the_port() {
     let url = last_router_url();
     assert!(port_is_closed(&url), "the self-test left {url} open");
 }
+
+// R49: the event thread writes effort records while the harness owns the terminal, so
+// whatever it has to say (a state directory that is a symlink to an open one) is kept and
+// printed after the harness exits, never into the harness's terminal.
+#[test]
+fn a_warning_the_event_thread_runs_into_is_printed_after_the_harness_exits() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let shared = sb.path("shared-locks");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(&sb.state).unwrap();
+    std::os::unix::fs::symlink(&shared, sb.state.join("locks")).unwrap();
+
+    let gateway = upstream();
+    let (out, ready, go) = (sb.path("vars"), sb.path("ready"), sb.path("go"));
+    let mut plan =
+        waiting_harness(&out, &ready, &go, &["U"]).env("U", EnvValue::RouterUrl { suffix: "" });
+    plan.router = Some(spec(
+        &gateway.url,
+        "grok",
+        json!({"roles": {"main": {"mode": "fixed", "model": "kenari/glm-5-2"}}}),
+    ));
+    let models = catalog(&["glm-5-2"]);
+    let (result, diag) = std::thread::scope(|scope| {
+        let launched = scope.spawn(|| {
+            sb.run_routed(
+                plan,
+                Some(KEY),
+                RouterInputs {
+                    catalog: &models,
+                    attribution: &[],
+                },
+            )
+        });
+        wait_for_file(&ready);
+        let url = std::fs::read_to_string(&out).unwrap().trim().to_string();
+        let (status, _) = post(
+            &url,
+            "/v1/responses",
+            "",
+            r#"{"model":"kenari/glm-5-2","input":"hi"}"#,
+        );
+        assert_eq!(status, 200);
+        std::fs::write(&go, "").unwrap();
+        launched.join().unwrap()
+    });
+    assert_eq!(result.unwrap(), 0, "{diag}");
+    assert!(
+        diag.contains("is a symlink to a directory with mode 755"),
+        "the warning the event thread hit was not collected for the end of the launch: {diag}"
+    );
+    assert_eq!(
+        effort::load(&sb.state).len(),
+        1,
+        "the record is still written"
+    );
+}

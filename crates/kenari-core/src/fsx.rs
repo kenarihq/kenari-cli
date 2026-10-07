@@ -125,13 +125,40 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: Mode) -> Result<()> {
 /// A `dir` that is a symlink is never chmodded (R18): the target may be a directory
 /// somebody else owns and shares. kenari checks the target's mode instead and prints a
 /// warning to stderr, once per path per process, when it is not 0700.
+///
+/// Inside [`collecting_warnings`] the line is kept for the caller instead of printed: a
+/// thread that runs while a harness owns the terminal must not write into it (R49).
 pub fn ensure_private_dir(dir: &Path) -> Result<()> {
     if let Some(warning) = ensure_private_dir_reporting(dir)? {
         if let Some(line) = warning_line_once(dir, &warning) {
-            eprintln!("{line}");
+            let kept = COLLECTED.with(|sink| match sink.borrow_mut().as_mut() {
+                Some(lines) => {
+                    lines.push(line.clone());
+                    true
+                }
+                None => false,
+            });
+            if !kept {
+                eprintln!("{line}");
+            }
         }
     }
     Ok(())
+}
+
+thread_local! {
+    static COLLECTED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `body`, keeping the warnings [`ensure_private_dir`] would have printed on this
+/// thread, and return them with its result. The quiet variant for threads that run
+/// beside a harness: they cannot print, and the caller says what they found once the
+/// harness has exited.
+pub fn collecting_warnings<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let before = COLLECTED.with(|sink| sink.borrow_mut().replace(Vec::new()));
+    let result = body();
+    let lines = COLLECTED.with(|sink| std::mem::replace(&mut *sink.borrow_mut(), before));
+    (result, lines.unwrap_or_default())
 }
 
 /// [`ensure_private_dir`], returning the warning instead of printing it.
