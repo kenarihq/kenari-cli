@@ -17,6 +17,8 @@ thiserror.workspace = true
 dunce.workspace = true
 fs4.workspace = true
 getrandom.workspace = true
+similar.workspace = true
+sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

@@ -45,6 +45,7 @@ signal-hook = "0.4"
 fs4 = "1"
 junction = "2"
 dunce = "1"
+similar = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
