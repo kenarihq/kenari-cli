@@ -122,3 +122,14 @@ project: `{"provider":{"kenari":{"options":{"baseURL":"http://127.0.0.1:2/dead-p
 `glm-5-2` shows why `reasoning: false` alone does not clear anything: the tool reuses the variants of the models.dev entry of the same id whatever `reasoning` says (`provider.ts`, `existingModel.variants`), so the overlay now disables every name the tools derive (`DERIVED_NAMES` in `ocfamily.rs`) for such a model. A name outside that list that a models.dev entry carries would stay; none does today.
 
 **Inline config notice.** `OPENCODE_CONFIG_CONTENT='{"theme":"x"}' kenari run opencode -- --version` prints `warning: ignoring OPENCODE_CONFIG_CONTENT from your environment; this session sets its own for Kenari. If it holds settings you want, move it into a config file such as ~/.config/opencode/opencode.json, which still applies underneath.` and then `1.18.35`.
+
+## Follow-up smoke: variants of any name the user's configs define (R79), 2026-10-07
+
+`opencode-ai@1.18.35`, kenari at `385fe54` (base) and this branch. Fixture `rich.json`: `agnes-2-0-flash:free` has `reasoning: false`. The user's `~/.config/opencode/opencode.json` gives that model a variant `custom` (`{"reasoningEffort": "high"}`) and the project's `opencode.jsonc` (a comment, a trailing comma) gives it `fancy`. `OPENCODE_DISABLE_MODELS_FETCH=1`. Driver: `spy/oc-variants-smoke <kenari> <label> opencode`.
+
+| | base `385fe54` | this branch |
+|---|---|---|
+| `kenari run opencode -- models kenari --verbose`, variants of `agnes-2-0-flash:free` | `['custom', 'fancy']` | `[]` |
+| `run -m kenari/agnes-2-0-flash:free --variant custom "say hi"`, the request | `POST /v1/chat/completions` with **`reasoning_effort: high`** to a model that does not reason | no `reasoning_effort` |
+
+The fixed names the base already disabled (`DERIVED_NAMES`) are unchanged; the arbitrary names are new.

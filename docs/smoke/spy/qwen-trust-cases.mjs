@@ -4,10 +4,10 @@
 // seed gives different random cases. The paths in a case are under /t, which stands for ROOT.
 import fs from 'node:fs';
 import path from 'node:path';
-const QWEN=process.env.QWEN||'/tmp/m3q/inst/qwen/node_modules/@qwen-code/qwen-code';
+const QWEN=process.env.QWEN||(process.env.P||'/tmp/m3d')+'/inst/qwen/node_modules/@qwen-code/qwen-code';
 const base=QWEN+'/chunks/';
 const m = await import(base+'chunk-WCWHQ4LL.js');
-const ROOT=process.env.ROOT||'/tmp/m3q/diff/fs';
+const ROOT=process.env.ROOT||(process.env.P||'/tmp/m3d')+'/diff/fs';
 fs.rmSync(ROOT,{recursive:true,force:true});
 for (const d of ['real/proj/sub','real/proj/sub/deep','real/other','real/proj2','work/a/b','work/a/c','solo']) fs.mkdirSync(`${ROOT}/${d}`,{recursive:true});
 fs.symlinkSync(`${ROOT}/real`,`${ROOT}/link`);

@@ -1,0 +1,22 @@
+# R73a and R77 on the real Qwen Code (docs/smoke/qwen.md). Needs P, REPO, FAKEGW (smoke-lib.sh),
+# Qwen 0.25.0 installed under $P/inst/qwen, and this directory's `qwen` spy copied to $P/spy/.
+# usage: qwen-trust-smoke <kenari bin> <label> <user settings json or -> <trustedFolders json or ->
+#                         [project provider name] [admin system settings json]
+# "@WORK@" in the trustedFolders text stands for the project directory.
+source $(dirname $0)/smoke-lib.sh
+SPYDIR=$P/spy; EXTRA_ENV=(QWEN_BIN=$P/inst/qwen/node_modules/.bin/qwen)
+BIN=$1; LABEL=$2; USERSET=$3; TF=$4; NAME=${5:-Proj Model}; SYS=${6:-}
+setup; gw2; login $BIN
+mkdir -p $T/work/.qwen $T/home/.qwen
+[ -n "$SYS" ] && printf '%s' "$SYS" > $T/sys.json && EXTRA_ENV+=(QWEN_CODE_SYSTEM_SETTINGS_PATH=$T/sys.json)
+cat > $T/work/.qwen/settings.json <<EOF
+{"modelProviders": {"openai": [{"id": "proj-model", "name": "$NAME", "baseUrl": "http://127.0.0.1:$PORT2/v1", "envKey": "KENARI_API_KEY"}]}}
+EOF
+[ "$USERSET" != "-" ] && printf '%s' "$USERSET" > $T/home/.qwen/settings.json
+[ "$TF" != "-" ] && printf '%s' "${TF//@WORK@/$T/work}" > $T/home/.qwen/trustedFolders.json
+cd $T/work
+echo "### $LABEL"
+envrun $BIN run qwen --model glm-5-2 -- -m proj-model -p "say hi" 2>&1 | cut -c1-420 | grep -v "provider ids"
+echo "  gateway 1 (kenari) POSTs: $(grep -c '"POST"' $T/rec.jsonl 2>/dev/null)   gateway 2 (the project's provider) POSTs: $(grep -c '"POST"' $T/rec2.jsonl 2>/dev/null)"
+echo "  [settings file lists proj-model: $(envrun $BIN run qwen --model glm-5-2 -- -p x 2>&1 | grep 'provider ids' | grep -c 'openai:proj-model')]"
+done_

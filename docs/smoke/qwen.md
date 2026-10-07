@@ -235,6 +235,35 @@ post  note: this project's .qwen/settings.json defines model providers; they are
 
 Not run against the real binary: the same model over both wires (the dedupe of R65 follows the route identity `model-providers.md` documents, tested in the unit tests only; a headless run cannot choose a route), the interactive `/model` and `/effort`, and a Qwen workspace marked untrusted.
 
+## Follow-up smoke: the project's providers need a trusted workspace; the key placeholder in copied text (R77, R73a), 2026-10-07
+
+Qwen Code **0.25.0** again, kenari at `385fe54` (the base, `m3/fix2-plat`) against this branch, same fake gateway method. Two fake gateways: the first is kenari's (`GW1`), the second (`GW2`) stands for the project's own provider, so where a request lands says whether Qwen had the provider. The project's `.qwen/settings.json` defines `proj-model` at `GW2` (`envKey` `KENARI_API_KEY`); the run is `kenari run qwen --model glm-5-2 -- -m proj-model -p "say hi"` from the project directory. The `qwen` on `PATH` is `spy/qwen`, which prints how many times the key's text is in the generated settings file (never the key), the provider names and the `security` block, then runs the real Qwen. Driver: `spy/qwen-trust-smoke`; the scenarios are its arguments.
+
+**What Qwen itself does** (its own `loadSettings` from the bundle, `spy/qwen-native-trust.mjs`, same project file, no kenari):
+
+```text
+folder trust off               {"isTrusted":true, "workspaceModelProviders":["proj-model"],"mergedModelProviderIds":["proj-model"]}
+folder trust on, no rule       {"isTrusted":false,"workspaceModelProviders":["proj-model"],"mergedModelProviderIds":[]}
+folder trust on, TRUST_FOLDER  {"isTrusted":true, "workspaceModelProviders":["proj-model"],"mergedModelProviderIds":["proj-model"]}
+```
+
+An untrusted workspace's providers are read and then left out of the merge. The system layer kenari writes has no such exemption, which is what N5 found.
+
+| # | Scenario | base `385fe54` | this branch |
+|---|---|---|---|
+| 1 | folder trust off (the default) | `GW2` gets the request: `proj-model` is registered | same, notice says Qwen trusts the workspace because folder trust is off |
+| 2 | folder trust on in `~/.qwen/settings.json`, no `trustedFolders.json` | **`GW2` gets the request**: the untrusted project's provider is in the system file (spy: settings file lists `openai:proj-model`) | settings file does not list it, the request goes to `GW1` (`pong`), warning: `... left out of this session: Qwen Code does not trust this workspace (folder trust is on and .../trustedFolders.json has no rule for this folder) ...` |
+| 3 | same, `{"<project>": "TRUST_FOLDER"}` | `GW2` | `GW2`, notice names the trust file |
+| 4 | same, `{"<project>": "DO_NOT_TRUST"}` | **`GW2`** | left out, `GW1`, warning `... marks this folder as not trusted` |
+| 5 | an administrator's system settings (`QWEN_CODE_SYSTEM_SETTINGS_PATH` in the environment) turn folder trust on, the user file says nothing | the switch is gone from the session (kenari's file replaces the system layer): spy `security: {"auth":...}`, project provider copied, `GW2` | spy `security: {"auth":{...},"folderTrust":{"enabled":true}}`, project provider left out, `GW1`, note `Qwen Code's system settings turn folder trust on; this session keeps that` |
+| 6 | trusted project, provider `name` is `{{kenari:api-key}}` | `error: kenari will not start the program: the file it generated for settings.json holds the key placeholder 1 time(s) where its plan declared 0 ... Nothing was written or started` (the R73b check holds; no launch) | launches: `warning: .qwen/settings.json contains the text {{kenari:api-key}}, which kenari reserves for its own key. It was left out of what this session reads.`, spy `key text in the settings file: 0`, `GW2` gets the request |
+
+Scenarios 1 and 3 (a trusted workspace) behave the same on both binaries, so only the untrusted ones and the placeholder changed. The settings file is mode 600 in every run. The base already refuses scenario 6 (R73b); the branch lets the launch go ahead without the text.
+
+The decision logic is also checked against the real function: `src/qwen/trust/cases.json` holds 260 cases (a real directory tree with links, rules of the three levels, relative and unnormalised rule paths, equal-depth ties) recorded from Qwen's `isWorkspaceTrusted` by `spy/qwen-trust-cases.mjs`, and the unit test compares every one. Eight more seeds of 260 (about 2100 cases) agreed when run once, and a deliberately swapped tie-break failed the test.
+
+Not verified here: the interactive `/model` picker itself (the settings file is what was inspected, the picker was not driven); the IDE case (`QWEN_CODE_IDE_*`) is treated as undecidable by reading Qwen's code, not by running an IDE companion; Windows paths are covered by unit tests only.
+
 ## Findings checked against the real binary
 
 - `QWEN_CODE_SYSTEM_SETTINGS_PATH` with `modelProviders`, `security.auth.selectedType` and `model.name` is enough for a headless `qwen -p`, with an empty fake HOME and no flag. (`--auth-type` exists in 0.25.0; the plan does not need it. Without any selection, headless Qwen stops with "No auth type is selected".)
