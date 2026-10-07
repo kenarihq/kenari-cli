@@ -26,7 +26,7 @@ fn allowed_key_envs(id: &str) -> &'static [&'static str] {
         "aider" => &["OPENAI_API_KEY", "AIDER_OPENAI_API_KEY"],
         // Cline reads the key from a private temp file the executor fills in.
         "cline" => &[],
-        _ => &["KENARI_API_KEY"],
+        _ => &[crate::testkit::TEST_KEY_ENV],
     }
 }
 
@@ -1389,14 +1389,14 @@ fn env_names() -> BTreeSet<String> {
 
 /// Every string of `value` ends in the placeholder, and every object gains a key made of
 /// it: the shapes a hostile or pasted config could take.
-fn poison(value: &mut serde_json::Value) {
+fn poison(value: &mut serde_json::Value, plant: &str) {
     use serde_json::Value;
     match value {
-        Value::String(text) => text.push_str(PLANT),
-        Value::Array(items) => items.iter_mut().for_each(poison),
+        Value::String(text) => text.push_str(plant),
+        Value::Array(items) => items.iter_mut().for_each(|v| poison(v, plant)),
         Value::Object(map) => {
-            map.values_mut().for_each(poison);
-            map.insert(PLANT.to_string(), json!(PLANT));
+            map.values_mut().for_each(|v| poison(v, plant));
+            map.insert(plant.to_string(), json!(plant));
         }
         _ => {}
     }
@@ -1405,10 +1405,10 @@ fn poison(value: &mut serde_json::Value) {
 /// A file as every harness's detection might read it, in the format its name suggests:
 /// the keys each harness looks for (providers, models, variants, effort, key variables)
 /// with the placeholder in every value.
-fn planted_file(path: &std::path::Path, models: &[String]) -> String {
+fn planted_file(path: &std::path::Path, models: &[String], plant: &str) -> String {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let variants: serde_json::Map<String, serde_json::Value> = ["custom", PLANT]
+    let variants: serde_json::Map<String, serde_json::Value> = ["custom", plant]
         .iter()
         .map(|n| (n.to_string(), json!({"reasoningEffort": "high"})))
         .collect();
@@ -1426,26 +1426,26 @@ fn planted_file(path: &std::path::Path, models: &[String]) -> String {
                 "env": {"KENARI_API_KEY": "k", "OPENAI_API_KEY": "k"},
                 "apiKey": "k", "default_model": "m", "active_model": "m",
             });
-            poison(&mut doc);
+            poison(&mut doc, plant);
             doc.to_string()
         }
         "toml" => format!(
-            "active_model = \"m{PLANT}\"\napi_key = \"{PLANT}\"\n[models.alias{PLANT}]\nname = \"m{PLANT}\"\n"
+            "active_model = \"m{plant}\"\napi_key = \"{plant}\"\napi_key_env = \"{plant}\"\n[models.alias{plant}]\nname = \"m{plant}\"\n"
         ),
         "yml" | "yaml" => format!(
-            "openai-api-key: x{PLANT}\napi-key:\n  - openai=x{PLANT}\nset-env:\n  - OPENAI_ORGANIZATION=x{PLANT}\nmodel: m{PLANT}\n"
+            "openai-api-key: x{plant}\napi-key:\n  - openai=x{plant}\nset-env:\n  - OPENAI_ORGANIZATION=x{plant}\nmodel: m{plant}\nkey_env: {plant}\n"
         ),
         // No `${KENARI_API_KEY}` reference here: a kept line that expands the injected
         // key is refused (R74), which the dotenv test above pins on its own.
         _ if name == ".env" || name.ends_with(".env") => format!(
-            "KENARI_API_KEY={PLANT}\nOPENAI_ORGANIZATION={PLANT}\nHERMES_MODEL=\"{PLANT}\"\nVIBE_ACTIVE_MODEL='{PLANT}'\n"
+            "KENARI_API_KEY={plant}\nOPENAI_ORGANIZATION={plant}\nHERMES_MODEL=\"{plant}\"\nVIBE_ACTIVE_MODEL='{plant}'\n"
         ),
-        _ => format!("{PLANT}\n"),
+        _ => format!("{plant}\n"),
     }
 }
 
 /// What `codex debug models` prints, with the placeholder in every string.
-fn planted_codex_catalog() -> String {
+fn planted_codex_catalog(plant: &str) -> String {
     let mut models = json!([{
         "slug": "gpt-5.5", "display_name": "GPT", "description": "d",
         "default_reasoning_level": "low",
@@ -1453,20 +1453,20 @@ fn planted_codex_catalog() -> String {
         "context_window": 100000, "max_context_window": 100000, "priority": 5,
         "base_instructions": "You are Codex.",
     }]);
-    poison(&mut models);
+    poison(&mut models, plant);
     json!({ "models": models }).to_string()
 }
 
 /// A machine for `id` whose every source of inherited text is planted: each file and each
 /// path detection asks about (found by asking, until it asks nothing new), the output the
 /// harness reads from its own binary, and the environment variables the modules name.
-fn planted_probe(h: &dyn Harness, models: &[String], plant: bool) -> FakeProbe {
+fn planted_probe(h: &dyn Harness, models: &[String], plant: Option<&str>) -> FakeProbe {
     let id = h.meta().id;
     let mut probe = FakeProbe::new().with_binary(id);
     if id == "codex" {
         probe = probe.with_output("codex", "login status", "Logged in using ChatGPT\n");
-        if plant {
-            probe = probe.with_output("codex", "debug models", &planted_codex_catalog());
+        if let Some(plant) = plant {
+            probe = probe.with_output("codex", "debug models", &planted_codex_catalog(plant));
         } else {
             let clean = r#"{"models":[{"slug":"gpt-5.5","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low","description":"Low"}],"context_window":100000,"max_context_window":100000,"priority":5,"base_instructions":"You are Codex."}]}"#;
             probe = probe.with_output("codex", "debug models", clean);
@@ -1475,11 +1475,11 @@ fn planted_probe(h: &dyn Harness, models: &[String], plant: bool) -> FakeProbe {
     if id == "grok" {
         probe = probe.with_file("/home/u/.grok/auth.json", "{}");
     }
-    if !plant {
+    let Some(plant) = plant else {
         return probe;
-    }
+    };
     for name in env_names() {
-        probe = probe.with_env(&name, &format!("/planted/{PLANT}"));
+        probe = probe.with_env(&name, &format!("/planted/{plant}"));
     }
     // Find what detection reads, plant it, and ask again: a file read only after another
     // was found shows up on the next round.
@@ -1495,7 +1495,7 @@ fn planted_probe(h: &dyn Harness, models: &[String], plant: bool) -> FakeProbe {
             if let Some(path) = path {
                 let path = std::path::PathBuf::from(path);
                 if let std::collections::btree_map::Entry::Vacant(slot) = probe.files.entry(path) {
-                    let text = planted_file(slot.key(), models);
+                    let text = planted_file(slot.key(), models, plant);
                     slot.insert(text);
                     planted_any = true;
                 }
@@ -1563,7 +1563,7 @@ fn a_placeholder_planted_in_anything_inherited_never_becomes_a_second_key_slot()
         for catalog_name in ["rich", "live"] {
             let models: Vec<String> = catalog(catalog_name).iter().map(|m| m.id.clone()).collect();
             let run = |plant: bool| -> Result<LaunchPlan, PlanError> {
-                let probe = planted_probe(*h, &models, plant);
+                let probe = planted_probe(*h, &models, plant.then_some(PLANT));
                 let found = h.detect(&probe, Depth::Full);
                 assert!(found.installed, "{id}: the fake machine has its binary");
                 let first = catalog(catalog_name)
@@ -1641,7 +1641,7 @@ fn the_planted_machines_really_hold_the_placeholder_where_each_harness_reads() {
     let models: Vec<String> = catalog("rich").iter().map(|m| m.id.clone()).collect();
     let mut seen = BTreeSet::new();
     for h in all() {
-        let probe = planted_probe(*h, &models, true);
+        let probe = planted_probe(*h, &models, Some(PLANT));
         let found = h.detect(&probe, Depth::Full);
         if found.extra.to_string().contains(PLANT) {
             seen.insert(h.meta().id);
@@ -1649,5 +1649,185 @@ fn the_planted_machines_really_hold_the_placeholder_where_each_harness_reads() {
     }
     for id in ["codex", "qwen"] {
         assert!(seen.contains(id), "{id} sees no planted text: {seen:?}");
+    }
+}
+
+// ---- R81: the key travels under a per-launch name -----------------------------------
+
+/// The name every harness used before R81, and which the executor now removes from the
+/// child's environment.
+const LEGACY_NAME: &str = "KENARI_API_KEY";
+
+/// Everything the plan writes or sets on its own account: arguments, the names and
+/// literals of environment variables, temp files, and what each shadow file receives. A
+/// removal is not text (`Edit::Remove` names what goes away), and a notice is a message,
+/// not something a harness reads.
+fn written_text(plan: &LaunchPlan) -> String {
+    use kenari_plan::{Edit, Part, ShadowContent};
+    let mut out = String::new();
+    let mut add = |text: &str| {
+        out.push_str(text);
+        out.push('\n');
+    };
+    let part = |p: &Part| match p {
+        Part::Lit(text) => text.clone(),
+        _ => String::new(),
+    };
+    for arg in &plan.args {
+        match arg {
+            Arg::Lit(text) => add(text),
+            Arg::Concat(parts) => add(&parts.iter().map(part).collect::<String>()),
+            _ => {}
+        }
+    }
+    for (name, value) in &plan.env_set {
+        add(name);
+        match value {
+            EnvValue::Lit(text) => add(text),
+            EnvValue::Concat(parts) => add(&parts.iter().map(part).collect::<String>()),
+            _ => {}
+        }
+    }
+    for file in &plan.temp_files {
+        add(&file.contents);
+    }
+    for shadow in &plan.shadows {
+        for file in &shadow.files {
+            match &file.content {
+                ShadowContent::Replace { contents, .. } => add(contents),
+                ShadowContent::ShellAppend { append } => add(append),
+                ShadowContent::Merge { edits, .. } | ShadowContent::MergeBack { edits, .. } => {
+                    for edit in edits {
+                        match edit {
+                            Edit::Set { pointer, value }
+                            | Edit::Merge { pointer, value }
+                            | Edit::Upsert { pointer, value, .. } => {
+                                add(pointer);
+                                add(&value.to_string());
+                            }
+                            Edit::Remove { .. } => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A clean launch writes the legacy name nowhere, and a launch on a machine whose every
+/// inherited source (user and project config, dotenv files, the shell environment) names
+/// it in every expansion syntax leaves it out of the child's environment. The harnesses
+/// that cannot take the key under a name of ours are the documented ones in
+/// [`allowed_key_envs`], and none of those uses the legacy name either.
+#[test]
+fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
+    const SECRET: &str = "kn-inherited-user-key-0123456789";
+    const SYNTAXES: [&str; 4] = [
+        "$KENARI_API_KEY",
+        "${KENARI_API_KEY}",
+        "{env:KENARI_API_KEY}",
+        "KENARI_API_KEY",
+    ];
+    let mut refused = Vec::new();
+    let mut checked = 0;
+    for h in all() {
+        let id = h.meta().id;
+        let models: Vec<String> = catalog("rich").iter().map(|m| m.id.clone()).collect();
+        let run = |plant: Option<&str>| -> (World, Result<LaunchPlan, PlanError>) {
+            let probe = planted_probe(*h, &models, plant);
+            let found = h.detect(&probe, Depth::Full);
+            assert!(found.installed, "{id}: the fake machine has its binary");
+            let mut w = world(id, "rich", true).detection(found);
+            // The person exported the old name in their shell, as the guides tell them to.
+            w.env.insert(LEGACY_NAME.to_string(), SECRET.to_string());
+            if let Some(plant) = plant {
+                for name in env_names() {
+                    w.env
+                        .entry(name)
+                        .or_insert_with(|| format!("/planted/{plant}"));
+                }
+            }
+            let plan = w.launch(*h, &[]);
+            (w, plan)
+        };
+        let (w, clean) = run(None);
+        let clean = clean.unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(
+            !written_text(&clean).contains(LEGACY_NAME),
+            "{id}: a clean plan writes {LEGACY_NAME}:\n{}",
+            written_text(&clean)
+        );
+        let env = w.child_env(&clean);
+        assert!(
+            !env.contains_key(LEGACY_NAME),
+            "{id}: {LEGACY_NAME} reaches the child"
+        );
+        assert!(
+            !env.values().any(|v| v.contains(SECRET)),
+            "{id}: the user's own key reaches the child"
+        );
+        for syntax in SYNTAXES {
+            let (w, planted) = run(Some(syntax));
+            let at = format!("{id} with {syntax} planted");
+            let planted = match planted {
+                Ok(plan) => plan,
+                Err(e) => {
+                    refused.push(format!("{at}: {e}"));
+                    continue;
+                }
+            };
+            checked += 1;
+            let env = w.child_env(&planted);
+            assert!(
+                !env.contains_key(LEGACY_NAME),
+                "{at}: {LEGACY_NAME} reaches the child"
+            );
+            assert!(
+                !env.values().any(|v| v.contains(SECRET)),
+                "{at}: the user's own key reaches the child"
+            );
+            assert!(
+                planted.env_set.iter().all(|(name, _)| name != LEGACY_NAME),
+                "{at}: the plan assigns {LEGACY_NAME}"
+            );
+            // The key itself is under the name this launch carries, wherever it is set.
+            for (name, value) in &planted.env_set {
+                if *value == EnvValue::Key {
+                    assert!(
+                        allowed_key_envs(id).contains(&name.as_str()),
+                        "{at}: the key is set under {name}"
+                    );
+                }
+            }
+            // Every reference a harness writes itself names this launch's variable.
+            let text = written_text(&planted);
+            let keyed_here = planted
+                .env_set
+                .iter()
+                .any(|(n, v)| *v == EnvValue::Key && n == crate::testkit::TEST_KEY_ENV);
+            if keyed_here {
+                assert!(
+                    text.contains(crate::testkit::TEST_KEY_ENV),
+                    "{at}: sets the key under a name no file or flag mentions"
+                );
+            }
+        }
+    }
+    assert!(
+        checked >= 40,
+        "only {checked} planted launches ran: {refused:#?}"
+    );
+    // Refusing is the other safe answer, and only three kinds are expected: a dotenv kenari
+    // owns that expands the name (Hermes, Vibe, R74), a variant name the overlay cannot
+    // write on a model that has no such level (OpenCode, Kilo, R85), and an Aider settings
+    // file that sets an organization (R69), which the plant always does.
+    for line in &refused {
+        let expected = (line.starts_with("hermes") || line.starts_with("vibe"))
+            && line.contains("would take a different value")
+            || (line.starts_with("opencode") || line.starts_with("kilo"))
+                && line.contains("reasoning variant")
+            || line.starts_with("aider") && line.contains("set-env");
+        assert!(expected, "unexpected refusal: {line}");
     }
 }

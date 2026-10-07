@@ -335,7 +335,7 @@ fn the_key_is_in_the_environment_by_name_and_the_script_only_refers_to_it() {
         .filter(|(_, v)| *v == EnvValue::Key)
         .map(|(n, _)| n.as_str())
         .collect();
-    assert_eq!(keys, ["KENARI_API_KEY"]);
+    assert_eq!(keys, [crate::testkit::TEST_KEY_ENV]);
     let text = serde_json::to_string(&plan).unwrap();
     assert!(!text.contains(secret));
     assert_eq!(
@@ -351,7 +351,7 @@ fn the_key_is_in_the_environment_by_name_and_the_script_only_refers_to_it() {
     for line in providers {
         assert_eq!(
             flag(&line, "--api-key"),
-            Some("$KENARI_API_KEY"),
+            Some(format!("${}", crate::testkit::TEST_KEY_ENV).as_str()),
             "{line:?}"
         );
     }

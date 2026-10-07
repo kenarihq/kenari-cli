@@ -10,7 +10,7 @@ expression: "launch(&w, &[])"
   "args": [],
   "env_set": [
     [
-      "KENARI_API_KEY",
+      "KENARI_KEY_0123456789ABCDEF",
       {
         "kind": "key"
       }
@@ -46,7 +46,7 @@ expression: "launch(&w, &[])"
                 "value": {
                   "name": "Kenari",
                   "api": "https://kenari.id/v1",
-                  "key_env": "KENARI_API_KEY",
+                  "key_env": "KENARI_KEY_0123456789ABCDEF",
                   "transport": "chat_completions",
                   "default_model": "gpt-6-sol",
                   "extra_headers": {
@@ -122,6 +122,16 @@ expression: "launch(&w, &[])"
           }
         }
       ]
+    }
+  ],
+  "native_locks": [
+    {
+      "shadow": "home",
+      "rel": ".env",
+      "convention": {
+        "kind": "sibling-flock",
+        "wait_ms": 15000
+      }
     }
   ],
   "router": null,

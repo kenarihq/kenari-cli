@@ -12,8 +12,13 @@
 //!              "reasoningEffort": "<the pin, only to replace the user's own>" } }
 //! ```
 //!
-//! The key is named by reference, `envKey: "KENARI_API_KEY"`, so the one `EnvValue::Key`
-//! the plan carries is that variable and the key is in no file. The `OPENAI_*` variables
+//! The key is named by reference, `envKey: "<NAME>"`, where `NAME` is this launch's own
+//! variable (`SharedCx::key_env`, R81), so the one `EnvValue::Key` the plan carries is that
+//! variable and the key is in no file. Qwen expands `${VAR}` and `$VAR` in every string of
+//! its settings and reads `envKey` of any provider, so a name of the old `KENARI_API_KEY`
+//! in a file the person or a repository wrote (a provider named `${KENARI_API_KEY}`, an
+//! `envKey` naming it, a `compactionModel` on such a provider) resolves to nothing: the
+//! executor removes that variable from the child. The `OPENAI_*` variables
 //! of the user's shell do not take over from the file (checked).
 //!
 //! # What the plan does not leave to inherited settings (R65)
@@ -82,7 +87,7 @@ use crate::common::{
 };
 use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_level, efforts, header_map, inert_for,
-    left_out_notice, pretty, probe_home, select, CHAT_FIRST, KEY_ENV,
+    left_out_notice, pretty, probe_home, select, CHAT_FIRST,
 };
 
 pub struct Qwen;
@@ -256,7 +261,14 @@ impl Harness for Qwen {
             let pin = (spec.id == default.id)
                 .then_some(effort.as_deref())
                 .flatten();
-            let entry = render_model_entry(shared.gateway, spec, *protocol, &headers, pin);
+            let entry = render_model_entry(
+                shared.gateway,
+                spec,
+                *protocol,
+                &headers,
+                pin,
+                shared.key_env,
+            );
             match protocol {
                 Protocol::AnthropicMessages => anthropic.push(entry),
                 Protocol::OpenAiChat | Protocol::OpenAiResponses => openai.push(entry),
@@ -379,7 +391,7 @@ impl Harness for Qwen {
 
         let mut plan = LaunchPlan::new(program(cx.detection, "qwen"))
             .temp(SETTINGS, "settings.json", pretty(&settings), 0)
-            .env(KEY_ENV, EnvValue::Key)
+            .env(shared.key_env, EnvValue::Key)
             .env(SETTINGS_ENV, EnvValue::TempPath(SETTINGS))
             .args(cx.args.iter().cloned());
         let replaced: Vec<String> = [SETTINGS_ENV]
@@ -403,7 +415,7 @@ impl Harness for Qwen {
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
         let steps = vec![
-            "Run Qwen Code through kenari: kenari qwen. It writes a temporary settings file (modelProviders for every Kenari model, the key by reference as envKey KENARI_API_KEY) and points QWEN_CODE_SYSTEM_SETTINGS_PATH at it, which Qwen reads above every other settings layer for that process only. Nothing is written to ~/.qwen.".to_string(),
+            "Run Qwen Code through kenari: kenari qwen. It writes a temporary settings file (modelProviders for every Kenari model, the key by reference as envKey, naming a variable made for that run and not KENARI_API_KEY) and points QWEN_CODE_SYSTEM_SETTINGS_PATH at it, which Qwen reads above every other settings layer for that process only. Nothing is written to ~/.qwen.".to_string(),
             "That variable replaces the system settings path, so an administrator's /etc/qwen-code/settings.json does not apply to that session. modelProviders is replaced, not merged, by Qwen, so kenari adds your own entries from ~/.qwen/settings.json, and the project's .qwen/settings.json, after Kenari's.".to_string(),
             format!(
                 "By hand, in ~/.qwen/settings.json: {{\"modelProviders\": {{\"openai\": [{{\"id\": \"<id>\", \"name\": \"<id> (Kenari)\", \"baseUrl\": \"{}\", \"envKey\": \"KENARI_API_KEY\"}}]}}, \"security\": {{\"auth\": {{\"selectedType\": \"openai\"}}}}, \"model\": {{\"name\": \"<id>\"}}}}, then export KENARI_API_KEY. For Claude models use the \"anthropic\" group, with baseUrl {} (the root, without /v1).",
@@ -440,6 +452,7 @@ pub fn render_model_entry(
     protocol: Protocol,
     headers: &[(String, String)],
     pin: Option<&str>,
+    key_env: &str,
 ) -> Value {
     let mut entry = Map::new();
     entry.insert("id".into(), json!(spec.id));
@@ -448,7 +461,7 @@ pub fn render_model_entry(
         json!(format!("{} (Kenari)", inert_for(META.id).display(spec))),
     );
     entry.insert("baseUrl".into(), json!(base_url(gateway, protocol)));
-    entry.insert("envKey".into(), json!(KEY_ENV));
+    entry.insert("envKey".into(), json!(key_env));
     match protocol {
         Protocol::OpenAiChat => {
             entry.insert("wireApi".into(), json!("chat-completions"));

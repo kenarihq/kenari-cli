@@ -10,7 +10,7 @@ expression: view(&plan)
   "args": [],
   "env_set": [
     [
-      "KENARI_API_KEY",
+      "KENARI_KEY_0123456789ABCDEF",
       {
         "kind": "key"
       }
@@ -26,10 +26,10 @@ expression: view(&plan)
               "npm": "@ai-sdk/openai-compatible",
               "api": "http://127.0.0.1:4010/v1",
               "env": [
-                "KENARI_API_KEY"
+                "KENARI_KEY_0123456789ABCDEF"
               ],
               "options": {
-                "apiKey": "{env:KENARI_API_KEY}",
+                "apiKey": "{env:KENARI_KEY_0123456789ABCDEF}",
                 "baseURL": "http://127.0.0.1:4010/v1"
               },
               "blacklist": [],

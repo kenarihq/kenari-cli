@@ -10,7 +10,7 @@ expression: view(&launch(&w))
   "args": [],
   "env_set": [
     [
-      "KENARI_API_KEY",
+      "KENARI_KEY_0123456789ABCDEF",
       {
         "kind": "key"
       }
@@ -58,7 +58,7 @@ expression: view(&launch(&w))
   },
   "crushrc_appended": [
     "# Kenari, added by `kenari crush` for this session. Not saved anywhere.",
-    "provider add kenari --type openai-compat --name Kenari --base-url https://kenari.id/v1 --api-key \"$KENARI_API_KEY\" --discover-models false --extra-header X-Kenari-Client 'kenari/0.1.0 crush/0.97.1'",
+    "provider add kenari --type openai-compat --name Kenari --base-url https://kenari.id/v1 --api-key \"$KENARI_KEY_0123456789ABCDEF\" --discover-models false --extra-header X-Kenari-Client 'kenari/0.1.0 crush/0.97.1'",
     "model add kenari/agnes-2-0-flash:free --name agnes-2-0-flash:free --context-window 256000 --default-max-tokens 32000 --supports-images true",
     "model add kenari/agnes-2-5-flash:free --name agnes-2-5-flash:free --context-window 512000 --default-max-tokens 32000 --supports-images true",
     "model add kenari/agnes-3-0-flash:free --name agnes-3-0-flash:free --context-window 512000 --default-max-tokens 32000 --supports-images true",
@@ -123,7 +123,7 @@ expression: view(&launch(&w))
     "model add kenari/space-bunny-alpha:free --name space-bunny-alpha:free --context-window 1000000 --default-max-tokens 32000 --supports-images true",
     "model add kenari/step-3-7-flash --name step-3-7-flash --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images true",
     "model add kenari/step-3-7-flash:free --name step-3-7-flash:free --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images true",
-    "provider add kenari-anthropic --type anthropic --name 'Kenari (Messages)' --base-url https://kenari.id --api-key \"$KENARI_API_KEY\" --extra-header X-Kenari-Client 'kenari/0.1.0 crush/0.97.1'",
+    "provider add kenari-anthropic --type anthropic --name 'Kenari (Messages)' --base-url https://kenari.id --api-key \"$KENARI_KEY_0123456789ABCDEF\" --extra-header X-Kenari-Client 'kenari/0.1.0 crush/0.97.1'",
     "model add kenari-anthropic/claude-fable-5 --name claude-fable-5 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
     "model add kenari-anthropic/claude-opus-4-7 --name claude-opus-4-7 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
     "model add kenari-anthropic/claude-opus-4-8 --name claude-opus-4-8 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",

@@ -27,7 +27,7 @@ expression: launch(&w)
   ],
   "env_set": [
     [
-      "KENARI_API_KEY",
+      "KENARI_KEY_0123456789ABCDEF",
       {
         "kind": "key"
       }
@@ -60,7 +60,7 @@ expression: launch(&w)
                   "name": "Kenari",
                   "baseUrl": "https://kenari.id/v1",
                   "api": "openai-completions",
-                  "apiKey": "$KENARI_API_KEY",
+                  "apiKey": "$KENARI_KEY_0123456789ABCDEF",
                   "headers": {
                     "X-Kenari-Client": "kenari/0.1.0 pi/1.0.4"
                   },

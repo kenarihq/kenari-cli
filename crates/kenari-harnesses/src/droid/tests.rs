@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::*;
 use crate::gwmodel::testing::{assert_key_discipline, view};
 use crate::testkit::{
-    all_notice_text, catalog, render_args, render_env, FakeProbe, World, RUN_DIR,
+    all_notice_text, catalog, render_args, render_env, FakeProbe, World, RUN_DIR, TEST_KEY_ENV,
 };
 
 /// A model as the gateway words it, through the real parser.
@@ -146,9 +146,10 @@ fn the_key_is_only_ever_an_environment_reference() {
         let plan = launch(&w, &[]);
         assert_key_discipline(&plan);
         let env = w.resolved_env(&plan);
-        assert_eq!(env["KENARI_API_KEY"], render_env(&EnvValue::Key));
+        assert_eq!(env[TEST_KEY_ENV], render_env(&EnvValue::Key));
+        assert!(!env.contains_key("KENARI_API_KEY"));
         for model in models(&plan) {
-            assert_eq!(model["apiKey"], "${KENARI_API_KEY}");
+            assert_eq!(model["apiKey"], format!("${{{TEST_KEY_ENV}}}"));
         }
     }
 }
@@ -265,7 +266,7 @@ fn each_protocol_gets_droids_provider_and_the_base_url_droid_appends_its_path_to
             "https://kenari.id/v1",
         ),
     ] {
-        let v = render_custom_model(&gateway(), &m, protocol, &[]);
+        let v = render_custom_model(&gateway(), &m, protocol, &[], TEST_KEY_ENV);
         assert_eq!(v["provider"], provider, "{protocol:?}");
         assert_eq!(v["baseUrl"], url, "{protocol:?}");
     }
@@ -276,9 +277,9 @@ fn a_local_gateway_origin_is_used_for_every_protocol() {
     // KENARI_BASE_URL reaches every harness through the gateway, never a literal.
     let local = Gateway::parse("http://127.0.0.1:8123", true).unwrap();
     let m = spec(json!({"id": "m"}));
-    let v = render_custom_model(&local, &m, Protocol::AnthropicMessages, &[]);
+    let v = render_custom_model(&local, &m, Protocol::AnthropicMessages, &[], TEST_KEY_ENV);
     assert_eq!(v["baseUrl"], "http://127.0.0.1:8123");
-    let v = render_custom_model(&local, &m, Protocol::OpenAiChat, &[]);
+    let v = render_custom_model(&local, &m, Protocol::OpenAiChat, &[], TEST_KEY_ENV);
     assert_eq!(v["baseUrl"], "http://127.0.0.1:8123/v1");
 }
 
@@ -287,7 +288,8 @@ fn the_display_name_is_prefixed_and_falls_back_to_the_id() {
     let named = spec(json!({"id": "m", "name": "Model M"}));
     let bare = spec(json!({"id": "m"}));
     let name = |s: &ModelSpec| {
-        render_custom_model(&gateway(), s, Protocol::OpenAiChat, &[])["displayName"].clone()
+        render_custom_model(&gateway(), s, Protocol::OpenAiChat, &[], TEST_KEY_ENV)["displayName"]
+            .clone()
     };
     assert_eq!(name(&named), "Kenari Model M");
     assert_eq!(name(&bare), "Kenari m");
@@ -297,7 +299,8 @@ fn the_display_name_is_prefixed_and_falls_back_to_the_id() {
 fn max_output_is_written_only_when_published() {
     let with = spec(json!({"id": "m", "max_output_tokens": 64000}));
     let without = spec(json!({"id": "m"}));
-    let render = |s: &ModelSpec| render_custom_model(&gateway(), s, Protocol::OpenAiChat, &[]);
+    let render =
+        |s: &ModelSpec| render_custom_model(&gateway(), s, Protocol::OpenAiChat, &[], TEST_KEY_ENV);
     assert_eq!(render(&with)["maxOutputTokens"], 64000);
     assert!(render(&without).get("maxOutputTokens").is_none());
 }
@@ -310,6 +313,7 @@ fn image_support_is_switched_off_only_by_a_published_list_without_it() {
             &spec(json!({"id": "m", "modalities": {"input": input}})),
             Protocol::OpenAiChat,
             &[],
+            TEST_KEY_ENV,
         )
     };
     // Droid's default is image input on: unknown (empty) keeps it.
@@ -324,12 +328,18 @@ fn image_support_is_switched_off_only_by_a_published_list_without_it() {
 #[test]
 fn attribution_becomes_extra_headers_and_is_absent_when_off() {
     let m = spec(json!({"id": "m"}));
-    let on = render_custom_model(&gateway(), &m, Protocol::OpenAiChat, &headers());
+    let on = render_custom_model(
+        &gateway(),
+        &m,
+        Protocol::OpenAiChat,
+        &headers(),
+        TEST_KEY_ENV,
+    );
     assert_eq!(
         on["extraHeaders"],
         json!({"X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"})
     );
-    let off = render_custom_model(&gateway(), &m, Protocol::OpenAiChat, &[]);
+    let off = render_custom_model(&gateway(), &m, Protocol::OpenAiChat, &[], TEST_KEY_ENV);
     assert!(off.get("extraHeaders").is_none());
 
     let w = with_model("rich", "claude-fable-5");

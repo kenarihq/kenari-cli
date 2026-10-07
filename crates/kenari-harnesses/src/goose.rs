@@ -5,7 +5,9 @@
 //! with `GOOSE_PROVIDER` and `GOOSE_MODEL` pointing at it, so the user's own config,
 //! providers, sessions and extensions are untouched: the config directory is a mirror of
 //! the real one made of links (DESIGN.md §5.4) with the owned files added, and the key is
-//! named by reference (`api_key_env`), so the one `EnvValue::Key` is `KENARI_API_KEY`.
+//! named by reference (`api_key_env`), so the one `EnvValue::Key` is this launch's own variable
+//! (`SharedCx::key_env`, R81). Goose reads a secret from the process environment under the
+//! upper-cased name first, which the name's uppercase hex already is.
 //!
 //! # Where the shadow goes
 //!
@@ -69,7 +71,7 @@ use kenari_plan::{
 use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
 use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_level, effort_use, header_map, left_out_notice,
-    pretty, reasons, select, EffortUse, CHAT_FIRST, KEY_ENV,
+    pretty, reasons, select, EffortUse, CHAT_FIRST,
 };
 
 pub struct Goose;
@@ -293,8 +295,15 @@ impl Harness for Goose {
             if models.is_empty() {
                 continue;
             }
-            let provider =
-                render_provider(shared.gateway, name, display, protocol, models, &headers);
+            let provider = render_provider(
+                shared.gateway,
+                name,
+                display,
+                protocol,
+                models,
+                &headers,
+                shared.key_env,
+            );
             files.push(ShadowFile {
                 rel: [
                     mode.config_rel(),
@@ -317,7 +326,7 @@ impl Harness for Goose {
         };
         let mut plan = LaunchPlan::new(program(cx.detection, "goose"))
             .args(cx.args.iter().cloned())
-            .env(KEY_ENV, EnvValue::Key)
+            .env(shared.key_env, EnvValue::Key)
             .env("GOOSE_PROVIDER", EnvValue::Lit(provider.into()))
             .env("GOOSE_MODEL", EnvValue::Lit(default.id.clone()))
             .env(mode.env_name(), EnvValue::ShadowPath(ShadowId("home")));
@@ -379,7 +388,7 @@ impl Harness for Goose {
         let chat = base_url(cx.gateway, Protocol::OpenAiChat);
         let origin = cx.gateway.origin();
         let steps = vec![
-            "Run Goose through kenari: kenari run goose. It adds custom provider files (kenari for Chat Completions, kenari-responses for the models served over Responses, kenari-messages for Claude models) to a mirror of your Goose config directory, with the key by reference (api_key_env KENARI_API_KEY), and starts Goose with GOOSE_PROVIDER and GOOSE_MODEL set. Your own config, sessions and extensions are unchanged.".to_string(),
+            "Run Goose through kenari: kenari run goose. It adds custom provider files (kenari for Chat Completions, kenari-responses for the models served over Responses, kenari-messages for Claude models) to a mirror of your Goose config directory, with the key by reference (api_key_env naming a variable made for that run, not KENARI_API_KEY), and starts Goose with GOOSE_PROVIDER and GOOSE_MODEL set. Your own config, sessions and extensions are unchanged.".to_string(),
             "Goose runs one provider at a time. kenari starts on the provider of the default model, so /model lists the models of that provider; the others are available through goose configure.".to_string(),
             "Without kenari, per process and with no files (no model list, no context or reasoning metadata, Chat Completions only):".to_string(),
             format!(
@@ -413,6 +422,7 @@ pub fn render_provider(
     protocol: Protocol,
     models: &[&ModelSpec],
     headers: &[(String, String)],
+    key_env: &str,
 ) -> Value {
     let engine = match protocol {
         Protocol::AnthropicMessages => "anthropic",
@@ -422,7 +432,7 @@ pub fn render_provider(
     provider.insert("name".into(), json!(name));
     provider.insert("engine".into(), json!(engine));
     provider.insert("display_name".into(), json!(display_name));
-    provider.insert("api_key_env".into(), json!(KEY_ENV));
+    provider.insert("api_key_env".into(), json!(key_env));
     match protocol {
         // A `base_path` replaces the path of the URL, so the URL is the origin and the
         // path is the plan's own.

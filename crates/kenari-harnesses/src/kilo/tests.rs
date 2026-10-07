@@ -95,7 +95,7 @@ fn the_plan_uses_kilos_names_and_never_opencodes() {
     let w = World::new(catalog("rich"));
     let plan = launch(&w, &["run", "hi"]);
     let names: Vec<&str> = plan.env_set.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["KENARI_API_KEY", CONFIG]);
+    assert_eq!(names, [crate::testkit::TEST_KEY_ENV, CONFIG]);
     assert_eq!(plan.env_set[0].1, EnvValue::Key);
     assert_eq!(plan.program, kenari_plan::Program::Name("kilo"));
     let text = serde_json::to_string(&plan).unwrap();

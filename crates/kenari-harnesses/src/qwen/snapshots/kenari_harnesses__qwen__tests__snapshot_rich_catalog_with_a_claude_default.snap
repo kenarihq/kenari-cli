@@ -19,7 +19,7 @@ expression: "view(&launch(&w, &[\"-p\", \"hi\"]))"
   ],
   "env_set": [
     [
-      "KENARI_API_KEY",
+      "KENARI_KEY_0123456789ABCDEF",
       {
         "kind": "key"
       }
@@ -44,7 +44,7 @@ expression: "view(&launch(&w, &[\"-p\", \"hi\"]))"
               "id": "agnes-2-0-flash:free",
               "name": "Agnes 2.0 Flash (free) (Kenari)",
               "baseUrl": "https://kenari.id/v1",
-              "envKey": "KENARI_API_KEY",
+              "envKey": "KENARI_KEY_0123456789ABCDEF",
               "wireApi": "chat-completions",
               "capabilities": {
                 "vision": true,
@@ -70,7 +70,7 @@ expression: "view(&launch(&w, &[\"-p\", \"hi\"]))"
               "id": "claude-fable-5",
               "name": "Claude Fable 5 (Kenari)",
               "baseUrl": "https://kenari.id",
-              "envKey": "KENARI_API_KEY",
+              "envKey": "KENARI_KEY_0123456789ABCDEF",
               "capabilities": {
                 "vision": true,
                 "agent": true,

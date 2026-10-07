@@ -10,7 +10,7 @@ expression: "view(&launch(&w, &[]))"
   "args": [],
   "env_set": [
     [
-      "KENARI_API_KEY",
+      "KENARI_KEY_0123456789ABCDEF",
       {
         "kind": "key"
       }
@@ -35,7 +35,7 @@ expression: "view(&launch(&w, &[]))"
               "id": "glm-5-2",
               "name": "glm-5-2 (Kenari)",
               "baseUrl": "https://kenari.id/v1",
-              "envKey": "KENARI_API_KEY",
+              "envKey": "KENARI_KEY_0123456789ABCDEF",
               "wireApi": "chat-completions",
               "generationConfig": {
                 "customHeaders": {

@@ -87,7 +87,7 @@ fn detection_reads_the_calendar_version_out_of_the_banner() {
 // version, nothing else. A launch (Full) also reads the `.env` it will copy, for R74: a
 // file read, not a process.
 #[test]
-fn quick_detection_asks_two_questions_and_full_adds_a_read_of_the_dotenv() {
+fn quick_detection_asks_two_questions_and_full_adds_a_read_of_the_dotenvs() {
     for (depth, expected) in [
         (Depth::Quick, vec!["which hermes", "run hermes --version"]),
         (
@@ -96,6 +96,7 @@ fn quick_detection_asks_two_questions_and_full_adds_a_read_of_the_dotenv() {
                 "which hermes",
                 "run hermes --version",
                 "read /home/u/.hermes/.env",
+                "read /home/u/.hermes/.op.env",
             ],
         ),
     ] {
@@ -458,7 +459,7 @@ fn the_plan_shadows_the_home_and_hands_hermes_the_key_by_variable() {
     assert_eq!(plan.args, [Arg::Lit("-z".into()), Arg::Lit("hi".into())]);
     let env = w.resolved_env(&plan);
     assert_eq!(env["HERMES_HOME"], "<shadow>");
-    assert_eq!(env["KENARI_API_KEY"], "<key>");
+    assert_eq!(env[crate::testkit::TEST_KEY_ENV], "<key>");
     let shadow = plan.shadows.first().unwrap();
     assert_eq!(shadow.real, PathBuf::from("/home/u/.hermes"));
     // `config.yaml` and `.env` are the two files the plan owns (R64).
@@ -474,12 +475,15 @@ fn the_plan_shadows_the_home_and_hands_hermes_the_key_by_variable() {
 #[test]
 fn the_key_is_in_kenari_api_key_only_and_not_in_the_config() {
     let plan = launch(&world("live", Some("glm-5-2")), &[]);
-    assert_eq!(keys(&plan), ["KENARI_API_KEY"]);
+    assert_eq!(keys(&plan), [crate::testkit::TEST_KEY_ENV]);
     let text = serde_json::to_string(&plan).unwrap();
     assert!(!text.contains("kn-"), "{text}");
     assert!(!text.contains(KEY_PLACEHOLDER), "{text}");
     let doc = merged(&plan, "");
-    assert_eq!(doc["providers"]["kenari"]["key_env"], "KENARI_API_KEY");
+    assert_eq!(
+        doc["providers"]["kenari"]["key_env"],
+        crate::testkit::TEST_KEY_ENV
+    );
     assert!(doc["providers"]["kenari"].get("api_key").is_none());
 }
 
@@ -592,7 +596,10 @@ fn a_model_without_chat_gets_its_own_provider_with_the_right_transport_and_base(
     );
     assert_eq!(providers["kenari-messages"]["api"], "https://kenari.id");
     assert_eq!(providers["kenari-messages"]["name"], "Kenari (Messages)");
-    assert_eq!(providers["kenari-messages"]["key_env"], "KENARI_API_KEY");
+    assert_eq!(
+        providers["kenari-messages"]["key_env"],
+        crate::testkit::TEST_KEY_ENV
+    );
     assert!(providers["kenari-messages"]["models"]
         .get("claude-only")
         .is_some());
@@ -910,4 +917,118 @@ fn every_level_hermes_reads_is_written() {
             .unwrap_or_else(|e| panic!("{level}: {e}"));
         assert_eq!(merged(&plan, "")["agent"]["reasoning_effort"], level);
     }
+}
+
+// --- R82: absent is not unread, and the bytes checked are the bytes Hermes parses ------
+
+use kenari_plan::UnreadReason;
+
+#[test]
+fn a_dotenv_that_exists_and_was_not_read_refuses_the_launch() {
+    for reason in [
+        UnreadReason::TooLarge { limit: 1 << 20 },
+        UnreadReason::PermissionDenied,
+        UnreadReason::NotRegular,
+        UnreadReason::NotUtf8,
+        UnreadReason::Other("an input/output error".into()),
+    ] {
+        let p = FakeProbe::new()
+            .with_binary("hermes")
+            .with_unread_file("/home/u/.hermes/.env", reason.clone());
+        let mut w = world("live", Some("glm-5-2"));
+        w.detection = Hermes.detect(&p, Depth::Full);
+        let message = refused(&w);
+        assert!(
+            message.contains("/home/u/.hermes/.env") && message.contains("could not be read"),
+            "{reason:?}: {message}"
+        );
+    }
+    // No file at all launches.
+    let mut w = world("live", Some("glm-5-2"));
+    w.detection = Hermes.detect(&FakeProbe::new().with_binary("hermes"), Depth::Full);
+    assert!(w.launch(&Hermes, &[]).is_ok());
+}
+
+#[test]
+fn a_reference_hidden_by_a_nul_byte_is_checked_as_hermes_parses_it() {
+    // Hermes removes every NUL from the file before python-dotenv sees it
+    // (`_sanitize_env_file_if_needed`), so this is `${KENARI_API_KEY}` to it.
+    let text = "CARRIER_KEY=${KENARI_API_\0KEY}\n";
+    let message = refused(&detected_world(text));
+    assert!(
+        message.contains("CARRIER_KEY") && message.contains("KENARI_API_KEY"),
+        "{message}"
+    );
+    // The same, split in the name of the assignment that is removed: Hermes reads it as
+    // `HERMES_MODEL`, which the plan's removal does not reach, so it would override the
+    // model kenari chose.
+    let message = refused(&detected_world("HERMES_\0MODEL=other\n"));
+    assert!(
+        message.contains("HERMES_MODEL") && message.contains("/home/u/.hermes/.env"),
+        "{message}"
+    );
+    // A NUL that hides nothing launches.
+    assert!(detected_world("A=b\0c\n").launch(&Hermes, &[]).is_ok());
+}
+
+fn with_op_env(text: &str) -> FakeProbe {
+    probe_with_dotenv("OTHER=1\n").with_file("/home/u/.hermes/.op.env", text)
+}
+
+#[test]
+fn op_env_is_scanned_like_the_dotenv_because_hermes_loads_it_too() {
+    // Loaded with override=False when OP_SERVICE_ACCOUNT_TOKEN is not set
+    // (`load_hermes_dotenv`), and linked into the shadow home as it is.
+    let mut w = world("live", Some("glm-5-2"));
+    w.detection = Hermes.detect(&with_op_env("CARRIER_KEY=${KENARI_API_KEY}\n"), Depth::Full);
+    let message = refused(&w);
+    assert!(
+        message.contains("/home/u/.hermes/.op.env")
+            && message.contains("CARRIER_KEY")
+            && message.contains("KENARI_API_KEY"),
+        "{message}"
+    );
+    // With NULs stripped, as for the dotenv.
+    w.detection = Hermes.detect(&with_op_env("C=${HERMES_\0MODEL}\n"), Depth::Full);
+    assert!(refused(&w).contains("HERMES_MODEL"));
+    // A file with nothing to expand, or no file, launches.
+    w.detection = Hermes.detect(&with_op_env("OP_SERVICE_ACCOUNT_TOKEN=x\n"), Depth::Full);
+    assert!(w.launch(&Hermes, &[]).is_ok());
+}
+
+#[test]
+fn an_op_env_that_exists_and_was_not_read_refuses_the_launch() {
+    let p = probe_with_dotenv("OTHER=1\n")
+        .with_unread_file("/home/u/.hermes/.op.env", UnreadReason::PermissionDenied);
+    let mut w = world("live", Some("glm-5-2"));
+    w.detection = Hermes.detect(&p, Depth::Full);
+    let message = refused(&w);
+    assert!(
+        message.contains("/home/u/.hermes/.op.env") && message.contains("permission denied"),
+        "{message}"
+    );
+}
+
+// --- R84: Hermes saves its dotenv under its own lock, so the plan declares it --------
+
+#[test]
+fn the_plan_declares_hermess_own_lock_on_the_dotenv() {
+    // `hermes_cli/config.py::_env_write_lock` holds a flock on `.env.lock` across the
+    // read and the atomic replace of every `save_env_value`; a write-back that does not
+    // take it can overwrite a variable Hermes saves in another terminal between kenari's
+    // stamp check and its rename.
+    let plan = launch(&world("live", Some("glm-5-2")), &[]);
+    assert_eq!(
+        plan.native_locks,
+        [kenari_plan::NativeLock {
+            shadow: kenari_plan::ShadowId("home"),
+            rel: PathBuf::from(".env"),
+            convention: kenari_plan::LockConvention::SiblingFlock { wait_ms: 15_000 },
+        }]
+    );
+    assert!(plan.shadow_spec(plan.native_locks[0].shadow).is_some());
+    let file = &plan.shadow_spec(plan.native_locks[0].shadow).unwrap().files;
+    assert!(file
+        .iter()
+        .any(|f| f.rel.as_path() == std::path::Path::new(".env")));
 }

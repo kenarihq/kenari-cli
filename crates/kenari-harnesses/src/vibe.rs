@@ -6,7 +6,9 @@
 //! names in `api_key_env_var`. So the plan gives Vibe a shadow of its home (every real
 //! entry linked, so `.env`, history, trusted folders and logs stay visible) whose
 //! `config.toml` is the user's file with Kenari's providers and models upserted, and
-//! gives the child `KENARI_API_KEY`. The key is never written to disk. The model is
+//! gives the child the key under this launch's own variable name (`SharedCx::key_env`,
+//! R81: `KENARI_KEY_` and 16 random hex digits), which the provider names in
+//! `api_key_env_var`. The key is never written to disk. The model is
 //! pinned twice (R76): by `active_model` in that file, and by `VIBE_ACTIVE_MODEL` in the
 //! child's environment on every launch that has a model. The second is the one that
 //! holds. Vibe's layers, lowest to highest (`core/config/default_orchestrator.py`), are
@@ -24,7 +26,7 @@
 //! Vibe's configuration has more layers than the user's file (R71). `$VIBE_HOME/.env` is
 //! loaded into the environment first for every variable the process does not already have.
 //! So the shadow owns `.env` too: the names that would beat the plan
-//! (`VIBE_ACTIVE_MODEL` when a model is chosen, `KENARI_API_KEY` always, each in every
+//! (`VIBE_ACTIVE_MODEL` when a model is chosen, the legacy `KENARI_API_KEY` always, each in every
 //! spelling the file uses) are removed from it, every other line is kept byte for byte
 //! (R78). python-dotenv expands `${NAME}` in every value (R74): a line that stays and refers
 //! to a name the plan removes or sets would take the value kenari chose instead of the
@@ -56,7 +58,7 @@
 
 use std::path::Path;
 
-use kenari_core::endpoint::Gateway;
+use kenari_core::endpoint::{Gateway, LEGACY_KEY_ENVS};
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
@@ -76,7 +78,7 @@ use kenari_edit::dotenv::fold_eq;
 use crate::gwmodel::{
     alias, base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, header_map,
     inert_for, left_out_notice, no_model_notice, pointer_token, probe_home, provider_id, real_home,
-    reasons, select, takes_images, tool_notice, CHAT_FIRST, KEY_ENV,
+    reasons, select, takes_images, tool_notice, CHAT_FIRST,
 };
 
 pub struct Vibe;
@@ -134,7 +136,9 @@ impl Harness for Vibe {
         );
         if depth == Depth::Full {
             let env_path = home.join(".env");
-            let dotenv = probe.read_to_string(&env_path);
+            // R82: `read` remembers a file that is there and was not read, which is not
+            // the same as no file; `launch` refuses on it.
+            let dotenv = detection.read(probe, &env_path);
             detection.extra = json!({
                 PROJECT_ACTIVE_MODEL: project_active_model(probe, &home),
                 MODELS_TABLE: models_table(probe, &home),
@@ -216,7 +220,7 @@ impl Harness for Vibe {
                 edits.push(Edit::Upsert {
                     pointer: "/providers".into(),
                     key: "name",
-                    value: render_provider(shared.gateway, protocol, &headers),
+                    value: render_provider(shared.gateway, protocol, &headers, shared.key_env),
                 });
             }
         }
@@ -243,7 +247,7 @@ impl Harness for Vibe {
         }
 
         let mut plan = LaunchPlan::new(program(cx.detection, "vibe"))
-            .env(KEY_ENV, EnvValue::Key)
+            .env(shared.key_env, EnvValue::Key)
             .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
         match shared.chosen_model() {
             Some(model) => {
@@ -285,14 +289,23 @@ impl Harness for Vibe {
                 }
             }
         }
-        // R74: the lines of `.env` that stay must not pick up a name kenari removes or sets.
-        let removals = dotenv_removals(shared.chosen_model().is_some(), &facts[DOTENV_SPELLINGS]);
-        refuse_dotenv_references(
-            &facts[DOTENV_FACTS],
-            &canonical_removals(shared.chosen_model().is_some()),
-            &canonical_removals(shared.chosen_model().is_some()),
-            true,
+        // R82: a `.env` that is there and was not read (too large, no permission, a
+        // transient error) cannot be checked, and the executor reads it later without the
+        // limit that stopped detection, so the launch fails closed.
+        let env_path = real_home(shared, HOME_VAR, HOME_DEFAULT).join(".env");
+        cx.detection.refuse_if_unread(
+            &[env_path.as_path()],
+            "lines that expand the variables this session sets",
         )?;
+        // R74: the lines of `.env` that stay must not pick up a name kenari removes or sets.
+        let model_chosen = shared.chosen_model().is_some();
+        let removals = dotenv_removals(model_chosen, &facts[DOTENV_SPELLINGS]);
+        let removed = canonical_removals(model_chosen);
+        // The names the plan sets as well: this launch's key variable, which no file can
+        // name, is watched all the same (R81, defence in depth).
+        let mut watched = removed.clone();
+        watched.push(shared.key_env);
+        refuse_dotenv_references(&facts[DOTENV_FACTS], &removed, &watched, true)?;
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
             real: real_home(shared, HOME_VAR, HOME_DEFAULT),
@@ -343,7 +356,7 @@ impl Harness for Vibe {
                 ),
                 "Each model says what it can do: supports_images = true for a model that reads images, max_context_length for its window, and thinking_levels for the thinking levels it offers (Vibe knows off, low, medium, high and max). `kenari models` shows what each Kenari model supports.".into(),
                 format!("Pick the model with active_model in config.toml, or VIBE_ACTIVE_MODEL=kenari/{model} vibe. The variable outranks config.toml, a project's .vibe/config.toml included, and it is read without regard to case."),
-                "`kenari vibe` does this per session without editing config.toml: it gives Vibe a temporary home that links your own files and carries a generated config.toml with the live catalog, and starts Vibe with VIBE_ACTIVE_MODEL set to the chosen model (so a /model switch inside the session does not stick). A line in ~/.vibe/.env that refers to ${KENARI_API_KEY} or ${VIBE_ACTIVE_MODEL} stops the launch: it would pick up what kenari sets.".into(),
+                "`kenari vibe` does this per session without editing config.toml: it gives Vibe a temporary home that links your own files and carries a generated config.toml with the live catalog, and starts Vibe with VIBE_ACTIVE_MODEL set to the chosen model (so a /model switch inside the session does not stick). The key reaches Vibe under a variable name made for that run, and kenari removes KENARI_API_KEY from Vibe's environment, so a reference to KENARI_API_KEY in your files resolves to nothing. A line in ~/.vibe/.env that refers to ${KENARI_API_KEY} or ${VIBE_ACTIVE_MODEL}, or a ~/.vibe/.env that kenari cannot read, stops the launch.".into(),
             ],
             links: vec![
                 ("Mistral Vibe".into(), META.homepage.to_string()),
@@ -353,15 +366,17 @@ impl Harness for Vibe {
     }
 }
 
-/// The names the shadow's `.env` loses and the plan sets or removes for the child: a
-/// stale `KENARI_API_KEY`, always, and `VIBE_ACTIVE_MODEL` when a Kenari model is chosen
-/// (otherwise the person's own selection stays theirs, as their exported variable does).
+/// The names the shadow's `.env` loses and the plan sets or removes for the child: the
+/// legacy key name, always (the child no longer has it, R81, so a reference to it in this
+/// file resolves to nothing, and the line that defines it would only mislead), and
+/// `VIBE_ACTIVE_MODEL` when a Kenari model is chosen (otherwise the person's own
+/// selection stays theirs, as their exported variable does).
 fn canonical_removals(model_chosen: bool) -> Vec<&'static str> {
     let mut names = vec![];
     if model_chosen {
         names.push(ACTIVE_MODEL_VAR);
     }
-    names.push(KEY_ENV);
+    names.extend(LEGACY_KEY_ENVS.iter().copied());
     names
 }
 
@@ -398,7 +413,9 @@ fn dotenv_removals(model_chosen: bool, spellings: &Value) -> Vec<Edit> {
 fn dotenv_spellings(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for key in kenari_edit::dotenv::keys(text) {
-        let ours = [ACTIVE_MODEL_VAR, KEY_ENV].iter().any(|n| fold_eq(n, &key));
+        let ours = std::iter::once(&ACTIVE_MODEL_VAR)
+            .chain(LEGACY_KEY_ENVS.iter())
+            .any(|n| fold_eq(n, &key));
         if ours && !found.contains(&key) {
             found.push(key);
         }
@@ -468,11 +485,16 @@ fn api_style(protocol: Protocol) -> &'static str {
 }
 
 /// One `[[providers]]` entry. The key is the variable's name, never its value.
-fn render_provider(gateway: &Gateway, protocol: Protocol, headers: &[(String, String)]) -> Value {
+fn render_provider(
+    gateway: &Gateway,
+    protocol: Protocol,
+    headers: &[(String, String)],
+    key_env: &str,
+) -> Value {
     let mut provider = Map::new();
     provider.insert("name".into(), json!(provider_id(protocol)));
     provider.insert("api_base".into(), json!(base_url(gateway, protocol)));
-    provider.insert("api_key_env_var".into(), json!(KEY_ENV));
+    provider.insert("api_key_env_var".into(), json!(key_env));
     provider.insert("api_style".into(), json!(api_style(protocol)));
     provider.insert("backend".into(), json!("generic"));
     if let Some(map) = header_map(headers) {
@@ -625,6 +647,9 @@ fn pin_effort(
     }
     let mut said: Vec<kenari_plan::Notice> = used.notice().into_iter().collect();
     if wanted == "off" && protocol == Protocol::OpenAiChat {
+        // R80, R86: a typed level fails inside `unexpressed_effort`. A saved one is said
+        // and withheld: it returns here without writing `thinking`, so the entry keeps
+        // what `render_model` gave it (the model's own default, or nothing).
         // Over Chat Completions Vibe leaves `reasoning_effort` out when thinking is off
         // (only its Responses adapter turns `off` into `none`), so a model that reasons
         // unless told otherwise still does (F7, N8).
@@ -642,6 +667,7 @@ fn pin_effort(
                 spec.id
             ),
         )?);
+        return Ok(said);
     }
     model["thinking"] = json!(wanted);
     Ok(said)

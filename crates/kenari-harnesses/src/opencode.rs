@@ -1,4 +1,4 @@
-//! OpenCode. DESIGN.md §13: Env `KENARI_API_KEY` plus Overlay `OPENCODE_CONFIG_CONTENT`.
+//! OpenCode. DESIGN.md §13: Env (the per-launch key variable, R81) plus Overlay `OPENCODE_CONFIG_CONTENT`.
 //!
 //! Everything this module and Kilo CLI do is in [`crate::ocfamily`]: the overlay, the model
 //! renderer and the protocol choice. What is specific to OpenCode is here.
@@ -109,7 +109,7 @@ impl Harness for OpenCode {
         Guide {
             steps: vec![
                 "Sign in to Kenari: kenari login".into(),
-                "Start OpenCode through kenari: kenari opencode. kenari gives it your key as KENARI_API_KEY and a temporary config (OPENCODE_CONFIG_CONTENT) with Kenari's live model list. Nothing is written to ~/.config/opencode, and your own config, MCP servers and themes still apply.".into(),
+                "Start OpenCode through kenari: kenari opencode. kenari gives it your key in a variable made for that run (not KENARI_API_KEY, so a config that names KENARI_API_KEY gets nothing) and a temporary config (OPENCODE_CONFIG_CONTENT) with Kenari's live model list. Nothing is written to ~/.config/opencode, and your own config, MCP servers and themes still apply.".into(),
                 "Choose the model with /models, or set model under [harness.opencode] in the kenari config. Claude models use the Messages API, the others Chat Completions. The list shows the models of the preset (agentic by default), not every model Kenari has: set preset = \"all\" under [harness.opencode] to see them all.".into(),
                 "Reasoning levels are variants: cycle them with ctrl+t.".into(),
                 "By hand, without kenari: export KENARI_API_KEY=<your key>, then run opencode and pick a Kenari model. OpenCode already knows Kenari from models.dev, but that list can lag the live one.".into(),

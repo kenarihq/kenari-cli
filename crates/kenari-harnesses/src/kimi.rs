@@ -6,9 +6,11 @@
 //! provider names in `api_key_env`; a bare `export KIMI_API_KEY` does nothing. So the
 //! plan gives Kimi a shadow of its data directory (every real entry linked, so OAuth
 //! logins, sessions and `tui.toml` stay visible) whose `config.toml` is the user's file
-//! with the Kenari providers and model aliases set, and gives the child
-//! `KENARI_API_KEY`, which the providers name in `api_key_env` (re-read on every
-//! request). The key is never written to disk.
+//! with the Kenari providers and model aliases set, and gives the child the key under this
+//! launch's own variable (`SharedCx::key_env`, R81), which the providers name in
+//! `api_key_env` (re-read on every request). The key is never written to disk, and the
+//! child has no `KENARI_API_KEY`, so an `api_key_env` of that name in a provider the person
+//! wrote resolves to nothing.
 //!
 //! Inherited state (R64, R71). Kimi's environment overlay makes a model of its own out of
 //! `KIMI_MODEL_NAME` and its family and replaces `default_model` with it, so that family is
@@ -59,7 +61,7 @@ use crate::common::{guard_passthrough, override_notice, program, unexpressed_eff
 use crate::gwmodel::{
     alias, base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort,
     header_map, inert_for, left_out_notice, no_model_notice, pointer_token, probe_home,
-    provider_id, real_home, reasons, select, takes_images, tool_notice, CHAT_FIRST, KEY_ENV,
+    provider_id, real_home, reasons, select, takes_images, tool_notice, CHAT_FIRST,
 };
 
 pub struct Kimi;
@@ -190,7 +192,7 @@ impl Harness for Kimi {
             if chosen.iter().any(|(_, p)| *p == protocol) {
                 edits.push(Edit::Set {
                     pointer: format!("/providers/{}", provider_id(protocol)),
-                    value: render_provider(shared.gateway, protocol, &headers),
+                    value: render_provider(shared.gateway, protocol, &headers, shared.key_env),
                 });
             }
         }
@@ -242,7 +244,7 @@ impl Harness for Kimi {
         }
 
         let mut plan = LaunchPlan::new(program(cx.detection, "kimi"))
-            .env(KEY_ENV, EnvValue::Key)
+            .env(shared.key_env, EnvValue::Key)
             .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
         // A model the person's own environment defines would replace the one chosen here
         // (R71), so the family goes from the child, with a notice, as long as a Kenari
@@ -323,11 +325,16 @@ fn provider_type(protocol: Protocol) -> &'static str {
 }
 
 /// One `[providers.<id>]` table. The key is the variable's name, never its value.
-fn render_provider(gateway: &Gateway, protocol: Protocol, headers: &[(String, String)]) -> Value {
+fn render_provider(
+    gateway: &Gateway,
+    protocol: Protocol,
+    headers: &[(String, String)],
+    key_env: &str,
+) -> Value {
     let mut table = Map::new();
     table.insert("type".into(), json!(provider_type(protocol)));
     table.insert("base_url".into(), json!(base_url(gateway, protocol)));
-    table.insert("api_key_env".into(), json!(KEY_ENV));
+    table.insert("api_key_env".into(), json!(key_env));
     if let Some(map) = header_map(headers) {
         table.insert("custom_headers".into(), Value::Object(map));
     }

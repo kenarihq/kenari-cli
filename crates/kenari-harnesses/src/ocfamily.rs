@@ -4,9 +4,13 @@
 //!
 //! Strategy (DESIGN.md §5, §13): Env plus Overlay.
 //!
-//! - **Env.** `KENARI_API_KEY` carries the key, by name, and nothing else does. Both tools
-//!   read it through the provider's `env` list and through `{env:KENARI_API_KEY}`, so the
-//!   key is never written into the overlay (R1, DESIGN.md §8).
+//! - **Env.** A variable made for the launch (`SharedCx::key_env`, R81: `KENARI_KEY_` and 16
+//!   random hex digits) carries the key, by name, and nothing else does. Both tools read it
+//!   through the provider's `env` list and through `{env:NAME}`, so the key is never written
+//!   into the overlay (R1, DESIGN.md §8). The executor removes `KENARI_API_KEY` from the
+//!   child, so a provider of the person's or of a repository's own config that names it
+//!   (`options.apiKey: "{env:KENARI_API_KEY}"`, an `env` list, an agent whose `model` selects
+//!   such a provider for titles or compaction) resolves to an empty key.
 //! - **Overlay.** `OPENCODE_CONFIG_CONTENT` / `KILO_CONFIG_CONTENT` holds the whole
 //!   `provider.kenari` block, generated from the live catalog, because the models.dev entry
 //!   both tools would otherwise use lags it (60 models against 101 when this was written)
@@ -20,8 +24,8 @@
 //! { "model": "kenari/<id>", "small_model": "kenari/<id>",
 //!   "provider": { "kenari": {
 //!     "name": "Kenari", "npm": "@ai-sdk/openai-compatible", "api": "<gateway>/v1",
-//!     "env": ["KENARI_API_KEY"],
-//!     "options": { "apiKey": "{env:KENARI_API_KEY}", "baseURL": "<gateway>/v1",
+//!     "env": ["<NAME>"],
+//!     "options": { "apiKey": "{env:<NAME>}", "baseURL": "<gateway>/v1",
 //!                  "headers": { "X-Kenari-Client": "..." } },
 //!     "blacklist": [], "whitelist": ["<id>", ...],
 //!     "models": { "<id>": { "id", "provider": { "npm", "api" }, "name", "attachment",
@@ -57,9 +61,16 @@
 //! Kilo 7.8.3) and keeps the names under `provider.kenari.models.<id>.variants`. The overlay
 //! disables each of them, together with the fixed list, for a model that does not reason or
 //! lists its levels (and leaves a model with unpublished levels alone, as before). Quick
-//! detection reads nothing and keeps the fixed list. A name with characters the tools treat
-//! as substitution syntax is not copied, with a warning; a config that cannot be read is
-//! named in a warning.
+//! detection reads nothing and keeps the fixed list.
+//!
+//! Which names are disabled (R85): any name without `{`, `}`, `$` or a control character, up
+//! to 256 bytes, so a name with a space, a bracket or non-ASCII text is disabled like the
+//! rest (the name is a JSON key, escaped by the serialiser, and matched as an opaque
+//! string). A name kenari cannot write that way is not copied. On a model whose every level
+//! the overlay clears (the catalog says it does not reason, or publishes an empty list of
+//! levels) that would leave a level selectable that the model does not have, so the launch
+//! is refused, naming the model and the config file (never the name); on a model with
+//! levels it is a warning. A config that cannot be read is named in a warning, as before.
 //!
 //! ## What the model renderer maps
 //!
@@ -91,7 +102,7 @@ use serde_json::{json, Map, Value};
 use crate::common::{guard_passthrough, notice, parse_jsonc, program, put, Guard};
 use crate::gwmodel::{
     detect_binaries, efforts, header_map, inert_for, pick_protocol, pointer_token, reasons, select,
-    Selection, CHAT_FIRST, KEY_ENV,
+    Selection, CHAT_FIRST,
 };
 
 /// The provider id both tools show: `kenari/<model>`.
@@ -252,10 +263,11 @@ fn config_sources(flavor: &Flavor, probe: &dyn Probe, global: &Path) -> Vec<Path
 }
 
 /// `provider.kenari.models.<id>.variants.<name>` of every readable config, as
-/// `{"variants": {"<id>": ["<name>", ...]}}`, plus the files that exist and could not be
-/// read as `"unreadable"`. Null when there is nothing to report.
+/// `{"variants": {"<id>": {"<name>": ["<file>", ...]}}}` (the files that gave the model
+/// that name, so a refusal can say which one to edit), plus the files that exist and could
+/// not be read as `"unreadable"`. Null when there is nothing to report.
 fn inherited_variants(flavor: &Flavor, probe: &dyn Probe, global: &Path) -> Value {
-    let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut names: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     let mut unreadable: Vec<String> = Vec::new();
     for path in config_sources(flavor, probe, global) {
         let Some(text) = probe.read_to_string(&path) else {
@@ -277,10 +289,13 @@ fn inherited_variants(flavor: &Flavor, probe: &dyn Probe, global: &Path) -> Valu
         };
         for (model, entry) in models {
             if let Some(variants) = entry.get("variants").and_then(Value::as_object) {
-                names
-                    .entry(model.clone())
-                    .or_default()
-                    .extend(variants.keys().cloned());
+                let of_model = names.entry(model.clone()).or_default();
+                for name in variants.keys() {
+                    of_model
+                        .entry(name.clone())
+                        .or_default()
+                        .insert(path.display().to_string());
+                }
             }
         }
     }
@@ -290,31 +305,68 @@ fn inherited_variants(flavor: &Flavor, probe: &dyn Probe, global: &Path) -> Valu
     json!({ "variants": names, "unreadable": unreadable })
 }
 
-/// The variant names detection found for `model`, safe to write as keys of the overlay
-/// (R79), and how many it had to leave out. Both tools substitute `{env:...}` and
-/// `{file:...}` in config text, and `{{kenari:api-key}}` is kenari's, so a name that
-/// is not plain is not copied (R73a).
-fn inherited_names(extra: &Value, model: &str) -> (Vec<String>, usize) {
-    let Some(list) = extra
-        .pointer(&format!("/variants/{}", pointer_token(model)))
-        .and_then(Value::as_array)
-    else {
-        return (Vec::new(), 0);
+/// The longest variant name kenari writes as a key of the overlay (R85).
+const MAX_VARIANT_NAME: usize = 256;
+
+/// Whether a variant name can be written as a key of the overlay without anything in it
+/// being read as syntax (R85): no `{` or `}` (both tools substitute `{env:..}` and
+/// `{file:..}` in config text, and `{{kenari:api-key}}` is kenari's), no `$`, no control
+/// character, and at most [`MAX_VARIANT_NAME`] bytes. Spaces, brackets, quotes and
+/// non-ASCII text are fine: the name is a JSON key, escaped by the serialiser, and the
+/// tools match it as an opaque string.
+fn writable_variant_name(name: &str) -> bool {
+    name.len() <= MAX_VARIANT_NAME
+        && !name
+            .chars()
+            .any(|c| matches!(c, '{' | '}' | '$') || c.is_control())
+}
+
+/// What detection found for `model` (R79, R85): the names kenari can write as disabled
+/// entries, and the config files that gave it a name it cannot write.
+struct Inherited {
+    writable: Vec<String>,
+    /// The files, deduplicated, in the order found. Never the names themselves.
+    unwritable_in: Vec<String>,
+    unwritable: usize,
+}
+
+fn inherited_names(extra: &Value, model: &str) -> Inherited {
+    let mut found = Inherited {
+        writable: Vec::new(),
+        unwritable_in: Vec::new(),
+        unwritable: 0,
     };
-    let (mut kept, mut left_out) = (Vec::new(), 0);
-    for name in list.iter().filter_map(Value::as_str) {
-        if name.len() <= 64
-            && !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '+' | '-'))
+    let Some(names) = extra
+        .pointer(&format!("/variants/{}", pointer_token(model)))
+        .and_then(Value::as_object)
+    else {
+        return found;
+    };
+    for (name, files) in names {
+        if writable_variant_name(name) {
+            found.writable.push(name.clone());
+            continue;
+        }
+        found.unwritable += 1;
+        for file in files
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
         {
-            kept.push(name.to_string());
-        } else {
-            left_out += 1;
+            if !found.unwritable_in.iter().any(|f| f == file) {
+                found.unwritable_in.push(file.to_string());
+            }
         }
     }
-    (kept, left_out)
+    found
+}
+
+/// Whether the overlay disables every variant of this model, so that a name it could not
+/// write would leave a level the model does not have selectable (R79, R85): the catalog
+/// says it does not reason, or publishes an empty list of levels.
+fn clears_every_variant(spec: &ModelSpec) -> bool {
+    reasons(spec) == Some(false) || efforts(spec).is_some_and(|list| list.is_empty())
 }
 
 /// Every variant name the tools derive on their own for a model of the three SDKs used here
@@ -487,7 +539,7 @@ pub(crate) fn overlay(
     flavor: &Flavor,
     cx: &LaunchCx<'_>,
     models: &[&ModelSpec],
-) -> (Value, Vec<kenari_plan::Notice>) {
+) -> Result<(Value, Vec<kenari_plan::Notice>), PlanError> {
     let shared = &cx.shared;
     let gateway = shared.gateway;
     let provider_wire = Wire::Chat;
@@ -495,7 +547,8 @@ pub(crate) fn overlay(
     let mut notices = Vec::new();
 
     let mut options = Map::new();
-    options.insert("apiKey".into(), json!(format!("{{env:{KEY_ENV}}}")));
+    let key_env = shared.key_env;
+    options.insert("apiKey".into(), json!(format!("{{env:{key_env}}}")));
     // `options.baseURL` beats every `api` in both tools, a user's included, so the plan
     // sets it. All three wires share this URL (the SDKs add their own path), and each
     // model still names its own `provider.{npm,api}` (R60).
@@ -509,7 +562,7 @@ pub(crate) fn overlay(
     provider.insert("name".into(), json!("Kenari"));
     provider.insert("npm".into(), json!(provider_wire.npm()));
     provider.insert("api".into(), json!(base));
-    provider.insert("env".into(), json!([KEY_ENV]));
+    provider.insert("env".into(), json!([key_env]));
     provider.insert("options".into(), Value::Object(options));
     if models.is_empty() {
         // Only reached with an empty catalog (see `launch`).
@@ -544,22 +597,41 @@ pub(crate) fn overlay(
             Value::Array(models.iter().map(|m| json!(m.id)).collect()),
         );
         let mut rendered = Map::new();
-        let mut left_out = 0;
+        // Per model with a name kenari cannot write: (model id, files, whether the
+        // overlay clears every variant of it).
+        let mut unwritable: Vec<(&str, Vec<String>, bool)> = Vec::new();
         for model in models {
-            let (inherited, skipped) = inherited_names(&cx.detection.extra, &model.id);
-            left_out += skipped;
+            let inherited = inherited_names(&cx.detection.extra, &model.id);
+            if inherited.unwritable > 0 {
+                unwritable.push((
+                    model.id.as_str(),
+                    inherited.unwritable_in.clone(),
+                    clears_every_variant(model),
+                ));
+            }
             rendered.insert(
                 model.id.clone(),
-                render_model_with(model, gateway, &inherited),
+                render_model_with(model, gateway, &inherited.writable),
             );
         }
         provider.insert("models".into(), Value::Object(rendered));
-        if left_out > 0 {
+        // R85: a name that cannot be written safely leaves the variant selectable. On a
+        // model whose every level the catalog clears, that sends a level the model does
+        // not have, so the launch is refused (the names are not echoed: they are the
+        // text kenari declined to write). Elsewhere it is a warning.
+        if let Some((model, files, _)) = unwritable.iter().find(|(_, _, clears)| *clears) {
+            return Err(PlanError::Invalid(format!(
+                "{} cannot launch {model}: {} gives it a reasoning variant whose name has a brace, a dollar sign, a control character or more than {MAX_VARIANT_NAME} bytes, which kenari cannot disable safely, and the catalog says {model} has no such level. Rename or remove that variant (provider.{PROVIDER}.models.{model}.variants), or choose another model",
+                flavor.name,
+                files.join(", "),
+            )));
+        }
+        for (model, files, _) in &unwritable {
             notices.push(notice(
                 NoticeLevel::Warning,
                 format!(
-                    "{left_out} reasoning variant name(s) in your {} config use characters kenari will not copy into the session's config ({{, }}, spaces and the like), so they were not disabled for Kenari's models and stay selectable. Rename them to plain letters, digits and - _ . : +",
-                    flavor.name
+                    "{} gives {model} a reasoning variant whose name has a brace, a dollar sign, a control character or more than {MAX_VARIANT_NAME} bytes, which kenari will not copy into the session's config, so it stays selectable. Rename it to plain text to have it disabled",
+                    files.join(", "),
                 ),
             ));
         }
@@ -576,10 +648,10 @@ pub(crate) fn overlay(
         "provider".into(),
         json!({ PROVIDER: Value::Object(provider) }),
     );
-    (Value::Object(root), notices)
+    Ok((Value::Object(root), notices))
 }
 
-/// The launch plan: Env `KENARI_API_KEY`, Overlay `<config_env>`, the user's arguments
+/// The launch plan: Env `cx.shared.key_env`, Overlay `<config_env>`, the user's arguments
 /// untouched.
 pub(crate) fn launch(flavor: &Flavor, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
     guard_passthrough(flavor.name, cx.args, flavor.guard)?;
@@ -593,7 +665,7 @@ pub(crate) fn launch(flavor: &Flavor, cx: &LaunchCx<'_>) -> Result<LaunchPlan, P
             flavor.name
         )));
     }
-    let (config, mut notices) = overlay(flavor, cx, &models);
+    let (config, mut notices) = overlay(flavor, cx, &models)?;
 
     // The session's config is this one. An inline config the person (or a tool that starts
     // this one) already exported is not folded in: it can hold their own provider keys, and
@@ -611,7 +683,7 @@ pub(crate) fn launch(flavor: &Flavor, cx: &LaunchCx<'_>) -> Result<LaunchPlan, P
 
     let mut plan =
         LaunchPlan::new(program(cx.detection, flavor.binaries[0])).args(cx.args.iter().cloned());
-    put(&mut plan, KEY_ENV, EnvValue::Key);
+    put(&mut plan, cx.shared.key_env, EnvValue::Key);
     put(
         &mut plan,
         flavor.config_env,

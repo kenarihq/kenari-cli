@@ -3,9 +3,10 @@
 //! Droid merges the file on top of the user's settings for this process only, so the
 //! user's own `customModels`, MCP servers and hooks keep working, and nothing is written
 //! to `~/.factory`. The file is a temp file in the per-process run directory (mode
-//! 0600, removed on exit). It names the key by reference, `"apiKey": "${KENARI_API_KEY}"`
-//! (Droid expands it from its environment), so the key itself is never in a file. The one
-//! `EnvValue::Key` the plan carries is that variable.
+//! 0600, removed on exit). It names the key by reference, `"apiKey": "${NAME}"` (Droid
+//! expands it from its environment), where `NAME` is this launch's own variable
+//! (`SharedCx::key_env`, R81), so the key itself is never in a file. The one `EnvValue::Key`
+//! the plan carries is that variable.
 //!
 //! What the file holds, per model (`render_custom_model`):
 //!
@@ -37,7 +38,7 @@ use kenari_plan::{
 use crate::common::{guard_passthrough, notice, program, Guard};
 use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_level, effort_use, header_map, inert_for,
-    left_out_notice, pretty, select, EffortUse, CHAT_FIRST, KEY_ENV,
+    left_out_notice, pretty, select, EffortUse, CHAT_FIRST,
 };
 
 pub struct Droid;
@@ -165,7 +166,9 @@ impl Harness for Droid {
                 selection
                     .picked
                     .iter()
-                    .map(|(m, p)| render_custom_model(shared.gateway, m, *p, &headers))
+                    .map(|(m, p)| {
+                        render_custom_model(shared.gateway, m, *p, &headers, shared.key_env)
+                    })
                     .collect(),
             ),
         );
@@ -177,7 +180,7 @@ impl Harness for Droid {
                 pretty(&Value::Object(settings)),
                 0,
             )
-            .env(KEY_ENV, EnvValue::Key);
+            .env(shared.key_env, EnvValue::Key);
         // Before the user's words, so it parses as Droid's own option even when they
         // start a subcommand (`droid --settings f exec ...` is accepted). The path is
         // only known to the executor.
@@ -207,7 +210,7 @@ impl Harness for Droid {
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
         let mut steps = vec![
-            "Run Droid through kenari: kenari droid. It writes a temporary settings file (customModels for every Kenari model, the key by reference as ${KENARI_API_KEY}) and starts droid --settings <file>, which Droid merges over your own settings for that process only. Nothing is written to ~/.factory.".to_string(),
+            "Run Droid through kenari: kenari droid. It writes a temporary settings file (customModels for every Kenari model, the key by reference as ${NAME}, a variable made for that run and not KENARI_API_KEY) and starts droid --settings <file>, which Droid merges over your own settings for that process only. Nothing is written to ~/.factory.".to_string(),
             "Droid keeps its own login. Non-interactive runs (droid exec) work without one; the interactive app asks you to sign in to Factory first (checked on 0.235.0, even with custom models), which is Factory's requirement and not kenari's.".to_string(),
             "Kenari models appear in /model as \"Kenari <name>\"; one is selected as the default for the session. Droid has no per-model context or reasoning metadata for custom models, so its effort is one global setting: kenari run droid --effort high sets reasoningEffort.".to_string(),
         ];
@@ -252,6 +255,7 @@ pub fn render_custom_model(
     spec: &ModelSpec,
     protocol: Protocol,
     headers: &[(String, String)],
+    key_env: &str,
 ) -> Value {
     let provider = match protocol {
         Protocol::AnthropicMessages => "anthropic",
@@ -265,7 +269,7 @@ pub fn render_custom_model(
         json!(format!("Kenari {}", inert_for(META.id).display(spec))),
     );
     model.insert("baseUrl".into(), json!(base_url(gateway, protocol)));
-    model.insert("apiKey".into(), json!(format!("${{{KEY_ENV}}}")));
+    model.insert("apiKey".into(), json!(format!("${{{key_env}}}")));
     model.insert("provider".into(), json!(provider));
     if let Some(max) = spec.max_output {
         model.insert("maxOutputTokens".into(), json!(max));

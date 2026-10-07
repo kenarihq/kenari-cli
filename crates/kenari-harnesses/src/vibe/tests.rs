@@ -127,7 +127,7 @@ fn the_plan_gives_vibe_a_shadow_home_the_key_by_name_and_the_active_model_in_the
     assert_eq!(
         plan.env_set,
         [
-            ("KENARI_API_KEY".to_string(), EnvValue::Key),
+            (crate::testkit::TEST_KEY_ENV.to_string(), EnvValue::Key),
             (
                 "VIBE_HOME".to_string(),
                 EnvValue::ShadowPath(ShadowId("home"))
@@ -191,7 +191,7 @@ fn providers_name_the_variable_and_only_the_protocols_in_use_are_upserted() {
         json!({
             "name": "kenari",
             "api_base": "https://kenari.id/v1",
-            "api_key_env_var": "KENARI_API_KEY",
+            "api_key_env_var": crate::testkit::TEST_KEY_ENV,
             "api_style": "openai",
             "backend": "generic",
             "extra_headers": {"X-Kenari-Client": "kenari/0.1.0 vibe/2.26.0"},
@@ -202,7 +202,7 @@ fn providers_name_the_variable_and_only_the_protocols_in_use_are_upserted() {
         json!({
             "name": "kenari-anthropic",
             "api_base": "https://kenari.id",
-            "api_key_env_var": "KENARI_API_KEY",
+            "api_key_env_var": crate::testkit::TEST_KEY_ENV,
             "api_style": "anthropic",
             "backend": "generic",
             "extra_headers": {"X-Kenari-Client": "kenari/0.1.0 vibe/2.26.0"},
@@ -1157,10 +1157,11 @@ fn effort_none_over_chat_is_said_to_be_inexpressible() {
             && text.contains("chatty"),
         "{text}"
     );
-    assert_eq!(
-        upserted(&plan, "/models", "alias", "kenari/chatty").unwrap()["thinking"],
-        "off"
-    );
+    // R86: said, and not written (`a_saved_none_for_a_chat_model_is_withheld_from_the_model_entry`).
+    assert!(upserted(&plan, "/models", "alias", "kenari/chatty")
+        .unwrap()
+        .get("thinking")
+        .is_none());
 
     // Over Responses `off` is sent as `none`, and over Messages thinking is simply not asked
     // for: neither needs the warning.
@@ -1319,4 +1320,82 @@ fn an_explicit_none_where_vibe_can_send_it_is_not_refused() {
         "{:?}",
         plan.notices
     );
+}
+
+// ---- R82: a dotenv that exists and was not read refuses the launch ----
+
+use kenari_plan::UnreadReason;
+
+#[test]
+fn an_oversized_dotenv_is_refused_not_treated_as_a_file_without_references() {
+    // The N2 pattern in a file the probe's size limit keeps from being read: the
+    // executor reads it later without that limit, so detection finding nothing in it
+    // must not be taken for the file having nothing to find.
+    let unread = probe().with_unread_file(
+        "/home/u/.vibe/.env",
+        UnreadReason::TooLarge { limit: 1 << 20 },
+    );
+    for model in [true, false] {
+        let mut w = world_detected("rich", &unread);
+        if model {
+            w = with_model(w, "claude-fable-5");
+        }
+        let message = refusal(&w);
+        assert!(message.contains("/home/u/.vibe/.env"), "{message}");
+        assert!(
+            message.contains("could not be read") && message.contains("larger than"),
+            "{message}"
+        );
+        assert!(!message.contains("s3cret"), "{message}");
+    }
+}
+
+#[test]
+fn a_dotenv_that_is_unreadable_for_any_reason_refuses_and_an_absent_one_does_not() {
+    for reason in [
+        UnreadReason::PermissionDenied,
+        UnreadReason::NotRegular,
+        UnreadReason::NotUtf8,
+        UnreadReason::Other("an input/output error".into()),
+    ] {
+        let p = probe().with_unread_file("/home/u/.vibe/.env", reason.clone());
+        let w = with_model(world_detected("rich", &p), "claude-fable-5");
+        assert!(refusal(&w).contains("could not be read"), "{reason:?}");
+    }
+    // No file at all: nothing to check, the launch goes on.
+    let w = with_model(world_detected("rich", &probe()), "claude-fable-5");
+    assert!(launch_with(&w, &Vibe, true, &[]).is_ok());
+    // A readable file without references too.
+    let w = with_model(
+        world_detected("rich", &with_dotenv("OTHER=1\n")),
+        "claude-fable-5",
+    );
+    assert!(launch_with(&w, &Vibe, true, &[]).is_ok());
+}
+
+#[test]
+fn the_vibe_home_override_moves_the_dotenv_that_is_checked() {
+    let p = probe()
+        .with_env("VIBE_HOME", "/srv/vibe")
+        .with_unread_file("/srv/vibe/.env", UnreadReason::PermissionDenied);
+    let mut w = with_model(world_detected("rich", &p), "claude-fable-5");
+    w.env.insert("VIBE_HOME".into(), "/srv/vibe".into());
+    assert!(refusal(&w).contains("/srv/vibe/.env"));
+}
+
+// ---- R86: a saved effort that cannot be expressed is withheld, not rewritten ----
+
+#[test]
+fn a_saved_none_for_a_chat_model_is_withheld_from_the_model_entry() {
+    let mut w = chatty();
+    w.choices.effort = Some(Effort("none".into()));
+    let plan = launch(&w);
+    let entry = upserted(&plan, "/models", "alias", "kenari/chatty").expect("the chosen model");
+    assert!(
+        entry.get("thinking").is_none(),
+        "the saved level was written: {entry}"
+    );
+    // The levels the model offers are untouched, and the warning still says why.
+    assert!(entry["thinking_levels"].is_array(), "{entry}");
+    assert!(all_notice_text(&plan).contains("cannot be expressed"));
 }

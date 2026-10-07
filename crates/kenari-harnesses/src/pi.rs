@@ -8,7 +8,8 @@
 //! directory (every real entry linked, so `auth.json`, sessions, skills and the user's
 //! own `models.json` providers stay visible) whose `models.json` is the user's file with
 //! one provider, `kenari`, set. The key is never written: the provider says
-//! `"apiKey": "$KENARI_API_KEY"` and the child gets that variable.
+//! `"apiKey": "$NAME"`, where `NAME` is this launch's own variable (`SharedCx::key_env`,
+//! R81), and the child gets that variable and no `KENARI_API_KEY`.
 //!
 //! `auth.json` is owned too (R64, R71): Pi resolves a stored credential for a provider
 //! before the `apiKey` of `models.json`, so a `kenari` entry saved by an earlier
@@ -50,7 +51,7 @@ use crate::common::{guard_passthrough, notice, program, unexpressed_effort, Guar
 use crate::gwmodel::{
     base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort,
     header_map, inert_for, left_out_notice, no_model_notice, probe_home, real_home, reasons,
-    select, takes_images, tool_notice, Picked, CHAT_FIRST, KEY_ENV, PROVIDER,
+    select, takes_images, tool_notice, Picked, CHAT_FIRST, PROVIDER,
 };
 
 /// Pi treats a lock on `auth.json` nobody has touched for this long as dead (the async
@@ -167,9 +168,9 @@ impl Harness for Pi {
         let provider = render_provider(shared, cx.detection, &selection.picked);
 
         let mut plan = LaunchPlan::new(program(cx.detection, "pi"))
-            // The only place the key is named: `apiKey` in models.json says
-            // `$KENARI_API_KEY`, and the executor fills the variable in.
-            .env(KEY_ENV, EnvValue::Key)
+            // The only place the key is named: `apiKey` in models.json says `$NAME` for
+            // this launch's variable, and the executor fills the variable in.
+            .env(shared.key_env, EnvValue::Key)
             .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
@@ -325,7 +326,7 @@ fn render_provider(shared: &SharedCx<'_>, detection: &Detection, models: &[Picke
     provider.insert("name".into(), json!("Kenari"));
     provider.insert("baseUrl".into(), json!(default_base(shared.gateway)));
     provider.insert("api".into(), json!(api_name(Protocol::OpenAiChat)));
-    provider.insert("apiKey".into(), json!(format!("${KEY_ENV}")));
+    provider.insert("apiKey".into(), json!(format!("${}", shared.key_env)));
     let headers = shared.attribution_headers("pi", detection);
     if let Some(headers) = header_map(&headers) {
         provider.insert("headers".into(), Value::Object(headers));

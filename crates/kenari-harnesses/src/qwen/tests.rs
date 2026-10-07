@@ -14,7 +14,9 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::gwmodel::testing::{assert_key_discipline, view};
-use crate::testkit::{all_notice_text, catalog, render_args, FakeProbe, World, RUN_DIR};
+use crate::testkit::{
+    all_notice_text, catalog, render_args, FakeProbe, World, RUN_DIR, TEST_KEY_ENV,
+};
 
 fn spec(value: Value) -> ModelSpec {
     specs(vec![value]).remove(0)
@@ -61,7 +63,7 @@ fn headers() -> Vec<(String, String)> {
 }
 
 fn render(model: &ModelSpec, protocol: Protocol) -> Value {
-    render_model_entry(&gateway(), model, protocol, &[], None)
+    render_model_entry(&gateway(), model, protocol, &[], None, TEST_KEY_ENV)
 }
 
 // ---- detection ----
@@ -193,7 +195,7 @@ fn anthropic_models_go_in_the_anthropic_group_the_rest_in_openai() {
     assert_eq!(openai[0]["baseUrl"], "https://kenari.id/v1");
     assert_eq!(openai[0]["wireApi"], "chat-completions");
     for e in anthropic.iter().chain(&openai) {
-        assert_eq!(e["envKey"], "KENARI_API_KEY");
+        assert_eq!(e["envKey"], crate::testkit::TEST_KEY_ENV);
     }
 }
 
@@ -427,7 +429,10 @@ fn a_same_id_provider_of_the_users_at_another_endpoint_cannot_win_the_selection(
     let plan = launch(&w, &[]);
     let (entry, _) = qwen_resolves(&qwen_merge(&[&theirs, &system_layer(&plan)]));
     let entry = entry.expect("a route");
-    assert_eq!(entry["envKey"], KEY_ENV, "the session left Kenari: {entry}");
+    assert_eq!(
+        entry["envKey"], TEST_KEY_ENV,
+        "the session left Kenari: {entry}"
+    );
     assert_eq!(
         entry["baseUrl"],
         base_url(&gateway(), Protocol::OpenAiChat),
@@ -638,12 +643,19 @@ fn id_name_url_and_key_reference() {
     assert_eq!(v["id"], "m");
     assert_eq!(v["name"], "Model M (Kenari)");
     assert_eq!(v["baseUrl"], "https://kenari.id/v1");
-    assert_eq!(v["envKey"], "KENARI_API_KEY");
+    assert_eq!(v["envKey"], crate::testkit::TEST_KEY_ENV);
     assert_eq!(v["wireApi"], "chat-completions");
     let bare = spec(json!({"id": "m"}));
     assert_eq!(render(&bare, Protocol::OpenAiChat)["name"], "m (Kenari)");
     let local = Gateway::parse("http://127.0.0.1:8123", true).unwrap();
-    let v = render_model_entry(&local, &m, Protocol::AnthropicMessages, &[], None);
+    let v = render_model_entry(
+        &local,
+        &m,
+        Protocol::AnthropicMessages,
+        &[],
+        None,
+        TEST_KEY_ENV,
+    );
     assert_eq!(v["baseUrl"], "http://127.0.0.1:8123");
 }
 
@@ -783,11 +795,25 @@ fn unknown_empty_and_unsupported_levels_declare_nothing() {
 fn a_pin_the_model_publishes_becomes_the_default_and_the_generation_effort() {
     let m =
         spec(json!({"id": "m", "reasoning": true, "reasoning_options": ["low", "high", "max"]}));
-    let v = render_model_entry(&gateway(), &m, Protocol::OpenAiChat, &[], Some("max"));
+    let v = render_model_entry(
+        &gateway(),
+        &m,
+        Protocol::OpenAiChat,
+        &[],
+        Some("max"),
+        TEST_KEY_ENV,
+    );
     assert_eq!(v["capabilities"]["reasoning"]["defaultEffort"], "max");
     assert_eq!(v["generationConfig"]["reasoning"], json!({"effort": "max"}));
     // A level the model lacks is not applied at all.
-    let v = render_model_entry(&gateway(), &m, Protocol::OpenAiChat, &[], Some("medium"));
+    let v = render_model_entry(
+        &gateway(),
+        &m,
+        Protocol::OpenAiChat,
+        &[],
+        Some("medium"),
+        TEST_KEY_ENV,
+    );
     assert!(v.get("capabilities").is_none());
     assert!(v.pointer("/generationConfig/reasoning").is_none());
 }
@@ -827,7 +853,14 @@ fn the_pin_goes_on_the_default_model_only_and_an_unpublished_level_is_said() {
 #[test]
 fn attribution_becomes_custom_headers_and_is_absent_when_off() {
     let m = spec(json!({"id": "m"}));
-    let on = render_model_entry(&gateway(), &m, Protocol::OpenAiChat, &headers(), None);
+    let on = render_model_entry(
+        &gateway(),
+        &m,
+        Protocol::OpenAiChat,
+        &headers(),
+        None,
+        TEST_KEY_ENV,
+    );
     assert_eq!(
         on["generationConfig"]["customHeaders"],
         json!({"X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"})

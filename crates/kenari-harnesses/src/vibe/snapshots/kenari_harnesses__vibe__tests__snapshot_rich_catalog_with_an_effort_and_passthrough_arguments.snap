@@ -19,7 +19,7 @@ expression: "launch_with(&w, &Vibe, true, &[\"-p\", \"hi\"]).unwrap()"
   ],
   "env_set": [
     [
-      "KENARI_API_KEY",
+      "KENARI_KEY_0123456789ABCDEF",
       {
         "kind": "key"
       }
@@ -59,7 +59,7 @@ expression: "launch_with(&w, &Vibe, true, &[\"-p\", \"hi\"]).unwrap()"
                 "value": {
                   "name": "kenari",
                   "api_base": "https://kenari.id/v1",
-                  "api_key_env_var": "KENARI_API_KEY",
+                  "api_key_env_var": "KENARI_KEY_0123456789ABCDEF",
                   "api_style": "openai",
                   "backend": "generic",
                   "extra_headers": {
@@ -74,7 +74,7 @@ expression: "launch_with(&w, &Vibe, true, &[\"-p\", \"hi\"]).unwrap()"
                 "value": {
                   "name": "kenari-anthropic",
                   "api_base": "https://kenari.id",
-                  "api_key_env_var": "KENARI_API_KEY",
+                  "api_key_env_var": "KENARI_KEY_0123456789ABCDEF",
                   "api_style": "anthropic",
                   "backend": "generic",
                   "extra_headers": {

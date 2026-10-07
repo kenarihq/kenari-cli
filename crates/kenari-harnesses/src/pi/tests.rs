@@ -130,7 +130,7 @@ fn the_plan_points_pi_at_a_shadow_of_its_agent_dir_and_passes_the_key_by_name() 
     assert_eq!(
         plan.env_set,
         [
-            ("KENARI_API_KEY".to_string(), EnvValue::Key),
+            (crate::testkit::TEST_KEY_ENV.to_string(), EnvValue::Key),
             (
                 "PI_CODING_AGENT_DIR".to_string(),
                 EnvValue::ShadowPath(ShadowId("home"))
@@ -165,7 +165,10 @@ fn the_real_agent_dir_follows_the_users_override() {
 fn the_apikey_is_an_env_reference_never_the_key() {
     let plan = launch(&with_model(world("rich"), "claude-fable-5"));
     let provider = provider_of(&plan);
-    assert_eq!(provider["apiKey"], "$KENARI_API_KEY");
+    assert_eq!(
+        provider["apiKey"],
+        format!("${}", crate::testkit::TEST_KEY_ENV)
+    );
     assert_eq!(provider["baseUrl"], "https://kenari.id/v1");
     assert_eq!(provider["api"], "openai-completions");
 }
@@ -547,7 +550,10 @@ fn the_merged_models_json_keeps_the_users_providers_and_replaces_only_kenari() {
         doc["providers"]["kenari"]["baseUrl"],
         "https://kenari.id/v1"
     );
-    assert_eq!(doc["providers"]["kenari"]["apiKey"], "$KENARI_API_KEY");
+    assert_eq!(
+        doc["providers"]["kenari"]["apiKey"],
+        format!("${}", crate::testkit::TEST_KEY_ENV)
+    );
     assert!(!text.contains("old.example"));
     assert!(!text.contains("kn-"));
     // Created when the user has no file at all.

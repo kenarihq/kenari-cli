@@ -52,7 +52,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kenari_core::endpoint::Gateway;
+use kenari_core::endpoint::{Gateway, LEGACY_KEY_ENVS};
 use kenari_core::paths::Os;
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
@@ -60,8 +60,8 @@ use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Arg, Depth, Detection, Edit, EnvValue, Format, Guide, Harness, Kind, LaunchCx, LaunchPlan,
-    Lifecycle, Meta, OptionSchema, OptionSpec, PlanError, Probe, ShadowContent, ShadowFile,
-    ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
+    Lifecycle, LockConvention, Meta, OptionSchema, OptionSpec, PlanError, Probe, ShadowContent,
+    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
 use crate::common::{
@@ -70,7 +70,7 @@ use crate::common::{
 };
 use crate::gwmodel::{
     base_url, detect_binary, effort_use, guide_model, header_map, left_out_notice, reasons,
-    required_model, select, vision, CHAT_FIRST, KEY_ENV,
+    required_model, select, vision, CHAT_FIRST,
 };
 
 pub struct Hermes;
@@ -112,15 +112,21 @@ const OVERRIDES: [&str; 3] = [
     "HERMES_MODEL",
 ];
 
-/// The variables the plan removes from the shadow's `.env` (R64): the key the provider
-/// reads, and the three that choose a provider or model ahead of `config.yaml`
-/// ([`OVERRIDES`]), which are also unset in the process environment.
-const DOTENV_DROPPED: [&str; 4] = [
-    KEY_ENV,
-    "HERMES_INFERENCE_PROVIDER",
-    "HERMES_INFERENCE_MODEL",
-    "HERMES_MODEL",
-];
+/// The variables the plan removes from the shadow's `.env` (R64): the legacy key name
+/// (the child no longer has it, R81, and a stale assignment would only mislead), and the
+/// three that choose a provider or model ahead of `config.yaml` ([`OVERRIDES`]), which
+/// are also unset in the process environment.
+fn dotenv_dropped() -> Vec<&'static str> {
+    LEGACY_KEY_ENVS
+        .iter()
+        .copied()
+        .chain(OVERRIDES.iter().copied())
+        .collect()
+}
+
+/// How long a native writer waits for `.env.lock` (`hermes_cli/auth.py::_file_lock`,
+/// `timeout_seconds=15`): kenari waits as long for the same lock (R84).
+const ENV_LOCK_WAIT_MS: u64 = 15_000;
 
 /// The `agent.reasoning_effort` values Hermes reads: `VALID_REASONING_EFFORTS` of
 /// `hermes_constants.py` and `none`, which `parse_reasoning_effort` turns into "off".
@@ -128,9 +134,37 @@ const HERMES_EFFORTS: [&str; 8] = [
     "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "none",
 ];
 
-/// What Full detection leaves in `Detection::extra` (R74): the `.env`'s `${NAME}`
-/// references, by variable name and line.
+/// What Full detection leaves in `Detection::extra` (R74, R82): the `${NAME}` references
+/// of the home's `.env` and of its `.op.env`, by variable name and line, as Hermes parses
+/// them (NUL bytes removed), and the names of the dropped variables that the `.env`
+/// assigns only once those bytes are gone.
 const DOTENV_FACTS: &str = "dotenv";
+const OP_ENV_FACTS: &str = "op_env";
+const NUL_HIDDEN: &str = "nul_hidden";
+
+/// What Hermes's loader hands python-dotenv for a file kenari read: no byte order mark
+/// and no NUL (`_sanitize_env_file_if_needed` removes them from the file before the load,
+/// and `os.environ` refuses a NUL). A name or a reference split by a NUL is whole to it.
+fn as_hermes_parses(text: &str) -> String {
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace('\0', "")
+}
+
+/// The dropped names that `.env` assigns after Hermes removes the NULs and not before:
+/// the plan's removal compares names as the file spells them, so these would survive it
+/// and take effect.
+fn nul_hidden_assignments(raw: &str, parsed: &str) -> Vec<String> {
+    let before = kenari_edit::dotenv::keys(raw);
+    let dropped = dotenv_dropped();
+    let mut hidden: Vec<String> = Vec::new();
+    for key in kenari_edit::dotenv::keys(parsed) {
+        if dropped.contains(&key.as_str()) && !before.contains(&key) && !hidden.contains(&key) {
+            hidden.push(key);
+        }
+    }
+    hidden
+}
 
 /// How a `providers:` entry for one protocol looks.
 struct Route {
@@ -204,14 +238,35 @@ impl Harness for Hermes {
             "hermes",
             vec![dir.join("config.yaml"), dir.join(".env")],
         );
-        // R74: a launch looks at the `.env` it will copy, for the lines that refer to a
-        // name the plan removes or sets. Names and line numbers only.
+        // R74, R82: a launch looks at every dotenv Hermes loads from its home that kenari
+        // can see, for the lines that refer to a name the plan removes or sets, in the
+        // text Hermes parses. Names and line numbers only. A file that is there and was
+        // not read is remembered (`Detection::unread`) and refuses the launch.
         if depth == Depth::Full {
+            let mut facts = Map::new();
             let path = dir.join(".env");
-            if let Some(text) = probe.read_to_string(&path) {
-                detection.extra =
-                    json!({ DOTENV_FACTS: dotenv_facts(&path.display().to_string(), &text) });
+            if let Some(raw) = detection.read(probe, &path) {
+                let parsed = as_hermes_parses(&raw);
+                facts.insert(
+                    DOTENV_FACTS.into(),
+                    dotenv_facts(&path.display().to_string(), &parsed),
+                );
+                facts.insert(
+                    NUL_HIDDEN.into(),
+                    json!(nul_hidden_assignments(&raw, &parsed)),
+                );
             }
+            // Loaded after `.env` with override=False, unless OP_SERVICE_ACCOUNT_TOKEN is
+            // already in the environment, which only the process knows by then: always
+            // checked. The shadow links it as it is.
+            let path = dir.join(".op.env");
+            if let Some(raw) = detection.read(probe, &path) {
+                facts.insert(
+                    OP_ENV_FACTS.into(),
+                    dotenv_facts(&path.display().to_string(), &as_hermes_parses(&raw)),
+                );
+            }
+            detection.extra = Value::Object(facts);
         }
         detection
     }
@@ -279,7 +334,14 @@ impl Harness for Hermes {
             let default = (r.protocol == main_route.protocol).then_some(main.id.as_str());
             edits.push(Edit::Set {
                 pointer: format!("/providers/{}", r.id),
-                value: render_provider(r, shared.gateway, &models, default, &headers(cx)),
+                value: render_provider(
+                    r,
+                    shared.gateway,
+                    &models,
+                    default,
+                    &headers(cx),
+                    shared.key_env,
+                ),
             });
         }
         edits.push(Edit::Set {
@@ -320,20 +382,45 @@ impl Harness for Hermes {
             self.protocols(),
         ));
 
-        // R74: the lines of `.env` that stay must not pick up a name the plan removes or
-        // sets. Hermes expands `${NAME}` with python-dotenv, which reads the process
-        // environment (where the plan has put the key), and compares names exactly except
-        // on Windows, where the environment itself ignores case.
-        refuse_dotenv_references(
-            &cx.detection.extra[DOTENV_FACTS],
-            &DOTENV_DROPPED,
-            &DOTENV_DROPPED,
-            shared.os == Os::Windows,
-        )?;
         let env = |name: &str| shared.env(name).map(str::to_string);
+        let real_home = hermes_home(&env, shared.home, shared.os);
+        // R82: a dotenv that is there and was not read cannot be checked, and the
+        // executor reads the `.env` later without the limit that stopped detection.
+        cx.detection.refuse_if_unread(
+            &[
+                real_home.join(".env").as_path(),
+                real_home.join(".op.env").as_path(),
+            ],
+            "lines that expand the variables this session sets",
+        )?;
+        // A name that only exists once Hermes has removed the NULs from the file is out of
+        // the plan's reach: the removal below compares the names as the file spells them.
+        if let Some(hidden) = cx.detection.extra[NUL_HIDDEN]
+            .as_array()
+            .filter(|list| !list.is_empty())
+        {
+            let names: Vec<&str> = hidden.iter().filter_map(Value::as_str).collect();
+            return Err(PlanError::Invalid(format!(
+                "{} assigns {} with a NUL byte inside the name, which Hermes removes before it reads the file, so it would override what this session sets. Remove the NUL bytes from the file, then run the command again. kenari does not modify it",
+                real_home.join(".env").display(),
+                names.join(", "),
+            )));
+        }
+        // R74: the lines of `.env` that stay must not pick up a name the plan removes or
+        // sets, and neither must `.op.env`, which nothing removes from. Hermes expands
+        // `${NAME}` with python-dotenv, which reads the process environment (where the
+        // plan has put the key), and compares names exactly except on Windows, where the
+        // environment itself ignores case. This launch's key variable is watched as well:
+        // no file can name it, so it is defence in depth (R81).
+        let dropped = dotenv_dropped();
+        let mut watched = dropped.clone();
+        watched.push(shared.key_env);
+        let fold = shared.os == Os::Windows;
+        refuse_dotenv_references(&cx.detection.extra[DOTENV_FACTS], &dropped, &watched, fold)?;
+        refuse_dotenv_references(&cx.detection.extra[OP_ENV_FACTS], &[], &watched, fold)?;
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
-            real: hermes_home(&env, shared.home, shared.os),
+            real: real_home,
             files: vec![
                 ShadowFile {
                     rel: PathBuf::from("config.yaml"),
@@ -351,7 +438,7 @@ impl Harness for Hermes {
                     rel: PathBuf::from(".env"),
                     content: ShadowContent::Merge {
                         format: Format::DotEnv,
-                        edits: DOTENV_DROPPED
+                        edits: dotenv_dropped()
                             .iter()
                             .map(|name| Edit::Remove {
                                 pointer: format!("/{name}"),
@@ -362,8 +449,17 @@ impl Harness for Hermes {
             ],
         });
         plan = plan
-            .env(KEY_ENV, EnvValue::Key)
-            .env("HERMES_HOME", EnvValue::ShadowPath(ShadowId("home")));
+            .env(shared.key_env, EnvValue::Key)
+            .env("HERMES_HOME", EnvValue::ShadowPath(ShadowId("home")))
+            // R84: Hermes saves into `.env` under a flock on `.env.lock`
+            // (`hermes_cli/config.py::_env_write_lock`); the write-back takes the same.
+            .native_lock(
+                ShadowId("home"),
+                ".env",
+                LockConvention::SiblingFlock {
+                    wait_ms: ENV_LOCK_WAIT_MS,
+                },
+            );
         for name in OVERRIDES {
             plan = plan.unset(name);
         }
@@ -392,7 +488,7 @@ impl Harness for Hermes {
                 "Hermes does not infer image support from Kenari's model list. Set supports_vision per model (as above), or images are described by its vision_analyze tool instead of seen by the model. Context length is also read from the list, but a value in config.yaml wins.".into(),
                 "For a model that is only served over Messages, add a second entry with transport: anthropic_messages and api: the gateway root (no /v1: the Anthropic client adds it).".into(),
                 format!(
-                    "`kenari run hermes --model {model}` does this per session: it mirrors ~/.hermes into a temporary home, writes the provider and the models' limits into that copy of config.yaml, and sets KENARI_API_KEY for the process. Your own config.yaml is not touched. (`kenari hermes ...` hands every word after `hermes` to Hermes, so the model is chosen with `kenari run` or in the config.)"
+                    "`kenari run hermes --model {model}` does this per session: it mirrors ~/.hermes into a temporary home, writes the provider and the models' limits into that copy of config.yaml, and sets the key in a variable made for that run (not KENARI_API_KEY) for the process. Your own config.yaml is not touched. (`kenari hermes ...` hands every word after `hermes` to Hermes, so the model is chosen with `kenari run` or in the config.)"
                 ),
                 "Hermes loads ~/.hermes/.env after the environment and lets it win, so a KENARI_API_KEY (or HERMES_INFERENCE_PROVIDER, HERMES_INFERENCE_MODEL, HERMES_MODEL) in that file beats the one you export. In a kenari session that file is a copy without those four variables; your other keys in it are kept exactly as written, and a variable Hermes saves into the copy is written back to your file. A line in it that refers to ${KENARI_API_KEY} (or to one of the other three) stops the launch, because it would pick up what kenari sets.".into(),
             ],
@@ -419,11 +515,12 @@ fn render_provider(
     models: &[&ModelSpec],
     default: Option<&str>,
     headers: &[(String, String)],
+    key_env: &str,
 ) -> Value {
     let mut entry = Map::new();
     entry.insert("name".into(), json!(route.name));
     entry.insert("api".into(), json!(base_url(gateway, route.protocol)));
-    entry.insert("key_env".into(), json!(KEY_ENV));
+    entry.insert("key_env".into(), json!(key_env));
     entry.insert("transport".into(), json!(route.transport));
     if let Some(id) = default {
         entry.insert("default_model".into(), json!(id));

@@ -10,7 +10,7 @@ expression: "view(&launch(&w, &[]))"
   "args": [],
   "env_set": [
     [
-      "KENARI_API_KEY",
+      "KENARI_KEY_0123456789ABCDEF",
       {
         "kind": "key"
       }
@@ -26,10 +26,10 @@ expression: "view(&launch(&w, &[]))"
               "npm": "@ai-sdk/openai-compatible",
               "api": "https://kenari.id/v1",
               "env": [
-                "KENARI_API_KEY"
+                "KENARI_KEY_0123456789ABCDEF"
               ],
               "options": {
-                "apiKey": "{env:KENARI_API_KEY}",
+                "apiKey": "{env:KENARI_KEY_0123456789ABCDEF}",
                 "baseURL": "https://kenari.id/v1",
                 "headers": {
                   "X-Kenari-Client": "kenari/0.1.0 opencode"

@@ -13,7 +13,7 @@ api_key = ""
 [providers.kenari]
 type = "openai"
 base_url = "https://kenari.id/v1"
-api_key_env = "KENARI_API_KEY"
+api_key_env = "KENARI_KEY_0123456789ABCDEF"
 
 [providers.kenari.custom_headers]
 X-Kenari-Client = "kenari/0.1.0 kimi/2.1.1"
@@ -21,7 +21,7 @@ X-Kenari-Client = "kenari/0.1.0 kimi/2.1.1"
 [providers.kenari-anthropic]
 type = "anthropic"
 base_url = "https://kenari.id"
-api_key_env = "KENARI_API_KEY"
+api_key_env = "KENARI_KEY_0123456789ABCDEF"
 
 [providers.kenari-anthropic.custom_headers]
 X-Kenari-Client = "kenari/0.1.0 kimi/2.1.1"

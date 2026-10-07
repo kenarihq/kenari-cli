@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::gwmodel::testing::{assert_key_discipline, view};
-use crate::testkit::{all_notice_text, catalog, FakeProbe, World};
+use crate::testkit::{all_notice_text, catalog, FakeProbe, World, TEST_KEY_ENV};
 
 fn specs(values: Vec<Value>) -> Vec<ModelSpec> {
     kenari_core::catalog::parse_models_response(&json!({ "data": values })).expect("a catalog")
@@ -465,7 +465,7 @@ fn a_model_only_served_over_responses_gets_the_responses_provider_and_can_be_the
     assert_eq!(responses["engine"], "openai");
     assert_eq!(responses["base_path"], "v1/responses");
     assert_eq!(responses["models"][0]["name"], "r");
-    assert_eq!(responses["api_key_env"], "KENARI_API_KEY");
+    assert_eq!(responses["api_key_env"], TEST_KEY_ENV);
     assert!(all_notice_text(&plan).is_empty());
 }
 
@@ -613,6 +613,7 @@ fn the_openai_engine_gets_the_origin_and_its_own_path_the_anthropic_engine_the_r
         Protocol::OpenAiChat,
         &[&m],
         &[],
+        TEST_KEY_ENV,
     );
     assert_eq!(chat["engine"], "openai");
     // A `base_path` replaces the path of the URL, so the URL is the origin; the path is
@@ -627,11 +628,20 @@ fn the_openai_engine_gets_the_origin_and_its_own_path_the_anthropic_engine_the_r
         Protocol::AnthropicMessages,
         &[&m],
         &[],
+        TEST_KEY_ENV,
     );
     assert_eq!(messages["engine"], "anthropic");
     assert_eq!(messages["base_url"], "https://kenari.id");
     let local = Gateway::parse("http://127.0.0.1:8123", true).unwrap();
-    let v = render_provider(&local, "kenari", "Kenari", Protocol::OpenAiChat, &[&m], &[]);
+    let v = render_provider(
+        &local,
+        "kenari",
+        "Kenari",
+        Protocol::OpenAiChat,
+        &[&m],
+        &[],
+        TEST_KEY_ENV,
+    );
     assert_eq!(v["base_url"], "http://127.0.0.1:8123");
     assert_eq!(v["base_path"], "v1/chat/completions?");
     let responses = render_provider(
@@ -641,6 +651,7 @@ fn the_openai_engine_gets_the_origin_and_its_own_path_the_anthropic_engine_the_r
         Protocol::OpenAiResponses,
         &[&m],
         &[],
+        TEST_KEY_ENV,
     );
     assert_eq!(responses["base_url"], "http://127.0.0.1:8123");
     assert_eq!(responses["base_path"], "v1/responses");
@@ -657,10 +668,11 @@ fn the_provider_names_the_key_by_reference_and_lists_exactly_its_models() {
         Protocol::OpenAiChat,
         &[&a, &b],
         &headers(),
+        TEST_KEY_ENV,
     );
     assert_eq!(v["name"], "kenari");
     assert_eq!(v["display_name"], "Kenari");
-    assert_eq!(v["api_key_env"], "KENARI_API_KEY");
+    assert_eq!(v["api_key_env"], TEST_KEY_ENV);
     assert_eq!(v["requires_auth"], true);
     // Goose would add every model the gateway serves otherwise, image and video included.
     assert_eq!(v["dynamic_models"], false);
@@ -676,6 +688,7 @@ fn the_provider_names_the_key_by_reference_and_lists_exactly_its_models() {
         Protocol::OpenAiChat,
         &[&a],
         &[],
+        TEST_KEY_ENV,
     );
     assert!(off.get("headers").is_none());
 }

@@ -10,7 +10,7 @@ expression: "view(&launch_on(Os::Windows, &w))"
   "args": [],
   "env_set": [
     [
-      "KENARI_API_KEY",
+      "KENARI_KEY_0123456789ABCDEF",
       {
         "kind": "key"
       }
@@ -52,7 +52,7 @@ expression: "view(&launch_on(Os::Windows, &w))"
               "name": "kenari",
               "engine": "openai",
               "display_name": "Kenari",
-              "api_key_env": "KENARI_API_KEY",
+              "api_key_env": "KENARI_KEY_0123456789ABCDEF",
               "base_url": "https://kenari.id",
               "base_path": "v1/chat/completions?",
               "requires_auth": true,
@@ -79,7 +79,7 @@ expression: "view(&launch_on(Os::Windows, &w))"
               "name": "kenari-messages",
               "engine": "anthropic",
               "display_name": "Kenari (Messages)",
-              "api_key_env": "KENARI_API_KEY",
+              "api_key_env": "KENARI_KEY_0123456789ABCDEF",
               "base_url": "https://kenari.id",
               "requires_auth": true,
               "supports_streaming": true,

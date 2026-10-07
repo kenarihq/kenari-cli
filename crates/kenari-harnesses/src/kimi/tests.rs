@@ -117,7 +117,7 @@ fn the_plan_gives_kimi_a_shadow_data_dir_and_the_key_by_name() {
     assert_eq!(
         plan.env_set,
         [
-            ("KENARI_API_KEY".to_string(), EnvValue::Key),
+            (crate::testkit::TEST_KEY_ENV.to_string(), EnvValue::Key),
             (
                 "KIMI_CODE_HOME".to_string(),
                 EnvValue::ShadowPath(ShadowId("home"))
@@ -153,7 +153,7 @@ fn providers_name_the_variable_and_only_the_protocols_in_use_are_written() {
         json!({
             "type": "openai",
             "base_url": "https://kenari.id/v1",
-            "api_key_env": "KENARI_API_KEY",
+            "api_key_env": crate::testkit::TEST_KEY_ENV,
             "custom_headers": {"X-Kenari-Client": "kenari/0.1.0 kimi/2.1.1"},
         })
     );
@@ -162,7 +162,7 @@ fn providers_name_the_variable_and_only_the_protocols_in_use_are_written() {
         json!({
             "type": "anthropic",
             "base_url": "https://kenari.id",
-            "api_key_env": "KENARI_API_KEY",
+            "api_key_env": crate::testkit::TEST_KEY_ENV,
             "custom_headers": {"X-Kenari-Client": "kenari/0.1.0 kimi/2.1.1"},
         })
     );
@@ -483,7 +483,10 @@ fn the_merged_config_keeps_the_users_tables_and_replaces_only_kenaris() {
     assert_eq!(doc["thinking"]["effort"], "high");
     // The api_key the user had is gone with the table it was in: api_key and
     // api_key_env are mutually exclusive in Kimi.
-    assert_eq!(doc["providers"]["kenari"]["api_key_env"], "KENARI_API_KEY");
+    assert_eq!(
+        doc["providers"]["kenari"]["api_key_env"],
+        crate::testkit::TEST_KEY_ENV
+    );
     assert!(doc["providers"]["kenari"].get("api_key").is_none());
     // Created when the user has no file at all.
     let fresh = kenari_edit::parse(Format::Toml, &merged(&plan, "config.toml", "")).unwrap();

@@ -13,7 +13,7 @@ api_key_env_var = "MISTRAL_API_KEY"
 [[providers]]
 name = "kenari"
 api_base = "https://kenari.id/v1"
-api_key_env_var = "KENARI_API_KEY"
+api_key_env_var = "KENARI_KEY_0123456789ABCDEF"
 api_style = "openai"
 backend = "generic"
 
@@ -23,7 +23,7 @@ X-Kenari-Client = "kenari/0.1.0 vibe/2.26.0"
 [[providers]]
 name = "kenari-anthropic"
 api_base = "https://kenari.id"
-api_key_env_var = "KENARI_API_KEY"
+api_key_env_var = "KENARI_KEY_0123456789ABCDEF"
 api_style = "anthropic"
 backend = "generic"
 

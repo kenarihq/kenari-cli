@@ -275,7 +275,7 @@ fn the_key_is_in_the_environment_by_name_and_nowhere_else() {
             .filter(|(_, v)| *v == EnvValue::Key)
             .map(|(n, _)| n.as_str())
             .collect();
-        assert_eq!(keys, ["KENARI_API_KEY"], "{id}");
+        assert_eq!(keys, [crate::testkit::TEST_KEY_ENV], "{id}");
         let text = serde_json::to_string(&plan).unwrap();
         assert!(!text.contains(secret), "{id}");
         assert_eq!(
@@ -287,11 +287,18 @@ fn the_key_is_in_the_environment_by_name_and_nowhere_else() {
         let overlay = config_of(&plan, config);
         assert_eq!(
             overlay["provider"]["kenari"]["options"]["apiKey"],
-            "{env:KENARI_API_KEY}"
+            format!("{{env:{}}}", crate::testkit::TEST_KEY_ENV)
         );
         assert_eq!(
             overlay["provider"]["kenari"]["env"],
-            json!(["KENARI_API_KEY"])
+            json!([crate::testkit::TEST_KEY_ENV])
+        );
+        // Nothing the plan writes names the old variable, which the executor removes (R81).
+        assert!(
+            !serde_json::to_string(&plan)
+                .unwrap()
+                .contains("KENARI_API_KEY"),
+            "{id}"
         );
         assert!(plan.temp_files.is_empty() && plan.shadows.is_empty() && plan.router.is_none());
         assert!(plan.env_remove.is_empty());
@@ -1035,20 +1042,44 @@ fn quick_detection_reads_no_config_and_the_plan_keeps_the_fixed_list() {
     }
 }
 
+/// Names the overlay can hold as a JSON key without any substitution syntax in it (R85):
+/// anything without `{`, `}`, `$` or a control character, up to 256 bytes.
+fn writable_names() -> Vec<String> {
+    vec![
+        "a b".to_string(),
+        "x(y)".to_string(),
+        "high\u{a0}fast".to_string(),
+        "caf\u{e9} cr\u{e8}me".to_string(),
+        "tab-less / slash".to_string(),
+        "q\"uote".to_string(),
+        "z".repeat(256),
+    ]
+}
+
+/// Names it cannot (R85): braces, a dollar sign, a control character, over 256 bytes.
+fn unwritable_names() -> Vec<String> {
+    vec![
+        "{env:KENARI_API_KEY}".to_string(),
+        "{{kenari:api-key}}".to_string(),
+        "x{file:/etc/passwd}".to_string(),
+        "$HOME".to_string(),
+        "a}b".to_string(),
+        "line\nbreak".to_string(),
+        "esc\u{1b}[31m".to_string(),
+        "z".repeat(257),
+    ]
+}
+
 #[test]
-fn a_variant_name_the_overlay_could_not_hold_as_inert_text_is_left_out_with_a_warning() {
+fn an_inherited_variant_name_that_can_be_written_safely_is_disabled_whatever_its_characters() {
     for (harness, config) in tools() {
         let id = harness.meta().id;
         let (dir, ..) = layout(id);
-        let hostile = [
-            "{env:KENARI_API_KEY}",
-            "{{kenari:api-key}}",
-            "a b",
-            "x{file:/etc/passwd}",
-        ];
+        let names = writable_names();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let probe = FakeProbe::new().with_binary(id).with_file(
             &format!("/home/u/.config/{dir}/{dir}.json"),
-            &variants_config("quiet", &hostile),
+            &variants_config("quiet", &refs),
         );
         let (overlay, plan) = plan_after_detection(
             harness,
@@ -1056,15 +1087,86 @@ fn a_variant_name_the_overlay_could_not_hold_as_inert_text_is_left_out_with_a_wa
             vec![reasoner("quiet", Some(false), None)],
             config,
         );
-        let text = overlay["provider"]["kenari"]["models"]["quiet"]["variants"].to_string();
-        for name in hostile {
-            assert!(!text.contains(name), "{name} in {text}");
+        // What the tool ends up offering for the model is nothing: every name is gone.
+        assert_eq!(
+            effective(&probe, &overlay, "quiet"),
+            json!({}),
+            "{id}: {overlay}"
+        );
+        for name in &names {
+            assert_eq!(
+                overlay["provider"]["kenari"]["models"]["quiet"]["variants"][name.as_str()],
+                json!({"disabled": true}),
+                "{id}: {name:?}"
+            );
         }
+        assert!(
+            !all_notice_text(&plan).contains("stay selectable"),
+            "{id}: {}",
+            all_notice_text(&plan)
+        );
+    }
+}
+
+#[test]
+fn a_name_kenari_cannot_write_safely_on_a_model_that_does_not_reason_refuses_the_launch() {
+    for (harness, _) in tools() {
+        let id = harness.meta().id;
+        let (dir, ..) = layout(id);
+        for hostile in unwritable_names() {
+            let probe = FakeProbe::new().with_binary(id).with_file(
+                &format!("/home/u/.config/{dir}/{dir}.json"),
+                &variants_config("quiet", &["fine", hostile.as_str()]),
+            );
+            let found = harness.detect(&probe, Depth::Full);
+            let mut w = World::new(vec![reasoner("quiet", Some(false), None)]).detection(found);
+            w.choices.preset = Preset::Ids(vec!["quiet".into()]);
+            let err = launch(&w, harness, &[])
+                .expect_err(&format!("{id} launched with {hostile:?}"))
+                .to_string();
+            // It names the model and the file, and says what to do; it never echoes the
+            // name, which is the text kenari refused to write.
+            assert!(
+                err.contains("quiet")
+                    && err.contains(&format!("/home/u/.config/{dir}/{dir}.json"))
+                    && err.contains("variant"),
+                "{id}: {err}"
+            );
+            for echo in ["KENARI_API_KEY", "passwd", "kenari:api-key", "\u{1b}", "\n"] {
+                assert!(
+                    !err.contains(echo) || echo == "\n" && err.lines().count() == 1,
+                    "{id}: echoes {echo:?}: {err:?}"
+                );
+            }
+            assert!(!err.contains("zzzz"), "{id}: {err}");
+        }
+    }
+}
+
+#[test]
+fn a_name_kenari_cannot_write_on_a_model_with_listed_levels_is_a_warning_not_a_refusal() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let (dir, ..) = layout(id);
+        let probe = FakeProbe::new().with_binary(id).with_file(
+            &format!("/home/u/.config/{dir}/{dir}.json"),
+            &variants_config("deep", &["{env:KENARI_API_KEY}", "a b"]),
+        );
+        let (overlay, plan) = plan_after_detection(
+            harness,
+            &probe,
+            vec![reasoner("deep", Some(true), Some(&["high"]))],
+            config,
+        );
+        let text = overlay["provider"]["kenari"]["models"]["deep"]["variants"].to_string();
+        assert!(!text.contains("KENARI_API_KEY"), "{text}");
+        assert_eq!(
+            overlay["provider"]["kenari"]["models"]["deep"]["variants"]["a b"],
+            json!({"disabled": true})
+        );
         let said = all_notice_text(&plan);
         assert!(
-            said.contains("variant")
-                && !said.contains("KENARI_API_KEY")
-                && !said.contains("passwd"),
+            said.contains("variant") && said.contains("deep") && !said.contains("KENARI_API_KEY"),
             "{said}"
         );
         assert!(plan.notices.iter().any(|n| n.level == NoticeLevel::Warning));

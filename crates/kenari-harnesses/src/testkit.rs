@@ -325,6 +325,35 @@ impl World {
     }
 }
 
+impl World {
+    /// The environment the child process really gets (R81): this world's environment
+    /// without the legacy key names and without any inherited name shaped like a launch
+    /// key variable, then the plan's removals and assignments, then the legacy names
+    /// removed once more. It mirrors `kenari_exec::launch`, which this crate cannot
+    /// call; the executor's own tests pin the original.
+    pub fn child_env(&self, plan: &LaunchPlan) -> BTreeMap<String, String> {
+        let mut env: BTreeMap<String, String> = self
+            .env
+            .iter()
+            .filter(|(name, _)| {
+                !kenari_core::endpoint::LEGACY_KEY_ENVS.contains(&name.as_str())
+                    && !kenari_core::endpoint::is_launch_key_env(name)
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for name in &plan.env_remove {
+            env.remove(name);
+        }
+        for (name, value) in &plan.env_set {
+            env.insert(name.clone(), render_env(value));
+        }
+        for name in kenari_core::endpoint::LEGACY_KEY_ENVS {
+            env.remove(*name);
+        }
+        env
+    }
+}
+
 /// Stand-ins for the values only the executor knows, readable in assertions.
 pub const ROUTER: &str = "http://127.0.0.1:9";
 pub const TOKEN: &str = "capability";

@@ -38,9 +38,6 @@ use serde_json::{Map, Value};
 
 use crate::common::{notice, parse_version, unexpressed_effort};
 
-/// The environment variable every env-reference syntax points at (DESIGN.md §8).
-pub(crate) const KEY_ENV: &str = kenari_core::endpoint::KEY_ENV;
-
 /// The provider id and alias prefix the harnesses with several providers show for
 /// Kenari models.
 pub(crate) const PROVIDER: &str = "kenari";
@@ -821,7 +818,8 @@ pub(crate) mod testing {
     }
 
     /// The key discipline of R1, R35 and DESIGN.md §8: the key is named in the plan by
-    /// `EnvValue::Key` once, on `KENARI_API_KEY`, and nowhere else; no literal in the
+    /// `EnvValue::Key` once, on this launch's variable (`SharedCx::key_env`, R81, which is never
+    /// `KENARI_API_KEY`), and nowhere else; no literal in the
     /// plan is key-shaped, and no file the plan writes holds a key or its placeholder.
     pub fn assert_key_discipline(plan: &LaunchPlan) {
         let keys: Vec<&str> = plan
@@ -830,7 +828,7 @@ pub(crate) mod testing {
             .filter(|(_, v)| *v == EnvValue::Key)
             .map(|(n, _)| n.as_str())
             .collect();
-        assert_eq!(keys, [super::KEY_ENV], "{:?}", plan.env_set);
+        assert_eq!(keys, [crate::testkit::TEST_KEY_ENV], "{:?}", plan.env_set);
         let text = serde_json::to_string(plan).unwrap();
         assert!(
             !text.contains("kn-"),

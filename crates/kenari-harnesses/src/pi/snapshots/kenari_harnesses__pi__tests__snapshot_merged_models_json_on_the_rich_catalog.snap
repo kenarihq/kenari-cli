@@ -18,7 +18,7 @@ expression: "merged(&launch(&w), \"models.json\", USER_MODELS)"
       "name": "Kenari",
       "baseUrl": "https://kenari.id/v1",
       "api": "openai-completions",
-      "apiKey": "$KENARI_API_KEY",
+      "apiKey": "$KENARI_KEY_0123456789ABCDEF",
       "headers": {
         "X-Kenari-Client": "kenari/0.1.0 pi/1.0.4"
       },

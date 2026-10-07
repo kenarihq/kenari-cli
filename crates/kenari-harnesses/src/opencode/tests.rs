@@ -124,7 +124,7 @@ fn the_plan_sets_the_key_and_one_inline_config_and_nothing_else() {
     let w = World::new(catalog("rich"));
     let plan = launch(&w, &["run", "hi"]);
     let names: Vec<&str> = plan.env_set.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["KENARI_API_KEY", CONFIG]);
+    assert_eq!(names, [crate::testkit::TEST_KEY_ENV, CONFIG]);
     assert_eq!(plan.env_set[0].1, EnvValue::Key);
     assert_eq!(plan.program, kenari_plan::Program::Name("opencode"));
     // With detection, the path it resolved.
@@ -209,5 +209,8 @@ fn json_helper_is_what_the_snapshots_show() {
     let w = World::new(catalog("sparse"));
     let plan = launch(&w, &[]);
     let v = view(&plan);
-    assert_eq!(v["env_set"][0], json!(["KENARI_API_KEY", {"kind": "key"}]));
+    assert_eq!(
+        v["env_set"][0],
+        json!([crate::testkit::TEST_KEY_ENV, {"kind": "key"}])
+    );
 }
