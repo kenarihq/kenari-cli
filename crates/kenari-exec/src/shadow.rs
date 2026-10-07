@@ -57,6 +57,7 @@ use kenari_plan::{Edit, Format, ShadowContent, ShadowSpec};
 use serde_json::{Map, Value};
 
 use crate::launch::{check_slots, substitute_key};
+use crate::lock::Locks;
 use crate::store::{file_err, io_err};
 
 /// Files up to this size are compared by content as well as size and mtime, so an
@@ -256,9 +257,14 @@ impl Shadow {
     /// Apply the write-back rule. Never fails as a whole: each outcome says what
     /// happened to one entry. Call it after the harness has exited. What cannot be
     /// written back is copied under `recovery` (created when needed, private).
-    pub fn write_back(&self, recovery: &Path) -> Vec<Writeback> {
+    ///
+    /// A file the session's changes are merged into is written under `locks` (R75): the
+    /// check that the real file is as it was at launch, the read, the merge and the
+    /// rename are one transaction, so another kenari's write-back, or the harness's own
+    /// writer where the plan declares its lock, cannot slip in between.
+    pub fn write_back(&self, recovery: &Path, locks: &Locks) -> Vec<Writeback> {
         let mut out = Vec::new();
-        self.write_back_dir(&self.root, Path::new(""), recovery, &mut out);
+        self.write_back_dir(&self.root, Path::new(""), recovery, locks, &mut out);
         out
     }
 
@@ -267,6 +273,7 @@ impl Shadow {
         shadow_dir: &Path,
         rel_dir: &Path,
         recovery: &Path,
+        locks: &Locks,
         out: &mut Vec<Writeback>,
     ) {
         // Anything but "the directory is gone" may hide the session's only copy of
@@ -303,7 +310,7 @@ impl Shadow {
                 if let Some(merge) = self.merged.get(&rel) {
                     let path = shadow_dir.join(&name);
                     let real = self.real.join(&rel);
-                    match self.merge_back(merge, &path, &real, &rel) {
+                    match self.merge_back(merge, &path, &real, &rel, locks) {
                         None => {}
                         Some(Outcome::Done(done)) => out.push(done),
                         Some(Outcome::Failed(message)) => out.push(Writeback::Failed {
@@ -336,7 +343,7 @@ impl Shadow {
                 continue;
             }
             if meta.is_dir() && self.real_dirs.contains(&rel) {
-                self.write_back_dir(&path, &rel, recovery, out);
+                self.write_back_dir(&path, &rel, recovery, locks, out);
                 continue;
             }
             let record = self.links.get(&rel);
@@ -356,22 +363,21 @@ impl Shadow {
                     if meta.is_file()
                         && matches!(rec.stamp, Stamp::File { .. } | Stamp::Missing) =>
                 {
-                    if stamp(&real) == rec.stamp {
-                        restore(&path, &real, &rel)
-                    } else {
-                        conflict(&path, &real, &rel)
+                    // The check and the write are one transaction (R75).
+                    match locks.hold(&real, &rel) {
+                        Ok(_held) if stamp(&real) == rec.stamp => restore(&path, &real, &rel),
+                        Ok(_held) => conflict(&path, &real, &rel),
+                        Err(message) => Outcome::Failed(message),
                     }
                 }
                 // A linked directory replaced by a real one cannot be compared
                 // cheaply, and merging two trees silently is worse than keeping both.
                 Some(_) => conflict(&path, &real, &rel),
-                None => {
-                    if fs::symlink_metadata(&real).is_err() {
-                        create(&path, &real, &rel)
-                    } else {
-                        conflict(&path, &real, &rel)
-                    }
-                }
+                None => match locks.hold(&real, &rel) {
+                    Ok(_held) if fs::symlink_metadata(&real).is_err() => create(&path, &real, &rel),
+                    Ok(_held) => conflict(&path, &real, &rel),
+                    Err(message) => Outcome::Failed(message),
+                },
             };
             out.push(match outcome {
                 Outcome::Done(done) => done,
@@ -398,6 +404,7 @@ impl Shadow {
         path: &Path,
         real: &Path,
         rel: &Path,
+        locks: &Locks,
     ) -> Option<Outcome> {
         // Removed, or replaced by something that is not a file: nothing to save.
         if !fs::symlink_metadata(path).ok()?.is_file() || stamp(path) == merge.built {
@@ -420,9 +427,17 @@ impl Shadow {
         if session == merge.base {
             return None;
         }
+        // From here to the rename nobody else may change the file (R75). The stamp is
+        // looked at again under the lock: it can have changed while this waited.
+        let _held = match locks.hold(real, rel) {
+            Ok(held) => held,
+            Err(message) => return Some(Outcome::Failed(message)),
+        };
         if stamp(real) != merge.launch {
             return Some(conflict(path, real, rel));
         }
+        #[cfg(test)]
+        hooks::reached(hooks::Point::AfterStampCheck, real);
         // A file the harness made where there was none is its own, as it wrote it.
         if merge.launch == Stamp::Missing {
             return Some(create(path, real, rel));
@@ -442,6 +457,8 @@ impl Shadow {
             if merged == current {
                 return Ok(false);
             }
+            #[cfg(test)]
+            hooks::reached(hooks::Point::BeforeCommit, real);
             let text = if merge.format == Format::DotEnv {
                 // Line by line (R78): the real file's other lines stay as they are, and a
                 // name the session changed is written as the session wrote it.
@@ -990,6 +1007,47 @@ fn merged_text(format: Format, user_file: &Path, edits: &[Edit]) -> Result<Strin
         .map_err(|e| from_edit("apply the Kenari settings to it", e))?;
     let text = kenari_edit::render(format, &doc).map_err(|e| from_edit("write it", e))?;
     Ok(text)
+}
+
+/// Test seams: callbacks that run inside a write-back transaction for the real file they
+/// are registered for, at a point where an unlocked transaction can be overtaken.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    type Hook = Arc<dyn Fn() + Send + Sync>;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Point {
+        /// The stamp has been checked and nothing has been read yet.
+        AfterStampCheck,
+        /// The real file has been read and the merge is ready to be written.
+        BeforeCommit,
+    }
+
+    static HOOKS: Mutex<Vec<(Point, PathBuf, Hook)>> = Mutex::new(Vec::new());
+
+    pub(crate) fn on(point: Point, real: &Path, hook: impl Fn() + Send + Sync + 'static) {
+        HOOKS.lock().unwrap_or_else(|e| e.into_inner()).push((
+            point,
+            real.to_path_buf(),
+            Arc::new(hook),
+        ));
+    }
+
+    pub(super) fn reached(point: Point, real: &Path) {
+        let hooks: Vec<Hook> = HOOKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(pt, p, _)| *pt == point && p == real)
+            .map(|(_, _, h)| h.clone())
+            .collect();
+        for hook in hooks {
+            hook();
+        }
+    }
 }
 
 #[cfg(test)]

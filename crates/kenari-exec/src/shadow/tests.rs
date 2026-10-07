@@ -2,6 +2,7 @@
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use super::*;
+use crate::shadow::hooks;
 use kenari_plan::ShadowFile;
 use serde_json::json;
 
@@ -30,6 +31,20 @@ fn spec(real: &Path, files: Vec<ShadowFile>) -> ShadowSpec {
     }
 }
 
+impl Fixture {
+    /// Kenari's lock files for this fixture, beside its recovery directory.
+    fn locks(&self) -> Locks {
+        Locks::new(
+            self.recovery
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("locks"),
+        )
+    }
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     real: PathBuf,
@@ -53,7 +68,7 @@ fn fixture() -> Fixture {
 }
 
 fn write_back(f: &Fixture, shadow: &Shadow) -> Vec<Writeback> {
-    shadow.write_back(&f.recovery)
+    shadow.write_back(&f.recovery, &f.locks())
 }
 
 /// The conflict copies of `name` that sit beside it in `dir`, sorted.
@@ -1130,7 +1145,7 @@ fn when_the_recovery_copy_fails_too_the_outcome_says_the_home_must_be_kept() {
     let shadow = build_with(&spec(&real, vec![]), &f.root, None, LinkMode::Auto).unwrap();
     fs::write(f.root.join("auth.json"), "login").unwrap();
     let blocked = f.real.parent().unwrap().join("blocker").join("recovery");
-    let outcome = shadow.write_back(&blocked);
+    let outcome = shadow.write_back(&blocked, &f.locks());
     assert!(outcome[0].needs_the_home_kept(), "{outcome:?}");
     let warning = outcome[0].warning().unwrap();
     assert!(warning.contains("temporary home is kept"), "{warning}");
@@ -1856,4 +1871,236 @@ fn an_unparsable_file_the_session_wrote_is_recovered_and_the_real_one_is_left_al
         other => panic!("{other:?}"),
     }
     assert_eq!(read(&f.real.join("auth.json")), r#"{"kenari": 1, "x": 2}"#);
+}
+
+// ---- R75: write-back is one locked transaction ----------------------------------------
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
+
+/// Two sessions of the same harness, each with its own shadow home over one real
+/// directory, each having saved a different login into its copy of `auth.json`.
+#[cfg(unix)]
+struct TwoSessions {
+    f: Fixture,
+    a: Shadow,
+    b: Shadow,
+}
+
+#[cfg(unix)]
+fn two_sessions() -> TwoSessions {
+    let f = fixture();
+    fs::write(
+        f.real.join("auth.json"),
+        r#"{"native": "n", "kenari": "old"}"#,
+    )
+    .unwrap();
+    let files = || vec![without("auth.json", Format::Json, &["/kenari"])];
+    let a = build(&f, files());
+    let root_b = f.root.parent().unwrap().join("home-b");
+    let b = build_with(&spec(&f.real, files()), &root_b, None, LinkMode::Auto).unwrap();
+    save_as_the_harness_does(
+        &f.root.join("auth.json"),
+        &json!({"native": "n", "login-a": "token-a"}),
+    );
+    save_as_the_harness_does(
+        &root_b.join("auth.json"),
+        &json!({"native": "n", "login-b": "token-b"}),
+    );
+    TwoSessions { f, a, b }
+}
+
+/// Runs both write-backs at the same moment. The hook holds each inside its transaction,
+/// at `point`, until the other has reached the same point or `window`
+/// has passed: without a lock both are inside at once, with one the second is still
+/// waiting for the lock when the window ends.
+#[cfg(unix)]
+fn overlap(
+    t: &TwoSessions,
+    point: hooks::Point,
+    window: Duration,
+) -> (Vec<Writeback>, Vec<Writeback>) {
+    let inside = Arc::new(AtomicUsize::new(0));
+    let hook_inside = inside.clone();
+    hooks::on(point, &t.f.real.join("auth.json"), move || {
+        hook_inside.fetch_add(1, Ordering::SeqCst);
+        let until = std::time::Instant::now() + window;
+        while hook_inside.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let start = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let ha = scope.spawn(|| {
+            start.wait();
+            write_back(&t.f, &t.a)
+        });
+        let hb = scope.spawn(|| {
+            start.wait();
+            write_back(&t.f, &t.b)
+        });
+        (ha.join().unwrap(), hb.join().unwrap())
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn two_overlapping_write_backs_both_keep_their_login() {
+    let t = two_sessions();
+    let (out_a, out_b) = overlap(&t, hooks::Point::BeforeCommit, Duration::from_millis(400));
+    let outcomes = [out_a, out_b].concat();
+    let real = json_of(&t.f.real.join("auth.json"));
+    // Whichever committed second saw a real file that was no longer the launch one and
+    // put its session's file beside it as a conflict copy: nothing was overwritten.
+    let saved: Vec<Value> = conflicts(&t.f.real, "auth.json")
+        .iter()
+        .map(|p| json_of(p))
+        .collect();
+    let has = |v: &Value, k: &str| v.get(k).is_some();
+    let in_real = ["login-a", "login-b"]
+        .iter()
+        .filter(|k| has(&real, k))
+        .count();
+    let in_copies = saved
+        .iter()
+        .filter(|v| has(v, "login-a") || has(v, "login-b"))
+        .count();
+    assert_eq!(
+        (in_real, in_copies),
+        (1, 1),
+        "one login in the real file, the other in a conflict copy: {real} / {saved:?} / {outcomes:?}"
+    );
+    assert_eq!(real["native"], "n");
+    assert_eq!(
+        real.get("kenari"),
+        Some(&json!("old")),
+        "the hidden login is back"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .any(|o| matches!(o, Writeback::Restored { .. }))
+            && outcomes
+                .iter()
+                .any(|o| matches!(o, Writeback::Conflict { .. })),
+        "{outcomes:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn two_sessions_that_find_no_file_do_not_both_create_it() {
+    let f = fixture();
+    let files = || vec![without("auth.json", Format::Json, &["/kenari"])];
+    let a = build(&f, files());
+    let root_b = f.root.parent().unwrap().join("home-b");
+    let b = build_with(&spec(&f.real, files()), &root_b, None, LinkMode::Auto).unwrap();
+    fs::write(f.root.join("auth.json"), r#"{"login-a": "token-a"}"#).unwrap();
+    fs::write(root_b.join("auth.json"), r#"{"login-b": "token-b"}"#).unwrap();
+    let t = TwoSessions { f, a, b };
+    let _ = overlap(
+        &t,
+        hooks::Point::AfterStampCheck,
+        Duration::from_millis(400),
+    );
+    let real = json_of(&t.f.real.join("auth.json"));
+    let copies = conflicts(&t.f.real, "auth.json");
+    assert_eq!(copies.len(), 1, "{real}");
+    let both = [real, json_of(&copies[0])];
+    assert!(both.iter().any(|v| v.get("login-a").is_some()));
+    assert!(both.iter().any(|v| v.get("login-b").is_some()));
+}
+
+fn pi_lock(wait_ms: u64) -> kenari_plan::LockConvention {
+    kenari_plan::LockConvention::ProperLockfile {
+        stale_ms: 30_000,
+        wait_ms,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_back_waits_for_the_harnesss_own_lock_and_goes_to_recovery_when_it_cannot_have_it() {
+    let f = fixture();
+    fs::write(
+        f.real.join("auth.json"),
+        r#"{"native": "n", "kenari": "old"}"#,
+    )
+    .unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    save_as_the_harness_does(
+        &f.root.join("auth.json"),
+        &json!({"native": "n", "login": "token"}),
+    );
+    // Pi, in another terminal, is in the middle of its own read-modify-write.
+    let pi_lock_dir = f.real.join("auth.json.lock");
+    fs::create_dir(&pi_lock_dir).unwrap();
+    let locks = f.locks().with_native("auth.json", pi_lock(150));
+    let outcome = shadow.write_back(&f.recovery, &locks);
+    let [Writeback::Failed {
+        recovery, message, ..
+    }] = outcome.as_slice()
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!(message.contains("locked by another process"), "{message}");
+    let Recovery::Copied(copy) = recovery else {
+        panic!("{recovery:?}")
+    };
+    assert_eq!(
+        json_of(copy)["login"],
+        "token",
+        "the session's file is kept"
+    );
+    assert_eq!(
+        read(&f.real.join("auth.json")),
+        r#"{"native": "n", "kenari": "old"}"#,
+        "the real file was not written while somebody else held it"
+    );
+    assert!(pi_lock_dir.is_dir(), "their lock is left alone");
+
+    // Once Pi is done the same write-back goes through, under the lock, and gives it back.
+    fs::remove_dir(&pi_lock_dir).unwrap();
+    let outcome = shadow.write_back(&f.recovery, &locks);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    let real = json_of(&f.real.join("auth.json"));
+    assert_eq!(real["login"], "token");
+    assert_eq!(real["kenari"], "old");
+    assert!(!pi_lock_dir.exists(), "the lock is released");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_back_that_waits_on_the_harnesss_lock_goes_ahead_when_it_is_released() {
+    let f = fixture();
+    fs::write(
+        f.real.join("auth.json"),
+        r#"{"native": "n", "kenari": "old"}"#,
+    )
+    .unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    save_as_the_harness_does(
+        &f.root.join("auth.json"),
+        &json!({"native": "n", "login": "token"}),
+    );
+    let pi_lock_dir = f.real.join("auth.json.lock");
+    fs::create_dir(&pi_lock_dir).unwrap();
+    let locks = f.locks().with_native("auth.json", pi_lock(10_000));
+    let outcome = std::thread::scope(|scope| {
+        let dir = &pi_lock_dir;
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            fs::remove_dir(dir).unwrap();
+        });
+        shadow.write_back(&f.recovery, &locks)
+    });
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(json_of(&f.real.join("auth.json"))["login"], "token");
 }

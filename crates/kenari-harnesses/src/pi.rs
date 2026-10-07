@@ -42,8 +42,8 @@ use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Depth, Detection, Edit, EnvValue, Format, Guide, Harness, Kind, LaunchCx, LaunchPlan,
-    Lifecycle, Meta, NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe,
-    ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
+    Lifecycle, LockConvention, Meta, NoticeLevel, OptionSchema, OptionSpec, OptionValueKind,
+    PlanError, Probe, ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
 use crate::common::{guard_passthrough, notice, program, Guard};
@@ -52,6 +52,15 @@ use crate::gwmodel::{
     header_map, inert_for, left_out_notice, no_model_notice, probe_home, real_home, reasons,
     select, takes_images, tool_notice, Picked, CHAT_FIRST, KEY_ENV, PROVIDER,
 };
+
+/// Pi treats a lock on `auth.json` nobody has touched for this long as dead (the async
+/// writers' `stale`; the sync ones use 10 s, and judging by the longer never breaks a live
+/// one).
+const AUTH_LOCK_STALE_MS: u64 = 30_000;
+
+/// How long a write-back waits for Pi's lock on `auth.json` before the session's file goes
+/// to recovery.
+const AUTH_LOCK_WAIT_MS: u64 = 10_000;
 
 pub struct Pi;
 
@@ -188,6 +197,21 @@ impl Harness for Pi {
                 },
             ],
         });
+
+        // R75: Pi writes `auth.json` under `proper-lockfile`, and the shadow's copy gives
+        // every session a lock of its own, so kenari's write-back takes the real file's
+        // lock itself (Pi 1.0 `auth-storage`: `lockfile.lock(authPath, { realpath: false,
+        // stale: 30_000 })` for async writers, `lockSync` with the library's 10 s for sync).
+        // The wait is bounded: a refresh in another terminal can hold it across a network
+        // call, but kenari does not hold the end of a session up for longer than this.
+        plan = plan.native_lock(
+            ShadowId("home"),
+            "auth.json",
+            LockConvention::ProperLockfile {
+                stale_ms: AUTH_LOCK_STALE_MS,
+                wait_ms: AUTH_LOCK_WAIT_MS,
+            },
+        );
 
         match shared.chosen_model() {
             Some(model) => {

@@ -656,6 +656,28 @@ const USER_AUTH: &str = r#"{
 }"#;
 
 #[test]
+fn the_plan_declares_pis_own_lock_on_auth_json() {
+    // Pi's auth-storage takes `proper-lockfile` (realpath off) around every
+    // read-modify-write of auth.json: the directory `auth.json.lock`, stale after 30 s
+    // when held by an async writer. A write-back that does not take it can overwrite a
+    // login Pi saves in another terminal between kenari's check and its rename (R75).
+    let w = with_model(world("rich"), "claude-fable-5");
+    let plan = launch(&w);
+    assert_eq!(
+        plan.native_locks,
+        [kenari_plan::NativeLock {
+            shadow: kenari_plan::ShadowId("home"),
+            rel: PathBuf::from("auth.json"),
+            convention: kenari_plan::LockConvention::ProperLockfile {
+                stale_ms: 30_000,
+                wait_ms: 10_000,
+            },
+        }]
+    );
+    assert!(plan.shadow_spec(plan.native_locks[0].shadow).is_some());
+}
+
+#[test]
 fn the_shadow_owns_auth_json_and_drops_a_stored_kenari_credential_only() {
     let w = with_model(world("rich"), "claude-fable-5");
     let plan = launch(&w);

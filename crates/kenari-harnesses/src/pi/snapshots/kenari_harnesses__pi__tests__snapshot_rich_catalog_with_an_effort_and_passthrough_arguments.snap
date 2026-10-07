@@ -144,6 +144,17 @@ expression: "launch_with(&w, &Pi, true, &[\"-p\", \"hi\", \"--no-session\"]).unw
       ]
     }
   ],
+  "native_locks": [
+    {
+      "shadow": "home",
+      "rel": "auth.json",
+      "convention": {
+        "kind": "proper-lockfile",
+        "stale_ms": 30000,
+        "wait_ms": 10000
+      }
+    }
+  ],
   "router": null,
   "notices": []
 }

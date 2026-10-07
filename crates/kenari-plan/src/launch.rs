@@ -223,7 +223,8 @@ pub struct LaunchPlan {
     /// Every shadow home this launch needs, in build order (R63).
     pub shadows: Vec<ShadowSpec>,
     /// The harness's own lock conventions for files in those homes, taken around the
-    /// write-back of each (R75).
+    /// write-back of each (R75). Left out of a printed plan when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub native_locks: Vec<NativeLock>,
     pub router: Option<RouterSpec>,
     pub notices: Vec<Notice>,

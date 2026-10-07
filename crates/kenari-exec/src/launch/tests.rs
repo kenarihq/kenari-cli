@@ -29,6 +29,7 @@ struct Sandbox {
     dir: tempfile::TempDir,
     runtime: PathBuf,
     recovery: PathBuf,
+    locks: PathBuf,
     state: PathBuf,
     env: Env,
     exclude: Vec<PathBuf>,
@@ -40,6 +41,7 @@ impl Sandbox {
         let runtime = dir.path().join("run");
         let state = dir.path().join("state");
         let recovery = state.join("recovery");
+        let locks = state.join("locks");
         let mut env = Env::new();
         env.insert("PATH".into(), "/usr/bin:/bin".into());
         env.insert("KEEP".into(), "kept".into());
@@ -48,6 +50,7 @@ impl Sandbox {
             dir,
             runtime,
             recovery,
+            locks,
             state,
             env,
             exclude: Vec::new(),
@@ -60,6 +63,7 @@ impl Sandbox {
             os: host_os(),
             runtime: &self.runtime,
             recovery: &self.recovery,
+            locks: &self.locks,
             state: &self.state,
             router: RouterInputs::default(),
             exclude: &self.exclude,
@@ -1380,6 +1384,7 @@ fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
     let runtime = sb.runtime.clone();
     let env = sb.env.clone();
     let recovery = sb.recovery.clone();
+    let locks = sb.locks.clone();
     let state = sb.state.clone();
     let handle = std::thread::spawn(move || {
         let host = Host {
@@ -1387,6 +1392,7 @@ fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
             os: host_os(),
             runtime: &runtime,
             recovery: &recovery,
+            locks: &locks,
             state: &state,
             router: RouterInputs::default(),
             exclude: &[],
@@ -1465,6 +1471,66 @@ fn unwritable_home(sb: &Sandbox) -> PathBuf {
     let blocker = sb.path("blocker");
     fs::write(&blocker, "a file where a directory is needed").unwrap();
     blocker.join("home")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_native_lock_the_plan_declares_is_taken_around_the_write_back() {
+    use kenari_plan::{Edit, Format, LockConvention, ShadowContent};
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let real = sb.path("agent");
+    fs::create_dir(&real).unwrap();
+    fs::write(
+        real.join("auth.json"),
+        r#"{"native": "n", "kenari": "old"}"#,
+    )
+    .unwrap();
+    let mut plan = sh("echo '{\"native\": \"n\", \"login\": \"token\"}' > \"$H/auth.json.tmp\" && mv \"$H/auth.json.tmp\" \"$H/auth.json\"")
+        .env("H", EnvValue::ShadowPath(ShadowId("home")))
+        .native_lock(
+            ShadowId("home"),
+            "auth.json",
+            LockConvention::ProperLockfile {
+                stale_ms: 30_000,
+                wait_ms: 100,
+            },
+        );
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
+        real: real.clone(),
+        files: vec![ShadowFile {
+            rel: "auth.json".into(),
+            content: ShadowContent::Merge {
+                format: Format::Json,
+                edits: vec![Edit::Remove {
+                    pointer: "/kenari".into(),
+                }],
+            },
+        }],
+    });
+    // Another process holds the harness's own lock: the session's login is not written
+    // over its file, it is kept in recovery, and the user is told.
+    let held = real.join("auth.json.lock");
+    fs::create_dir(&held).unwrap();
+    let (result, diag) = sb.run(plan.clone(), None);
+    assert_eq!(result.unwrap(), 0);
+    assert!(diag.contains("locked by another process"), "{diag}");
+    assert_eq!(
+        fs::read_to_string(real.join("auth.json")).unwrap(),
+        r#"{"native": "n", "kenari": "old"}"#
+    );
+    let kept: Vec<_> = fs::read_dir(&sb.recovery).unwrap().collect();
+    assert_eq!(kept.len(), 1, "{diag}");
+    // With the lock free the same launch merges the login in and leaves nothing behind.
+    fs::remove_dir(&held).unwrap();
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0, "{diag}");
+    let real_now: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(real.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(real_now["login"], "token");
+    assert_eq!(real_now["kenari"], "old");
+    assert!(!held.exists());
 }
 
 #[cfg(unix)]

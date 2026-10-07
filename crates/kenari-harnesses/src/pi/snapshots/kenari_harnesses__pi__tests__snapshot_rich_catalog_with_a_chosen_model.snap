@@ -124,6 +124,17 @@ expression: "launch(&with_model(world(\"rich\"), \"claude-fable-5\"))"
       ]
     }
   ],
+  "native_locks": [
+    {
+      "shadow": "home",
+      "rel": "auth.json",
+      "convention": {
+        "kind": "proper-lockfile",
+        "stale_ms": 30000,
+        "wait_ms": 10000
+      }
+    }
+  ],
   "router": null,
   "notices": []
 }

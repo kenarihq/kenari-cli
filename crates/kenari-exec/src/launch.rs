@@ -26,6 +26,7 @@ use kenari_plan::{
     Arg, EnvValue, LaunchPlan, NoticeLevel, Part, ShadowId, TempId, KEY_PLACEHOLDER,
 };
 
+use crate::lock::Locks;
 use crate::probe::{host_os, own_exclusions, process_env, resolve_program, without_key, Env};
 use crate::shadow::Shadow;
 use crate::store::file_err;
@@ -59,11 +60,13 @@ pub fn launch(
     let env = process_env();
     let exclude = own_exclusions(&[paths.legacy_home.join("bin")]);
     let recovery = paths.state.join("recovery");
+    let locks = paths.locks_dir();
     let host = Host {
         env: &env,
         os: host_os(),
         runtime: &paths.runtime,
         recovery: &recovery,
+        locks: &locks,
         state: &paths.state,
         router: *router,
         exclude: &exclude,
@@ -79,6 +82,8 @@ pub(crate) struct Host<'a> {
     pub runtime: &'a Path,
     /// Where session files that could not be written back are kept.
     pub recovery: &'a Path,
+    /// Where the lock files of a write-back are kept (R75).
+    pub locks: &'a Path,
     /// `Paths::state`: effort records and trace files.
     pub state: &'a Path,
     pub router: RouterInputs<'a>,
@@ -223,7 +228,8 @@ pub(crate) fn launch_with(
     let mut keep_home = false;
     for (id, shadow) in &shadows {
         let recovery = host.recovery.join(run.id()).join(id.0);
-        for outcome in shadow.write_back(&recovery) {
+        let locks = Locks::for_shadow(host.locks, plan, *id);
+        for outcome in shadow.write_back(&recovery, &locks) {
             if let Some(warning) = outcome.warning() {
                 let _ = writeln!(diag, "warning: {warning}");
             }

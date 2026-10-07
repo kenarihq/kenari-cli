@@ -171,6 +171,11 @@ impl Paths {
     pub fn backups_dir(&self) -> PathBuf {
         self.state.join("backups")
     }
+    /// Where kenari keeps the lock files that serialise a write to a file of the user's
+    /// (R75). One lock file per real file, named by a hash of its canonical path.
+    pub fn locks_dir(&self) -> PathBuf {
+        self.state.join("locks")
+    }
 }
 
 /// A fake environment for tests in this crate and its dependents.
@@ -387,6 +392,7 @@ mod tests {
         assert_eq!(paths.catalog_cache(), p("/x/cache/catalog.json"));
         assert_eq!(paths.manifest_file(), p("/x/state/manifest.json"));
         assert_eq!(paths.backups_dir(), p("/x/state/backups"));
+        assert_eq!(paths.locks_dir(), p("/x/state/locks"));
     }
 
     #[test]
