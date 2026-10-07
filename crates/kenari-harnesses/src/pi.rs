@@ -46,7 +46,7 @@ use kenari_plan::{
     PlanError, Probe, ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
-use crate::common::{guard_passthrough, notice, program, Guard};
+use crate::common::{guard_passthrough, notice, program, unexpressed_effort, Guard};
 use crate::gwmodel::{
     base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort,
     header_map, inert_for, left_out_notice, no_model_notice, probe_home, real_home, reasons,
@@ -232,14 +232,18 @@ impl Harness for Pi {
                             }
                             plan.notices.extend(used.notice());
                         }
-                        None => plan.notices.push(notice(
-                            NoticeLevel::Warning,
+                        None => plan.notices.push(unexpressed_effort(
+                            shared,
+                            "Pi",
+                            effort.as_str(),
+                            &format!("Pi has no such thinking level (it knows {})", PI_LEVELS.join(", ")),
+                            "Choose one of those, or leave --effort off",
                             format!(
                                 "Pi has no thinking level \"{}\" (it knows {}), so it starts at its own default",
                                 effort.as_str(),
                                 PI_LEVELS.join(", ")
                             ),
-                        )),
+                        )?),
                     }
                 }
             }

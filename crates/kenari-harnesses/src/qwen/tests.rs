@@ -938,3 +938,23 @@ fn every_catalog_keeps_the_key_discipline() {
         assert_key_discipline(&launch(&w, &[]));
     }
 }
+
+#[test]
+fn a_typed_level_the_default_model_does_not_publish_is_refused_and_a_saved_one_is_not_applied() {
+    // R80: Qwen sends a level only for a model that declares its levels.
+    let mut w = with_model("live", "deepseek-v4-1-flash");
+    w.choices.effort = Some(Effort("medium".into()));
+    w.choices.effort_explicit = true;
+    let message = match w.launch(&Qwen, &[]) {
+        Ok(_) => panic!("launched"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        message.contains("--effort medium") && message.contains("deepseek-v4-1-flash"),
+        "{message}"
+    );
+    assert!(message.contains("leave --effort off"), "{message}");
+    w.choices.effort_explicit = false;
+    let plan = launch(&w, &[]);
+    assert!(all_notice_text(&plan).contains("effort medium is not applied"));
+}

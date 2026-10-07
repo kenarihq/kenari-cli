@@ -51,11 +51,11 @@ use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Depth, Detection, Edit, EnvValue, Format, Guide, Harness, Kind, LaunchCx, LaunchPlan,
-    Lifecycle, Meta, NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe,
-    ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
+    Lifecycle, Meta, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, ShadowContent,
+    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
-use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
+use crate::common::{guard_passthrough, override_notice, program, unexpressed_effort, Guard};
 use crate::gwmodel::{
     alias, base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort,
     header_map, inert_for, left_out_notice, no_model_notice, pointer_token, probe_home,
@@ -211,13 +211,17 @@ impl Harness for Kimi {
             } else if !KIMI_EFFORTS.contains(&level) {
                 // Withheld, not written: Kimi takes only its documented levels, and a
                 // value outside them is left to the model's own default (R71).
-                plan_notices.push(notice(
-                    NoticeLevel::Warning,
+                plan_notices.push(unexpressed_effort(
+                    shared,
+                    "Kimi Code",
+                    level,
+                    &format!("Kimi Code takes {} for the thinking effort", KIMI_EFFORTS.join(", ")),
+                    "Choose one of those (or none to turn thinking off), or leave --effort off",
                     format!(
                         "Kimi Code takes {} for the thinking effort, not \"{level}\", so it uses each model's default",
                         KIMI_EFFORTS.join(", ")
                     ),
-                ));
+                )?);
             } else {
                 // A model that does not reason is sent no effort (the shared tri-state).
                 let used = shared.chosen_model().map(|model| effort_use(model, level));

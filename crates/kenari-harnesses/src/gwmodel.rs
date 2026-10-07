@@ -36,7 +36,7 @@ use kenari_core::{Effort, Modality, ModelSpec, Protocol, UrlStyle};
 use kenari_plan::{Detection, Notice, NoticeLevel, PlanError, Probe, SharedCx, SMALL_OUTPUT};
 use serde_json::{Map, Value};
 
-use crate::common::{notice, parse_version};
+use crate::common::{notice, parse_version, unexpressed_effort};
 
 /// The environment variable every env-reference syntax points at (DESIGN.md §8).
 pub(crate) const KEY_ENV: &str = kenari_core::endpoint::KEY_ENV;
@@ -664,30 +664,31 @@ pub(crate) fn effort_use(spec: &ModelSpec, effort: &str) -> EffortUse {
     }
 }
 
-/// The chosen reasoning level when `allowed` has it. A level the harness does not know
-/// is dropped with a warning instead of being written into a config the harness may
-/// reject whole.
+/// The chosen reasoning level when `allowed` has it. A level the harness does not know is
+/// refused when it was typed on the command line (R80), and otherwise (a saved default)
+/// dropped with a warning instead of being written into a config the harness may reject
+/// whole.
 pub(crate) fn effort_level(
     shared: &SharedCx<'_>,
     allowed: &[&str],
     harness: &str,
-) -> (Option<String>, Option<Notice>) {
+) -> Result<(Option<String>, Option<Notice>), PlanError> {
     let Some(level) = shared.choices.effort.as_ref().map(|e| e.as_str()) else {
-        return (None, None);
+        return Ok((None, None));
     };
     if allowed.contains(&level) {
-        return (Some(level.to_string()), None);
+        return Ok((Some(level.to_string()), None));
     }
-    (
-        None,
-        Some(notice(
-            NoticeLevel::Warning,
-            format!(
-                "ignoring effort \"{level}\": {harness} accepts {}",
-                allowed.join(", ")
-            ),
-        )),
-    )
+    let list = allowed.join(", ");
+    let said = unexpressed_effort(
+        shared,
+        harness,
+        level,
+        &format!("{harness} accepts {list}"),
+        "Choose one of those, or leave --effort off",
+        format!("ignoring effort \"{level}\": {harness} accepts {list}"),
+    )?;
+    Ok((None, Some(said)))
 }
 
 /// A warning when the chosen model is one the gateway says cannot call tools: every
@@ -746,7 +747,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) mod testing {
     use kenari_plan::{
-        EnvValue, Harness, LaunchCx, LaunchPlan, PlanError, ShadowContent, KEY_PLACEHOLDER,
+        EnvValue, Format, Harness, LaunchCx, LaunchPlan, PlanError, ShadowContent, KEY_PLACEHOLDER,
     };
     use serde_json::Value;
 
@@ -783,6 +784,10 @@ pub(crate) mod testing {
         let ShadowContent::Merge { format, edits } = &file.content else {
             panic!("{rel} is not a merge");
         };
+        if *format == Format::DotEnv {
+            // As the executor does (R78): the file's lines, edited by name.
+            return kenari_edit::dotenv::apply_edits(user, edits).expect("the edits apply");
+        }
         let mut doc = if user.trim().is_empty() {
             Value::Object(Default::default())
         } else {

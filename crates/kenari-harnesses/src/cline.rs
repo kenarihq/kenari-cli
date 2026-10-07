@@ -44,7 +44,7 @@ use kenari_plan::{
     OptionSchema, OptionSpec, PlanError, Probe, SharedCx, Strategy, TempId, Tier, KEY_PLACEHOLDER,
 };
 
-use crate::common::{guard_passthrough, override_notice, program, Guard};
+use crate::common::{guard_passthrough, override_notice, program, unexpressed_effort, Guard};
 use crate::gwmodel::{
     base_url, detect_binary, effort_use, guide_model, header_map, pretty, reasons, required_model,
     rfc3339_millis, select, vision,
@@ -168,13 +168,20 @@ impl Harness for Cline {
             None => None,
             Some(level) => match sent_level(level) {
                 None => {
-                    effort_notes.push(crate::common::notice(
-                        kenari_plan::NoticeLevel::Warning,
+                    effort_notes.push(unexpressed_effort(
+                        shared,
+                        META.name,
+                        level,
+                        &format!(
+                            "Cline CLI accepts {} (minimal is sent as low, max as xhigh)",
+                            SENT_LEVELS.join(", ")
+                        ),
+                        "Choose one of those, or leave --effort off",
                         format!(
                             "ignoring effort \"{level}\": Cline CLI accepts {} (minimal is sent as low, max as xhigh)",
                             SENT_LEVELS.join(", ")
                         ),
-                    ));
+                    )?);
                     None
                 }
                 Some(sent) => {

@@ -144,7 +144,7 @@ impl Harness for Droid {
 
         let mut settings = Map::new();
         settings.insert("model".into(), json!(format!("custom:{}", default.id)));
-        let (effort, effort_note) = effort_level(shared, &EFFORTS, META.id);
+        let (effort, effort_note) = effort_level(shared, &EFFORTS, META.id)?;
         let mut pin_note = None;
         let effort = effort.filter(|level| match effort_use(default, level) {
             EffortUse::Unsupported(n) => {
