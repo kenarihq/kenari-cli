@@ -1,0 +1,585 @@
+# kenari: one client for every coding agent
+
+Design for the rewrite of `kenarihq/cli` · 2026-10-07 · status: proposal
+
+Raw research (versions, config schemas and source links for 30+ harnesses, gathered 2026-10-07) is in [`research/`](research/). This document cites it as `A`, `B` and `C`.
+
+---
+
+## 0. Summary
+
+`@kenarihq/cli` today is a careful, well-tested Node wrapper for three closed harnesses (Claude Code, Codex, Grok Build). It routes model "slots" between the native provider and Kenari through a per-process local proxy. That part works, but the design does not extend. The per-tool logic runs through `cli.js` and `router.js` as `if (tool === …)` branches. The catalog drops the fields other harnesses need (`modalities`, `tool_call`, `endpoints`). Every user also needs Node, which many people who install OpenCode, Crush, Goose, Aider, Pi, Kimi or Vibe do not have.
+
+The rewrite keeps the strengths of the current CLI and changes the shape:
+
+1. **Name and distribution.** It is called just **kenari**: repo `kenarihq/kenari`, crate `kenari`, npm `@kenarihq/kenari`, Homebrew `kenarihq/tap/kenari`, and the command `kenari`. It ships as a **single Rust binary** built with cargo-dist, the same toolchain kenari-worker uses. The npm package becomes a thin installer of that binary, so nobody needs Node.
+2. **Harnesses are declarative plugins over one shared core.** Each harness is a small module that turns a typed context into a **Plan**: pure data describing the env vars, args, temp files, file edits, commands or instructions involved. One **executor** runs plans with dry-run, diffs, backups, an ownership record and rollback. Harness code never touches the disk.
+3. **One delivery taxonomy covers the whole ecosystem.** The research found ten ways harnesses accept a custom provider. They form a strict preference order (§5), with launch-time options first, so the default leaves the user's files alone. This generalizes the v2 rule that a session's config never touches the tool's own files.
+4. **The Kenari catalog is the single source of model truth.** No harness reads image, context or reasoning capabilities correctly from `/v1/models` (A §pitfalls, B §1.5/§4.5). So kenari normalizes the live catalog into a `ModelSpec` once, and each harness renders it into its own schema.
+5. **Staying current is built in.** Every harness declares the version range it was tested with. A nightly canary installs the **latest real release of every harness** and drives it against a fake gateway. A drift watcher diffs upstream config schemas. Releases ship as a fast train with self-update.
+6. **Some fixes belong on the server, not in the client.** Add `max_output_tokens`, `protocols` and `name` to `/v1/models`. Automate the stale models.dev entry, which today has 60 models against 101 live and is what OpenCode, Kilo, Cline, Kimi, Pi and Hermes read. Publish a CCR manifest and a models.dev-format registry. Several harnesses get better before the CLI ships at all.
+
+Initial support covers **28 harnesses**: 15 with launch-time support, 8 with managed config, and 5 guided. A further 6 are documented as unsupported, each with a reason (§13).
+
+---
+
+## 1. Goals and non-goals
+
+**Goals**
+
+- `kenari setup` takes a new user from nothing to a working setup in every detected harness in under a minute, on macOS, Linux and Windows, with or without Node or Python.
+- `kenari <harness> [args…]` runs any launchable harness on Kenari for that process only.
+- Persistent setup for IDE extensions and editors, where there is nothing to wrap, which is fully reversible (`kenari remove`).
+- Every model a harness sees carries correct context length, output limit, image/PDF input, tool calling and reasoning levels.
+- Adding a harness means adding one module plus snapshot fixtures. Supporting a new version of a harness usually means a data change.
+- Support current releases of the harnesses (the canary checks this daily), and fail loudly when a harness moves underneath us.
+- Keep everything the current CLI does well: mixed native/Kenari slot routing for Claude Code, Codex and Grok, effort pins, the Windows launch handling, never putting the key on a command line, and atomic writes that refuse to follow symlinks.
+
+**Non-goals**
+
+- Installing harnesses. We detect them and link to their installers; we don't become a package manager.
+- Being a gateway. The local router exists only where a harness can't be configured any other way, or for mixed routing.
+- Telemetry. The only signal is an attribution header on requests to Kenari, which can be turned off (§10).
+- Supporting harnesses with no custom-endpoint route at all (Gemini CLI, Cursor CLI, Windsurf/Devin Desktop, Amp's local config). Those get a clear "not possible, here's why, here's an alternative" message.
+
+---
+
+## 2. What the research changed
+
+The full findings are in `research/`. These are the facts that shape this design.
+
+| Finding | Consequence |
+|---|---|
+| Kenari is already a provider in models.dev (`kenari`, `KENARI_API_KEY`), so OpenCode, Kilo (CLI, VS Code, JetBrains), Cline, Hermes, Kimi Code and Pi know about it. But the entry is stale: 60 models against 101 live, 12 of them dead, every cost 0 (C §2.2). | The cheapest fix with the biggest reach is server-side automation (§12). The CLI also writes overrides from the live catalog where a harness allows it. |
+| No harness takes image support from Kenari's `modalities`. Discovery from `/models` keeps only `id` in Crush, Kilo's UI, Goose and Copilot (A, B). | The CLI generates every model entry explicitly. The `ModelSpec` renderers are the core of the product, not a nice-to-have. |
+| Most harnesses can be configured per process, in four different ways: env vars only (Aider, Goose, Qwen, Kimi `KIMI_MODEL_*`), flags (Codex `-c`, Pi, Aider), **overlay files** merged on top of user config (Droid `--settings`, OpenCode/Kilo `*_CONFIG_CONTENT`, Qwen system settings path), and **relocated homes** (Pi, Vibe, Kimi, Crush, Hermes, Goose, OpenClaw) (A, C). | §5 delivery taxonomy. A relocated home hides the user's other state, so it gets a "shadow home" primitive (§5.4). |
+| Anthropic base URLs differ per harness: root `https://kenari.id` (Anthropic SDK, Pi, Crush, Zed, Kimi, Vibe, Droid), `…/v1` (Kilo/OpenCode `@ai-sdk/anthropic`), or the full `…/v1/messages` (Copilot, Junie) (B). | URL style is a typed per-(harness, protocol) property, never a string a harness author assembles by hand. |
+| The ecosystem changes fast: Roo Code shut down (2026-05), iFlow shut down (2026-04), Continue archived (2026-06), Kimi CLI replaced by Kimi Code, Crush moved to a Bash `crushrc`, Pi renamed its npm scope, Goose and OpenCode changed GitHub org, Windsurf became Devin Desktop. | Version gating, a daily canary against real releases, and a lifecycle field per harness (`active`, `maintenance`, `archived`, `dead`). |
+| No standard for configuring a provider exists yet. The closest is ACP's `providers/set` RFD (draft): `{providerId, apiType, baseUrl, headers}`, process-scoped (C §2.1). | The internal `Endpoint` type matches that shape, so an ACP shim is cheap once agents implement it. |
+| OmniRoute already ships `run <tool>` / `configure <tool>` from a manifest (C §11). | Prior art to borrow from, but it keeps launch and configure as separate code paths per tool. One Plan per harness and one executor is the improvement. |
+
+---
+
+## 3. Name, language, distribution
+
+### 3.1 Name
+
+| Thing | Value | Availability (checked 2026-10-07) |
+|---|---|---|
+| Command | `kenari` | unchanged |
+| Repo | `kenarihq/kenari` | new; `kenarihq/cli` archived after the sunset |
+| Crate | `kenari` | free on crates.io |
+| npm | `@kenarihq/kenari` | free (unscoped `kenari` is an unrelated, dormant 2024 package) |
+| Homebrew | `kenarihq/tap/kenari` | free |
+| Installers | `curl -fsSL https://kenari.id/install.sh \| sh`, `irm https://kenari.id/install.ps1 \| iex` | cargo-dist generates them |
+
+Rejected options: a separate product name. English bird names (perch, aviary, roost) are already taken on npm and crates. `nest`, `flock` and `hatch` already exist as commands on many machines. A second brand also adds a word users have to learn and gains nothing, because this is the official client for one gateway. If it ever becomes gateway-agnostic, rename it then.
+
+### 3.2 Language: Rust
+
+| | Rust (chosen) | TypeScript on Node (status quo) | TS compiled with Bun |
+|---|---|---|---|
+| Runtime needed | none | Node ≥ 20 | none |
+| Binary | about 5–10 MB static | n/a | about 60–90 MB |
+| Fits the team | engine (axum/tokio) and kenari-worker are Rust, cargo-dist already in use | the existing code | new toolchain |
+| Streaming proxy | hyper/tokio, mature | works | works |
+| Format-preserving edits | `toml_edit` (best in class); a JSONC CST editor; YAML weak | `jsonc-parser`, `yaml` (excellent) | same as TS |
+| Startup cost per wrapped launch | ~1 ms | ~40–80 ms plus a forked router child | ~10 ms |
+
+Weak YAML editing in Rust doesn't matter much. Launch-time configs are temporary copies, so comment preservation is irrelevant there, and none of the persistent targets need surgical YAML edits (§5.6). Rust's real cost is porting the existing JS logic. That is mitigated by treating the existing test suite as the spec (§11.2).
+
+The licence stays GPL-3.0-or-later. Every dependency we'd add is MIT or Apache-2.0, which is compatible.
+
+### 3.3 Distribution and update
+
+- **cargo-dist** builds for `x86_64`/`aarch64` on Linux (musl), `x86_64`/`aarch64` on macOS, and `x86_64`/`aarch64` on Windows, and publishes GitHub Releases, `install.sh`/`install.ps1`, a Homebrew tap formula, and an npm package that downloads the matching binary.
+- **Self-update:** `kenari update` uses cargo-dist's updater (axoupdater) when installed through the shell or PowerShell installer. It delegates to `npm i -g` or `brew upgrade` when it detects those install methods, as the current CLI already does for npm.
+- **Release train:** tag-driven, with no fixed schedule. A fix for a harness that changed underneath us should reach users within hours (§10).
+
+---
+
+## 4. Architecture
+
+```
+                         ┌──────────────────────── kenari (one binary) ────────────────────────┐
+  user ── kenari CLI ──► │ commands (clap)  setup · <harness> · run · sync · remove · doctor … │
+                         │        │                                                            │
+                         │        ▼                                                            │
+                         │  ┌─────────────┐   Context: account, ModelSpecs, endpoints,         │
+                         │  │  Harness    │◄─ user choices, detection, platform                │
+                         │  │  registry   │                                                    │
+                         │  │ (28 modules)│── plan() ──► LaunchPlan | InstallPlan (pure data)  │
+                         │  └─────────────┘                    │                               │
+                         │                                     ▼                               │
+                         │  ┌──────────────────────── Executor ───────────────────────────┐    │
+                         │  │ dry-run/diff · temp dirs · shadow homes · format-preserving │    │
+                         │  │ editors · backups · ownership manifest · rollback · spawn   │    │
+                         │  └───────────────┬─────────────────────────────┬───────────────┘    │
+                         │                  │ (only if plan asks)         │                    │
+                         │          ┌───────▼────────┐            ┌───────▼────────┐           │
+                         │          │ Router (hyper) │            │ Launcher       │           │
+                         │          │ hooks per      │            │ PATH resolve,  │           │
+                         │          │ harness        │            │ Windows shims, │           │
+                         │          └───────┬────────┘            │ signals, exit  │           │
+                         │                  │                     └───────┬────────┘           │
+                         │  core: paths · credentials · config v3 · catalog(ModelSpec) · gateway│
+                         └──────────────────┼─────────────────────────────┼────────────────────┘
+                                            ▼                             ▼
+                                   kenari.id (/v1, /v1/messages)     harness process
+```
+
+### 4.1 Crates
+
+| Crate | Responsibility | Depends on |
+|---|---|---|
+| `kenari-core` | paths, errors, credentials, config v3 plus migration from `~/.kenari` v2, gateway client, catalog → `ModelSpec`, `Endpoint`/`UrlStyle` | none |
+| `kenari-edit` | format-preserving editors (JSONC, JSON, TOML, env files, YAML read/write), ownership markers, three-way drift detection | core |
+| `kenari-plan` | `LaunchPlan`/`InstallPlan`/`Op` types, the `Harness` trait, `Context`. No I/O. | core |
+| `kenari-exec` | executor: dry-run, diffs, temp and shadow homes, backups, manifest, rollback, spawning, signal forwarding, Windows shims | plan, edit |
+| `kenari-router` | local proxy (hyper), a `RouterHooks` trait, effort pins, catalog rewriting, attribution header, local trace | core |
+| `kenari-harnesses` | one module per harness, plus the registry | plan, router (hooks only) |
+| `kenari` (bin) | clap commands, prompts, `--json` output, update | all |
+| `xtask` | docs generation, canary runner, fixture refresh, schema drift watch | all |
+
+The rule that keeps this maintainable: **`kenari-harnesses` cannot do I/O.** A harness gets a `Context` and returns data. Detection, the one thing that has to read the filesystem, goes through a `Probe` object that the executor provides, so tests can fake it.
+
+---
+
+## 5. Delivery taxonomy
+
+Every way a harness can be pointed at Kenari falls into one of these ten strategies. A harness declares the ones it supports. The executor picks the highest-ranked one that is allowed for the run.
+
+| Rank | Strategy | Scope | Touches user files? | Examples |
+|---|---|---|---|---|
+| 1 | **Env** | process | no | Goose `GOOSE_PROVIDER/OPENAI_BASE_URL`, Aider `OPENAI_API_BASE`, Kimi `KIMI_MODEL_*`, OpenCode `KENARI_API_KEY` (built-in provider) |
+| 2 | **Flags** | process | no | Codex `-c …`, Aider `--model-metadata-file`, Pi `--provider/--model` |
+| 3 | **Overlay** | process | no (temp file) | Droid `--settings f`, OpenCode `OPENCODE_CONFIG_CONTENT`, Kilo `KILO_CONFIG_CONTENT`, Qwen `QWEN_CODE_SYSTEM_SETTINGS_PATH`, Codex `model_catalog_json` |
+| 4 | **ShadowHome** | process | no (symlinked mirror) | Pi `PI_CODING_AGENT_DIR`, Vibe `VIBE_HOME`, Kimi `KIMI_CODE_HOME`, Crush `CRUSH_GLOBAL_CONFIG`, Hermes `HERMES_HOME`, OpenClaw `OPENCLAW_CONFIG_PATH` |
+| 5 | **Router** | process | no | Claude Code / Codex / Grok mixed slots. Optional add-on for any launch plan |
+| 6 | **OwnedFile** | persistent | creates a file we own entirely | Goose `custom_providers/kenari.json`, Junie `~/.junie/models/kenari-*.json`, Zoo import file |
+| 7 | **ToolCommand** | persistent | via the harness's own CLI | `cline auth kenari -k … -m …` |
+| 8 | **PatchedFile** | persistent | surgical edit in a shared file | Kilo `kilo.jsonc`, Zed `settings.json`, Copilot `chatLanguageModels.json`, Cline `providers.json`, VS Code `settings.json` (one key for Zoo) |
+| 9 | **DeepLink** | persistent | the app asks the user | CCR `ccr://provider?…` |
+| 10 | **Manual** | none | user does it | Cursor, JetBrains AI Assistant, Warp, Amp |
+
+Ranks 1–5 can be combined in one LaunchPlan, for example Env + Overlay + Router. Ranks 6–10 make up an InstallPlan.
+
+### 5.1 Launch is the default
+
+`kenari opencode` uses launch strategies. Nothing persists and nothing needs undoing, and a broken or new harness release can only break that one run. Persistent strategies run only when the user runs `kenari setup --persist <h>`, or when the harness has no launch route (IDE extensions, editors).
+
+### 5.2 Shell integration for "plain" invocations
+
+Users will keep typing `opencode`, not `kenari opencode`. Two optional ways to get the launch behaviour anyway, both off by default:
+
+- `kenari env --harness opencode` prints the exports, for `.envrc`, direnv or shell rc files. This is enough for the many Env-strategy harnesses.
+- `kenari shim install opencode` puts `~/.kenari/bin/opencode` (a tiny relaunch stub) ahead of the real binary on PATH. `kenari shim remove` undoes it. Only offered for harnesses whose launch plan is pure Env/Flags/Overlay.
+
+### 5.3 Overlay rules
+
+An overlay file is generated into a per-process runtime dir (`$XDG_RUNTIME_DIR/kenari/<pid>-<rand>/`, mode 0700, file mode 0600). It is deleted on exit, and stale ones are swept on the next start. Overlays merge on top of user config, so the user's MCP servers, permissions and themes keep working. This is why Overlay outranks ShadowHome.
+
+### 5.4 ShadowHome
+
+Some harnesses can only be redirected by moving their whole config or home dir. Pointing them at an empty temp dir would hide the user's sessions, skills, MCP config and auth, so instead:
+
+1. Create `runtime/<id>/home/`.
+2. For every entry in the real home, add a symlink to it (a junction for directories on Windows, a copy for files on Windows when symlinks aren't available), **except** the files the plan owns.
+3. Write each owned file as the user's file (parsed) merged with the Kenari block. Comments are lost only in the temporary copy.
+4. Launch with the env var pointing at the shadow.
+5. On exit, if the harness replaced one of our symlinks with a real file (an atomic save), copy it back to the real home, but only if the real file hasn't changed since launch. Otherwise warn and keep both.
+
+This is a single primitive with tests for each OS. If a harness misbehaves under it (for example, it rejects symlinked dirs), its module can mark ShadowHome unsafe for that version range and fall back to an isolated home, which hides user state, with a warning.
+
+### 5.5 Router as an add-on
+
+The router stays a dedicated primitive, used for:
+
+- **Mixed routing:** Claude Code, Codex and Grok, where some slots stay native.
+- **Catalog rewriting:** for a harness that discovers from `/models` and reads more than `id`, the router can serve an enriched list.
+- **Attribution and tracing:** adding `X-Kenari-Client`, and `kenari trace <h>`, which writes a local, redacted log of requests and responses the user can attach to a support ticket. This covers the fact that image routes have no per-account traces on the server.
+
+In Rust it runs in-process on a tokio task. The forked Node child goes away along with its IPC protocol.
+
+### 5.6 Persistent edits
+
+- **OwnedFile is preferred:** a whole file kenari wrote, recorded in the manifest. Removing it means deleting it.
+- **ToolCommand is next:** the harness's own CLI is a more stable interface than its file format.
+- **PatchedFile is a last resort.** Each edit is a JSON pointer or TOML key path with a value. The manifest records the file's hash before and after. `remove` restores only our keys. If the user has since edited inside our keys, `remove` and `sync` stop and show a three-way diff instead of overwriting.
+- Edits are atomic (temp file plus rename, keeping the file mode). Symlinked targets are refused, as the current `writeFileAtomic` does. A per-file lock is taken, and a timestamped backup is written under `state/backups/` (the latest 10 per file are kept).
+- Only JSONC/JSON and TOML are edited surgically. YAML targets are either owned files or read-only.
+
+---
+
+## 6. Core types
+
+### 6.1 Endpoints and URL styles
+
+```rust
+pub enum Protocol { OpenAiChat, OpenAiResponses, AnthropicMessages }
+
+/// How a harness wants the base URL written. Base URLs are always derived from
+/// (Protocol, UrlStyle). Harness code never concatenates paths by hand.
+pub enum UrlStyle {
+    Root,        // https://kenari.id            (client appends /v1/messages)
+    V1,          // https://kenari.id/v1         (client appends /chat/completions, /responses, /messages)
+    Full,        // https://kenari.id/v1/messages | /v1/chat/completions | /v1/responses
+}
+
+pub struct Endpoint {           // shaped like the ACP providers/set RFD
+    pub provider_id: String,    // "kenari", "kenari-anthropic", …
+    pub protocol: Protocol,
+    pub base_url: Url,          // computed
+    pub auth: AuthStyle,        // Bearer | XApiKey
+    pub key: KeyRef,            // Env("KENARI_API_KEY") | Literal(secret) | Command(..)
+    pub headers: Vec<(String, String)>,  // X-Kenari-Client, …
+}
+```
+
+`KENARI_BASE_URL` (staging or a local dev gateway) is honoured once, here, for every harness.
+
+### 6.2 ModelSpec
+
+```rust
+pub struct ModelSpec {
+    pub id: String,                       // "glm-5-2"
+    pub name: Option<String>,
+    pub context: Option<u64>,
+    pub max_output: Option<u64>,          // server field to be added (§12)
+    pub input: BTreeSet<Modality>,        // Text, Image, Pdf, File, Audio, Video
+    pub tool_call: Option<bool>,
+    pub reasoning: Reasoning,             // { supported, efforts: Option<Vec<Effort>>, toggle, default }
+    pub protocols: BTreeSet<Protocol>,    // server field to be added. Until then, inferred (§12.1)
+    pub price: Option<Price>,             // IDR micro, free flag
+    pub sunset_at: Option<Timestamp>,
+    pub subscriber_only: bool,
+}
+```
+
+- The current CLI's tri-state rule carries over: `None` means "gateway said nothing" and an empty list means "unsupported". Renderers handle these explicitly.
+- `Modality::File` maps to whatever each harness calls documents (`pdf` in OpenCode/Kilo, `attachment: true`, and so on). The mapping lives in the harness renderer, not in the core.
+- **Selection presets** decide which models a harness sees:
+  - `agentic` (default): chat endpoint, `tool_call != false`, not sunset within 7 days
+  - `all`
+  - `free`
+  - an explicit list
+- **Catalog sources**, in order: the live `/v1/models`, then a fresh cache (24 h), then a stale cache with a warning, then a snapshot embedded at build time (for the first offline run only, clearly labelled).
+
+### 6.3 Harness
+
+```rust
+pub trait Harness: Sync {
+    fn meta(&self) -> &'static Meta;   // id, name, aliases, kind, lifecycle, tier, homepage, docs, license
+    fn detect(&self, probe: &dyn Probe) -> Detection;  // installed?, version, binary, config paths
+    fn tested(&self) -> VersionReq;    // e.g. ">=1.18, <1.19". Outside the range: warn, still run
+    fn strategies(&self, v: Option<&Version>) -> &'static [Strategy];
+    fn options(&self) -> OptionSchema; // roles (claude/codex/grok), default+small model, effort, …
+    fn launch(&self, cx: &LaunchCx) -> Result<LaunchPlan, PlanError> { unsupported() }
+    fn install(&self, cx: &InstallCx) -> Result<InstallPlan, PlanError> { unsupported() }
+    fn router_hooks(&self, cx: &LaunchCx) -> Option<Box<dyn RouterHooks>> { None }
+    fn guide(&self, cx: &GuideCx) -> Guide;  // the Manual text, always available
+}
+
+pub struct LaunchPlan {
+    pub program: Program,                 // resolved by the launcher (PATH, Windows shims)
+    pub args: Vec<Arg>,                   // Arg::Literal | Arg::TempPath(id)
+    pub env_set: Vec<(String, EnvValue)>, // EnvValue::Literal | Key (the Kenari key) | TempPath(id)
+    pub env_remove: Vec<String>,          // e.g. ANTHROPIC_API_KEY when every slot is Kenari
+    pub temp_files: Vec<TempFile>,        // id, relative name, contents, mode
+    pub shadow_home: Option<ShadowSpec>,  // real dir, owned files, writeback policy
+    pub router: Option<RouterSpec>,       // native base, kenari base, hooks, capability token
+    pub notices: Vec<Notice>,             // warnings to print before handing over the terminal
+}
+
+pub enum Op {
+    WriteOwnedFile { path, contents, mode },
+    Patch { path, format: Format, edits: Vec<Edit> },   // Edit::Set{pointer,value} | Merge | Remove
+    Run { program, args, redact: Vec<usize> },          // ToolCommand. Argument indexes holding secrets
+    OpenUrl { url },                                    // DeepLink
+    Instruct { steps: Vec<String> },                    // Manual
+}
+pub struct InstallPlan { pub ops: Vec<Op>, pub secret_copies: Vec<SecretCopy> }
+```
+
+Everything the executor needs in order to show, apply, undo or test a plan is in the plan. A new harness is mostly `strategies()` plus a renderer from `ModelSpec` to its schema.
+
+### 6.4 Example: OpenCode (sketch)
+
+```rust
+fn launch(&self, cx: &LaunchCx) -> Result<LaunchPlan> {
+    // OpenCode already knows "kenari" from models.dev, so the key alone works.
+    // We still overlay the live model list, because models.dev lags.
+    let overlay = json!({ "provider": { "kenari": {
+        "options": { "headers": cx.attribution_headers() },
+        "models": cx.models(Preset::Agentic).map(render_opencode_model).collect::<Map<_,_>>()
+    }}});
+    Ok(LaunchPlan::new("opencode")
+        .env("KENARI_API_KEY", EnvValue::Key)
+        .env("OPENCODE_CONFIG_CONTENT", EnvValue::Literal(overlay.to_string()))
+        .args_if(cx.model(), |m| ["-m", &format!("kenari/{m}")])
+        .args(cx.passthrough()))
+}
+```
+
+The renderer maps `context` → `limit.context`, `max_output` → `limit.output`, `Image` → `modalities.input` plus `attachment`, `File` → `pdf`, and efforts → `variants` (A §1).
+
+---
+
+## 7. Commands and UX
+
+```
+kenari                         status at a glance; first run → setup
+kenari setup [h…] [--persist] [--yes] [--plan]
+                               login if needed → detect → choose harnesses and models → apply
+kenari <harness> [args…]       launch (shorthand for: kenari run <harness> -- args…)
+kenari run <harness> [--model m] [--small-model m] [--effort e] [--trace] [--dry-run] [-- args…]
+kenari harnesses [--json]      supported / detected / version vs tested / strategy / tier
+kenari configure <harness>     per-harness options (roles for claude/codex/grok, default models, preset)
+kenari sync [h…|--all]         re-render persistent configs from the live catalog; rotate key copies
+kenari remove <h…|--all>       undo persistent changes (manifest-driven, drift-aware)
+kenari doctor [h]              versions, drift, endpoint probes per protocol, key validity, PATH shims
+kenari models [--harness h] [--json]   models as that harness will see them (after rendering)
+kenari env [--harness h] [--shell sh|fish|pwsh]   exports for manual or direnv use
+kenari shim install|remove <h>
+kenari trace <h> [args…]       run with local request logging (redacted) for support
+kenari login [--api-key] | logout | whoami
+kenari update [--check]
+kenari completions <shell>
+```
+
+- **Harness ids never collide with subcommands.** A unit test enforces it, which is what makes the `kenari <harness>` shorthand safe.
+- **`--json` works on every read command**, and **`--dry-run`/`--plan` on every write command**. The plan printer shows file diffs, with redacted keys, env vars and argv.
+- **Non-interactive mode** (no TTY, or `--yes`) never prompts. Missing choices fail with the exact flag to pass. This carries over from the current CLI.
+- **The `setup` wizard groups harnesses by what will happen:**
+  - "will run through kenari: opencode, pi, crush"
+  - "will be configured in place: Zed, Kilo (VS Code)"
+  - "needs a manual step: Cursor"
+
+  Every write is shown before it happens.
+- **Language:** English output first. All user-facing strings go through one catalog, so Bahasa Indonesia (`KENARI_LANG=id`) can follow without hunting for strings later.
+
+---
+
+## 8. Credentials and secrets
+
+| Rule | Detail |
+|---|---|
+| Storage | The OS keychain (`keyring` crate) by default. Falls back to `credentials` at mode 0600 under the config dir when no keychain is available (containers, SSH, CI), using the same layout as today. `KENARI_API_KEY` in the environment always takes precedence. |
+| Login | Loopback OAuth with PKCE (the current flow, ported), plus `--api-key` that reads from a masked prompt or stdin. A key on argv is still rejected. |
+| Children | The key reaches harnesses only as the env var `KENARI_API_KEY`. Every env-reference syntax points at it: `{env:…}`, `${…}`, `$…`, `api_key_env`, `key_env`, `envKey`. |
+| Literal copies | Some persistent targets can only hold a literal key: Cline `providers.json`, the Zoo import file, Copilot `requestHeaders`. Each copy is recorded in the manifest as a `SecretCopy` and needs explicit consent ("this stores your key in plain text at …"). `kenari login` (rotation) and `logout` update or remove every copy. |
+| Per-harness keys (needs server work) | `setup` asks Kenari to mint a key labelled `kenari-cli · <harness> · <host>`. That gives per-harness usage and revocation, and a leaked plain-text copy only exposes one key. This needs an endpoint scoped to the CLI's OAuth grant. |
+| Router stand-ins | Kept as they are: random stand-in credentials for tools that insist on their own key, swapped by the router, never equal to the Kenari key. |
+
+---
+
+## 9. Config, state, paths, migration
+
+```
+config   ~/.config/kenari/config.toml       (macOS: ~/Library/Application Support/kenari, Windows: %APPDATA%\kenari)
+state    ~/.local/state/kenari/             manifest.json, backups/, effort records, trace logs
+cache    ~/.cache/kenari/                   catalog.json, harness version probes
+runtime  $XDG_RUNTIME_DIR/kenari/ (or state/run)   overlays, shadow homes. Per process, swept on start
+KENARI_HOME=/path                           puts all four under one dir (containers, tests). Same as today
+```
+
+```toml
+version = 3
+
+[defaults]
+model = "glm-5-2"                 # used by harnesses that take one default
+small_model = "deepseek-v4-1-flash"
+preset = "agentic"                # agentic | all | free
+attribution = true                # X-Kenari-Client header
+
+[harness.opencode]
+model = "gpt-6-sol"
+
+[harness.claude.roles]            # the v2 role model, unchanged in meaning
+main = "native"
+sonnet = { model = "glm-5-2", effort = "max" }
+haiku = "native"
+# …
+
+[profiles.cheap]                  # kenari opencode --profile cheap
+model = "deepseek-v4-1-flash"
+preset = "free"
+```
+
+- **Migration:** on first run, `~/.kenari/config.json` (v2) and `credentials.json` are read and converted. The originals are moved to `~/.kenari/migrated-<ts>/`, never deleted. The existing v1 → v2 migration code isn't ported; v1 users go through the final Node release first (§14).
+- **Validation:** strict, with errors naming the bad key, as today. Unknown keys are an error in `[harness.*]` and a warning in `[defaults]`, so newer configs still load in older binaries.
+
+---
+
+## 10. Staying current
+
+This is the part the current CLI has no answer for. It has four layers.
+
+1. **Declared version ranges.** Each harness module carries `tested()`, for example OpenCode `>=1.18,<1.19`. `kenari doctor` and launch both compare against the detected version:
+   - inside the range: silent
+   - newer: one line, "OpenCode 1.19.0 is newer than kenari has tested (≤1.18.x); running anyway. If something breaks: kenari update / report"
+   - below the minimum: refuse persistent edits and suggest upgrading the harness
+2. **Nightly canary (GitHub Actions).** For each tier-1 and tier-2 harness, the matrix:
+   1. Installs the **latest** release with the official installer, in a container. macOS and Windows run weekly.
+   2. Runs `kenari setup --yes <h>` in an isolated HOME.
+   3. Drives a headless prompt: `opencode run`, `crush run`, `pi -p`, `aider --message`, `goose run`, `qwen -p`, `kimi -p`, `vibe -p`, `droid exec`, `hermes -z`, `claude -p`, `codex exec`, `cline -p`, `kilo run`.
+   4. Points it at **`kenari-fakegw`**, a test gateway that records requests and answers Chat, Responses and Messages with scripted streams, including a tool call and an image round trip.
+
+   Assertions: correct path and protocol, auth header, model id, attribution header, the image was forwarded, a tool call was executed, and exit 0. For IDE-only targets (Zed, Copilot, Zoo) the canary checks the file level: the written JSON validates against the harness's published schema, and the extension's own loader (where it can run headless, for example the Kilo or Cline CLI that shares the file) parses it.
+3. **Automatic results.**
+   - A pass on a newer version opens a bot PR that widens `tested()`.
+   - A failure opens or updates one issue per harness, with logs and the version diff.
+   - A harness that disappears (repo archived, package deprecated) moves its `lifecycle` to `archived` in a bot PR.
+4. **Drift watch (weekly xtask).** It fetches upstream schemas and docs (OpenCode `config.json` schema, Crush `schema.json`, Kimi/Vibe/Pi docs pages, Zed `use-api-access.md`, VS Code `chatLanguageModels` schema), hashes the relevant sections, and opens an issue when one changes. That catches renames before a release breaks the canary.
+
+A small, optional, **advisory feed** can follow later: `https://kenari.id/cli/advisories.json`, data only, shown by `kenari doctor`. It would let us warn "Claude Code 2.1.282 breaks X, update kenari" without a release. It is never executable and never changes plans.
+
+---
+
+## 11. Testing
+
+### 11.1 The test pyramid
+
+| Layer | What | Tooling |
+|---|---|---|
+| Unit | catalog normalization, `UrlStyle`, effort mapping, config validation, migration | `cargo test` |
+| Plan snapshots | every harness × {catalog fixtures: rich, sparse, empty} × {launch, install} → snapshot of the `LaunchPlan`/`InstallPlan` | `insta`. Each upstream change shows up as a reviewed diff |
+| Editors | JSONC/TOML: comments and formatting preserved, idempotent (applying twice equals once), remove gives byte-identical output when nothing else changed, conflict detection, symlink refusal | property tests (`proptest`) plus golden files |
+| Executor | temp HOME end to end: apply, sync, remove, rollback after an injected failure halfway, concurrent locks, shadow-home writeback on each OS | `assert_cmd`, `tempfile` |
+| Router | streaming passthrough, early close, 413, effort pins, Claude slot remap, catalog rewrite, capability token | port of `v2-router.test.js` |
+| Launcher | Windows PATHEXT shims, `.cmd` via `cmd.exe /d /c`, no SIGWINCH on Windows, exit codes from signals | port of `v2-runtime-supervisor.test.js`, Windows CI |
+| Canary | real harnesses, latest versions, fake gateway | nightly (§10) |
+
+### 11.2 The JS suite is the spec
+
+The current repo has about 3,800 lines of tests, and its comments record lessons learned the hard way: Claude Code 2.1.282, Codex request compression, the Codex `tool_mode`/`code_mode` templates, Windows `.cmd` shims, SIGWINCH killing the child, `--bare` stand-ins, effort observation that doesn't adjust anything. **Each test case becomes a Rust test with the same name, and its comment is carried over.** The port isn't done until every case is either ported or deliberately retired with a reason in `docs/retired-tests.md`.
+
+---
+
+## 12. Kenari server-side changes
+
+These help every harness, including users who never install the CLI.
+
+### 12.1 `/v1/models`
+
+| Add | Why | Who reads it |
+|---|---|---|
+| `max_output_tokens` | Zoo Code defaults every model to 32,768 without it. Droid, Kimi, Pi, OpenClaw and Zed want it. | Zoo (already parses it), CLI renderers |
+| `protocols: ["openai-chat","openai-responses","anthropic-messages"]` | Lets the CLI and harnesses choose the native protocol per model (for example, Claude over Messages) instead of guessing | CLI, future harness fetchers |
+| `name` on every model | Kilo and Zoo UIs display it | Kilo, Zoo |
+| `reasoning_default` | Lets renderers set the default effort | CLI |
+
+Until `protocols` ships, the CLI infers it: Chat and Responses for every chat model, plus Messages when `owned_by == "anthropic"`. The inference is tested, and turned off once the field exists.
+
+### 12.2 models.dev automation
+
+Add a job in the kenari repo (weekly, or on catalog change) that regenerates `providers/kenari/` in `anomalyco/models.dev` from the live catalog and opens a PR:
+
+- add the missing models and drop the dead ones
+- fill real `limit.output`
+- add per-model `provider.npm = "@ai-sdk/anthropic"` overrides for Anthropic models
+- decide what to do about cost: models.dev is USD-denominated, so either leave it 0 and say so in the PR, or convert at the `usd_idr_rate` from `/api/public/pricing`
+
+This one job fixes Kenari for OpenCode, Kilo (all surfaces), Cline, Kimi, Pi, Hermes, OpenClaw and CCR.
+
+### 12.3 Discovery documents
+
+- `https://kenari.id/.well-known/ccr-provider.json`: the CCR manifest (C §10). The docs' existing `ccr://` link can then use `manifest=` and carry the full model list.
+- `https://kenari.id/v1/registry.json`: a models.dev-format `api.json` registry with only Kenari in it, so `kimi provider add https://kenari.id/v1/registry.json` works (C §3).
+
+### 12.4 Optional, larger
+
+- A **CLI key-minting endpoint** for per-harness keys (§8).
+- A **Gemini-protocol surface** (`generateContent`), which would unlock Gemini CLI through `GOOGLE_GEMINI_BASE_URL` (A §7). Only worth doing if Gemini CLI users ask for it.
+- **Reading `X-Kenari-Client`** in usage logs and the dashboard ("usage by tool").
+
+---
+
+## 13. Harness support matrix (initial)
+
+Tier 1 means launch support plus a full canary run. Tier 2 means persistent support plus a file-level canary check. Tier 3 means guided only.
+
+| Harness | Kind · lifecycle | Launch | Persistent | Protocol(s) | Tier |
+|---|---|---|---|---|---|
+| Claude Code | CLI · active | Env + Router (mixed slots), as today | none | Messages | 1 |
+| Codex | CLI · active | Flags `-c` + Overlay `model_catalog_json` + Router, as today | none | Responses | 1 |
+| Grok Build | CLI · active | Env + Router, as today | none | Chat | 1 |
+| OpenCode | CLI · active | Env `KENARI_API_KEY` + Overlay `OPENCODE_CONFIG_CONTENT` | PatchedFile `opencode.json(c)` (opt-in) | Chat (Messages per model via `provider.npm`) | 1 |
+| Kilo CLI | CLI · active | Env + Overlay `KILO_CONFIG_CONTENT` | PatchedFile `~/.config/kilo/kilo.jsonc` + `auth.json` | Chat, Messages (`/v1` style) | 1 |
+| Pi | CLI · active | ShadowHome `PI_CODING_AGENT_DIR` (`models.json`) + Flags | none | Chat, Responses, Messages (root) | 1 |
+| Crush | CLI · active | ShadowHome `CRUSH_GLOBAL_CONFIG` (a `crushrc` that `source`s the user's, then `provider add kenari …`) | none | Chat, Messages (root, to be verified) | 1 |
+| Factory Droid | CLI · active | Overlay `--settings` (`customModels`) | none | Chat, Responses, Messages | 1 |
+| Kimi Code | CLI · active | ShadowHome `KIMI_CODE_HOME` (merged `config.toml`), or Env `KIMI_MODEL_*` for single-model runs | none | Chat, Responses, Messages | 1 |
+| Mistral Vibe | CLI · active | ShadowHome `VIBE_HOME` (merged `config.toml`) | none | Chat, Responses, Messages | 1 |
+| Qwen Code | CLI · active | Overlay `QWEN_CODE_SYSTEM_SETTINGS_PATH` + Env | none | Chat, Responses, Messages | 1 |
+| Goose | CLI+desktop · active | ShadowHome `GOOSE_PATH_ROOT` with an owned `custom_providers/kenari.json`; Env-only fallback | OwnedFile `custom_providers/kenari.json` (desktop app) | Chat, Messages | 1 |
+| Aider | CLI · maintenance | Env + Flags `--model-metadata-file` (+ `--model-settings-file`) | none | Chat | 1 |
+| Hermes Agent | CLI · active | ShadowHome `HERMES_HOME` (merged `config.yaml`) | none | Chat, Messages, Responses | 1 |
+| Cline CLI | CLI · active | Env `CLINE_PROVIDER_SETTINGS_PATH` → temp `providers.json` | ToolCommand `cline auth kenari -k … -m …` (shared with the extension) | Chat | 1 |
+| Kilo Code (VS Code, JetBrains) | IDE · active | none | shared Kilo files (above) | as Kilo CLI | 2 |
+| Cline (VS Code) | IDE · active | none | ToolCommand if `cline` is installed, else PatchedFile `providers.json` | Chat | 2 |
+| Zoo Code | IDE · active | none | OwnedFile import JSON + PatchedFile VS Code `settings.json` key `zoo-code.autoImportSettingsPath` | first-class `kenari` provider | 2 |
+| Zed | editor · active | none | PatchedFile `settings.json` `language_models.openai_compatible.kenari` (+ `anthropic_compatible`); key read from `KENARI_API_KEY` | Chat/Responses, Messages (root) | 2 |
+| Copilot in VS Code | IDE · active | none | PatchedFile `chatLanguageModels.json` (vendor `customendpoint`); key: one paste in the UI (default), or a literal header copy with consent | Chat, Responses, Messages (full URL) | 2 |
+| Junie CLI | CLI · active | Flags `--model-location <tmp>` (to be verified) | OwnedFile `~/.junie/models/kenari-<model>.json` | Chat, Responses, Messages (full URL) | 2 |
+| OpenClaw | daemon · active | none (the env must reach the gateway daemon) | PatchedFile `~/.openclaw/openclaw.json` (JSON5; edit if the parser preserves it, else OwnedFile `OPENCLAW_CONFIG_PATH` profile) | Chat, Responses, Messages | 2 |
+| Continue | IDE · archived | none | PatchedFile `~/.continue/config.yaml` (owned block) | Chat | 2 (frozen) |
+| Claude Code Router | desktop · active | none | DeepLink `ccr://provider?manifest=…` | all | 3 |
+| Cursor (IDE) | IDE · active | none | Manual (Override OpenAI Base URL; agent mode unreliable) | Chat | 3 |
+| JetBrains AI Assistant | IDE · active | none | Manual | Chat | 3 |
+| Warp | terminal · active | none | Manual (Chat Completions only, keychain) | Chat | 3 |
+| Amp | CLI · active | none | Manual (account-side Model Routing, needs an Amp account) | all | 3 |
+| Gemini CLI | none | not possible: Gemini protocol only | | | unsupported |
+| Cursor CLI | none | not possible: no BYOK | | | unsupported |
+| Windsurf / Devin Desktop | none | no custom endpoint. Suggest Kilo, Cline or Zoo from Open VSX | | | unsupported |
+| Roo Code | none | shut down 2026-05. Suggest Zoo Code | | | unsupported |
+| iFlow CLI | none | shut down 2026-04 | | | unsupported |
+| OpenHands CLI | CLI · unmaintained | possible (`--override-with-envs`), not worth a slot now | | | unsupported |
+
+Items marked "to be verified" are the first canary run's job. They are not open questions for this design.
+
+---
+
+## 14. Rollout and the sunset of `kenarihq/cli`
+
+| Milestone | Contents | Exit criteria |
+|---|---|---|
+| **M0 · server** (in parallel) | `/v1/models` fields (§12.1); models.dev automation; CCR manifest; key-minting endpoint for per-harness keys (§8); `X-Kenari-Client` recorded in usage logs | models.dev PR merged, with Kenari model count equal to live; a CLI OAuth grant can mint and revoke labelled keys |
+| **M1 · foundation** | workspace and crates, core (paths, credentials with keychain, config v3 plus v2 migration, catalog → ModelSpec), editors, executor with dry-run and manifest, `login/logout/whoami/status/models/env/update/harnesses`, cargo-dist pipeline, npm wrapper, fake gateway | installs via curl, npm and brew on 3 OSes; v2 config migrates |
+| **M2 · parity** | launcher and router port. Claude Code, Codex and Grok at **full parity**, with the JS tests ported (§11.2) | every JS test case ported or retired; beta published as `@kenarihq/kenari@1.0.0-beta` |
+| **M3 · tier 1** | OpenCode, Kilo CLI, Pi, Crush, Droid, Kimi, Vibe, Qwen, Goose, Aider, Hermes, Cline CLI; ShadowHome; nightly canary | canary green for all 15 tier-1 harnesses for 7 days |
+| **M4 · tier 2 and setup** | persistent strategies, `setup` wizard (mints a key per harness), `sync`, `remove`, `doctor`, `shim`, IDE targets | `setup` then `remove` restores byte-identical files on all canary HOMEs |
+| **M5 · polish** | tier 3 guides, `trace`, Bahasa Indonesia strings, docs generation (`xtask docs` writes the integrations page in `kenarihq/docs` from the registry, so docs never drift) | 1.0.0 |
+
+**Sunset steps for `@kenarihq/cli`:**
+
+1. Release **0.7.0** of the Node CLI, which:
+   - prints a one-line notice on every run
+   - makes `kenari update` install `@kenarihq/kenari` and remove itself
+   - keeps working unchanged otherwise
+2. 30 days after 1.0.0: `npm deprecate @kenarihq/cli "moved to @kenarihq/kenari"`, archive `kenarihq/cli`, and point its README at the new repo.
+3. Docs: `cli.md` is rewritten. `integrations.md` becomes the generated matrix plus the short manual recipes.
+
+---
+
+## 15. Decisions (operator, 2026-10-07)
+
+1. **Rust single binary.** Decided (§3.2).
+2. **Name: `kenari` everywhere.** Decided: repo `kenarihq/kenari`, crate `kenari`, npm `@kenarihq/kenari`, brew `kenarihq/tap/kenari`, command `kenari` (§3.1). Considered and rejected: "harness" (the generic term for these tools, taken on npm and crates.io, and Harness.io ships a `harness` CLI), "tengger", and keeping `kenarihq/cli`.
+3. **Per-run launch by default, saved config opt-in for CLI harnesses.** Decided (§5.1). Saved config is the default only where launch isn't possible (IDEs).
+4. **In scope, all four:**
+   - server fields first, in M0 (§12.1)
+   - models.dev automation (§12.2)
+   - **per-harness keys**, moved from "optional" into the plan: the server endpoint lands in M0/M1, and `setup` mints keys from M4 (§8, §12.4)
+   - attribution header on by default with opt-out (§10). No other telemetry.
+
+## 16. Open questions for the first canary run
+
+These are factual checks, not design questions, and the canary settles them.
+
+- The Anthropic base URL each harness actually wants against Kenari: Crush (root or `/v1`), Qwen, Goose `engine: anthropic`, Hermes `anthropic_messages`, Aider/litellm.
+- Whether Kenari's `/v1/messages` accepts both `x-api-key` and `Authorization: Bearer` (Droid `authMode`, Copilot defaults).
+- Whether Copilot's Custom Endpoint accepts a provider whose `apiKey` is a placeholder when `requestHeaders.Authorization` is set.
+- How Junie `--model-location` merges, and whether Hermes `--provider <custom>` accepts named custom providers.
+- How the Crush client/server split behaves when a Crush server is already running with different env.
+- Whether Pi, Kimi, Vibe, Crush and Hermes all tolerate symlinked entries in a ShadowHome, and which of them save atomically (which triggers writeback).
