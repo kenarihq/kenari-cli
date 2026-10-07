@@ -2206,3 +2206,87 @@ fn a_write_back_that_waits_on_the_harnesss_lock_goes_ahead_when_it_is_released()
     );
     assert_eq!(json_of(&f.real.join("auth.json"))["login"], "token");
 }
+
+// ---- R84: a lock that was lost is never written under ----
+
+/// A stale lock taken over by another process in the middle of the transaction: the
+/// directory is replaced by a new one and the new owner has saved its own change.
+#[cfg(unix)]
+fn another_process_takes_over(real: &Path, name: &str, saved_text: &'static str) {
+    let lock = real.join(format!("{name}.lock"));
+    let file = real.join(name);
+    let target = file.clone();
+    hooks::on(hooks::Point::BeforeRename, &target, move || {
+        fs::remove_dir(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        fs::write(&file, saved_text).unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_back_whose_lock_was_taken_over_before_the_rename_goes_to_recovery() {
+    let f = fixture();
+    fs::write(
+        f.real.join("auth.json"),
+        r#"{"native": "n", "kenari": "old"}"#,
+    )
+    .unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    save_as_the_harness_does(
+        &f.root.join("auth.json"),
+        &json!({"native": "n", "login": "token"}),
+    );
+    let theirs = r#"{"native": "n", "kenari": "old", "other": "theirs"}"#;
+    another_process_takes_over(&f.real, "auth.json", theirs);
+    let locks = f.locks().with_native("auth.json", pi_lock(500));
+    let outcome = shadow.write_back(&f.recovery, &locks);
+    let [Writeback::Failed {
+        recovery: Recovery::Copied(copy),
+        message,
+        ..
+    }] = outcome.as_slice()
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!(
+        message.contains("auth.json") && message.contains("taken over"),
+        "{message}"
+    );
+    assert_eq!(read(&f.real.join("auth.json")), theirs, "their save stands");
+    assert_eq!(
+        json_of(copy)["login"],
+        "token",
+        "the session's version is kept"
+    );
+    assert!(
+        f.real.join("auth.json.lock").is_dir(),
+        "and so is their lock"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plain_copy_back_whose_lock_was_taken_over_before_the_rename_goes_to_recovery() {
+    let f = fixture();
+    fs::write(f.real.join("models.json"), "old").unwrap();
+    let shadow = build(&f, vec![]);
+    save_as_the_harness_does(
+        &f.root.join("models.json"),
+        &json!({"edited": "by session"}),
+    );
+    another_process_takes_over(&f.real, "models.json", "theirs");
+    let locks = f.locks().with_native("models.json", pi_lock(500));
+    let outcome = shadow.write_back(&f.recovery, &locks);
+    let [Writeback::Failed {
+        recovery: Recovery::Copied(copy),
+        message,
+        ..
+    }] = outcome.as_slice()
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!(message.contains("taken over"), "{message}");
+    assert_eq!(read(&f.real.join("models.json")), "theirs");
+    assert_eq!(json_of(copy)["edited"], "by session");
+}

@@ -178,6 +178,12 @@ pub enum LockConvention {
     /// directory's mtime, so a lock whose mtime is older than `stale_ms` is dead and is
     /// removed. Whoever cannot take it waits and retries for at most `wait_ms`.
     ProperLockfile { stale_ms: u64, wait_ms: u64 },
+    /// An advisory `flock` on the file's sibling `<file>.lock` (Hermes's `.env.lock`:
+    /// `hermes_cli/config.py::_env_write_lock` over `hermes_cli/auth.py::_file_lock`,
+    /// which opens `<name>.lock` with `a+`, takes `flock(LOCK_EX | LOCK_NB)` and retries
+    /// every 50 ms for 15 s). The lock file is never removed: its owner is the open file
+    /// description, not the name. Whoever cannot take it waits for at most `wait_ms`.
+    SiblingFlock { wait_ms: u64 },
 }
 
 /// DESIGN.md §5.5. Present only when the harness needs mixed routing, catalog

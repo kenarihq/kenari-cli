@@ -212,3 +212,234 @@ fn a_home_that_does_not_exist_has_no_native_writer_to_wait_for() {
     assert!(held.is_ok(), "{:?}", held.err());
     assert!(!gone.exists());
 }
+
+// ---- R84: native locks are held like their owners hold them ----
+
+fn mtime_of(path: &Path) -> SystemTime {
+    fs::metadata(path).unwrap().modified().unwrap()
+}
+
+#[test]
+fn the_holder_refreshes_at_proper_lockfiles_update_interval() {
+    // proper-lockfile: stale = max(stale, 2000); update = clamp(stale / 2, 1000, stale / 2).
+    // The strictest writer of Pi's auth.json is the sync one with the library default of
+    // 10 s, so that is what a holder keeps up with, whatever stale time the plan names.
+    assert_eq!(proper_lockfile_update(30_000), Duration::from_millis(5_000));
+    assert_eq!(proper_lockfile_update(10_000), Duration::from_millis(5_000));
+    assert_eq!(proper_lockfile_update(4_000), Duration::from_millis(2_000));
+    assert_eq!(proper_lockfile_update(2_000), Duration::from_millis(1_000));
+    assert_eq!(proper_lockfile_update(10), Duration::from_millis(1_000));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_native_lock_is_refreshed_so_a_waiting_taker_does_not_see_it_stale() {
+    let d = dirs();
+    let lock = d.real.join("auth.json.lock");
+    let locks = Locks::new(&d.locks)
+        .with_native("auth.json", pi(30_000, 500))
+        .updating_every(Duration::from_millis(40));
+    let auth = d.real.join("auth.json");
+    let held = locks.hold(&auth, Path::new("auth.json")).unwrap();
+    let first = mtime_of(&lock);
+    std::thread::sleep(Duration::from_millis(500));
+    let later = mtime_of(&lock);
+    assert!(
+        later > first + Duration::from_millis(200),
+        "the lock was not touched while held: {first:?} then {later:?}"
+    );
+    // Pi's sync writer, which calls a lock dead when it is 300 ms old (a stale time of a
+    // few hundred ms stands in for its 10 s), finds it alive.
+    let rival = Locks::new(d.locks.join("rival")).with_native("auth.json", pi(300, 100));
+    let err = rival.hold(&auth, Path::new("auth.json")).unwrap_err();
+    assert!(err.contains("locked by another process"), "{err}");
+    assert!(lock.is_dir(), "not taken over");
+    held.check_owned().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_that_was_taken_over_is_no_longer_owned_and_its_successor_is_never_removed() {
+    let d = dirs();
+    let lock = d.real.join("auth.json.lock");
+    let locks = Locks::new(&d.locks)
+        .with_native("auth.json", pi(30_000, 500))
+        .updating_every(Duration::from_millis(40));
+    let held = locks
+        .hold(&d.real.join("auth.json"), Path::new("auth.json"))
+        .unwrap();
+    held.check_owned().unwrap();
+    // The lock went stale (a stall, a suspended machine) and another process took it over.
+    fs::remove_dir(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let successor = mtime_of(&lock);
+    let err = held.check_owned().unwrap_err();
+    assert!(
+        err.contains("auth.json") && err.contains("taken over"),
+        "{err}"
+    );
+    // Still lost a while later: the heartbeat does not take it back or touch it.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(held.check_owned().is_err());
+    assert_eq!(mtime_of(&lock), successor, "their lock was left alone");
+    drop(held);
+    assert!(lock.is_dir(), "the successor's lock survives our release");
+    assert_eq!(mtime_of(&lock), successor);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_that_vanished_or_was_aged_by_somebody_else_is_lost() {
+    let d = dirs();
+    let lock = d.real.join("auth.json.lock");
+    let locks = Locks::new(&d.locks)
+        .with_native("auth.json", pi(30_000, 500))
+        .updating_every(Duration::from_millis(40));
+    let auth = d.real.join("auth.json");
+    let held = locks.hold(&auth, Path::new("auth.json")).unwrap();
+    fs::remove_dir(&lock).unwrap();
+    let err = held.check_owned().unwrap_err();
+    assert!(err.contains("removed"), "{err}");
+    drop(held);
+    assert!(!lock.exists(), "nothing of ours to remove, nothing created");
+
+    // Not the mtime kenari last set: somebody touched it, as a taker does.
+    let held = locks.hold(&auth, Path::new("auth.json")).unwrap();
+    age(&lock, Duration::from_secs(120));
+    assert!(held.check_owned().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_released_normally_is_removed() {
+    let d = dirs();
+    let lock = d.real.join("auth.json.lock");
+    let locks = Locks::new(&d.locks)
+        .with_native("auth.json", pi(30_000, 500))
+        .updating_every(Duration::from_millis(40));
+    let held = locks
+        .hold(&d.real.join("auth.json"), Path::new("auth.json"))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(120));
+    held.check_owned().unwrap();
+    drop(held);
+    assert!(!lock.exists());
+}
+
+fn hermes(wait_ms: u64) -> LockConvention {
+    LockConvention::SiblingFlock { wait_ms }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sibling_flock_is_taken_on_dot_lock_beside_the_file_and_never_removed() {
+    use fs4::FileExt;
+    let d = dirs();
+    fs::write(d.real.join(".env"), "A=1\n").unwrap();
+    let locks = Locks::new(&d.locks).with_native(".env", hermes(5_000));
+    let env = d.real.join(".env");
+    let lock = d.real.join(".env.lock");
+    let held = locks.hold(&env, Path::new(".env")).unwrap();
+    assert!(lock.is_file(), "Hermes's lock file is `.env.lock`");
+    // Hermes (python `fcntl.flock(LOCK_EX | LOCK_NB)`) is refused while we hold it.
+    let theirs = fs::OpenOptions::new()
+        .append(true)
+        .read(true)
+        .open(&lock)
+        .unwrap();
+    assert!(
+        FileExt::try_lock(&theirs).is_err(),
+        "a writer other than kenari got the lock"
+    );
+    held.check_owned().unwrap();
+    drop(held);
+    assert!(
+        lock.is_file(),
+        "the lock file stays: its owner is the open file"
+    );
+    FileExt::try_lock(&theirs).expect("released with the transaction");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sibling_flock_is_waited_for_a_bounded_time() {
+    use fs4::FileExt;
+    let d = dirs();
+    fs::write(d.real.join(".env"), "A=1\n").unwrap();
+    let lock = d.real.join(".env.lock");
+    let theirs = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .read(true)
+        .open(&lock)
+        .unwrap();
+    FileExt::try_lock(&theirs).unwrap();
+    let locks = Locks::new(&d.locks).with_native(".env", hermes(200));
+    let start = Instant::now();
+    let err = locks
+        .hold(&d.real.join(".env"), Path::new(".env"))
+        .unwrap_err();
+    assert!(
+        err.contains(".env") && err.contains("locked by another process"),
+        "{err}"
+    );
+    assert!(
+        start.elapsed() >= Duration::from_millis(190),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    // Hermes is done: the same call now goes through.
+    FileExt::unlock(&theirs).unwrap();
+    drop(locks.hold(&d.real.join(".env"), Path::new(".env")).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sibling_flock_whose_file_was_replaced_is_no_longer_exclusive() {
+    let d = dirs();
+    fs::write(d.real.join(".env"), "A=1\n").unwrap();
+    let locks = Locks::new(&d.locks).with_native(".env", hermes(500));
+    let held = locks.hold(&d.real.join(".env"), Path::new(".env")).unwrap();
+    let lock = d.real.join(".env.lock");
+    fs::remove_file(&lock).unwrap();
+    let err = held.check_owned().unwrap_err();
+    assert!(err.contains(".env"), "{err}");
+    fs::write(&lock, "").unwrap();
+    assert!(
+        held.check_owned().is_err(),
+        "a new file is not the one we locked"
+    );
+}
+
+#[test]
+fn a_home_without_the_directory_has_no_hermes_writer_either() {
+    let d = dirs();
+    let gone = d.real.join("sub");
+    let locks = Locks::new(&d.locks).with_native(".env", hermes(100));
+    let held = locks.hold(&gone.join(".env"), Path::new(".env"));
+    assert!(held.is_ok(), "{:?}", held.err());
+    assert!(!gone.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn releasing_a_lock_somebody_else_now_holds_leaves_it_alone() {
+    let d = dirs();
+    let lock = d.real.join("auth.json.lock");
+    let locks = Locks::new(&d.locks).with_native("auth.json", pi(30_000, 500));
+    let held = locks
+        .hold(&d.real.join("auth.json"), Path::new("auth.json"))
+        .unwrap();
+    fs::remove_dir(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    drop(held);
+    assert!(
+        lock.is_dir(),
+        "kenari removed a lock that was no longer its own"
+    );
+}

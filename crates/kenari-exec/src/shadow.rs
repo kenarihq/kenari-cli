@@ -57,7 +57,7 @@ use kenari_plan::{Edit, Format, ShadowContent, ShadowSpec};
 use serde_json::{Map, Value};
 
 use crate::launch::{check_slots, substitute_key};
-use crate::lock::Locks;
+use crate::lock::{Held, Locks};
 use crate::store::{file_err, io_err};
 
 /// Files up to this size are compared by content as well as size and mtime, so an
@@ -369,7 +369,7 @@ impl Shadow {
                 {
                     // The check and the write are one transaction (R75).
                     match locks.hold(&real, &rel) {
-                        Ok(_held) if stamp(&real) == rec.stamp => restore(&path, &real, &rel),
+                        Ok(held) if stamp(&real) == rec.stamp => restore(&path, &real, &rel, &held),
                         Ok(_held) => conflict(&path, &real, &rel),
                         Err(message) => Outcome::Failed(message),
                     }
@@ -378,7 +378,9 @@ impl Shadow {
                 // cheaply, and merging two trees silently is worse than keeping both.
                 Some(_) => conflict(&path, &real, &rel),
                 None => match locks.hold(&real, &rel) {
-                    Ok(_held) if fs::symlink_metadata(&real).is_err() => create(&path, &real, &rel),
+                    Ok(held) if fs::symlink_metadata(&real).is_err() => {
+                        create(&path, &real, &rel, &held)
+                    }
                     Ok(_held) => conflict(&path, &real, &rel),
                     Err(message) => Outcome::Failed(message),
                 },
@@ -436,7 +438,7 @@ impl Shadow {
         }
         // From here to the rename nobody else may change the file (R75). The stamp is
         // looked at again under the lock: it can have changed while this waited.
-        let _held = match locks.hold(real, rel) {
+        let held = match locks.hold(real, rel) {
             Ok(held) => held,
             Err(message) => return Some(Outcome::Failed(message)),
         };
@@ -447,7 +449,7 @@ impl Shadow {
         hooks::reached(hooks::Point::AfterStampCheck, real);
         // A file the harness made where there was none is its own, as it wrote it.
         if merge.launch == Stamp::Missing {
-            return Some(create(path, real, rel));
+            return Some(create(path, real, rel, &held));
         }
         // Through a link, as a native save would (R19).
         let dest = dunce::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
@@ -479,7 +481,13 @@ impl Shadow {
                 fs::create_dir_all(parent)
                     .map_err(|e| io_err(parent, "create the directory", &e))?;
             }
-            fsx::write_atomic(&dest, text.as_bytes(), Mode::Keep { new: 0o600 })?;
+            // The lock is looked at once more as the rename is about to happen (R84).
+            fsx::write_atomic_checked(
+                &dest,
+                text.as_bytes(),
+                Mode::Keep { new: 0o600 },
+                &lock_guard(&held, real),
+            )?;
             Ok(true)
         })();
         match result {
@@ -611,14 +619,33 @@ enum Outcome {
     Failed(String),
 }
 
-fn restore(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
+/// Asked just before a file of the real home is replaced: still true when the locks the
+/// transaction took are still its own (R84). In tests it first reaches the
+/// [`hooks::Point::BeforeRename`] hook, so a takeover can be staged at that very moment.
+type Guard<'a> = &'a dyn Fn() -> Result<()>;
+
+/// For a copy that holds no lock of anyone's: kenari's own files and the recovery directory.
+fn unguarded() -> Result<()> {
+    Ok(())
+}
+
+fn lock_guard<'a>(held: &'a Held, real: &'a Path) -> impl Fn() -> Result<()> + 'a {
+    move || {
+        #[cfg(test)]
+        hooks::reached(hooks::Point::BeforeRename, real);
+        let _ = real;
+        held.check_owned().map_err(Error::msg)
+    }
+}
+
+fn restore(shadow: &Path, real: &Path, rel: &Path, held: &Held) -> Outcome {
     // Intended (R19, DESIGN.md §5.4): the user may keep their config as a symlink into a
     // dotfiles repo, and a native save by the harness would go through it. Replacing the
     // link would sever it, so the write goes to what it points at. This is not an
     // oversight of the symlink refusal that `fsx::write_atomic` makes: the destination is
     // resolved here on purpose, and only here.
     let dest = dunce::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
-    match put_file(shadow, &dest, CopyAs::Keep) {
+    match put_file(shadow, &dest, CopyAs::Keep, &lock_guard(held, real)) {
         Ok(()) => Outcome::Done(Writeback::Restored {
             rel: rel.to_path_buf(),
         }),
@@ -626,7 +653,8 @@ fn restore(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
     }
 }
 
-fn create(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
+fn create(shadow: &Path, real: &Path, rel: &Path, held: &Held) -> Outcome {
+    let guard = lock_guard(held, real);
     let result = (|| {
         if let Some(parent) = real.parent() {
             fs::create_dir_all(parent).map_err(|e| io_err(parent, "create the directory", &e))?;
@@ -635,9 +663,9 @@ fn create(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
             .map_err(|e| io_err(shadow, "inspect it", &e))?
             .is_dir();
         if is_dir {
-            copy_tree(shadow, real, CopyAs::Keep)
+            copy_tree(shadow, real, CopyAs::Keep, &guard)
         } else {
-            put_file(shadow, real, CopyAs::Keep)
+            put_file(shadow, real, CopyAs::Keep, &guard)
         }
     })();
     match result {
@@ -658,7 +686,7 @@ fn conflict(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
             .is_dir();
         if is_dir {
             let saved = reserve_conflict_dir(real)?;
-            copy_tree(shadow, &saved, CopyAs::Keep)?;
+            copy_tree(shadow, &saved, CopyAs::Keep, &unguarded)?;
             Ok::<PathBuf, Error>(saved)
         } else {
             save_conflict_file(shadow, real)
@@ -762,7 +790,7 @@ enum CopyAs {
 }
 
 /// Put `from`'s bytes at `to` atomically, through `fsx`.
-fn put_file(from: &Path, to: &Path, how: CopyAs) -> Result<()> {
+fn put_file(from: &Path, to: &Path, how: CopyAs, guard: Guard<'_>) -> Result<()> {
     let bytes = fs::read(from).map_err(|e| io_err(from, "read it", &e))?;
     let mode = match how {
         CopyAs::Private => Mode::Private,
@@ -770,10 +798,10 @@ fn put_file(from: &Path, to: &Path, how: CopyAs) -> Result<()> {
             new: crate::store::existing_mode(from).map_or(0o644, |m| m & 0o777),
         },
     };
-    fsx::write_atomic(to, &bytes, mode)
+    fsx::write_atomic_checked(to, &bytes, mode, guard)
 }
 
-fn copy_tree(from: &Path, to: &Path, how: CopyAs) -> Result<()> {
+fn copy_tree(from: &Path, to: &Path, how: CopyAs, guard: Guard<'_>) -> Result<()> {
     fs::create_dir_all(to).map_err(|e| io_err(to, "create the directory", &e))?;
     for entry in fs::read_dir(from).map_err(|e| io_err(from, "list it", &e))? {
         let entry = entry.map_err(|e| io_err(from, "list it", &e))?;
@@ -783,9 +811,9 @@ fn copy_tree(from: &Path, to: &Path, how: CopyAs) -> Result<()> {
             .file_type()
             .map_err(|e| io_err(&src, "inspect it", &e))?;
         if kind.is_dir() {
-            copy_tree(&src, &dst, how)?;
+            copy_tree(&src, &dst, how, guard)?;
         } else if kind.is_file() {
-            put_file(&src, &dst, how)?;
+            put_file(&src, &dst, how, guard)?;
         } else if kind.is_symlink() {
             #[cfg(unix)]
             {
@@ -808,9 +836,9 @@ fn recover(shadow: &Path, rel: &Path, recovery: &Path) -> Recovery {
             .map_err(|e| io_err(shadow, "inspect it", &e))?
             .is_dir();
         if is_dir {
-            copy_tree(shadow, &dest, CopyAs::Private)?;
+            copy_tree(shadow, &dest, CopyAs::Private, &unguarded)?;
         } else {
-            put_file(shadow, &dest, CopyAs::Private)?;
+            put_file(shadow, &dest, CopyAs::Private, &unguarded)?;
         }
         Ok::<PathBuf, Error>(dest)
     })();
@@ -975,7 +1003,7 @@ fn link_entry(
     let is_dir = *real_stamp == Stamp::Dir;
     let copy_file = || -> Result<Option<Stamp>> {
         // Into the private session home, so only the owner can read the copy.
-        put_file(real, shadow, CopyAs::Private)?;
+        put_file(real, shadow, CopyAs::Private, &unguarded)?;
         Ok(Some(stamp(shadow)))
     };
     if !is_dir && matches!(real_stamp, Stamp::File { .. }) && mode == LinkMode::CopyFiles {
@@ -1085,6 +1113,9 @@ pub(crate) mod hooks {
         AfterStampCheck,
         /// The real file has been read and the merge is ready to be written.
         BeforeCommit,
+        /// The new bytes are on disk beside the real file and the rename is next: the last
+        /// moment anything can happen before the real file changes.
+        BeforeRename,
     }
 
     static HOOKS: Mutex<Vec<(Point, PathBuf, Hook)>> = Mutex::new(Vec::new());

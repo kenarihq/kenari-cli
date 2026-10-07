@@ -338,3 +338,25 @@ fn ensure_private_dir_on_a_file_says_what_is_wrong() {
     let err = ensure_private_dir(&file).unwrap_err().to_string();
     assert!(err.contains("cannot create the directory"), "{err}");
 }
+
+#[test]
+fn a_refused_check_before_the_rename_leaves_the_file_and_no_temporary() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("auth.json");
+    fs::write(&file, "theirs").unwrap();
+    let asked = std::cell::Cell::new(0);
+    let err = write_atomic_checked(&file, b"ours", Mode::Private, &|| {
+        asked.set(asked.get() + 1);
+        // The new bytes are already beside the file when this is asked.
+        assert_eq!(names(dir.path()).len(), 2, "{:?}", names(dir.path()));
+        Err(Error::msg("the lock was lost"))
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("the lock was lost"), "{err}");
+    assert_eq!(asked.get(), 1);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+    assert_eq!(names(dir.path()), vec![OsString::from("auth.json")]);
+    // Accepted: the same call replaces it.
+    write_atomic_checked(&file, b"ours", Mode::Private, &|| Ok(())).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "ours");
+}
