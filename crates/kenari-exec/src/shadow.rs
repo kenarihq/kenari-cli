@@ -475,6 +475,7 @@ fn save_conflict_file(shadow: &Path, real: &Path) -> Result<PathBuf> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     // The mode of the session's version, whatever the umask says.
+    #[cfg(unix)]
     let mode = crate::store::existing_mode(shadow).map_or(0o644, |m| m & 0o777);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
