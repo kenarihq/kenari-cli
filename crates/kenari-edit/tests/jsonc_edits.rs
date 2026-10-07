@@ -1283,3 +1283,78 @@ fn merge_drops_descendants_after_the_matched_record_only() {
     assert_eq!(pointers, ["/a", "/b", "/ab"]);
     assert_eq!(first.changes[0].written, json!({"x": 3}));
 }
+
+#[test]
+fn merging_a_child_write_after_a_parent_record_does_not_report_it_as_drift() {
+    // Astra edit A4 (round 3): the overlap the other way round. The first history wrote
+    // /a/x and then rewrote /a; a second apply sets /a/x again. The matching record
+    // (/a/x) sits BEFORE the /a record, so updating it in place left the later /a claim
+    // `{"x":2}` to supersede it, and the value kenari had just written (3) showed up as
+    // drift. The /a claim has to be brought up to date as well.
+    let text = "{\"a\":{\"x\":0}}";
+    let (out1, mut applied) = jc(text, &[set("/a/x", json!(1)), set("/a", json!({"x": 2}))]);
+    let (out2, second) = jc(&out1, &[set("/a/x", json!(3))]);
+    assert_eq!(parse(Format::Jsonc, &out2).unwrap(), json!({"a": {"x": 3}}));
+    applied.merge(second);
+    assert_eq!(
+        drifted(Format::Jsonc, &out2, &applied).unwrap(),
+        vec![],
+        "the freshly written value is reported as drift"
+    );
+    // The user's value is still the first `previous`, and revert goes all the way back.
+    assert_eq!(revert(Format::Jsonc, &out2, &applied).unwrap(), text);
+    // A real change after the merge is still seen.
+    let edited = user_edit(Format::Jsonc, &out2, &[set("/a/x", json!(4))]);
+    assert_eq!(drifted(Format::Jsonc, &edited, &applied).unwrap().len(), 1);
+}
+
+#[test]
+fn merge_brings_every_later_enclosing_record_up_to_date_and_keeps_the_order() {
+    let mut first = Applied {
+        changes: vec![
+            change("/a/b/x", Some(json!(0)), json!(1)),
+            change("/q", None, json!(1)),
+            change("/a/b", Some(json!({"x": 1})), json!({"x": 2, "y": 2})),
+            change(
+                "/a",
+                Some(json!({"b": {"x": 1, "y": 2}})),
+                json!({"b": {"x": 2, "y": 2}, "z": 0}),
+            ),
+            change("/ab", None, json!(7)),
+        ],
+    };
+    first.merge(Applied {
+        changes: vec![change("/a/b/x", Some(json!(2)), json!(5))],
+    });
+    let pointers: Vec<&str> = first.changes.iter().map(|c| c.pointer.as_str()).collect();
+    assert_eq!(pointers, ["/a/b/x", "/q", "/a/b", "/a", "/ab"]);
+    assert_eq!(first.changes[0].previous, Some(json!(0)));
+    assert_eq!(first.changes[0].written, json!(5));
+    assert_eq!(first.changes[2].written, json!({"x": 5, "y": 2}));
+    assert_eq!(
+        first.changes[3].written,
+        json!({"b": {"x": 5, "y": 2}, "z": 0})
+    );
+    // Not an enclosing record (a sibling prefix), and untouched `previous` values.
+    assert_eq!(first.changes[4].written, json!(7));
+    assert_eq!(first.changes[2].previous, Some(json!({"x": 1})));
+}
+
+#[test]
+fn merging_an_element_upsert_after_a_whole_array_record_does_not_report_drift() {
+    let text = "{\"models\": [{\"id\": \"k\", \"v\": 0}]}";
+    let (out1, mut applied) = jc(
+        text,
+        &[
+            upsert("/models", "id", json!({"id": "k", "v": 1})),
+            set("/models", json!([{"id": "k", "v": 2}])),
+        ],
+    );
+    let (out2, second) = jc(
+        &out1,
+        &[upsert("/models", "id", json!({"id": "k", "v": 3}))],
+    );
+    applied.merge(second);
+    assert_eq!(drifted(Format::Jsonc, &out2, &applied).unwrap(), vec![]);
+    assert_eq!(revert(Format::Jsonc, &out2, &applied).unwrap(), text);
+}

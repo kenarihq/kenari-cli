@@ -158,9 +158,10 @@ impl Applied {
     /// what is on disk now: a parent kenari created and later wrote explicitly is a
     /// value it answers for). Without this a re-apply, which reports the value it found
     /// as `previous`, would make revert restore kenari's own old value instead of the
-    /// user's. A matching record keeps its place, and records after it that lie under the
-    /// rewritten value are dropped: the later write superseded them. Changes only the
-    /// later apply made are appended.
+    /// user's. A matching record keeps its place. Records after it that lie under the
+    /// rewritten value are dropped (the later write superseded them), and records after
+    /// it that enclose it are updated to hold the new value (they would otherwise
+    /// claim the old one). Changes only the later apply made are appended.
     pub fn merge(&mut self, later: Applied) {
         for ch in later.changes {
             let at = self
@@ -181,6 +182,24 @@ impl Applied {
                             tail.into_iter()
                                 .filter(|c| !within(&c.pointer, &ch.pointer)),
                         );
+                    }
+                    // The other way round: a record after it that encloses this value
+                    // (a parent rewritten later) still claims the value from before
+                    // this write, and drift replay would let it supersede the fresh
+                    // one. Bring those claims up to date, as the edit itself would.
+                    if let Ok(segs) = pointer::parse(&ch.pointer) {
+                        for later_rec in &mut self.changes[i + 1..] {
+                            let Ok(at) = pointer::parse(&later_rec.pointer) else {
+                                continue;
+                            };
+                            let encloses = later_rec.element.is_none()
+                                && segs.starts_with(&at)
+                                && (at.len() < segs.len()
+                                    || (at.len() == segs.len() && ch.element.is_some()));
+                            if encloses {
+                                engine::fold(&mut later_rec.written, &segs[at.len()..], &ch);
+                            }
+                        }
                     }
                     let first = &mut self.changes[i];
                     first.written = ch.written;
