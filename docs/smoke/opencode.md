@@ -86,7 +86,7 @@ The TUI starts under `script(1)` (`kenari run opencode -- -m kenari/glm-5-2`) an
 
 ## Not verified
 
-- A real Kenari gateway: the evidence is against `kenari-fakegw`, which accepts `Authorization: Bearer` and `x-api-key` as the gateway documents. Whether the real `/v1/messages` takes `x-api-key` from `@ai-sdk/anthropic` is the open question of DESIGN.md §16.
+- A real Kenari gateway for the cases above: the evidence is against `kenari-fakegw`, which accepts `Authorization: Bearer` and `x-api-key` as the gateway documents. Whether the real `/v1/messages` takes `x-api-key` from `@ai-sdk/anthropic` is resolved (DESIGN.md §16, 2026-10-07: both headers return 200 against production); the cases themselves were not repeated against production.
 - PDF attachments (`pdf` in `modalities.input` for models that take `file`): the fake gateway only reports images.
 - `reasoning.toggle` is not mapped (no variant means "thinking off" on both wires).
 - Several early runs on this shared host stalled with no output and no request in the record. Once they were run with OpenCode's own logs on, the log showed `Cannot connect to API` retries: another process on the host had killed the fake gateway by name. Run under another file name, ten consecutive runs of case 1 all completed. It was not OpenCode, and not the overlay.

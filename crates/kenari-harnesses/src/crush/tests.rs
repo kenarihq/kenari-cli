@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use kenari_core::endpoint::Gateway;
 use kenari_core::{Effort, ModelSpec, Preset};
-use kenari_plan::{Depth, EnvValue, Harness, LaunchCx, NoticeLevel, Part, Strategy};
+use kenari_plan::{Depth, EnvValue, Harness, LaunchCx, NoticeLevel, Strategy};
 use serde_json::{json, Value};
 
 use super::*;
@@ -114,6 +114,7 @@ fn view(plan: &LaunchPlan) -> Value {
         "env_remove": plan.env_remove,
         "temp_files": plan.temp_files,
         "shadow_real": shadow.real,
+        "data_shadow": plan.shadow_spec(ShadowId("data")),
         "crushrc_appended": rc(plan).lines().collect::<Vec<_>>(),
         "notices": plan.notices,
     })
@@ -126,11 +127,11 @@ fn the_module_identifies_itself() {
     let meta = Crush.meta();
     assert_eq!((meta.id, meta.name), ("crush", "Crush"));
     assert_eq!(meta.tier, kenari_plan::Tier::One);
-    // Env for the key, Overlay for the temp file that names the data directory,
-    // ShadowHome for the config directory (R68).
+    // Env for the key, ShadowHome for the config directory and the data directory (R68).
+    // No temp file any more, so no Overlay.
     assert_eq!(
         Crush.strategies(None),
-        &[Strategy::Env, Strategy::Overlay, Strategy::ShadowHome]
+        &[Strategy::Env, Strategy::ShadowHome]
     );
     assert!(Crush.strategies(None).iter().all(|s| s.is_launch()));
 }
@@ -201,33 +202,109 @@ fn options_are_the_default_model_keys() {
 // --- the plan ----------------------------------------------------------------------------
 
 #[test]
-fn the_plan_moves_the_config_directory_and_isolates_the_data_directory() {
+fn the_plan_moves_the_config_directory_and_leaves_the_data_directory_alone_without_a_pin() {
     let plan = launch(&World::new(catalog("rich")));
+    assert_eq!(plan.shadows.len(), 1);
     let shadow = plan.shadows.first().unwrap();
+    assert_eq!(shadow.id, ShadowId("home"));
     assert_eq!(shadow.real, PathBuf::from("/home/u/.config/crush"));
-    let get = |name: &str| {
-        plan.env_set
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.clone())
-            .unwrap_or_else(|| panic!("no {name}"))
-    };
+    let get = |name: &str| plan.env_set.iter().find(|(n, _)| n == name);
     assert_eq!(
-        get("CRUSH_GLOBAL_CONFIG"),
-        EnvValue::ShadowPath(ShadowId("home"))
+        get("CRUSH_GLOBAL_CONFIG").map(|(_, v)| v),
+        Some(&EnvValue::ShadowPath(ShadowId("home")))
     );
-    // A directory next to a temp file in the run directory; Crush creates it when it first
-    // writes there.
-    assert_eq!(
-        get("CRUSH_GLOBAL_DATA"),
-        EnvValue::Concat(vec![
-            Part::TempPath(DATA_ANCHOR),
-            Part::Lit(".d".to_string())
-        ])
-    );
-    assert_eq!(plan.temp_files.len(), 1);
-    assert_eq!(plan.temp_files[0].id, DATA_ANCHOR);
+    // Nothing chooses a model, so nothing in the data file can override it: the real data
+    // directory is used as it is, and Crush's own migrations write where they always do.
+    assert!(get("CRUSH_GLOBAL_DATA").is_none());
+    assert!(plan.temp_files.is_empty());
     assert!(plan.router.is_none());
+}
+
+#[test]
+fn a_pinned_model_mirrors_the_data_directory_and_hides_only_the_two_model_picks() {
+    for pins in [
+        (Some("glm-5-2"), None),
+        (None, Some("glm-5-2")),
+        (Some("glm-5-2"), Some("gemini-3-7-flash")),
+    ] {
+        let mut w = World::new(catalog("live"));
+        w.choices.model = pins.0.map(str::to_string);
+        w.choices.small_model = pins.1.map(str::to_string);
+        let plan = launch(&w);
+        let ids: Vec<&str> = plan.shadows.iter().map(|s| s.id.0).collect();
+        assert_eq!(ids, ["home", "data"], "{pins:?}");
+        let data = plan.shadow_spec(ShadowId("data")).unwrap();
+        assert_eq!(data.real, PathBuf::from("/home/u/.local/share/crush"));
+        // One owned file, which keeps everything but the two picks and keeps what the
+        // session saves: provider keys typed into a dialog, a refreshed login, a theme.
+        assert_eq!(data.files.len(), 1);
+        assert_eq!(data.files[0].rel, PathBuf::from("crush.json"));
+        match &data.files[0].content {
+            ShadowContent::MergeBack { format, edits } => {
+                assert_eq!(*format, kenari_plan::Format::Json);
+                assert_eq!(
+                    edits,
+                    &vec![
+                        kenari_plan::Edit::Remove {
+                            pointer: "/models/large".into()
+                        },
+                        kenari_plan::Edit::Remove {
+                            pointer: "/models/small".into()
+                        },
+                    ]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let get = |name: &str| plan.env_set.iter().find(|(n, _)| n == name).unwrap();
+        assert_eq!(
+            get("CRUSH_GLOBAL_DATA").1,
+            EnvValue::ShadowPath(ShadowId("data"))
+        );
+        // The one-line temp-file workaround is gone.
+        assert!(plan.temp_files.is_empty());
+    }
+}
+
+#[test]
+fn the_real_data_directory_follows_crushs_own_rules() {
+    let real = |w: World| {
+        let mut w = w;
+        w.choices.model = Some("glm-5-2".into());
+        launch(&w)
+            .shadow_spec(ShadowId("data"))
+            .unwrap()
+            .real
+            .clone()
+    };
+    let rich = || World::new(catalog("live"));
+    assert_eq!(
+        real(rich().env("XDG_DATA_HOME", "/xdg")),
+        PathBuf::from("/xdg/crush")
+    );
+    // Crush's own variable names the directory itself and wins.
+    assert_eq!(
+        real(
+            rich()
+                .env("XDG_DATA_HOME", "/xdg")
+                .env("CRUSH_GLOBAL_DATA", "/own/data")
+        ),
+        PathBuf::from("/own/data")
+    );
+    // Windows: %LOCALAPPDATA%\crush, else under the profile (pure, so it runs everywhere).
+    let home = Path::new("/home/u");
+    assert_eq!(
+        data_dir(None, None, Some("/local"), home, true),
+        PathBuf::from("/local/crush")
+    );
+    assert_eq!(
+        data_dir(None, None, None, home, true),
+        PathBuf::from("/home/u/AppData/Local/crush")
+    );
+    assert_eq!(
+        data_dir(None, Some("/xdg"), Some("/local"), home, true),
+        PathBuf::from("/xdg/crush")
+    );
 }
 
 #[test]
@@ -302,10 +379,21 @@ fn client_server_mode_is_switched_off_because_the_server_would_not_see_kenari() 
 }
 
 #[test]
-fn an_ambient_data_directory_is_reported_as_replaced() {
+fn an_ambient_data_directory_is_used_and_not_called_replaced() {
+    // Without a pin nothing touches it. With one it is the directory that is mirrored.
     let w = World::new(catalog("rich")).env("CRUSH_GLOBAL_DATA", "/mine");
-    let text = all_notice_text(&launch(&w));
-    assert!(text.contains("ignoring CRUSH_GLOBAL_DATA from your environment"));
+    let plan = launch(&w);
+    assert!(plan.env_set.iter().all(|(n, _)| n != "CRUSH_GLOBAL_DATA"));
+    assert!(!all_notice_text(&plan).contains("CRUSH_GLOBAL_DATA"));
+    let mut w = World::new(catalog("live")).env("CRUSH_GLOBAL_DATA", "/mine");
+    w.choices.model = Some("glm-5-2".into());
+    assert!(!all_notice_text(&launch(&w)).contains("CRUSH_GLOBAL_DATA"));
+}
+
+#[test]
+fn a_session_pick_is_kept_so_the_notice_does_not_say_otherwise() {
+    let plan = launch(&World::new(catalog("rich")));
+    assert!(!all_notice_text(&plan).contains("not kept"));
 }
 
 // --- the crushrc -------------------------------------------------------------------------

@@ -188,6 +188,7 @@ Some harnesses can only be redirected by moving their whole config or home dir. 
 3. Write each owned file as the user's file (parsed) merged with the Kenari block. Comments are lost only in the temporary copy. The key placeholder is filled in only in a file the plan owns whole (`ShadowContent::Replace`, like a temp file), never in the merged text of a user's own file (R72).
 4. Launch with the env var pointing at the shadow.
 5. On exit, if the harness replaced one of our symlinks with a real file (an atomic save), copy it back to the real home, but only if the real file hasn't changed since launch. Otherwise warn and keep both.
+6. An owned file is never copied back as it is, because it holds the Kenari edits. A `ShadowContent::MergeBack` file is the exception: for a harness that saves its own state in a file kenari only edits (Crush's data `crush.json` holds typed provider keys and refreshed logins), what the session changed in it, compared with the text kenari wrote, is applied to the real file under the same rules as step 5 (the real file unchanged since launch, else a conflict copy). What kenari removed from the copy and the session left alone stays in the real file.
 
 **Write-back follows a destination symlink, on purpose (R19).** Dotfile managers keep files such as `auth.json` as symlinks into a repository, and a harness saving natively would write through that link (or its own rename would replace it, which the user would then have to repair). Write-back mirrors the native save: when the real file is a symlink, the session's version is written to what it points at, and the link itself stays. This differs from §5.6, which refuses symlinked targets, because §5.6 writes files kenari chose to edit, while here the file is one the harness itself owns and was already going to write. The exceptions stay strict: a conflict copy is never written through a link, and kenari never creates or replaces a link.
 
@@ -515,7 +516,7 @@ Tier 1 means launch support plus a full canary run. Tier 2 means persistent supp
 | OpenCode | CLI · active | Env `KENARI_API_KEY` + Overlay `OPENCODE_CONFIG_CONTENT` | PatchedFile `opencode.json(c)` (opt-in) | Chat, Messages and Responses, each model naming its own `provider.{npm,api}`; `options.baseURL` is the gateway `/v1` (R60) | 1 |
 | Kilo CLI | CLI · active | Env + Overlay `KILO_CONFIG_CONTENT` | PatchedFile `~/.config/kilo/kilo.jsonc` + `auth.json` | Chat, Messages, Responses (`/v1` style, as OpenCode) | 1 |
 | Pi | CLI · active | ShadowHome `PI_CODING_AGENT_DIR` (`models.json`) + Flags | none | Chat, Responses, Messages (root) | 1 |
-| Crush | CLI · active | ShadowHome `CRUSH_GLOBAL_CONFIG` (a `crushrc` that `source`s the user's, then `provider add kenari …`) | none | Chat, Messages (root, to be verified) | 1 |
+| Crush | CLI · active | ShadowHome `CRUSH_GLOBAL_CONFIG` (a `crushrc` that `source`s the user's, then `provider add kenari …`), plus, only when a model is pinned, ShadowHome `CRUSH_GLOBAL_DATA` whose `crush.json` is a `MergeBack` removing `models.large` and `models.small` (R63) | none | Chat, Messages (root) | 1 |
 | Factory Droid | CLI · active | Overlay `--settings` (`customModels`) | none | Chat, Responses, Messages | 1 |
 | Kimi Code | CLI · active | ShadowHome `KIMI_CODE_HOME` (merged `config.toml`), or Env `KIMI_MODEL_*` for single-model runs | none | Chat, Responses, Messages | 1 |
 | Mistral Vibe | CLI · active | ShadowHome `VIBE_HOME` (merged `config.toml`) | none | Chat, Responses, Messages | 1 |
@@ -590,4 +591,4 @@ These are factual checks, not design questions, and the canary settles them.
 - Whether Copilot's Custom Endpoint accepts a provider whose `apiKey` is a placeholder when `requestHeaders.Authorization` is set.
 - How Junie `--model-location` merges, and whether Hermes `--provider <custom>` accepts named custom providers.
 - How the Crush client/server split behaves when a Crush server is already running with different env.
-- Whether Pi, Kimi, Vibe, Crush and Hermes all tolerate symlinked entries in a ShadowHome, and which of them save atomically (which triggers writeback).
+- Whether Pi, Kimi, Vibe, Crush and Hermes all tolerate symlinked entries in a ShadowHome, and which of them save atomically (which triggers writeback). Crush: resolved 2026-10-07 for both shadows (docs/smoke/crush.md): it reads through the links and saves `crush.json` atomically, which is why its data file is a `MergeBack`.

@@ -25,29 +25,37 @@ expression: view(&launch(&w))
     [
       "CRUSH_GLOBAL_DATA",
       {
-        "kind": "concat",
-        "value": [
-          {
-            "kind": "temp-path",
-            "value": "crush-data"
-          },
-          {
-            "kind": "lit",
-            "value": ".d"
-          }
-        ]
+        "kind": "shadow-path",
+        "value": "data"
       }
     ]
   ],
   "env_remove": [],
-  "temp_files": [
-    {
-      "id": "crush-data",
-      "name": "crush-data",
-      "contents": "kenari: this file only names the directory next to it, crush-data.d, which is this session's Crush data directory (CRUSH_GLOBAL_DATA). It is removed with the session.\n"
-    }
-  ],
+  "temp_files": [],
   "shadow_real": "/home/u/cfg/crush",
+  "data_shadow": {
+    "id": "data",
+    "real": "/home/u/.local/share/crush",
+    "files": [
+      {
+        "rel": "crush.json",
+        "content": {
+          "kind": "merge-back",
+          "format": "json",
+          "edits": [
+            {
+              "op": "remove",
+              "pointer": "/models/large"
+            },
+            {
+              "op": "remove",
+              "pointer": "/models/small"
+            }
+          ]
+        }
+      }
+    ]
+  },
   "crushrc_appended": [
     "# Kenari, added by `kenari crush` for this session. Not saved anywhere.",
     "provider add kenari --type openai-compat --name Kenari --base-url https://kenari.id/v1 --api-key \"$KENARI_API_KEY\" --discover-models false --extra-header X-Kenari-Client 'kenari/0.1.0 crush/0.97.1'",
