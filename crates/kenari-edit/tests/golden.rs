@@ -34,9 +34,17 @@ fn check(case: Case) {
     if std::env::var_os("KENARI_BLESS").is_some() {
         std::fs::write(&expected_path, &out).unwrap();
     }
-    let expected = std::fs::read_to_string(&expected_path)
-        .unwrap_or_else(|_| panic!("missing {}; run with KENARI_BLESS=1", expected_path.display()));
-    assert_eq!(out, expected, "{}: output differs from golden file", case.name);
+    let expected = std::fs::read_to_string(&expected_path).unwrap_or_else(|_| {
+        panic!(
+            "missing {}; run with KENARI_BLESS=1",
+            expected_path.display()
+        )
+    });
+    assert_eq!(
+        out, expected,
+        "{}: output differs from golden file",
+        case.name
+    );
 
     // The edited file still parses, and kenari's keys are in it.
     let doc = parse(case.format, &out).unwrap();
@@ -111,7 +119,10 @@ fn zed_settings_keep_trailing_commas_and_header_comments() {
                     ]
                 }),
             ),
-            set("/agent/default_model", json!({"provider": "kenari", "model": "glm-5-2"})),
+            set(
+                "/agent/default_model",
+                json!({"provider": "kenari", "model": "glm-5-2"}),
+            ),
         ],
     });
 }

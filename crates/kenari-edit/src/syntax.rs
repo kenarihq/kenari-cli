@@ -155,7 +155,10 @@ impl Parser<'_> {
                 })
             }
             Some(b'-' | b'0'..=b'9') => {
-                while matches!(self.peek(), Some(b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')) {
+                while matches!(
+                    self.peek(),
+                    Some(b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                ) {
                     self.pos += 1;
                 }
                 match serde_json::from_str::<Value>(&self.text[start..self.pos]) {
@@ -188,7 +191,9 @@ impl Parser<'_> {
                 }
                 Err(self.err("unexpected word, expected true, false or null"))
             }
-            Some(b'\'') => Err(self.err("single-quoted strings are not valid JSON, use double quotes")),
+            Some(b'\'') => {
+                Err(self.err("single-quoted strings are not valid JSON, use double quotes"))
+            }
             Some(_) => Err(self.err("unexpected character, expected a value")),
             None => Err(self.err("unexpected end of input, expected a value")),
         }
@@ -267,7 +272,9 @@ impl Parser<'_> {
                 Some(at) => {
                     self.skip_trivia()?;
                     if self.strict && self.peek() == Some(close) {
-                        return Err(self.err_at(at, "trailing commas are not allowed in plain JSON"));
+                        return Err(
+                            self.err_at(at, "trailing commas are not allowed in plain JSON")
+                        );
                     }
                 }
                 None => {
@@ -284,7 +291,11 @@ impl Parser<'_> {
                 }
             }
         }
-        let kind = if object { Kind::Object(items) } else { Kind::Array(items) };
+        let kind = if object {
+            Kind::Object(items)
+        } else {
+            Kind::Array(items)
+        };
         Ok(Node {
             start,
             end: self.pos,
@@ -327,7 +338,11 @@ pub(crate) fn eol_before(text: &str, pos: usize) -> Option<usize> {
         p -= 1;
     }
     if p > 0 && b[p - 1] == b'\n' {
-        return Some(if p > 1 && b[p - 2] == b'\r' { p - 2 } else { p - 1 });
+        return Some(if p > 1 && b[p - 2] == b'\r' {
+            p - 2
+        } else {
+            p - 1
+        });
     }
     None
 }
@@ -476,7 +491,10 @@ mod tests {
         let b = t.find("\"b\"").unwrap();
         assert_eq!(line_indent(t, b), "  ");
         assert_eq!(&t[eol_before(t, b).unwrap()..b], "\r\n  ");
-        assert_eq!(eol_before(t, t.find("\"a\"").unwrap()).map(|p| &t[p..p + 2]), Some("\r\n"));
+        assert_eq!(
+            eol_before(t, t.find("\"a\"").unwrap()).map(|p| &t[p..p + 2]),
+            Some("\r\n")
+        );
         assert_eq!(eol_before("{ \"a\": 1 }", 2), None);
     }
 }

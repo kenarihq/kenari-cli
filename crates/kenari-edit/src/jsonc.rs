@@ -134,12 +134,12 @@ impl Backend for Ed {
     fn insert_root(&mut self, value: &Value) -> Result<(), EditError> {
         let eol = syntax::eol_of(&self.text);
         let body = render_value(value, "", &Style::default_for(eol), false);
-        if self.text.trim().is_empty() {
-            let bom = if self.text.starts_with('\u{feff}') {
-                "\u{feff}"
-            } else {
-                ""
-            };
+        let bom = if self.text.starts_with('\u{feff}') {
+            "\u{feff}"
+        } else {
+            ""
+        };
+        if self.text.trim_start_matches('\u{feff}').trim().is_empty() {
             self.text = format!("{bom}{body}{eol}");
         } else {
             if !self.text.ends_with('\n') {
@@ -178,6 +178,17 @@ impl Backend for Ed {
         let path = find_path(root, parent).ok_or_else(|| missing(parent))?;
         let container = node_at(root, &path);
         let is_object = matches!(container.kind, Kind::Object(_));
+        // For an array, `key` is `-` (append) or the index to insert before.
+        let before = if is_object {
+            None
+        } else {
+            pointer::index(key).filter(|i| *i < container.items().map_or(0, <[_]>::len))
+        };
+        if let Some(j) = before {
+            let splices = insert_before_splices(view.text, container, j, value, raw, &view.style);
+            self.splice(splices);
+            return Ok(());
+        }
         let splices = insert_splices(
             view.text,
             container,
@@ -284,7 +295,7 @@ fn detect_style(text: &str, root: Option<&Node>, strict: bool) -> Style {
         }
         if tc.is_none() {
             if let Some(last) = items.last() {
-                if syntax::eol_before(text, last.start).is_some() {
+                if text[node.start..last.start].contains('\n') {
                     tc = Some(last.comma.is_some());
                 }
             }
@@ -359,7 +370,11 @@ fn render_value(value: &Value, base: &str, style: &Style, tc: bool) -> String {
             if scalars {
                 let line = format!(
                     "[{}]",
-                    items.iter().map(Value::to_string).collect::<Vec<_>>().join(", ")
+                    items
+                        .iter()
+                        .map(Value::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
                 if base.len() + line.chars().count() <= 80 {
                     return line;
@@ -409,7 +424,7 @@ fn insert_splices(
 
     if let Some(last) = items.last() {
         let end = last.node.end;
-        if syntax::eol_before(text, last.start).is_some() {
+        if text[open..last.start].contains('\n') {
             let indent = syntax::line_indent(text, last.start);
             let tc = last.comma.is_some();
             let line = format!("{eol}{indent}{}", body(indent, tc));
@@ -485,6 +500,37 @@ fn insert_splices(
     }
 }
 
+/// Plan the text to add an array element in front of element `j`: the exact inverse of
+/// removing a non-last element.
+fn insert_before_splices(
+    text: &str,
+    container: &Node,
+    j: usize,
+    value: &Value,
+    raw: Option<&str>,
+    style: &Style,
+) -> Vec<Splice> {
+    let items = container.items().unwrap_or_default();
+    let it = &items[j];
+    let tc = items.last().is_some_and(|l| l.comma.is_some());
+    let body = |base: &str| raw.map_or_else(|| render_value(value, base, style, tc), str::to_string);
+    match syntax::eol_before(text, it.start) {
+        Some(lead) => {
+            let indent = syntax::line_indent(text, it.start);
+            vec![Splice {
+                start: lead,
+                end: lead,
+                text: format!("{}{indent}{},", style.eol, body(indent)),
+            }]
+        }
+        None => vec![Splice {
+            start: it.start,
+            end: it.start,
+            text: format!("{}, ", body(syntax::line_indent(text, container.start))),
+        }],
+    }
+}
+
 /// Plan the deletion of item `idx` of `container`, the exact inverse of
 /// `insert_splices` for the item it appended.
 fn remove_splices(text: &str, container: &Node, idx: usize) -> Vec<Splice> {
@@ -511,7 +557,9 @@ fn remove_splices(text: &str, container: &Node, idx: usize) -> Vec<Splice> {
         }
     } else {
         match it.comma {
-            Some(c) if has_next => splices.push(del(it.start, syntax::skip_blanks_fwd(text, c + 1))),
+            Some(c) if has_next => {
+                splices.push(del(it.start, syntax::skip_blanks_fwd(text, c + 1)))
+            }
             Some(c) => splices.push(del(syntax::skip_blanks_back(text, it.start), c + 1)),
             None => {
                 if has_prev {
@@ -532,7 +580,11 @@ fn remove_splices(text: &str, container: &Node, idx: usize) -> Vec<Splice> {
         let (open, close) = (container.start + 1, container.end - 1);
         let kept: String = text[open..close]
             .char_indices()
-            .filter(|(i, _)| !splices.iter().any(|s| (s.start..s.end).contains(&(open + i))))
+            .filter(|(i, _)| {
+                !splices
+                    .iter()
+                    .any(|s| (s.start..s.end).contains(&(open + i)))
+            })
             .map(|(_, c)| c)
             .collect();
         if kept.trim().is_empty() {

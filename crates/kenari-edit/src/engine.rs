@@ -21,8 +21,9 @@ pub(crate) trait Backend {
     fn insert_root(&mut self, value: &Value) -> Result<(), EditError>;
     /// Remove the root value, leaving whatever text surrounded it.
     fn remove_root(&mut self) -> Result<(), EditError>;
-    /// Append `value` to the object or array at `parent` (under `key` for objects).
-    /// `raw` is source text to use instead of rendering `value`.
+    /// Add `value` to the container at `parent`. In an object it goes last, under
+    /// `key`. In an array `key` is `-` (append) or the index to insert before. `raw` is
+    /// source text to use instead of rendering `value`.
     fn insert_child(
         &mut self,
         parent: &[String],
@@ -273,15 +274,13 @@ impl<B: Backend> Engine<'_, B> {
         let doc = self.snap()?;
         match resolve(&doc, &segs, false)? {
             Res::Found(Value::Object(_)) => {}
-            Res::Found(other) => {
-                return Err(pointer::bad(
-                    pointer_str,
-                    &format!(
-                        "holds {}, not an object, so it cannot be merged into; use set to replace it",
-                        kind(&other)
-                    ),
-                ))
-            }
+            Res::Found(other) => return Err(pointer::bad(
+                pointer_str,
+                &format!(
+                    "holds {}, not an object, so it cannot be merged into; use set to replace it",
+                    kind(&other)
+                ),
+            )),
             _ => self.ensure_container(&segs)?,
         }
         self.merge_object(&segs, obj)
@@ -333,7 +332,7 @@ impl<B: Backend> Engine<'_, B> {
         Ok(())
     }
 
-    fn upsert(&mut self, pointer_str: &str, key: &str, value: &Value, ) -> Result<(), EditError> {
+    fn upsert(&mut self, pointer_str: &str, key: &str, value: &Value) -> Result<(), EditError> {
         let Some(id) = value.get(key).cloned() else {
             return Err(pointer::bad(
                 pointer_str,
@@ -368,7 +367,10 @@ impl<B: Backend> Engine<'_, B> {
         }
         let doc = self.snap()?;
         let Res::Found(Value::Array(items)) = resolve(&doc, &segs, false)? else {
-            return Err(pointer::bad(pointer_str, "the array disappeared while editing"));
+            return Err(pointer::bad(
+                pointer_str,
+                "the array disappeared while editing",
+            ));
         };
         match items
             .iter()
@@ -419,10 +421,15 @@ pub(crate) fn revert<B: Backend>(b: &mut B, applied: &Applied) -> Result<(), Edi
             continue;
         };
         let doc = b.snapshot()?;
-        let found = match resolve(&doc, &segs, true)? {
+        let mut found = match resolve(&doc, &segs, true)? {
             Res::Found(v) => Some(v),
             _ => None,
         };
+        if is_removal(ch) && doc.as_ref().and_then(|d| array_parent(d, &segs)).is_some() {
+            // What sits at that index now is a different element: the removed one
+            // goes back in front of it.
+            found = None;
+        }
         match (&ch.previous, found) {
             (None, Some(current)) => {
                 let empty = match &current {
@@ -448,6 +455,8 @@ pub(crate) fn revert<B: Backend>(b: &mut B, applied: &Applied) -> Result<(), Edi
                         resolve(&doc, parent, true)?,
                         Res::Found(Value::Object(_) | Value::Array(_))
                     ) {
+                        // For an array `last` is the index to insert before (or past
+                        // the end, which appends).
                         b.insert_child(parent, last, prev, ch.previous_raw.as_deref())?;
                     }
                 }

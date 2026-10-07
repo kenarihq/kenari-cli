@@ -3,9 +3,7 @@
 //! inline-table keys and array indexes (arrays of tables included).
 
 use serde_json::{Map, Number, Value};
-use toml_edit::{
-    Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Table, Value as Tv,
-};
+use toml_edit::{Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Table, Value as Tv};
 
 use crate::engine::{self, Backend};
 use crate::{pointer, Applied, Drift, EditError};
@@ -253,7 +251,9 @@ impl Backend for Ed {
 
     fn insert_root(&mut self, value: &Value) -> Result<(), EditError> {
         let Value::Object(map) = value else {
-            return Err(parse_err("a TOML file is a table of keys, not a list or a bare value"));
+            return Err(parse_err(
+                "a TOML file is a table of keys, not a list or a bare value",
+            ));
         };
         *self.doc.as_table_mut() = to_table(map)?;
         Ok(())
@@ -294,12 +294,21 @@ impl Backend for Ed {
                 };
                 t.insert(key, v);
             }
-            Cont::Array(a) => a.push(match raw_value(raw) {
-                Some(v) => v,
-                None => to_tv(value)?,
-            }),
+            Cont::Array(a) => {
+                let v = match raw_value(raw) {
+                    Some(v) => v,
+                    None => to_tv(value)?,
+                };
+                match pointer::index(key).filter(|i| *i < a.len()) {
+                    Some(i) => a.insert(i, v),
+                    None => a.push(v),
+                }
+            }
             Cont::Aot(a) => match to_item(value)? {
-                Item::Table(t) => a.push(t),
+                Item::Table(t) => match pointer::index(key).filter(|i| *i < a.len()) {
+                    Some(i) => a.insert(i, t),
+                    None => a.push(t),
+                },
                 _ => {
                     return Err(pointer::bad(
                         &pointer::from_segments(parent),
@@ -320,9 +329,7 @@ impl Backend for Ed {
         let Some((last, parent)) = segs.split_last() else {
             return self.insert_root(value);
         };
-        let c = self
-            .container(parent)
-            .ok_or_else(|| Self::missing(segs))?;
+        let c = self.container(parent).ok_or_else(|| Self::missing(segs))?;
         match c {
             Cont::Table(t) => {
                 let new = match raw_value(raw) {
@@ -370,9 +377,7 @@ impl Backend for Ed {
         let Some((last, parent)) = segs.split_last() else {
             return self.remove_root();
         };
-        let c = self
-            .container(parent)
-            .ok_or_else(|| Self::missing(segs))?;
+        let c = self.container(parent).ok_or_else(|| Self::missing(segs))?;
         let gone = match c {
             Cont::Table(t) => t.remove(last).is_some(),
             Cont::Inline(t) => t.remove(last).is_some(),
