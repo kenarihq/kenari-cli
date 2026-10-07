@@ -1,6 +1,7 @@
 //! TOML editing on top of `toml_edit`, which keeps comments, key order, spacing and
-//! line endings of everything it does not touch. Pointer segments are table keys,
-//! inline-table keys and array indexes (arrays of tables included).
+//! line endings of everything it does not touch. Pointer segments are table keys and
+//! inline-table keys; the engine reaches arrays (arrays of tables included) only for an
+//! upsert, by the index it has just looked the element up at.
 
 use serde_json::{Map, Number, Value};
 use toml_edit::{Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Table, Value as Tv};
@@ -18,7 +19,20 @@ fn parse_err(message: impl Into<String>) -> EditError {
 
 fn parse_doc(text: &str) -> Result<DocumentMut, EditError> {
     text.parse::<DocumentMut>()
-        .map_err(|e| parse_err(e.to_string()))
+        .map_err(|e| parse_err(describe(text, &e)))
+}
+
+/// `line L column C: message`, built from the error's span and message only.
+/// `TomlError`'s own `Display` quotes the offending source line, and a config file can
+/// hold a key on that line.
+fn describe(text: &str, e: &toml_edit::TomlError) -> String {
+    let Some(span) = e.span() else {
+        return e.message().to_string();
+    };
+    let before = text.get(..span.start).unwrap_or(text);
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    format!("line {line} column {col}: {}", e.message())
 }
 
 pub(crate) fn parse(text: &str) -> Result<Value, EditError> {
@@ -200,20 +214,13 @@ fn to_tv(v: &Value) -> Result<Tv, EditError> {
 /// A value in table position: objects become `[sub.tables]`, arrays of objects become
 /// `[[array.tables]]`, everything else an inline value.
 fn to_item(v: &Value) -> Result<Item, EditError> {
-    to_item_with(v, false)
-}
-
-/// As `to_item`; `inline_arrays` keeps arrays inline even when they hold only objects.
-fn to_item_with(v: &Value, inline_arrays: bool) -> Result<Item, EditError> {
     match v {
-        Value::Object(map) => Ok(Item::Table(to_table_with(map, inline_arrays)?)),
-        Value::Array(items)
-            if !inline_arrays && !items.is_empty() && items.iter().all(Value::is_object) =>
-        {
+        Value::Object(map) => Ok(Item::Table(to_table(map)?)),
+        Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_object) => {
             let mut aot = ArrayOfTables::new();
             for i in items {
                 if let Value::Object(m) = i {
-                    aot.push(to_table_with(m, inline_arrays)?);
+                    aot.push(to_table(m)?);
                 }
             }
             Ok(Item::ArrayOfTables(aot))
@@ -223,13 +230,9 @@ fn to_item_with(v: &Value, inline_arrays: bool) -> Result<Item, EditError> {
 }
 
 fn to_table(map: &Map<String, Value>) -> Result<Table, EditError> {
-    to_table_with(map, false)
-}
-
-fn to_table_with(map: &Map<String, Value>, inline_arrays: bool) -> Result<Table, EditError> {
     let mut t = Table::new();
     for (k, v) in map {
-        t.insert(k, to_item_with(v, inline_arrays)?);
+        t.insert(k, to_item(v)?);
     }
     // A table that only holds sub-tables needs no header of its own: `[a.b]` says it all.
     t.set_implicit(!map.is_empty() && t.iter().all(|(_, i)| !i.is_value()));
@@ -241,7 +244,8 @@ fn to_table_with(map: &Map<String, Value>, inline_arrays: bool) -> Result<Table,
 struct Ed {
     doc: DocumentMut,
     /// Set while reverting: values come back from their JSON form, where an array of
-    /// objects may have been an inline array in the file, so never write `[[x]]` then.
+    /// objects may have been an inline array in the file, so they are always written as
+    /// inline values, never as `[table]` or `[[x]]` sections.
     restoring: bool,
 }
 
@@ -279,11 +283,41 @@ fn child<'a>(c: Cont<'a>, seg: &str) -> Option<Cont<'a>> {
     }
 }
 
+/// A read-only view of a node, to ask questions without cloning the document.
+#[derive(Clone, Copy)]
+enum Node<'a> {
+    /// The root, or one entry of an array of tables.
+    Table(&'a Table),
+    Item(&'a Item),
+    Value(&'a Tv),
+}
+
+fn step<'a>(n: Node<'a>, seg: &str) -> Option<Node<'a>> {
+    match n {
+        Node::Table(t) | Node::Item(Item::Table(t)) => t.get(seg).map(Node::Item),
+        Node::Item(Item::Value(v)) | Node::Value(v) => match v {
+            Tv::InlineTable(t) => t.get(seg).map(Node::Value),
+            Tv::Array(a) => a.get(pointer::index(seg)?).map(Node::Value),
+            _ => None,
+        },
+        Node::Item(Item::ArrayOfTables(a)) => a.get(pointer::index(seg)?).map(Node::Table),
+        Node::Item(Item::None) => None,
+    }
+}
+
 impl Ed {
     fn container(&mut self, segs: &[String]) -> Option<Cont<'_>> {
         let mut cur = Cont::Table(self.doc.as_table_mut());
         for seg in segs {
             cur = child(cur, seg)?;
+        }
+        Some(cur)
+    }
+
+    fn node(&self, segs: &[String]) -> Option<Node<'_>> {
+        let mut cur = Node::Table(self.doc.as_table());
+        for seg in segs {
+            cur = step(cur, seg)?;
         }
         Some(cur)
     }
@@ -300,11 +334,29 @@ fn raw_value(raw: Option<&str>) -> Option<Tv> {
     raw.and_then(|r| r.parse::<Tv>().ok())
 }
 
+/// The value to write: the user's own text when revert has it, else rendered.
+fn inline_value(raw: Option<&str>, value: &Value) -> Result<Tv, EditError> {
+    match raw_value(raw) {
+        Some(v) => Ok(v),
+        None => to_tv(value),
+    }
+}
+
 /// A value with its surrounding whitespace and comments removed, as the file spells it.
 fn bare(v: &Tv) -> String {
     let mut v = v.clone();
     *v.decor_mut() = Decor::default();
     v.to_string()
+}
+
+fn dotted(n: Node<'_>) -> bool {
+    match n {
+        Node::Table(t) | Node::Item(Item::Table(t)) => t.is_dotted(),
+        Node::Item(Item::Value(Tv::InlineTable(t))) | Node::Value(Tv::InlineTable(t)) => {
+            t.is_dotted()
+        }
+        _ => false,
+    }
 }
 
 impl Backend for Ed {
@@ -313,26 +365,41 @@ impl Backend for Ed {
     }
 
     fn raw(&self, segs: &[String]) -> Result<Option<String>, EditError> {
-        let Some((last, parent)) = segs.split_last() else {
-            return Ok(None);
-        };
-        let mut copy = Ed {
-            doc: self.doc.clone(),
-            restoring: false,
-        };
-        let Some(c) = copy.container(parent) else {
-            return Ok(None);
-        };
-        Ok(match c {
-            Cont::Table(t) => t.get(last).and_then(Item::as_value).map(bare),
-            Cont::Inline(t) => t.get(last).map(bare),
-            Cont::Array(a) => pointer::index(last).and_then(|i| a.get(i)).map(bare),
-            Cont::Aot(_) => None,
+        Ok(match self.node(segs) {
+            Some(Node::Item(Item::Value(v)) | Node::Value(v)) => Some(bare(v)),
+            _ => None,
         })
     }
 
     fn restoring(&mut self, on: bool) {
         self.restoring = on;
+    }
+
+    fn check_inside(&self, container: &[String]) -> Result<(), EditError> {
+        let mut cur = Node::Table(self.doc.as_table());
+        for (i, seg) in container.iter().enumerate() {
+            let Some(next) = step(cur, seg) else {
+                return Ok(());
+            };
+            if dotted(next) {
+                return Err(pointer::bad(
+                    &pointer::from_segments(&container[..=i]),
+                    "is a dotted-key table (written like `a.b = 1`), which kenari does not \
+                     edit because its parent cannot be restored. Rewrite it as a [table] or \
+                     an inline table first",
+                ));
+            }
+            cur = next;
+        }
+        Ok(())
+    }
+
+    fn is_table(&self, segs: &[String]) -> bool {
+        !segs.is_empty()
+            && matches!(
+                self.node(segs),
+                Some(Node::Table(_) | Node::Item(Item::Table(_) | Item::ArrayOfTables(_)))
+            )
     }
 
     fn insert_root(&mut self, value: &Value) -> Result<(), EditError> {
@@ -365,7 +432,8 @@ impl Backend for Ed {
             Cont::Table(t) => {
                 let item = match raw_value(raw) {
                     Some(v) => Item::Value(v),
-                    None => to_item_with(value, restoring)?,
+                    None if restoring => Item::Value(to_tv(value)?),
+                    None => to_item(value)?,
                 };
                 // A table kenari made for a child to live in needs no header of its
                 // own once the child is a table with a header.
@@ -375,10 +443,7 @@ impl Backend for Ed {
                 t.insert(key, item);
             }
             Cont::Inline(t) => {
-                let mut v = match raw_value(raw) {
-                    Some(v) => v,
-                    None => to_tv(value)?,
-                };
+                let mut v = inline_value(raw, value)?;
                 // The space before `}` sits on the last value's decor; it moves to the
                 // new last value so `{ a = 1 }` becomes `{ a = 1, b = 2 }`.
                 if let Some((_, last)) = t.iter_mut().last() {
@@ -390,21 +455,9 @@ impl Backend for Ed {
                 }
                 t.insert(key, v);
             }
-            Cont::Array(a) => {
-                let v = match raw_value(raw) {
-                    Some(v) => v,
-                    None => to_tv(value)?,
-                };
-                match pointer::index(key).filter(|i| *i < a.len()) {
-                    Some(i) => a.insert(i, v),
-                    None => a.push(v),
-                }
-            }
+            Cont::Array(a) => a.push(inline_value(raw, value)?),
             Cont::Aot(a) => match to_item(value)? {
-                Item::Table(t) => match pointer::index(key).filter(|i| *i < a.len()) {
-                    Some(i) => a.insert(i, t),
-                    None => a.push(t),
-                },
+                Item::Table(t) => a.push(t),
                 _ => {
                     return Err(pointer::bad(
                         &pointer::from_segments(parent),
@@ -425,51 +478,34 @@ impl Backend for Ed {
         let Some((last, parent)) = segs.split_last() else {
             return self.insert_root(value);
         };
-        let restoring = self.restoring;
         let c = self.container(parent).ok_or_else(|| Self::missing(segs))?;
         match c {
             Cont::Table(t) => {
-                let new = match raw_value(raw) {
-                    Some(v) => Item::Value(v),
-                    None => to_item_with(value, restoring)?,
-                };
-                let old_is_value = t.get(last).ok_or_else(|| Self::missing(segs))?.is_value();
-                let mut new = new;
-                if old_is_value != new.is_value() {
-                    swap_kind(t, last, &mut new);
+                let new = inline_value(raw, value)?;
+                match t.get_mut(last).ok_or_else(|| Self::missing(segs))? {
+                    Item::Value(slot) => replace_value(slot, new),
+                    // Only revert gets here, when the user has since turned the value
+                    // into a table: the old value goes back in its place.
+                    other => *other = Item::Value(new),
                 }
-                let slot = t.get_mut(last).ok_or_else(|| Self::missing(segs))?;
-                replace_item(slot, new);
             }
             Cont::Inline(t) => {
-                let new = match raw_value(raw) {
-                    Some(v) => v,
-                    None => to_tv(value)?,
-                };
+                let new = inline_value(raw, value)?;
                 let slot = t.get_mut(last).ok_or_else(|| Self::missing(segs))?;
                 replace_value(slot, new);
             }
             Cont::Array(a) => {
-                let new = match raw_value(raw) {
-                    Some(v) => v,
-                    None => to_tv(value)?,
-                };
+                let new = inline_value(raw, value)?;
                 let slot = pointer::index(last)
                     .and_then(|i| a.get_mut(i))
                     .ok_or_else(|| Self::missing(segs))?;
                 replace_value(slot, new);
             }
-            Cont::Aot(a) => {
-                let Item::Table(new) = to_item(value)? else {
-                    return Err(pointer::bad(
-                        &pointer::from_segments(segs),
-                        "an array of tables can only hold tables",
-                    ));
-                };
-                let slot = pointer::index(last)
-                    .and_then(|i| a.get_mut(i))
-                    .ok_or_else(|| Self::missing(segs))?;
-                replace_table(slot, new);
+            Cont::Aot(_) => {
+                return Err(pointer::bad(
+                    &pointer::from_segments(segs),
+                    "an entry of an array of tables cannot be replaced exactly",
+                ))
             }
         }
         Ok(())
@@ -482,15 +518,7 @@ impl Backend for Ed {
         let c = self.container(parent).ok_or_else(|| Self::missing(segs))?;
         let last_of_aot = matches!(&c, Cont::Aot(a) if a.len() == 1);
         let gone = match c {
-            Cont::Table(t) => {
-                let removed = t.remove(last).is_some();
-                // A table kenari made only to hold this key has no header while it is
-                // empty and implicit, and would vanish: keep it as the empty table it is.
-                if t.is_empty() && t.is_implicit() {
-                    t.set_implicit(false);
-                }
-                removed
-            }
+            Cont::Table(t) => t.remove(last).is_some(),
             Cont::Inline(t) => {
                 let was_last = t.iter().last().is_some_and(|(k, _)| k == last.as_str());
                 let removed = t.remove(last);
@@ -529,80 +557,9 @@ impl Backend for Ed {
     }
 }
 
-/// Swap in a new value but keep what surrounds the old one: indentation, the
-/// trailing `# comment`, or for a table its header comments and its place in the file.
-fn replace_item(slot: &mut Item, mut new: Item) {
-    match (&*slot, &mut new) {
-        (Item::Value(old), Item::Value(n)) => *n.decor_mut() = old.decor().clone(),
-        (Item::Table(old), Item::Table(n)) => {
-            *n.decor_mut() = old.decor().clone();
-            n.set_position(old.position());
-            n.set_implicit(old.is_implicit() && n.is_implicit());
-        }
-        (old, n) if !old.is_value() && !n.is_value() => {
-            // `[t]` <-> `[[t]]`: the header comments stay with the (first) header.
-            if let (Some(d), Some(first)) = (
-                first_table(old).map(|t| (t.decor().clone(), t.position())),
-                first_table_mut(n),
-            ) {
-                *first.decor_mut() = d.0;
-                first.set_position(d.1);
-            }
-        }
-        _ => {}
-    }
-    *slot = new;
-}
-
-fn first_table(i: &Item) -> Option<&Table> {
-    match i {
-        Item::Table(t) => Some(t),
-        Item::ArrayOfTables(a) => a.get(0),
-        _ => None,
-    }
-}
-
-fn first_table_mut(i: &mut Item) -> Option<&mut Table> {
-    match i {
-        Item::Table(t) => Some(t),
-        Item::ArrayOfTables(a) => a.get_mut(0),
-        _ => None,
-    }
-}
-
-/// A `key = value` becoming a `[table]`, or the reverse: the comment lines above it
-/// move between the key (where `toml_edit` keeps them for values) and the header (where
-/// it keeps them for tables), and the key forgets the spacing it had around its `=`.
-fn swap_kind(t: &mut Table, key: &str, new: &mut Item) {
-    let old_is_value = t.get(key).is_some_and(Item::is_value);
-    if old_is_value {
-        let prefix = t.key(key).and_then(|k| k.leaf_decor().prefix().cloned());
-        if let (Some(p), Some(first)) = (prefix, first_table_mut(new)) {
-            first.decor_mut().set_prefix(p);
-        }
-    } else {
-        let prefix = t
-            .get(key)
-            .and_then(first_table)
-            .and_then(|f| f.decor().prefix().cloned());
-        if let Some(mut k) = t.key_mut(key) {
-            // Back to `key = value`: the canonical spacing around `=`.
-            *k.leaf_decor_mut() = Decor::new(prefix.unwrap_or_default(), " ");
-        }
-        return;
-    }
-    if let Some(mut k) = t.key_mut(key) {
-        k.leaf_decor_mut().clear();
-    }
-}
-
+/// Swap in a new value but keep what surrounds the old one: indentation and the
+/// trailing `# comment`.
 fn replace_value(slot: &mut Tv, mut new: Tv) {
     *new.decor_mut() = slot.decor().clone();
-    *slot = new;
-}
-
-fn replace_table(slot: &mut Table, mut new: Table) {
-    *new.decor_mut() = slot.decor().clone();
-    new.set_position(slot.position());
     *slot = new;
 }

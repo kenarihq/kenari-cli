@@ -178,17 +178,7 @@ impl Backend for Ed {
         let path = find_path(root, parent).ok_or_else(|| missing(parent))?;
         let container = node_at(root, &path);
         let is_object = matches!(container.kind, Kind::Object(_));
-        // For an array, `key` is `-` (append) or the index to insert before.
-        let before = if is_object {
-            None
-        } else {
-            pointer::index(key).filter(|i| *i < container.items().map_or(0, <[_]>::len))
-        };
-        if let Some(j) = before {
-            let splices = insert_before_splices(view.text, container, j, value, raw, &view.style);
-            self.splice(splices);
-            return Ok(());
-        }
+        // In an array the element is appended and `key` is not used.
         let splices = insert_splices(
             view.text,
             container,
@@ -288,7 +278,7 @@ fn detect_style(text: &str, root: Option<&Node>, strict: bool) -> Style {
                 // A container at `depth` holds items nested `depth + 1` levels deep.
                 let levels = depth + 1;
                 let n = indent.len() / levels;
-                if n >= 1 && indent.len() % levels == 0 {
+                if n >= 1 && n * levels == indent.len() {
                     unit = Some(indent[..n].to_string());
                 }
             }
@@ -497,38 +487,6 @@ fn insert_splices(
             end: at,
             text: format!("{eol}{indent}{}{comma}", body(&indent, tc)),
         }]
-    }
-}
-
-/// Plan the text to add an array element in front of element `j`: the exact inverse of
-/// removing a non-last element.
-fn insert_before_splices(
-    text: &str,
-    container: &Node,
-    j: usize,
-    value: &Value,
-    raw: Option<&str>,
-    style: &Style,
-) -> Vec<Splice> {
-    let items = container.items().unwrap_or_default();
-    let it = &items[j];
-    let tc = items.last().is_some_and(|l| l.comma.is_some());
-    let body =
-        |base: &str| raw.map_or_else(|| render_value(value, base, style, tc), str::to_string);
-    match syntax::eol_before(text, it.start) {
-        Some(lead) => {
-            let indent = syntax::line_indent(text, it.start);
-            vec![Splice {
-                start: lead,
-                end: lead,
-                text: format!("{}{indent}{},", style.eol, body(indent)),
-            }]
-        }
-        None => vec![Splice {
-            start: it.start,
-            end: it.start,
-            text: format!("{}, ", body(syntax::line_indent(text, container.start))),
-        }],
     }
 }
 

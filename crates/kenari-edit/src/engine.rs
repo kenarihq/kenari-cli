@@ -1,13 +1,19 @@
-//! The edit semantics shared by every surgical format: what `Set`, `Merge`, `Remove`
-//! and `Upsert` mean, what gets recorded in `Applied`, and how `revert` and `drifted`
-//! read it back. A format only supplies the text-level primitives in [`Backend`].
+//! The edit semantics shared by every surgical format: what `Set`, `Merge` and `Upsert`
+//! mean, what gets recorded in `Applied`, and how `revert` and `drifted` read it back. A
+//! format only supplies the text-level primitives in [`Backend`].
 //!
 //! The engine reasons about a JSON view of the document (comments and layout do not
 //! exist there) and asks the backend to make the matching change in the real text.
+//!
+//! The contract is narrow on purpose (DESIGN.md §5.6): ownership is per object key, so a
+//! pointer is a chain of object keys and never steps into an array; arrays are reached
+//! only by `Upsert`, whose element is found again by its identity field, never by index;
+//! and nothing is removed, so every change is either a creation (undone by removing what
+//! kenari made) or a replacement (undone by putting the old text back).
 
 use serde_json::{Map, Value};
 
-use crate::{pointer, Applied, Change, Drift, EditError};
+use crate::{pointer, Applied, Change, Drift, EditError, Element};
 use kenari_plan::Edit;
 
 /// Text-level primitives. Each is addressed by unescaped pointer segments, and each
@@ -21,9 +27,9 @@ pub(crate) trait Backend {
     fn insert_root(&mut self, value: &Value) -> Result<(), EditError>;
     /// Remove the root value, leaving whatever text surrounded it.
     fn remove_root(&mut self) -> Result<(), EditError>;
-    /// Add `value` to the container at `parent`. In an object it goes last, under
-    /// `key`. In an array `key` is `-` (append) or the index to insert before. `raw` is
-    /// source text to use instead of rendering `value`.
+    /// Add `value` to the container at `parent`. In an object it goes last, under `key`.
+    /// In an array it is appended and `key` is ignored. `raw` is source text to use
+    /// instead of rendering `value`.
     fn insert_child(
         &mut self,
         parent: &[String],
@@ -42,22 +48,16 @@ pub(crate) trait Backend {
     fn remove(&mut self, segs: &[String]) -> Result<(), EditError>;
     /// Told when values are being put back by `revert`, not written by an edit.
     fn restoring(&mut self, _on: bool) {}
-}
-
-/// A change that only records "kenari created this container as a parent". Revert
-/// removes it again once it is empty, and drift ignores it.
-pub(crate) fn is_marker(ch: &Change) -> bool {
-    ch.previous.is_none()
-        && match &ch.written {
-            Value::Object(m) => m.is_empty(),
-            Value::Array(a) => a.is_empty(),
-            _ => false,
-        }
-}
-
-/// A change made by `Edit::Remove`: it replaced something with nothing.
-fn is_removal(ch: &Change) -> bool {
-    ch.removed
+    /// Refuse to edit inside `container` when the format cannot do it faithfully (TOML
+    /// dotted-key tables). `container` may be only partly present.
+    fn check_inside(&self, _container: &[String]) -> Result<(), EditError> {
+        Ok(())
+    }
+    /// Whether the node at `segs` is a TOML table, or an entry of an array of tables:
+    /// something whose text cannot be quoted back exactly, so it is never replaced.
+    fn is_table(&self, _segs: &[String]) -> bool {
+        false
+    }
 }
 
 fn empty_object() -> Value {
@@ -73,12 +73,21 @@ fn created(pointer: String, written: Value) -> Change {
         pointer,
         previous: None,
         previous_raw: None,
-        removed: false,
         written,
+        created_parent: false,
+        element: None,
     }
 }
 
-pub(crate) fn kind(v: &Value) -> &'static str {
+/// A container kenari made only so that something else could live in it.
+fn created_parent(pointer: String, written: Value) -> Change {
+    Change {
+        created_parent: true,
+        ..created(pointer, written)
+    }
+}
+
+fn kind(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "a boolean",
@@ -97,9 +106,17 @@ enum Res {
     Blocked(usize),
 }
 
-/// Walk `segs` through the JSON view. `lenient` turns a bad array index into
-/// `Missing` instead of an error (removal and revert treat "not there" as done).
-fn resolve(doc: &Option<Value>, segs: &[String], lenient: bool) -> Result<Res, EditError> {
+/// The edit tried to step into the array at `at`.
+fn array_in_the_way(at: &str) -> EditError {
+    pointer::bad(
+        at,
+        "holds an array, and a pointer cannot step into one; arrays are only changed \
+         with an upsert on the array itself, matched by an identity field",
+    )
+}
+
+/// Walk `segs` through the JSON view, by object keys only.
+fn resolve(doc: &Option<Value>, segs: &[String]) -> Result<Res, EditError> {
     let Some(root) = doc else {
         return Ok(Res::NoRoot);
     };
@@ -110,37 +127,26 @@ fn resolve(doc: &Option<Value>, segs: &[String], lenient: bool) -> Result<Res, E
                 Some(v) => node = v,
                 None => return Ok(Res::Missing),
             },
-            Value::Array(items) => {
-                if seg == "-" {
-                    return Ok(Res::Missing);
-                }
-                let Some(i) = pointer::index(seg) else {
-                    if lenient {
-                        return Ok(Res::Missing);
-                    }
-                    return Err(pointer::bad(
-                        &pointer::from_segments(&segs[..=depth]),
-                        &format!("'{seg}' is not an array index (this is an array)"),
-                    ));
-                };
-                match i.cmp(&items.len()) {
-                    std::cmp::Ordering::Less => node = &items[i],
-                    std::cmp::Ordering::Equal => return Ok(Res::Missing),
-                    std::cmp::Ordering::Greater => {
-                        if lenient {
-                            return Ok(Res::Missing);
-                        }
-                        return Err(pointer::bad(
-                            &pointer::from_segments(&segs[..=depth]),
-                            &format!("index {i} is past the end of an array of {}", items.len()),
-                        ));
-                    }
-                }
+            Value::Array(_) => {
+                return Err(array_in_the_way(&pointer::from_segments(&segs[..depth])))
             }
             _ => return Ok(Res::Blocked(depth)),
         }
     }
     Ok(Res::Found(node.clone()))
+}
+
+/// The value at `segs` by object keys only; `None` when anything on the way is absent
+/// or is not an object. Used to read back recorded changes, which never cross an array.
+fn lookup<'a>(doc: &'a Value, segs: &[String]) -> Option<&'a Value> {
+    segs.iter().try_fold(doc, |cur, seg| match cur {
+        Value::Object(map) => map.get(seg),
+        _ => None,
+    })
+}
+
+fn element_index(items: &[Value], el: &Element) -> Option<usize> {
+    items.iter().position(|it| it.get(&el.key) == Some(&el.id))
 }
 
 struct Engine<'a, B: Backend> {
@@ -157,10 +163,16 @@ pub(crate) fn apply<B: Backend>(b: &mut B, edits: &[Edit]) -> Result<Applied, Ed
         match edit {
             Edit::Set { pointer, value } => {
                 let segs = pointer::parse(pointer)?;
-                e.set(&segs, value)?;
+                e.set(pointer, &segs, value)?;
             }
             Edit::Merge { pointer, value } => e.merge(pointer, value)?,
-            Edit::Remove { pointer } => e.remove(pointer)?,
+            Edit::Remove { pointer } => {
+                return Err(pointer::bad(
+                    pointer,
+                    "remove is not a persistent edit: it exists only for temporary shadow \
+                     copies. A persistent patch can only set, merge or upsert",
+                ))
+            }
             Edit::Upsert {
                 pointer,
                 key,
@@ -176,20 +188,8 @@ impl<B: Backend> Engine<'_, B> {
         self.b.snapshot()
     }
 
-    /// Insert `value` as the child `seg` of the container at `parent`; returns the
-    /// pointer segment it ended up under (an array index for arrays).
-    fn insert(&mut self, parent: &[String], seg: &str, value: &Value) -> Result<String, EditError> {
-        let doc = self.snap()?;
-        let actual = match resolve(&doc, parent, false)? {
-            Res::Found(Value::Array(items)) => items.len().to_string(),
-            _ => seg.to_string(),
-        };
-        self.b.insert_child(parent, seg, value, None)?;
-        Ok(actual)
-    }
-
-    /// Make sure every strict prefix of `segs` exists as a container, creating the
-    /// missing ones as empty objects.
+    /// Make sure every strict prefix of `segs` exists as an object, creating the
+    /// missing ones as empty objects marked as created parents.
     fn ensure_parents(&mut self, segs: &[String]) -> Result<(), EditError> {
         for n in 0..segs.len() {
             self.ensure_container(&segs[..n])?;
@@ -198,15 +198,10 @@ impl<B: Backend> Engine<'_, B> {
     }
 
     fn ensure_container(&mut self, segs: &[String]) -> Result<(), EditError> {
-        if segs.last().is_some_and(|s| s == "-") {
-            return Err(pointer::bad(
-                &pointer::from_segments(segs),
-                "'-' (the end of an array) can only be the last segment of a pointer",
-            ));
-        }
         let doc = self.snap()?;
-        match resolve(&doc, segs, false)? {
-            Res::Found(Value::Object(_) | Value::Array(_)) => Ok(()),
+        match resolve(&doc, segs)? {
+            Res::Found(Value::Object(_)) => Ok(()),
+            Res::Found(Value::Array(_)) => Err(array_in_the_way(&pointer::from_segments(segs))),
             Res::Found(other) => Err(pointer::bad(
                 &pointer::from_segments(segs),
                 &format!(
@@ -217,25 +212,42 @@ impl<B: Backend> Engine<'_, B> {
             )),
             Res::NoRoot => {
                 self.b.insert_root(&empty_object())?;
-                self.changes.push(created(String::new(), empty_object()));
+                self.changes
+                    .push(created_parent(String::new(), empty_object()));
                 Ok(())
             }
             Res::Missing => {
                 let (last, parent) = split(segs)?;
-                let actual = self.insert(parent, last, &empty_object())?;
-                let at = pointer::join(&pointer::from_segments(parent), &actual);
-                self.changes.push(created(at, empty_object()));
+                self.b.insert_child(parent, last, &empty_object(), None)?;
+                self.changes
+                    .push(created_parent(pointer::from_segments(segs), empty_object()));
                 Ok(())
             }
             Res::Blocked(depth) => Err(blocked(segs, depth)),
         }
     }
 
-    fn set(&mut self, segs: &[String], value: &Value) -> Result<(), EditError> {
+    fn set(&mut self, pointer_str: &str, segs: &[String], value: &Value) -> Result<(), EditError> {
+        let Some((last, parent)) = segs.split_last() else {
+            return Err(pointer::bad(
+                pointer_str,
+                "cannot replace the whole document, because ownership is per key; \
+                 merge into it, or set a key inside it",
+            ));
+        };
+        self.b.check_inside(parent)?;
         self.ensure_parents(segs)?;
         let doc = self.snap()?;
-        match resolve(&doc, segs, false)? {
+        match resolve(&doc, segs)? {
             Res::Found(current) => {
+                if self.b.is_table(segs) {
+                    return Err(pointer::bad(
+                        &pointer::from_segments(segs),
+                        "is a TOML table, and a replaced table cannot be restored exactly \
+                         (comments, dates and layout inside it would be lost). merge into it \
+                         to set the keys you need, or pick another key",
+                    ));
+                }
                 let raw = self.b.raw(segs)?;
                 if current != *value {
                     self.b.replace(segs, value, None)?;
@@ -244,20 +256,17 @@ impl<B: Backend> Engine<'_, B> {
                     pointer: pointer::from_segments(segs),
                     previous: Some(current),
                     previous_raw: raw,
-                    removed: false,
                     written: value.clone(),
+                    created_parent: false,
+                    element: None,
                 });
             }
-            Res::NoRoot => {
-                self.b.insert_root(value)?;
-                self.changes.push(created(String::new(), value.clone()));
-            }
             Res::Missing => {
-                let (last, parent) = split(segs)?;
-                let actual = self.insert(parent, last, value)?;
-                let at = pointer::join(&pointer::from_segments(parent), &actual);
-                self.changes.push(created(at, value.clone()));
+                self.b.insert_child(parent, last, value, None)?;
+                self.changes
+                    .push(created(pointer::from_segments(segs), value.clone()));
             }
+            Res::NoRoot => return Err(missing_root(pointer_str)),
             Res::Blocked(depth) => return Err(blocked(segs, depth)),
         }
         Ok(())
@@ -274,17 +283,19 @@ impl<B: Backend> Engine<'_, B> {
             ));
         };
         let segs = pointer::parse(pointer_str)?;
+        self.b.check_inside(&segs)?;
         self.ensure_parents(&segs)?;
         let doc = self.snap()?;
-        match resolve(&doc, &segs, false)? {
+        match resolve(&doc, &segs)? {
             Res::Found(Value::Object(_)) => {}
             Res::Found(other) => {
                 return Err(pointer::bad(
                     pointer_str,
                     &format!(
-                    "holds {}, not an object, so it cannot be merged into; use set to replace it",
-                    kind(&other)
-                ),
+                        "holds {}, not an object, so it cannot be merged into; \
+                         use set to replace it",
+                        kind(&other)
+                    ),
                 ))
             }
             _ => self.ensure_container(&segs)?,
@@ -293,49 +304,26 @@ impl<B: Backend> Engine<'_, B> {
     }
 
     fn merge_object(&mut self, segs: &[String], obj: &Map<String, Value>) -> Result<(), EditError> {
+        self.b.check_inside(segs)?;
         for (k, v) in obj {
             let mut child = segs.to_vec();
             child.push(k.clone());
             let Value::Object(sub) = v else {
-                self.set(&child, v)?;
+                self.set(&pointer::from_segments(&child), &child, v)?;
                 continue;
             };
             let doc = self.snap()?;
-            match resolve(&doc, &child, false)? {
+            match resolve(&doc, &child)? {
                 Res::Found(Value::Object(_)) => {}
                 // Something that is not an object is in the way: replace it.
                 Res::Found(_) => {
-                    self.set(&child, v)?;
+                    self.set(&pointer::from_segments(&child), &child, v)?;
                     continue;
                 }
                 _ => self.ensure_container(&child)?,
             }
             self.merge_object(&child, sub)?;
         }
-        Ok(())
-    }
-
-    fn remove(&mut self, pointer_str: &str) -> Result<(), EditError> {
-        let segs = pointer::parse(pointer_str)?;
-        if segs.is_empty() {
-            return Err(pointer::bad(
-                pointer_str,
-                "cannot remove the whole document; delete the file instead",
-            ));
-        }
-        let doc = self.snap()?;
-        let Res::Found(current) = resolve(&doc, &segs, true)? else {
-            return Ok(());
-        };
-        let raw = self.b.raw(&segs)?;
-        self.b.remove(&segs)?;
-        self.changes.push(Change {
-            pointer: pointer::from_segments(&segs),
-            previous: Some(current),
-            previous_raw: raw,
-            removed: true,
-            written: Value::Null,
-        });
         Ok(())
     }
 
@@ -347,10 +335,58 @@ impl<B: Backend> Engine<'_, B> {
             ));
         };
         let segs = pointer::parse(pointer_str)?;
+        if let Some((_, parent)) = segs.split_last() {
+            self.b.check_inside(parent)?;
+        }
         self.ensure_parents(&segs)?;
+        let el = Element {
+            key: key.to_string(),
+            id,
+        };
+        let at = pointer::from_segments(&segs);
+        let element_change = |previous: Option<(Value, Option<String>)>| {
+            let (previous, previous_raw) = match previous {
+                Some((v, raw)) => (Some(v), raw),
+                None => (None, None),
+            };
+            Change {
+                pointer: at.clone(),
+                previous,
+                previous_raw,
+                written: value.clone(),
+                created_parent: false,
+                element: Some(el.clone()),
+            }
+        };
         let doc = self.snap()?;
-        match resolve(&doc, &segs, false)? {
-            Res::Found(Value::Array(_)) => {}
+        match resolve(&doc, &segs)? {
+            Res::Found(Value::Array(items)) => match element_index(&items, &el) {
+                Some(i) => {
+                    let mut elem = segs.clone();
+                    elem.push(i.to_string());
+                    if self.b.is_table(&elem) {
+                        return Err(pointer::bad(
+                            pointer_str,
+                            &format!(
+                                "the entry with \"{key}\" equal to {} is a TOML [[table]] entry, \
+                                 and a replaced one cannot be restored exactly, so kenari will \
+                                 not replace it",
+                                el.id
+                            ),
+                        ));
+                    }
+                    let raw = self.b.raw(&elem)?;
+                    if items[i] != *value {
+                        self.b.replace(&elem, value, None)?;
+                    }
+                    self.changes
+                        .push(element_change(Some((items[i].clone(), raw))));
+                }
+                None => {
+                    self.b.insert_child(&segs, "-", value, None)?;
+                    self.changes.push(element_change(None));
+                }
+            },
             Res::Found(other) => {
                 return Err(pointer::bad(
                     pointer_str,
@@ -364,52 +400,17 @@ impl<B: Backend> Engine<'_, B> {
             // pick the natural spelling (TOML writes `[[name]]` sections).
             Res::NoRoot => {
                 self.b.insert_root(&Value::Array(vec![value.clone()]))?;
-                self.changes.push(created(String::new(), empty_array()));
-                self.changes.push(created("/0".to_string(), value.clone()));
-                return Ok(());
+                self.changes.push(created_parent(at.clone(), empty_array()));
+                self.changes.push(element_change(None));
             }
             Res::Missing => {
                 let (last, parent) = split(&segs)?;
-                let actual = self.insert(parent, last, &Value::Array(vec![value.clone()]))?;
-                let at = pointer::join(&pointer::from_segments(parent), &actual);
-                self.changes.push(created(at.clone(), empty_array()));
-                self.changes
-                    .push(created(pointer::join(&at, "0"), value.clone()));
-                return Ok(());
+                self.b
+                    .insert_child(parent, last, &Value::Array(vec![value.clone()]), None)?;
+                self.changes.push(created_parent(at.clone(), empty_array()));
+                self.changes.push(element_change(None));
             }
             Res::Blocked(depth) => return Err(blocked(&segs, depth)),
-        }
-        let doc = self.snap()?;
-        let Res::Found(Value::Array(items)) = resolve(&doc, &segs, false)? else {
-            return Err(pointer::bad(
-                pointer_str,
-                "the array disappeared while editing",
-            ));
-        };
-        match items
-            .iter()
-            .position(|it| it.get(key).is_some_and(|v| *v == id))
-        {
-            Some(i) => {
-                let mut elem = segs.clone();
-                elem.push(i.to_string());
-                let raw = self.b.raw(&elem)?;
-                if items[i] != *value {
-                    self.b.replace(&elem, value, None)?;
-                }
-                self.changes.push(Change {
-                    pointer: pointer::from_segments(&elem),
-                    previous: Some(items[i].clone()),
-                    previous_raw: raw,
-                    removed: false,
-                    written: value.clone(),
-                });
-            }
-            None => {
-                self.b.insert_child(&segs, "-", value, None)?;
-                let at = pointer::join(&pointer::from_segments(&segs), &items.len().to_string());
-                self.changes.push(created(at, value.clone()));
-            }
         }
         Ok(())
     }
@@ -427,52 +428,56 @@ fn blocked(segs: &[String], depth: usize) -> EditError {
     )
 }
 
+fn missing_root(pointer_str: &str) -> EditError {
+    pointer::bad(pointer_str, "the document has no root to edit")
+}
+
 // ---- revert -------------------------------------------------------------------------
 
 pub(crate) fn revert<B: Backend>(b: &mut B, applied: &Applied) -> Result<(), EditError> {
     b.restoring(true);
     for ch in applied.changes.iter().rev() {
         let segs = pointer::parse(&ch.pointer)?;
-        let Some(segs) = locate(b, &segs, ch)? else {
-            continue;
-        };
-        let doc = b.snapshot()?;
-        let mut found = match resolve(&doc, &segs, true)? {
-            Res::Found(v) => Some(v),
-            _ => None,
-        };
-        if is_removal(ch) && doc.as_ref().and_then(|d| array_parent(d, &segs)).is_some() {
-            // What sits at that index now is a different element: the removed one
-            // goes back in front of it.
-            found = None;
+        match &ch.element {
+            None => revert_key(b, &segs, ch)?,
+            Some(el) => revert_element(b, &segs, el, ch)?,
         }
-        match (&ch.previous, found) {
-            (None, Some(current)) => {
-                let empty = match &current {
-                    Value::Object(m) => m.is_empty(),
-                    Value::Array(a) => a.is_empty(),
-                    _ => false,
-                };
-                // A parent kenari created stays if the user has put things in it.
-                if !is_marker(ch) || empty {
-                    remove_at(b, &segs)?;
+    }
+    Ok(())
+}
+
+fn is_empty_container(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        _ => false,
+    }
+}
+
+fn revert_key<B: Backend>(b: &mut B, segs: &[String], ch: &Change) -> Result<(), EditError> {
+    let doc = b.snapshot()?;
+    let found = doc.as_ref().and_then(|d| lookup(d, segs));
+    match (&ch.previous, found) {
+        (None, Some(current)) => {
+            // A parent kenari created stays if the user has put things in it.
+            if !ch.created_parent || is_empty_container(current) {
+                if segs.is_empty() {
+                    b.remove_root()?;
+                } else {
+                    b.remove(segs)?;
                 }
             }
-            (None, None) => {}
-            (Some(prev), Some(_)) => b.replace(&segs, prev, ch.previous_raw.as_deref())?,
-            (Some(prev), None) => {
-                // The user deleted what we replaced (or we removed it): put the old
-                // value back, if the place it lived in is still there.
-                if segs.is_empty() {
-                    b.insert_root(prev)?;
-                } else {
-                    let (last, parent) = split(&segs)?;
-                    if matches!(
-                        resolve(&doc, parent, true)?,
-                        Res::Found(Value::Object(_) | Value::Array(_))
-                    ) {
-                        // For an array `last` is the index to insert before (or past
-                        // the end, which appends).
+        }
+        (None, None) => {}
+        (Some(prev), Some(_)) => b.replace(segs, prev, ch.previous_raw.as_deref())?,
+        (Some(prev), None) => {
+            // The user deleted what we replaced: put the old value back, if the place
+            // it lived in is still there.
+            match segs.split_last() {
+                None => b.insert_root(prev)?,
+                Some((last, parent)) => {
+                    let parent_here = doc.as_ref().and_then(|d| lookup(d, parent));
+                    if matches!(parent_here, Some(Value::Object(_))) {
                         b.insert_child(parent, last, prev, ch.previous_raw.as_deref())?;
                     }
                 }
@@ -482,117 +487,87 @@ pub(crate) fn revert<B: Backend>(b: &mut B, applied: &Applied) -> Result<(), Edi
     Ok(())
 }
 
-fn remove_at<B: Backend>(b: &mut B, segs: &[String]) -> Result<(), EditError> {
-    if segs.is_empty() {
-        b.remove_root()
-    } else {
-        b.remove(segs)
-    }
-}
-
-/// For a pointer that ends in an array index, the element's index may have moved
-/// since kenari wrote it. Find it by content; `None` means it is gone.
-fn locate<B: Backend>(
-    b: &B,
+/// An upserted element is found by its identity, so reordering, insertions and removals
+/// of its neighbours cannot make revert touch another element.
+fn revert_element<B: Backend>(
+    b: &mut B,
     segs: &[String],
+    el: &Element,
     ch: &Change,
-) -> Result<Option<Vec<String>>, EditError> {
-    let Some((last, parent)) = segs.split_last() else {
-        return Ok(Some(segs.to_vec()));
-    };
-    if pointer::index(last).is_none() || is_removal(ch) {
-        return Ok(Some(segs.to_vec()));
-    }
+) -> Result<(), EditError> {
     let doc = b.snapshot()?;
-    let Res::Found(Value::Array(items)) = resolve(&doc, parent, true)? else {
-        return Ok(Some(segs.to_vec()));
+    let Some(Value::Array(items)) = doc.as_ref().and_then(|d| lookup(d, segs)) else {
+        return Ok(());
     };
-    let at = pointer::index(last).unwrap_or(usize::MAX);
-    let hit = if items.get(at) == Some(&ch.written) {
-        Some(at)
-    } else {
-        items.iter().position(|v| *v == ch.written)
-    };
-    Ok(hit.map(|i| {
-        let mut s = parent.to_vec();
-        s.push(i.to_string());
-        s
-    }))
+    let at = element_index(items, el);
+    let mut elem = segs.to_vec();
+    match (&ch.previous, at) {
+        (None, Some(i)) => {
+            elem.push(i.to_string());
+            b.remove(&elem)?;
+        }
+        (None, None) => {}
+        (Some(prev), Some(i)) => {
+            elem.push(i.to_string());
+            b.replace(&elem, prev, ch.previous_raw.as_deref())?;
+        }
+        // The user deleted the element we replaced: give theirs back.
+        (Some(prev), None) => b.insert_child(segs, "-", prev, ch.previous_raw.as_deref())?,
+    }
+    Ok(())
 }
 
 // ---- drift --------------------------------------------------------------------------
 
+/// What kenari is answerable for: a key (or upserted element) and the value it wrote.
+struct Owner {
+    segs: Vec<String>,
+    element: Option<Element>,
+    expected: Value,
+}
+
 pub(crate) fn drifted(doc: &Value, applied: &Applied) -> Result<Vec<Drift>, EditError> {
-    // What kenari is answerable for, after replaying the changes in order: a later
-    // edit to a key replaces the earlier claim on it, and an edit inside a value kenari
-    // wrote is part of that value.
-    struct Owner {
-        segs: Vec<String>,
-        first: usize,
-        expected: Value,
-        removal: bool,
-    }
+    // Replay the changes in order: a later edit to a key replaces the earlier claim on
+    // it, and an edit inside a value kenari wrote is part of that value. Created parents
+    // make no claim.
     let mut owners: Vec<Owner> = Vec::new();
-    let mut all: Vec<Vec<String>> = Vec::new();
-    for (i, ch) in applied.changes.iter().enumerate() {
+    for ch in &applied.changes {
         let segs = pointer::parse(&ch.pointer)?;
-        all.push(segs.clone());
-        owners.retain(|o| !o.segs.starts_with(&segs));
-        if let Some(o) = owners
-            .iter_mut()
-            .rev()
-            .find(|o| !o.removal && o.segs.len() < segs.len() && segs.starts_with(&o.segs))
-        {
-            let new = (!ch.removed).then(|| ch.written.clone());
-            patch(&mut o.expected, &segs[o.segs.len()..], new);
+        owners.retain(|o| !superseded_by(o, &segs, ch.element.as_ref()));
+        let encloses = |o: &Owner| {
+            let inside = o.segs.len() < segs.len() && segs.starts_with(&o.segs);
+            let array_itself = ch.element.is_some() && o.segs == segs;
+            o.element.is_none() && (inside || array_itself)
+        };
+        if let Some(o) = owners.iter_mut().rev().find(|o| encloses(o)) {
+            fold(&mut o.expected, &segs[o.segs.len()..], ch);
             continue;
         }
-        if is_marker(ch) {
+        if ch.created_parent {
             continue;
         }
         owners.push(Owner {
             segs,
-            first: i,
+            element: ch.element.clone(),
             expected: ch.written.clone(),
-            removal: ch.removed,
         });
     }
 
     let mut out = Vec::new();
     for o in owners {
-        // A later removal from an array we are inside of shifted the indexes: the
-        // pointer no longer names the same thing, so there is nothing to compare.
-        let shifted = applied.changes[o.first + 1..]
-            .iter()
-            .zip(&all[o.first + 1..])
-            .any(|(c, s)| {
-                c.removed
-                    && s.split_last().is_some_and(|(last, parent)| {
-                        pointer::index(last).is_some()
-                            && o.segs.len() > parent.len()
-                            && o.segs.starts_with(parent)
-                            && doc
-                                .pointer(&pointer::from_segments(parent))
-                                .is_some_and(Value::is_array)
-                    })
-            });
-        if shifted {
-            continue;
-        }
-        let pointer = pointer::from_segments(&o.segs);
-        let current = doc.pointer(&pointer).cloned();
-        let drift = if o.removal {
-            // Removing an array element shifts its neighbours into the index, so what
-            // is there now says nothing about whether the element came back.
-            array_parent(doc, &o.segs).is_none() && current.is_some()
-        } else if let Some(items) = array_parent(doc, &o.segs) {
-            // Array indexes shift when the user adds or removes elements, so look for
-            // our element by content before calling it drifted.
-            !items.contains(&o.expected)
-        } else {
-            current.as_ref() != Some(&o.expected)
+        let current = match &o.element {
+            None => lookup(doc, &o.segs).cloned(),
+            Some(el) => match lookup(doc, &o.segs) {
+                Some(Value::Array(items)) => element_index(items, el).map(|i| items[i].clone()),
+                _ => None,
+            },
         };
-        if drift {
+        if current.as_ref() != Some(&o.expected) {
+            let at = pointer::from_segments(&o.segs);
+            let pointer = match &o.element {
+                None => at,
+                Some(el) => format!("{at}[{}={}]", el.key, el.id),
+            };
             out.push(Drift {
                 pointer,
                 written: o.expected,
@@ -603,54 +578,54 @@ pub(crate) fn drifted(doc: &Value, applied: &Applied) -> Result<Vec<Drift>, Edit
     Ok(out)
 }
 
-/// Set (or with `None` remove) the value at `rel` inside `v`, creating objects on the
-/// way, the same way the edits themselves do.
-fn patch(v: &mut Value, rel: &[String], new: Option<Value>) {
-    let Some((first, rest)) = rel.split_first() else {
-        return;
-    };
-    match v {
-        Value::Object(map) => {
-            if rest.is_empty() {
-                match new {
-                    Some(n) => {
-                        map.insert(first.clone(), n);
-                    }
-                    None => {
-                        map.shift_remove(first);
-                    }
-                }
-            } else if let Some(child) = map.get_mut(first) {
-                patch(child, rest, new);
-            } else if new.is_some() {
-                let mut child = empty_object();
-                patch(&mut child, rest, new);
-                map.insert(first.clone(), child);
-            }
-        }
-        Value::Array(items) => {
-            let Some(i) = pointer::index(first) else {
-                return;
-            };
-            if rest.is_empty() {
-                match new {
-                    Some(n) if i < items.len() => items[i] = n,
-                    Some(n) => items.push(n),
-                    None if i < items.len() => {
-                        items.remove(i);
-                    }
-                    None => {}
-                }
-            } else if let Some(child) = items.get_mut(i) {
-                patch(child, rest, new);
-            }
-        }
-        _ => {}
+/// A change at `segs` (an upserted element when `el` is set) replaces an earlier claim
+/// on the same place or anything inside it.
+fn superseded_by(o: &Owner, segs: &[String], el: Option<&Element>) -> bool {
+    match el {
+        None => o.segs.starts_with(segs),
+        Some(el) => o.segs == segs && o.element.as_ref() == Some(el),
     }
 }
 
-fn array_parent<'a>(doc: &'a Value, segs: &[String]) -> Option<&'a Vec<Value>> {
-    let (last, parent) = segs.split_last()?;
-    pointer::index(last)?;
-    doc.pointer(&pointer::from_segments(parent))?.as_array()
+/// Apply `ch` to the value an enclosing claim expects, as the edit itself would have:
+/// objects are created on the way.
+fn fold(expected: &mut Value, rel: &[String], ch: &Change) {
+    match &ch.element {
+        None => {
+            let Some((last, parent)) = rel.split_last() else {
+                return;
+            };
+            if let Some(Value::Object(map)) = descend_create(expected, parent) {
+                map.insert(last.clone(), ch.written.clone());
+            }
+        }
+        Some(el) => {
+            let target = match rel.split_last() {
+                None => Some(expected),
+                Some((last, parent)) => match descend_create(expected, parent) {
+                    Some(Value::Object(map)) => {
+                        Some(map.entry(last.clone()).or_insert_with(empty_array))
+                    }
+                    _ => None,
+                },
+            };
+            if let Some(Value::Array(items)) = target {
+                match element_index(items, el) {
+                    Some(i) => items[i] = ch.written.clone(),
+                    None => items.push(ch.written.clone()),
+                }
+            }
+        }
+    }
+}
+
+fn descend_create<'a>(v: &'a mut Value, rel: &[String]) -> Option<&'a mut Value> {
+    let mut cur = v;
+    for seg in rel {
+        match cur {
+            Value::Object(map) => cur = map.entry(seg.clone()).or_insert_with(empty_object),
+            _ => return None,
+        }
+    }
+    Some(cur)
 }
