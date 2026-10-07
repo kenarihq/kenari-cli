@@ -137,7 +137,10 @@ pub fn new_key_env() -> crate::Result<String> {
 /// Whether `name` has the shape [`new_key_env`] produces.
 pub fn is_launch_key_env(name: &str) -> bool {
     name.strip_prefix(KEY_ENV_PREFIX).is_some_and(|hex| {
-        hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+        hex.len() == 16
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
     })
 }
 

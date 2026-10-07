@@ -407,10 +407,7 @@ fn a_stale_launch_key_name_is_not_inherited() {
         out.display()
     ));
     assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
-    assert_eq!(
-        fs::read_to_string(&out).unwrap(),
-        "stale=[] other=[kept]\n"
-    );
+    assert_eq!(fs::read_to_string(&out).unwrap(), "stale=[] other=[kept]\n");
 }
 
 #[cfg(unix)]
