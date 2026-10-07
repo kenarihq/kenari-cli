@@ -151,7 +151,9 @@ impl Harness for Codex {
             .get("native_base")
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                PlanError::Invalid("cannot determine Codex login method. Run: codex login".into())
+                PlanError::Invalid(
+                    "cannot determine Codex login method. Run: codex login (a ChatGPT account or an OpenAI API key, not a Kenari key)".into(),
+                )
             })?;
 
         let mut plan = LaunchPlan::new(program(cx.detection, "codex"));
@@ -251,9 +253,9 @@ impl Harness for Codex {
                 ),
                 "base_url must be exactly the address above: unlike Claude Code, Codex needs the /v1, and a doubled or missing /v1 is a 405. wire_api must be responses, Codex no longer accepts chat. env_key is the name of the environment variable that holds your key.".into(),
                 "Create an API key under API Keys in the Kenari dashboard and export it in the shell that runs Codex: export KENARI_API_KEY=kn-...".into(),
-                "To keep the key in ~/.codex/auth.json instead, set requires_openai_auth = true, remove the env_key line, and store the key with: printenv KENARI_API_KEY | codex login --with-api-key. The file then holds { \"OPENAI_API_KEY\": \"kn-...\" }, the field is named that way because Codex uses the name for any API key.".into(),
+                "Keep the key in the environment, not in Codex's own login. `kenari codex` forwards Codex's login to OpenAI for every slot that stays native, and the router refuses a Kenari key on that route, so a Kenari key stored in ~/.codex/auth.json would break those slots and replace your ChatGPT or OpenAI login.".into(),
                 "Start codex and send a short prompt. A reply means the connection works.".into(),
-                "`kenari codex` does this per session without editing config.toml, and can keep native models in the same picker as Kenari ones.".into(),
+                "`kenari codex` does this per session without editing config.toml, and can keep native models in the same picker as Kenari ones. Under `kenari codex`, Codex keeps its own login (a ChatGPT account or an OpenAI API key, not a Kenari key) for the native slots. To send a slot to Kenari instead, run: kenari configure codex".into(),
             ],
             links: vec![
                 (

@@ -609,3 +609,33 @@ fn snapshot_an_explicit_preset_on_the_live_catalog_with_the_api_key_upstream() {
     w.trace = true;
     insta::assert_json_snapshot!(launch(&w, &[]));
 }
+
+// R34 (harness side): while a slot stays native the router refuses a Kenari key on a
+// native route, so nothing a guide or an error says may point a person at logging Codex
+// in with one. Logging in with a Kenari key was the only advice the guide gave for
+// keeping the key in auth.json.
+#[test]
+fn guide_and_errors_never_suggest_logging_codex_in_with_a_kenari_key() {
+    let w = world(vec![], json!({}));
+    let guide = Codex.guide(&w.shared());
+    for step in &guide.steps {
+        assert!(
+            !(step.contains("codex login") && step.contains("KENARI_API_KEY")),
+            "a step logs Codex in with a Kenari key: {step}"
+        );
+    }
+    let text = guide.steps.join("\n");
+    assert!(
+        text.contains("kenari configure codex"),
+        "the guide must name how to route a slot to Kenari: {text}"
+    );
+    assert!(
+        text.contains("its own") && text.contains("not a Kenari key"),
+        "the guide must say Codex keeps its own login under `kenari codex`: {text}"
+    );
+
+    let no_login = World::new(vec![]).roles(json!({})).extra(extra(None));
+    let error = no_login.launch(&Codex, &[]).unwrap_err().to_string();
+    assert!(error.contains("codex login"), "{error}");
+    assert!(error.contains("not a Kenari key"), "{error}");
+}

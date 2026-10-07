@@ -381,3 +381,18 @@ fn snapshot_all_kenari_pinned_on_the_live_catalog_with_a_stale_environment() {
     w.trace = true;
     insta::assert_json_snapshot!(launch(&w, &[]));
 }
+
+// R34 (harness side): Grok's native requests carry Grok's own credential.
+#[test]
+fn guide_and_errors_never_suggest_a_kenari_key_for_a_native_slot() {
+    let w = World::new(vec![]).extra(json!({}));
+    let text = Grok.guide(&w.shared()).steps.join("\n");
+    assert!(!text.contains("KENARI_API_KEY"), "{text}");
+    let error = World::new(vec![])
+        .extra(json!({"native_override": null, "login": null, "native_base": null}))
+        .launch(&Grok, &[])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("grok login"), "{error}");
+    assert!(error.contains("not a Kenari key"), "{error}");
+}

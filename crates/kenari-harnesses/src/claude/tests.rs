@@ -745,3 +745,17 @@ fn snapshot_live_catalog_with_a_user_environment_and_trace() {
     w.detection.extra = json!({"settings_conflicts": ["settings.apiKeyHelper"]});
     insta::assert_json_snapshot!(launch(&w, &[]));
 }
+
+// R34 (harness side): the same rule for Claude Code. The manual setup exports a Kenari
+// key as ANTHROPIC_AUTH_TOKEN, which is right for a session that skips kenari and wrong
+// next to `kenari claude` with a native slot, where Claude Code would send that key to
+// Anthropic. The guide says so.
+#[test]
+fn guide_warns_that_a_kenari_key_in_claude_settings_breaks_native_slots() {
+    let w = world(&[], json!({}));
+    let text = Claude.guide(&w.shared()).steps.join("\n");
+    assert!(
+        text.contains("native") && text.contains("not a Kenari key"),
+        "{text}"
+    );
+}

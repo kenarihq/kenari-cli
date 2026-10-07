@@ -177,7 +177,9 @@ impl Harness for Grok {
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .ok_or_else(|| {
-                    PlanError::Invalid("cannot determine Grok login method. Run: grok login".into())
+                    PlanError::Invalid(
+                        "cannot determine Grok login method. Run: grok login (or set XAI_API_KEY to an xAI key, not a Kenari key)".into(),
+                    )
                 })?
         };
 
