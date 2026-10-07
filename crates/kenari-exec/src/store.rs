@@ -65,6 +65,19 @@ pub fn existing_mode(path: &Path) -> Option<u32> {
     fs::symlink_metadata(path).ok().map(|_| 0o644)
 }
 
+/// Set permission bits on an existing file. A no-op where modes do not exist.
+pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .map_err(|e| file_err(path, format!("cannot set its mode to {mode:o} ({e})")))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+    Ok(())
+}
+
 /// Create `dir` and parents. Newly created directories are 0700 when `private`.
 pub fn ensure_dir(dir: &Path, private: bool) -> Result<()> {
     if dir.is_dir() {
@@ -247,21 +260,23 @@ fn backup_dir_for(paths: &Paths, target: &Path) -> PathBuf {
     paths.backups_dir().join(format!("{name}-{}", &hash[..8]))
 }
 
-/// Copy the current `target` into `<backups>/<name>-<hash>/<epoch-ms>-<n>.bak` (0600:
+/// Copy the current `target` into `<backups>/<name>-<hash>/<epoch-ms>.bak` (0600:
 /// it may hold a key) and prune to the newest [`BACKUPS_KEPT`]. `None` when there is
 /// nothing to back up.
 pub fn backup(paths: &Paths, target: &Path) -> Result<Option<PathBuf>> {
     let Some(bytes) = read_optional(target)? else { return Ok(None) };
     let dir = backup_dir_for(paths, target);
     ensure_dir(&dir, true)?;
-    let mut seq = 0u32;
-    let dest = loop {
-        let candidate = dir.join(format!("{:016}-{seq:03}.bak", now_millis()));
-        if !candidate.exists() {
-            break candidate;
-        }
-        seq += 1;
-    };
+    // Strictly increasing even within one millisecond (or after a clock step back), or
+    // pruning could delete a newer backup that sorts before an older one.
+    let newest = fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".bak")?.parse::<u128>().ok())
+        .max();
+    let stamp = newest.map_or(now_millis(), |n| (n + 1).max(now_millis()));
+    let dest = dir.join(format!("{stamp:016}.bak"));
     write_atomic(&dest, &bytes, PRIVATE_FILE_MODE)?;
     prune_backups(&dir)?;
     Ok(Some(dest))
