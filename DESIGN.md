@@ -338,8 +338,8 @@ kenari setup [h…] [--persist] [--yes] [--plan]
 kenari <harness> [args…]       launch (shorthand for: kenari run <harness> -- args…)
 kenari run <harness> [--model m] [--small-model m] [--effort e] [--trace] [--dry-run] [-- args…]
 kenari harnesses [--json]      supported / detected / version vs tested / strategy / tier
-kenari configure <harness>     per-harness options (roles for claude/codex/grok, default models, preset)
-kenari reset [harness]         clear the roles of claude, codex or grok (every one when none is named)
+kenari configure <harness>     claude/codex/grok: roles per slot. Every other harness that declares `model`: --model, --small-model, --effort (or asked on a terminal), saved under [harness.<id>]
+kenari reset [harness]         clear what configure saved: roles for claude/codex/grok, model/small_model/effort for the rest (every harness when none is named)
 kenari sync [h…|--all]         re-render persistent configs from the live catalog; rotate key copies
 kenari remove <h…|--all>       undo persistent changes (manifest-driven, drift-aware)
 kenari doctor [h]              versions, drift, endpoint probes per protocol, key validity, PATH shims
@@ -352,7 +352,8 @@ kenari update [--check]
 kenari completions <shell>
 ```
 
-- **Harness ids never collide with subcommands.** A unit test enforces it, which is what makes the `kenari <harness>` shorthand safe.
+- **Harness ids never collide with subcommands.** A unit test enforces it, which is what makes the `kenari <harness>` shorthand safe. `crates/kenari-harnesses/src/registry_tests.rs` holds every registered harness to the other shared rules (id shape, meta, which variables may carry the key), and `docs/harnesses.md` is generated from the registry by `cargo xtask docs` (a test fails while it is stale).
+- **Options come from the harness's `OptionSchema`.** `run` and `configure` accept `--model`, `--small-model` and `--effort` only for the options the harness declares, and read `[defaults]` only for those too (R43, R47). A harness that cannot start without a model asks for one on a terminal, saves the answer, and otherwise says which flag or config key to set.
 - **`--json` works on every read command**, and **`--dry-run`/`--plan` on every write command**. The plan printer shows file diffs, with redacted keys, env vars and argv.
 - **Non-interactive mode** (no TTY, or `--yes`) never prompts. Missing choices fail with the exact flag to pass. This carries over from the current CLI.
 - **The `setup` wizard groups harnesses by what will happen:**
