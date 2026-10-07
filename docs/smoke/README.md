@@ -16,6 +16,9 @@ the gateway accepted it).
 | Aider | [aider.md](aider.md) | `aider-chat` 0.86.2 |
 | Hermes Agent | [hermes.md](hermes.md) | 2026.9.24 (`3569fba6`) |
 | Cline CLI | [cline.md](cline.md) | npm `cline` 3.0.69 |
+| Pi | [pi.md](pi.md) | npm `@earendil-works/pi-coding-agent` 1.0.4 |
+| Kimi Code | [kimi.md](kimi.md) | npm `@moonshot-ai/kimi-code` 2.1.1 |
+| Mistral Vibe | [vibe.md](vibe.md) | PyPI `mistral-vibe` 2.26.0 |
 
 ## Rules the installs follow
 

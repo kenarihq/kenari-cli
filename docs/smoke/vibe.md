@@ -94,6 +94,47 @@ ls kh/run | wc -l                     # 0
 
 Vibe's own new state (`logs/`, `trusted_folders.toml`, `vibehistory`) was written back to the real `~/.vibe`, with no `.kenari-conflict` copy. A first run with no `~/.vibe` at all works the same.
 
+## 7. State the plan must not lose to (R64, R71)
+
+Same clean environment as section 4 (Vibe installed with `uv tool install mistral-vibe==2.26.0` into `/tmp/m3gb/uv-tools`, home directories under `/tmp/m3gb`, `kenari-fakegw` copied to a unique file name), and the `kenari` of this branch against the `kenari` of the commit before it (the base `275073c`). Every case has the user's `config.toml` with `vim_keybindings = true` only; the real files are byte-identical afterwards. `showthink.py` (this directory) prints, for each POST of a `rec.jsonl`, the model and the `thinking`, `output_config`, `reasoning` and `reasoning_effort` fields of the body.
+
+**A project `.vibe/config.toml` that selects a model.** Vibe's layers, lowest to highest: user TOML, project TOML, `VIBE_*` variables. The working directory holds `.vibe/config.toml` with `active_model = "mistral-medium-3.5"`:
+
+```
+K run vibe --model agnes-2-0-flash:free -- -p ping --trust
+base 275073c:  Error: Missing MISTRAL_API_KEY environment variable for mistral provider      (the project's model won)
+this branch:   warning: <cwd>/.vibe/config.toml sets active_model, which outranks your own Vibe config, so this session selects agnes-2-0-flash:free with VIBE_ACTIVE_MODEL instead. ...
+               POST /v1/chat/completions status 200  model=agnes-2-0-flash:free
+```
+
+The environment layer is the only one above the project's file, so in this one case the choice travels as `VIBE_ACTIVE_MODEL=kenari/<id>` (detection finds the file through the probe, walking up from the launch directory as Vibe does, and never echoes its text).
+
+**`$VIBE_HOME/.env`.** Vibe loads it into every variable the process does not already have. `.env` holds `MISTRAL_API_KEY=...`, `VIBE_ACTIVE_MODEL=mistral-medium-3.5` and `KENARI_API_KEY=sk-stale-0123456789`:
+
+```
+base 275073c:  Error: Invalid API key (from env var MISTRAL_API_KEY)                         (kenari removes the exported variable; the file puts it back)
+this branch:   POST /v1/chat/completions status 200  model=agnes-2-0-flash:free             (the shadow's .env lacks both lines; the real .env is untouched)
+```
+
+A stale `KENARI_API_KEY` alone in `.env` does **not** win on either side (`dotenvkey` run: status 200 on the base and on this branch): Vibe never lets the file override a variable the process already has, and kenari always sets that one. Removing it from the shadow's copy is defence, not a fix; the model line is the one that bites.
+
+**`[models.alias]` instead of `[[models]]`.** The user's file has `[models.local]` (a form Vibe reads as readily as the list):
+
+```
+base 275073c:  error: .../config.toml: cannot apply the Kenari settings to it (/models: holds a value that is not a list ...)
+this branch:   model=agnes-2-0-flash:free image=false tools=10 ; status 200   (entries are merged one by one under [models."kenari/<id>"], the user's [models.local] stays)
+```
+
+**`--effort none` over Chat.** `gpt-5-4-mini` advertises `none`; Vibe omits `reasoning_effort` when thinking is off and only its Responses adapter sends `none`:
+
+```
+K run vibe --model gpt-5-4-mini --effort none -- -p ping --trust
+base 275073c:  /v1/chat/completions 200 {'model': 'gpt-5-4-mini'}                    (no notice)
+this branch:   warning: Vibe sends no reasoning setting over Chat Completions when thinking is off, so gpt-5-4-mini may still reason by its own default; "none" cannot be expressed on this route
+               /v1/chat/completions 200 {'model': 'gpt-5-4-mini'}
+K run vibe --model gpt-5-4-mini --effort high ...  ->  {'model': 'gpt-5-4-mini', 'reasoning_effort': 'high'}
+```
+
 ## Verified here
 
 - `VIBE_HOME` moves everything; Vibe reads and writes through the shadow home.
@@ -106,4 +147,4 @@ Vibe's own new state (`logs/`, `trusted_folders.toml`, `vibehistory`) was writte
 - Images. Vibe takes them from the TUI or ACP, not from `-p`, so the only evidence for `supports_images` is the schema check above and Vibe's source (`_messages_for_backend` drops images for a model without it).
 - Interactive (TUI) mode under the shadow home. Only `-p` was run.
 - The real gateway (these runs are against `kenari-fakegw`).
-- Vibe 2.26.x releases other than 2.26.0. A user config that spells `models` as an alias table (`[models.alias]`) instead of `[[models]]` would make the array upsert fail with a message naming the file; the file Vibe itself writes is always the list form.
+- Vibe 2.26.x releases other than 2.26.0.

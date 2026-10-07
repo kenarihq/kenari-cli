@@ -9,14 +9,14 @@ repository.workspace = true
 
 [dependencies]
 kenari-core.workspace = true
+# Detection reads a config file through the probe and needs to know what it says (Vibe).
+kenari-edit.workspace = true
 kenari-plan.workspace = true
 semver.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-# Plans are checked through the codec the executor merges shadow files with.
-kenari-edit.workspace = true
 
 [lints]
 workspace = true

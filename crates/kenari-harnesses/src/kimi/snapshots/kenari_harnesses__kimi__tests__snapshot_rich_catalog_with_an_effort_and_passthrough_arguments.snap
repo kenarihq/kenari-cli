@@ -115,6 +115,11 @@ expression: "launch_with(&w, &Kimi, true, &[\"-p\", \"hi\"]).unwrap()"
               },
               {
                 "op": "set",
+                "pointer": "/thinking/enabled",
+                "value": true
+              },
+              {
+                "op": "set",
                 "pointer": "/thinking/effort",
                 "value": "high"
               }

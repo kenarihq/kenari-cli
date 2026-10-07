@@ -1198,6 +1198,19 @@ expression: plan
               }
             ]
           }
+        },
+        {
+          "rel": ".env",
+          "content": {
+            "kind": "merge",
+            "format": "dot-env",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/KENARI_API_KEY"
+              }
+            ]
+          }
         }
       ]
     }

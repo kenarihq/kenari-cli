@@ -24,12 +24,13 @@
 //! harness created fresh (a first login, a new session log) follow the same rule against
 //! a missing real file. Owned
 //! files are never written back as they are: they hold the Kenari block, which must not
-//! leak into the user's own config. The exception is a [`ShadowContent::MergeBack`] file,
-//! for a harness that saves its own state in a file kenari only edits (Crush's data file:
-//! a typed provider key, a refreshed login). What the session changed in it, relative to
-//! the text kenari wrote, is applied to the real file under the same rules (unchanged since
-//! launch, else a conflict copy, never a loss, R10), and what kenari removed and the session
-//! left alone stays in the real file.
+//! leak into the user's own config. The exception is a file whose session changes are kept
+//! ([`ShadowContent::MergeBack`], and a `Merge` whose edits only remove values, which is the
+//! same thing): the harness's own state with something hidden for the session (Crush's data
+//! file, Pi's `auth.json`, the `.env` of Vibe and Hermes). What the session changed in it,
+//! relative to the text kenari wrote, is applied to the real file under the same rules (unchanged
+//! since launch, else a conflict copy, never a loss, R10), and what kenari removed and the
+//! session left alone stays in the real file.
 //!
 //! Write-back follows a destination symlink, deliberately (R19, DESIGN.md §5.4). A real
 //! file that is a symlink (dotfile managers keep `auth.json` that way) is written through,
@@ -787,7 +788,18 @@ pub(crate) fn build_with(
         // private run directory.
         let launch = stamp(&user_file);
         fsx::write_atomic(&dest, text.as_bytes(), Mode::Private)?;
-        if let ShadowContent::MergeBack { format, .. } = &file.content {
+        // A `MergeBack`, or a merge that only removes values, is the harness's own state with
+        // something hidden: what the session saves in it is kept.
+        let keeps = match &file.content {
+            ShadowContent::MergeBack { .. } => true,
+            ShadowContent::Merge { edits, .. } => removes_only(edits),
+            _ => false,
+        };
+        if let (
+            true,
+            ShadowContent::Merge { format, .. } | ShadowContent::MergeBack { format, .. },
+        ) = (keeps, &file.content)
+        {
             let base = kenari_edit::parse(*format, &text)
                 .map_err(|e| file_err(&dest, format!("cannot read what was just written ({e})")))?;
             shadow.merged.insert(
@@ -916,6 +928,13 @@ fn shell_append(user_file: &Path, append: &str) -> String {
     text
 }
 
+/// Whether a merge only removes values: it holds no Kenari block, it is the harness's own state
+/// with something hidden, so what the session saves in it is kept.
+fn removes_only(edits: &[Edit]) -> bool {
+    !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::Remove { .. }))
+}
+
+/// The user's file with `edits` applied.
 fn merged_text(format: Format, user_file: &Path, edits: &[Edit]) -> Result<String> {
     let from_edit = |what: &str, e: kenari_edit::EditError| {
         file_err(
@@ -934,7 +953,8 @@ fn merged_text(format: Format, user_file: &Path, edits: &[Edit]) -> Result<Strin
     };
     kenari_edit::apply_value(&mut doc, edits)
         .map_err(|e| from_edit("apply the Kenari settings to it", e))?;
-    kenari_edit::render(format, &doc).map_err(|e| from_edit("write it", e))
+    let text = kenari_edit::render(format, &doc).map_err(|e| from_edit("write it", e))?;
+    Ok(text)
 }
 
 #[cfg(test)]

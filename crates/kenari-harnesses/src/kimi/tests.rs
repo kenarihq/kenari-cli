@@ -227,6 +227,9 @@ fn effort_sets_the_global_thinking_effort_and_none_turns_thinking_off() {
     w.choices.effort = Some(Effort("max".into()));
     let plan = launch(&w);
     assert_eq!(set_at(&plan, "/thinking/effort"), Some(json!("max")));
+    // A positive effort also turns thinking on: Kimi reads `enabled = false` before it
+    // looks at the effort (R71).
+    assert_eq!(set_at(&plan, "/thinking/enabled"), Some(json!(true)));
     assert!(plan.notices.is_empty(), "{:?}", plan.notices);
 
     w.choices.effort = Some(Effort("none".into()));
@@ -245,7 +248,9 @@ fn an_effort_the_model_lacks_or_kimi_does_not_know_is_warned_about() {
         text.contains("takes low, medium, high, xhigh, max"),
         "{text}"
     );
-    assert_eq!(set_at(&plan, "/thinking/effort"), Some(json!("minimal")));
+    // Withheld, not written: Kimi would reject or ignore a level outside its set (R71).
+    assert_eq!(set_at(&plan, "/thinking/effort"), None);
+    assert_eq!(set_at(&plan, "/thinking/enabled"), None);
 
     // A level Kimi knows but this model does not advertise: the gateway adjusts it.
     let mut w = with_model(world("live"), "claude-sonnet-4-6");
@@ -596,4 +601,106 @@ fn the_guide_uses_the_gateways_urls_and_names_the_variable_never_a_key() {
     assert!(text.contains("KIMI_MODEL_NAME="), "{text}");
     assert!(text.contains("api_key_env"), "{text}");
     assert!(!guide.links.is_empty());
+}
+
+// ---- inherited state that would beat the plan (R71) ----
+
+#[test]
+fn the_kimi_model_environment_family_is_removed_from_the_child_with_a_notice() {
+    let w = with_model(world("rich"), "claude-fable-5")
+        .env("KIMI_MODEL_NAME", "kimi-k3")
+        .env("KIMI_MODEL_API_KEY", "sk-theirs")
+        .env("KIMI_MODEL_BASE_URL", "https://api.kimi.com/coding/v1")
+        .env("KIMI_MODEL_TEMPERATURE", "0.3")
+        // Not the family: another variable of Kimi's, and one that merely looks alike.
+        .env("KIMI_API_KEY", "sk-other")
+        .env("KIMI_CODE_HOME", "/data/kimi")
+        .env("MY_KIMI_MODEL_NAME", "x");
+    let plan = launch(&w);
+    assert_eq!(
+        plan.env_remove,
+        [
+            "KIMI_MODEL_API_KEY",
+            "KIMI_MODEL_BASE_URL",
+            "KIMI_MODEL_NAME",
+            "KIMI_MODEL_TEMPERATURE"
+        ]
+    );
+    let env = w.resolved_env(&plan);
+    assert!(!env.keys().any(|k| k.starts_with("KIMI_MODEL_")), "{env:?}");
+    assert_eq!(env["KIMI_API_KEY"], "sk-other");
+    assert_eq!(env["MY_KIMI_MODEL_NAME"], "x");
+    let text = all_notice_text(&plan);
+    assert!(
+        text.contains("ignoring KIMI_MODEL_API_KEY, KIMI_MODEL_BASE_URL, KIMI_MODEL_NAME and KIMI_MODEL_TEMPERATURE from your environment"),
+        "{text}"
+    );
+    // Never the values.
+    assert!(!text.contains("sk-theirs"), "{text}");
+}
+
+#[test]
+fn without_a_chosen_model_the_users_own_kimi_environment_model_is_left_alone() {
+    let w = world("rich").env("KIMI_MODEL_NAME", "kimi-k3");
+    let plan = launch(&w);
+    assert!(plan.env_remove.is_empty(), "{:?}", plan.env_remove);
+}
+
+#[test]
+fn an_empty_kimi_model_variable_is_not_reported() {
+    let w = with_model(world("rich"), "claude-fable-5").env("KIMI_MODEL_NAME", "");
+    assert!(launch(&w).env_remove.is_empty());
+}
+
+#[test]
+fn a_positive_effort_turns_thinking_on_over_a_file_that_turned_it_off() {
+    let user = "[thinking]\nenabled = false\nkeep = \"all\"\n";
+    let mut w = with_model(world("rich"), "claude-fable-5");
+    w.choices.effort = Some(Effort("high".into()));
+    let doc = kenari_edit::parse(Format::Toml, &merged(&launch(&w), "config.toml", user)).unwrap();
+    assert_eq!(doc["thinking"]["enabled"], true);
+    assert_eq!(doc["thinking"]["effort"], "high");
+    assert_eq!(doc["thinking"]["keep"], "all");
+
+    // And none still turns it off over a file that had it on.
+    w.choices.effort = Some(Effort("none".into()));
+    let doc = kenari_edit::parse(
+        Format::Toml,
+        &merged(&launch(&w), "config.toml", "[thinking]\nenabled = true\n"),
+    )
+    .unwrap();
+    assert_eq!(doc["thinking"]["enabled"], false);
+}
+
+#[test]
+fn an_effort_outside_kimis_documented_set_is_withheld_whatever_the_model_advertises() {
+    // `minimal` is a level the gateway publishes for some models, and Kimi has no such level.
+    let mut w = with_model(world("live"), "claude-sonnet-4-6");
+    w.choices.effort = Some(Effort("minimal".into()));
+    let plan = launch(&w);
+    assert_eq!(set_at(&plan, "/thinking/effort"), None);
+    assert_eq!(set_at(&plan, "/thinking/enabled"), None);
+    let text = all_notice_text(&plan);
+    assert!(
+        text.contains("takes low, medium, high, xhigh, max"),
+        "{text}"
+    );
+    assert!(text.contains("\"minimal\""), "{text}");
+}
+
+#[test]
+fn a_model_that_does_not_reason_is_sent_no_effort_and_no_thinking_switch() {
+    let mut w = with_model(world("rich"), "claude-fable-5");
+    // The shared tri-state: a published empty level list is a model that does not think.
+    let model = w
+        .catalog
+        .iter_mut()
+        .find(|m| m.id == "claude-fable-5")
+        .unwrap();
+    model.reasoning.efforts = Some(Vec::new());
+    w.choices.effort = Some(Effort("high".into()));
+    let plan = launch(&w);
+    assert_eq!(set_at(&plan, "/thinking/effort"), None);
+    assert_eq!(set_at(&plan, "/thinking/enabled"), None);
+    assert!(all_notice_text(&plan).contains("advertises no reasoning levels"));
 }

@@ -80,6 +80,19 @@ expression: launch(&w)
               }
             ]
           }
+        },
+        {
+          "rel": "auth.json",
+          "content": {
+            "kind": "merge",
+            "format": "json",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/kenari"
+              }
+            ]
+          }
         }
       ]
     }

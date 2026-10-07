@@ -678,3 +678,279 @@ fn the_guide_uses_the_gateways_urls_and_names_the_variable_never_a_key() {
     assert!(text.contains("api_key_env_var"), "{text}");
     assert!(!guide.links.is_empty());
 }
+
+// ---- inherited state that would beat the plan (R71, R64) ----
+
+/// A probe where vibe is installed and the user has the files given.
+fn probe() -> FakeProbe {
+    FakeProbe::new()
+        .with_binary("vibe")
+        .with_output("vibe", "--version", "vibe 2.26.0\n")
+}
+
+/// The detection a launch gets (Full), as `World::detection`.
+fn detected(probe: &FakeProbe) -> Detection {
+    Vibe.detect(probe, Depth::Full)
+}
+
+fn world_detected(name: &str, probe: &FakeProbe) -> World {
+    let mut w = world(name);
+    w.detection = detected(probe);
+    w
+}
+
+fn dotenv_edits(plan: &LaunchPlan) -> Vec<Edit> {
+    let file = plan.shadows[0]
+        .files
+        .iter()
+        .find(|f| f.rel.to_str() == Some(".env"))
+        .expect("the shadow owns .env");
+    let ShadowContent::Merge { format, edits } = &file.content else {
+        panic!(".env is merged");
+    };
+    assert_eq!(*format, Format::DotEnv);
+    edits.clone()
+}
+
+#[test]
+fn the_shadow_owns_dotenv_and_removes_what_would_beat_the_plan_and_nothing_else() {
+    let w = with_model(world("rich"), "claude-fable-5");
+    let plan = launch(&w);
+    assert_eq!(
+        dotenv_edits(&plan),
+        [
+            Edit::Remove {
+                pointer: "/VIBE_ACTIVE_MODEL".into()
+            },
+            Edit::Remove {
+                pointer: "/KENARI_API_KEY".into()
+            },
+        ]
+    );
+    // config.toml stays first: it is the file the rest of the module reads back.
+    assert_eq!(plan.shadows[0].files[0].rel, PathBuf::from("config.toml"));
+    // What Vibe loads into its environment from the real file, minus those two.
+    let user = "# keys\nMISTRAL_API_KEY=m-key\nVIBE_ACTIVE_MODEL=devstral-2\nKENARI_API_KEY=kn-staleXXXXXXXXXXXXXXXX\nVIBE_VIM=1\n";
+    let text = merged(&plan, ".env", user);
+    assert!(!text.contains("VIBE_ACTIVE_MODEL"), "{text}");
+    assert!(
+        !text.contains("KENARI_API_KEY") && !text.contains("kn-stale"),
+        "{text}"
+    );
+    let doc = kenari_edit::parse(Format::DotEnv, &text).unwrap();
+    assert_eq!(doc["MISTRAL_API_KEY"], "m-key");
+    assert_eq!(doc["VIBE_VIM"], "1");
+    // No real file: the merge starts from nothing.
+    assert_eq!(merged(&plan, ".env", ""), "");
+
+    // With no Kenari model chosen the person's own selection is theirs, in the file as
+    // in the environment; a stale Kenari key still goes.
+    let plan = launch(&world("rich"));
+    assert_eq!(
+        dotenv_edits(&plan),
+        [Edit::Remove {
+            pointer: "/KENARI_API_KEY".into()
+        }]
+    );
+}
+
+#[test]
+fn full_detection_finds_a_project_config_that_selects_a_model_through_the_probe() {
+    let p = probe().with_project_file(".vibe/config.toml", "active_model = \"devstral-2\"\n");
+    let detection = detected(&p);
+    assert_eq!(
+        detection.extra["project_active_model"],
+        "/work/proj/.vibe/config.toml"
+    );
+    // Quick detection reads nothing of the project.
+    let p = probe().with_project_file(".vibe/config.toml", "active_model = \"devstral-2\"\n");
+    Vibe.detect(&p, Depth::Quick);
+    assert!(
+        !p.asked
+            .borrow()
+            .iter()
+            .any(|q| q.contains(".vibe/config.toml")),
+        "{:?}",
+        p.asked.borrow()
+    );
+}
+
+#[test]
+fn a_project_config_is_found_in_a_parent_directory_as_vibe_walks_up_and_stops_at_the_home() {
+    // Vibe looks for `.vibe/config.toml` in the working directory and each parent.
+    let p = probe().with_cwd("/work/proj/deep/er").with_file(
+        "/work/proj/.vibe/config.toml",
+        "active_model = \"devstral-2\"\n",
+    );
+    assert_eq!(
+        detected(&p).extra["project_active_model"],
+        "/work/proj/.vibe/config.toml"
+    );
+    // Run from the home directory itself, ~/.vibe/config.toml is the user's own file, not
+    // a project's: Vibe's walk stops there.
+    let p = probe().with_cwd("/home/u").with_file(
+        "/home/u/.vibe/config.toml",
+        "active_model = \"devstral-2\"\n",
+    );
+    assert!(detected(&p).extra["project_active_model"].is_null());
+    // And the nearest file is the one Vibe reads, so a nearer one without it hides a
+    // farther one with it.
+    let p = probe()
+        .with_cwd("/work/proj/sub")
+        .with_file(
+            "/work/proj/sub/.vibe/config.toml",
+            "vim_keybindings = true\n",
+        )
+        .with_file(
+            "/work/proj/.vibe/config.toml",
+            "active_model = \"devstral-2\"\n",
+        );
+    assert!(detected(&p).extra["project_active_model"].is_null());
+}
+
+#[test]
+fn a_project_config_with_no_active_model_or_none_at_all_is_not_a_conflict() {
+    let p = probe().with_project_file(".vibe/config.toml", "vim_keybindings = true\n");
+    assert!(detected(&p).extra["project_active_model"].is_null());
+    assert!(detected(&probe()).extra["project_active_model"].is_null());
+    // A file that is not TOML is Vibe's to complain about.
+    let p = probe().with_project_file(".vibe/config.toml", "active_model = = =");
+    assert!(detected(&p).extra["project_active_model"].is_null());
+}
+
+#[test]
+fn a_project_config_that_selects_a_model_is_outvoted_by_the_session_with_a_notice() {
+    let p = probe().with_project_file(".vibe/config.toml", "active_model = \"devstral-2\"\n");
+    let w = with_model(world_detected("rich", &p), "claude-fable-5");
+    let plan = launch(&w);
+    // The environment layer sits above the project file, so it carries the choice.
+    assert!(
+        plan.env_set.contains(&(
+            "VIBE_ACTIVE_MODEL".to_string(),
+            EnvValue::Lit("kenari/claude-fable-5".into())
+        )),
+        "{:?}",
+        plan.env_set
+    );
+    assert_eq!(
+        w.resolved_env(&plan)["VIBE_ACTIVE_MODEL"],
+        "kenari/claude-fable-5"
+    );
+    let text = all_notice_text(&plan);
+    assert!(
+        text.contains("/work/proj/.vibe/config.toml sets active_model"),
+        "{text}"
+    );
+    // The config file still says it too, for the person's own /model inside Vibe.
+    assert_eq!(
+        set_at(&plan, "/active_model"),
+        Some(json!("kenari/claude-fable-5"))
+    );
+    // The project's own text is not echoed.
+    assert!(!text.contains("devstral"), "{text}");
+}
+
+#[test]
+fn without_a_chosen_model_a_project_that_selects_one_is_left_alone() {
+    let p = probe().with_project_file(".vibe/config.toml", "active_model = \"devstral-2\"\n");
+    let plan = launch(&world_detected("rich", &p));
+    assert!(plan.env_set.iter().all(|(n, _)| n != "VIBE_ACTIVE_MODEL"));
+    assert!(!all_notice_text(&plan).contains("active_model"));
+}
+
+#[test]
+fn a_quick_detection_without_the_project_facts_plans_as_before() {
+    let mut w = with_model(world("rich"), "claude-fable-5");
+    w.detection = Vibe.detect(
+        &probe().with_project_file(".vibe/config.toml", "active_model = \"x\"\n"),
+        Depth::Quick,
+    );
+    let plan = launch(&w);
+    assert!(plan.env_set.iter().all(|(n, _)| n != "VIBE_ACTIVE_MODEL"));
+}
+
+#[test]
+fn effort_none_over_chat_is_said_to_be_inexpressible() {
+    // Vibe omits reasoning_effort over Chat when thinking is off (F7): the model is not
+    // told to stop, so a model that reasons by default still does.
+    let mut spec = crate::testkit::model("chatty", Some(&["none", "low", "high"]));
+    spec.reasoning.supported = Some(true);
+    let mut w = World::new(vec![spec]);
+    w.detection.version = Some("2.26.0".parse().unwrap());
+    w.choices.model = Some("chatty".into());
+    w.choices.effort = Some(Effort("none".into()));
+    let plan = launch(&w);
+    let text = all_notice_text(&plan);
+    assert!(
+        text.contains("Vibe sends no reasoning setting over Chat Completions when thinking is off")
+            && text.contains("chatty"),
+        "{text}"
+    );
+    assert_eq!(
+        upserted(&plan, "/models", "alias", "kenari/chatty").unwrap()["thinking"],
+        "off"
+    );
+
+    // Over Responses `off` is sent as `none`, and over Messages thinking is simply not asked
+    // for: neither needs the warning.
+    let mut w = with_model(world("live"), "claude-opus-5");
+    w.choices.effort = Some(Effort("none".into()));
+    assert!(
+        !all_notice_text(&launch(&w)).contains("no reasoning setting"),
+        "messages"
+    );
+}
+
+// ---- a models table instead of [[models]] (F8) ----
+
+const MODELS_AS_A_TABLE: &str = r#"vim_keybindings = true
+
+[models.local]
+name = "local-model"
+provider = "llamacpp"
+
+[models."kenari/claude-fable-5"]
+name = "claude-fable-5"
+provider = "old"
+"#;
+
+#[test]
+fn full_detection_notices_a_models_table() {
+    let p = probe().with_file("/home/u/.vibe/config.toml", MODELS_AS_A_TABLE);
+    assert_eq!(detected(&p).extra["models_table"], true);
+    let p = probe().with_file("/home/u/.vibe/config.toml", USER_CONFIG);
+    assert_eq!(detected(&p).extra["models_table"], false);
+    assert_eq!(detected(&probe()).extra["models_table"], false);
+}
+
+#[test]
+fn a_models_table_is_merged_entry_by_entry_and_the_users_entries_stay() {
+    let p = probe().with_file("/home/u/.vibe/config.toml", MODELS_AS_A_TABLE);
+    let mut w = with_model(world_detected("rich", &p), "claude-fable-5");
+    w.choices.preset = Preset::Ids(vec!["agnes-2-0-flash:free".into(), "claude-fable-5".into()]);
+    let plan = launch(&w);
+    let text = merged(&plan, "config.toml", MODELS_AS_A_TABLE);
+    let doc = kenari_edit::parse(Format::Toml, &text).unwrap();
+    assert_eq!(doc["models"]["local"]["provider"], "llamacpp");
+    assert_eq!(doc["vim_keybindings"], true);
+    // Ours replace the user's entry of the same alias, and carry the alias themselves.
+    let ours = &doc["models"]["kenari/claude-fable-5"];
+    assert_eq!(ours["provider"], "kenari-anthropic");
+    assert_eq!(ours["alias"], "kenari/claude-fable-5");
+    assert_eq!(
+        doc["models"]["kenari/agnes-2-0-flash:free"]["provider"],
+        "kenari"
+    );
+    assert!(doc["models"].is_object(), "still a table");
+    assert_eq!(doc["active_model"], "kenari/claude-fable-5");
+}
+
+#[test]
+fn a_models_list_is_still_upserted() {
+    let p = probe().with_file("/home/u/.vibe/config.toml", USER_CONFIG);
+    let w = with_model(world_detected("rich", &p), "claude-fable-5");
+    let plan = launch(&w);
+    assert!(upserted(&plan, "/models", "alias", "kenari/claude-fable-5").is_some());
+    let doc = kenari_edit::parse(Format::Toml, &merged(&plan, "config.toml", USER_CONFIG)).unwrap();
+    assert!(doc["models"].is_array());
+}

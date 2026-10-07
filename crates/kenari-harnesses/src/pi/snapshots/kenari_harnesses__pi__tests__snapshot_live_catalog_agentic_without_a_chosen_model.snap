@@ -465,6 +465,7 @@ expression: plan
                       "id": "gpt-5-4",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "xhigh": "xhigh"
                       },
@@ -482,6 +483,7 @@ expression: plan
                       "id": "gpt-5-4-mini",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "xhigh": "xhigh"
                       },
@@ -499,6 +501,7 @@ expression: plan
                       "id": "gpt-5-5",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "xhigh": "xhigh"
                       },
@@ -516,6 +519,7 @@ expression: plan
                       "id": "gpt-5-6-luna",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "xhigh": "xhigh",
                         "max": "max"
@@ -534,6 +538,7 @@ expression: plan
                       "id": "gpt-5-6-sol",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "xhigh": "xhigh",
                         "max": "max"
@@ -552,6 +557,7 @@ expression: plan
                       "id": "gpt-5-6-terra",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "xhigh": "xhigh",
                         "max": "max"
@@ -608,6 +614,7 @@ expression: plan
                       "id": "gpt-6-luna",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "xhigh": "xhigh",
                         "max": "max"
@@ -626,6 +633,7 @@ expression: plan
                       "id": "gpt-6-sol",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "xhigh": "xhigh",
                         "max": "max"
@@ -727,6 +735,7 @@ expression: plan
                       "id": "hy3",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "medium": null
                       },
@@ -743,6 +752,7 @@ expression: plan
                       "id": "hy3:free",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "medium": null
                       },
@@ -759,6 +769,7 @@ expression: plan
                       "id": "hy4-preview",
                       "reasoning": true,
                       "thinkingLevelMap": {
+                        "off": "none",
                         "minimal": null,
                         "medium": null
                       },
@@ -1191,6 +1202,19 @@ expression: plan
                     }
                   ]
                 }
+              }
+            ]
+          }
+        },
+        {
+          "rel": "auth.json",
+          "content": {
+            "kind": "merge",
+            "format": "json",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/kenari"
               }
             ]
           }

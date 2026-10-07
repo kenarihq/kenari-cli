@@ -11,6 +11,15 @@
 //! Vibe's environment layer would let outvote it (and a `/model` switch inside Vibe,
 //! which is saved to the file), is removed from the child with a notice.
 //!
+//! Vibe's configuration has more layers than the user's file (R71). From lowest to
+//! highest: the user's `config.toml`, a project `.vibe/config.toml` (the nearest one, found
+//! by walking up from the working directory), `VIBE_*` variables, with `$VIBE_HOME/.env`
+//! loaded into the environment first for every variable the process does not already have.
+//! So the shadow owns `.env` too (the two variables that would beat the plan are removed
+//! from it, every other line is kept), and detection reads the project file through the
+//! probe: when it sets `active_model`, the session selects the model with `VIBE_ACTIVE_MODEL`
+//! instead, which sits above it, and says so.
+//!
 //! The renderer ([`render_model`]) maps one `ModelSpec` to a Vibe `[[models]]` entry:
 //!
 //! | `ModelSpec` | Vibe model |
@@ -31,6 +40,8 @@
 //! `/v1`, because Vibe appends `/v1/messages`). The `reasoning` style is Mistral's own
 //! thinking-block format and is not used. Only the providers a model uses are written.
 
+use std::path::Path;
+
 use kenari_core::endpoint::Gateway;
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
@@ -45,8 +56,8 @@ use kenari_plan::{
 use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
 use crate::gwmodel::{
     alias, base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, header_map,
-    inert_for, left_out_notice, no_model_notice, probe_home, provider_id, real_home, reasons,
-    select, takes_images, tool_notice, CHAT_FIRST, KEY_ENV,
+    inert_for, left_out_notice, no_model_notice, pointer_token, probe_home, provider_id, real_home,
+    reasons, select, takes_images, tool_notice, CHAT_FIRST, KEY_ENV,
 };
 
 pub struct Vibe;
@@ -75,6 +86,12 @@ const HOME_DEFAULT: &str = ".vibe";
 /// The variable Vibe's environment layer reads `active_model` from.
 const ACTIVE_MODEL_VAR: &str = "VIBE_ACTIVE_MODEL";
 
+/// What Full detection leaves in `Detection::extra`: the path of the project config file
+/// that sets `active_model` (or null), and whether the user's `config.toml` spells `models`
+/// as a table of aliases instead of `[[models]]`.
+const PROJECT_ACTIVE_MODEL: &str = "project_active_model";
+const MODELS_TABLE: &str = "models_table";
+
 /// The levels Vibe's `thinking` and `thinking_levels` accept, in its picker order
 /// (`vibe/config_values.py`).
 const VIBE_LEVELS: [&str; 5] = ["off", "low", "medium", "high", "max"];
@@ -84,13 +101,20 @@ impl Harness for Vibe {
         &META
     }
 
-    fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let home = probe_home(probe, HOME_VAR, HOME_DEFAULT);
-        detect_binary(
+        let mut detection = detect_binary(
             probe,
             "vibe",
             vec![home.join("config.toml"), home.join(".env")],
-        )
+        );
+        if depth == Depth::Full {
+            detection.extra = json!({
+                PROJECT_ACTIVE_MODEL: project_active_model(probe, &home),
+                MODELS_TABLE: models_table(probe, &home),
+            });
+        }
+        detection
     }
 
     fn protocols(&self) -> &'static [kenari_core::Protocol] {
@@ -151,6 +175,8 @@ impl Harness for Vibe {
 
         let picked = &selection.picked;
 
+        let facts = &cx.detection.extra;
+        let table = facts[MODELS_TABLE].as_bool() == Some(true);
         let mut edits = Vec::new();
         for protocol in CHAT_FIRST {
             if picked.iter().any(|(_, p)| *p == protocol) {
@@ -166,10 +192,20 @@ impl Harness for Vibe {
             if Some(spec.id.as_str()) == chosen_id {
                 notices.extend(pin_effort(shared, spec, *protocol, &mut model));
             }
-            edits.push(Edit::Upsert {
-                pointer: "/models".into(),
-                key: "alias",
-                value: model,
+            edits.push(if table {
+                // `[models.<alias>]`, a spelling Vibe reads as readily as `[[models]]`
+                // and an array upsert cannot merge into. The entry names its own alias,
+                // which Vibe checks against the key.
+                Edit::Set {
+                    pointer: format!("/models/{}", pointer_token(&alias(&spec.id))),
+                    value: model,
+                }
+            } else {
+                Edit::Upsert {
+                    pointer: "/models".into(),
+                    key: "alias",
+                    value: model,
+                }
             });
         }
 
@@ -195,6 +231,19 @@ impl Harness for Vibe {
                         "your environment",
                     ));
                 }
+                // A project file that selects a model sits above the user's file, and only
+                // the environment layer is above it: this is the one case where the choice
+                // has to travel in a variable (R71).
+                if let Some(path) = facts[PROJECT_ACTIVE_MODEL].as_str() {
+                    plan = plan.env(ACTIVE_MODEL_VAR, EnvValue::Lit(alias(&model.id)));
+                    notices.push(notice(
+                        NoticeLevel::Warning,
+                        format!(
+                            "{path} sets active_model, which outranks your own Vibe config, so this session selects {} with {ACTIVE_MODEL_VAR} instead. A /model switch inside Vibe will not stick; edit that file to change what plain vibe starts on.",
+                            model.id
+                        ),
+                    ));
+                }
             }
             None => {
                 notices.push(no_model_notice("Mistral Vibe", "kenari vibe --model <id>"));
@@ -209,13 +258,25 @@ impl Harness for Vibe {
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
             real: real_home(shared, HOME_VAR, HOME_DEFAULT),
-            files: vec![ShadowFile {
-                rel: "config.toml".into(),
-                content: ShadowContent::Merge {
-                    format: Format::Toml,
-                    edits,
+            files: vec![
+                ShadowFile {
+                    rel: "config.toml".into(),
+                    content: ShadowContent::Merge {
+                        format: Format::Toml,
+                        edits,
+                    },
                 },
-            }],
+                // Vibe loads this file into every variable the process lacks, before it
+                // reads its layers. The two that would beat the plan are removed from the
+                // shadow's copy; the rest, the person's other keys, stay (R64, R71).
+                ShadowFile {
+                    rel: ".env".into(),
+                    content: ShadowContent::Merge {
+                        format: Format::DotEnv,
+                        edits: dotenv_removals(shared.chosen_model().is_some()),
+                    },
+                },
+            ],
         });
         plan.notices.extend(notices);
         plan.notices.extend(left_out_notice(
@@ -251,6 +312,64 @@ impl Harness for Vibe {
             ],
         }
     }
+}
+
+/// What the shadow's `.env` loses: a stale `KENARI_API_KEY`, always, and
+/// `VIBE_ACTIVE_MODEL` when a Kenari model is chosen (otherwise the person's own
+/// selection stays theirs, as their exported variable does).
+fn dotenv_removals(model_chosen: bool) -> Vec<Edit> {
+    let mut names = vec![];
+    if model_chosen {
+        names.push(ACTIVE_MODEL_VAR);
+    }
+    names.push(KEY_ENV);
+    names
+        .into_iter()
+        .map(|name| Edit::Remove {
+            pointer: format!("/{name}"),
+        })
+        .collect()
+}
+
+/// The project config file Vibe would read for the launch directory, when it sets
+/// `active_model`: Vibe looks for `.vibe/config.toml` in the working directory and in each
+/// parent, the first one found being the only one read, and stops at the directory that
+/// holds its own home (`~`), whose `.vibe/config.toml` is the user's file. `null` when
+/// there is none, or it does not select a model. Read through the probe, never echoed.
+fn project_active_model(probe: &dyn Probe, vibe_home: &Path) -> Value {
+    let Some(cwd) = probe.cwd() else {
+        return Value::Null;
+    };
+    let stop = vibe_home.parent();
+    let rel = Path::new(".vibe/config.toml");
+    for dir in cwd.ancestors() {
+        if Some(dir) == stop {
+            break;
+        }
+        let found = if dir == cwd {
+            probe.read_project_file(rel)
+        } else {
+            probe.read_to_string(&dir.join(rel))
+        };
+        let Some(text) = found else { continue };
+        let selects = kenari_edit::parse(Format::Toml, &text)
+            .ok()
+            .is_some_and(|doc| doc["active_model"].as_str().is_some_and(|m| !m.is_empty()));
+        return if selects {
+            json!(dir.join(rel).display().to_string())
+        } else {
+            Value::Null
+        };
+    }
+    Value::Null
+}
+
+/// Whether the user's `config.toml` holds `models` as a table of aliases (`[models.x]`).
+fn models_table(probe: &dyn Probe, vibe_home: &Path) -> bool {
+    probe
+        .read_to_string(&vibe_home.join("config.toml"))
+        .and_then(|text| kenari_edit::parse(Format::Toml, &text).ok())
+        .is_some_and(|doc| doc["models"].is_object())
 }
 
 fn api_style(protocol: Protocol) -> &'static str {
@@ -408,7 +527,20 @@ fn pin_effort(
         )];
     }
     model["thinking"] = json!(wanted);
-    used.notice().into_iter().collect()
+    let mut said: Vec<kenari_plan::Notice> = used.notice().into_iter().collect();
+    if wanted == "off" && protocol == Protocol::OpenAiChat {
+        // Over Chat Completions Vibe leaves `reasoning_effort` out when thinking is off
+        // (only its Responses adapter turns `off` into `none`), so a model that reasons
+        // unless told otherwise still does (F7).
+        said.push(notice(
+            NoticeLevel::Warning,
+            format!(
+                "Vibe sends no reasoning setting over Chat Completions when thinking is off, so {} may still reason by its own default; \"none\" cannot be expressed on this route",
+                spec.id
+            ),
+        ));
+    }
+    said
 }
 
 #[cfg(test)]
