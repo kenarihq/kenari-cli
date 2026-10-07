@@ -1254,7 +1254,6 @@ dependencies = [
 name = "kenari-edit"
 version = "0.1.0"
 dependencies = [
- "kenari-core",
  "kenari-plan",
  "proptest",
  "serde",
