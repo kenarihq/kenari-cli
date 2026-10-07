@@ -72,3 +72,25 @@ pub fn select<'a>(models: &'a [ModelSpec], preset: &Preset, now: i64) -> Vec<&'a
     let _ = (models, preset, now);
     todo!("M1: Agentic = chat && tool_call != Some(false) && not sunsetting within SUNSET_GRACE_SECS; All = chat; Free = chat && free; Ids = those ids in catalog order, unknown ids ignored (the caller validates)")
 }
+
+/// Where a fresh catalog comes from. Implemented by `gateway::Client` (live HTTP) and
+/// by test fakes, so catalog loading and caching are tested without a network.
+pub trait CatalogFetcher {
+    /// The raw `GET /v1/models` body.
+    fn fetch_models(&self) -> Result<serde_json::Value>;
+    /// The gateway origin, recorded in the cache.
+    fn gateway(&self) -> String;
+}
+
+/// Load the catalog: live when `refresh` and the fetch succeeds (then write the cache),
+/// else a cache for the same gateway (fresh or stale with the fetch error), else the
+/// embedded snapshot, else `Err`. `now` is epoch seconds. DESIGN.md §6.2.
+pub fn load(
+    paths: &crate::paths::Paths,
+    fetcher: &dyn CatalogFetcher,
+    refresh: bool,
+    now: i64,
+) -> Result<Catalog> {
+    let _ = (paths, fetcher, refresh, now);
+    todo!("M1")
+}

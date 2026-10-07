@@ -12,3 +12,14 @@
 //!   when a later op fails.
 //! - The real `Probe` implementation (PATH resolution with Windows PATHEXT, version
 //!   probing with a 5 s timeout).
+
+// Launch side (strategies 1-5): probe, launch, shadow.
+pub mod launch;
+pub mod probe;
+pub mod shadow;
+// Install side (strategies 6-10): install, manifest, store (atomic writes, locks, backups).
+pub mod install;
+pub mod manifest;
+pub mod store;
+// Both: human and JSON rendering of plans.
+pub mod describe;

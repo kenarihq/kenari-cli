@@ -9,6 +9,7 @@ pub mod credentials;
 pub mod endpoint;
 pub mod error;
 pub mod gateway;
+pub mod login;
 pub mod model;
 pub mod paths;
 
