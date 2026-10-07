@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use kenari_core::catalog::{self, Catalog, CatalogSource};
 use kenari_core::config::Config;
 use kenari_core::credentials::KeySource;
+use kenari_core::redact::redact;
 use kenari_core::Result;
 use serde_json::{json, Value};
 
@@ -98,7 +99,7 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
                 },
             }),
             Ok(None) => json!({"logged_in": false}),
-            Err(e) => json!({"logged_in": false, "error": e.to_string()}),
+            Err(e) => json!({"logged_in": false, "error": redact(&e.to_string())}),
         };
         let catalog_json = match &catalog {
             Some(c) => json!({
@@ -113,7 +114,7 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
             Ok(Some(_)) => json!({"path": ctx.paths.config_file(), "exists": true}),
             Ok(None) => json!({"path": ctx.paths.config_file(), "exists": false}),
             Err(e) => {
-                json!({"path": ctx.paths.config_file(), "exists": true, "error": e.to_string()})
+                json!({"path": ctx.paths.config_file(), "exists": true, "error": redact(&e.to_string())})
             }
         };
         let mut out = json!({

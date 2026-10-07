@@ -350,6 +350,24 @@ fn whoami_explains_restricted_keys_instead_of_asking_to_log_in_again() {
 }
 
 #[test]
+fn a_gateway_error_that_echoes_the_key_is_redacted_on_stderr() {
+    // Astra core I3: server diagnostics are text we did not write.
+    let url = canned_server(|_| {
+        (
+            500,
+            format!(r#"{{"error":{{"message":"upstream failed for Bearer {KEY}"}}}}"#),
+        )
+    });
+    let home = Home::with_gateway(&url);
+    home.login();
+    let out = home.kenari(&["whoami"]).assert().code(1);
+    lacks(&stderr(&out), KEY);
+    lacks(&stderr(&out), &KEY[3..20]);
+    contains(&stderr(&out), "error: Kenari account error (HTTP 500)");
+    contains(&stderr(&out), "Bearer kn-****");
+}
+
+#[test]
 fn whoami_with_a_rejected_key_says_to_log_in() {
     let url = canned_server(|_| (401, "invalid key".into()));
     let home = Home::with_gateway(&url);

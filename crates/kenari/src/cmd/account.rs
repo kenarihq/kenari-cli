@@ -1,13 +1,11 @@
 //! `login`, `logout` and `whoami`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use kenari_core::credentials::{
-    is_keychain_unavailable, ApiKey, CredentialStore, FileStore, KeySource, KeychainStore,
+    self, is_keychain_unavailable, ApiKey, Cleared, CredentialStore, FileStore, KeySource,
 };
 use kenari_core::gateway::{micro_idr_to_rp, Whoami};
-use kenari_core::login::{cancel_login, login_loopback, read_api_key};
-use kenari_core::paths::Paths;
+use kenari_core::login::{login_loopback, read_api_key};
+use kenari_core::paths::{Paths, RealEnv};
 use kenari_core::{Error, Result};
 use kenari_exec::manifest::Manifest;
 use serde_json::json;
@@ -52,22 +50,10 @@ pub fn login(ctx: &Ctx, args: &LoginArgs) -> Result<i32> {
 }
 
 fn browser_login(ctx: &Ctx) -> Result<ApiKey> {
-    install_interrupt_handler();
+    // Ctrl-C handling lives in `login_loopback`: it only sets a cancel flag.
     let host = hostname();
     let mut stdout = std::io::stdout();
     login_loopback(&ctx.gateway, &host, true, &mut stdout)
-}
-
-/// Ctrl-C cancels a login in progress (twice exits at once, in case it is stuck).
-fn install_interrupt_handler() {
-    static PRESSED: AtomicBool = AtomicBool::new(false);
-    // Err means a handler is already installed; the login code then keeps its own.
-    let _ = ctrlc::set_handler(|| {
-        if PRESSED.swap(true, Ordering::SeqCst) {
-            std::process::exit(130);
-        }
-        cancel_login();
-    });
 }
 
 /// A label for the approval page ("which machine is this?"). Never fails.
@@ -133,28 +119,32 @@ fn secret_copy_paths(ctx: &Ctx) -> Option<String> {
 }
 
 pub fn logout(ctx: &Ctx) -> Result<i32> {
-    let mut removed: Vec<String> = Vec::new();
-    let mut failures: Vec<String> = Vec::new();
-
-    // With the file store forced the keychain is off limits: tests and CI use that
+    // Every store, not just the one login writes to: resolution reads the keychain and
+    // then the file, so clearing one could let the other's key become the active one.
+    // With the file store forced the keychain is left alone: tests and CI use that
     // switch precisely so they never touch a real keychain.
-    if !ctx.file_store_forced() {
-        match KeychainStore::new().delete() {
-            Ok(true) => removed.push("the OS keychain".to_string()),
-            Ok(false) => {}
-            Err(e) if is_keychain_unavailable(&e) => {}
-            Err(e) => failures.push(e.to_string()),
-        }
+    let report = credentials::clear_all(&RealEnv, &ctx.paths);
+    let mut removed: Vec<String> = Vec::new();
+    if report.keychain == Cleared::Removed {
+        removed.push("the OS keychain".to_string());
     }
-    match FileStore::new(&ctx.paths).delete() {
-        Ok(true) => removed.push(ctx.paths.credentials_file().display().to_string()),
-        Ok(false) => {}
-        Err(e) => failures.push(e.to_string()),
+    if report.file == Cleared::Removed {
+        removed.push(ctx.paths.credentials_file().display().to_string());
     }
+    let failures = report.failures();
     if !failures.is_empty() {
+        let failed: Vec<String> = failures
+            .iter()
+            .map(|(store, why)| format!("{store}: {why}"))
+            .collect();
+        let done = if removed.is_empty() {
+            String::new()
+        } else {
+            format!(" (the key was removed from {})", removed.join(" and "))
+        };
         return Err(Error::msg(format!(
-            "could not remove every stored key: {}",
-            failures.join("; ")
+            "could not remove every stored key{done}: {}. Fix that, then run: kenari logout",
+            failed.join("; ")
         )));
     }
 

@@ -22,7 +22,6 @@ serde_json.workspace = true
 semver.workspace = true
 time.workspace = true
 ureq.workspace = true
-ctrlc.workspace = true
 clap = { version = "4", features = ["derive", "wrap_help"] }
 clap_complete = "4"
 

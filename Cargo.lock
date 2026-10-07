@@ -1214,7 +1214,6 @@ dependencies = [
  "assert_cmd",
  "clap",
  "clap_complete",
- "ctrlc",
  "kenari-core",
  "kenari-exec",
  "kenari-fakegw",

@@ -9,12 +9,11 @@
 //! shell history and `ps`), and never printed except masked (`kn-abcd…wxyz`).
 
 use std::fs;
-use std::io::Write;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::endpoint::KEY_ENV;
+use crate::fsx::{self, Mode};
 use crate::paths::{EnvSource, Paths};
 use crate::{Error, Result};
 
@@ -29,20 +28,26 @@ const KEYCHAIN_ACCOUNT: &str = "default";
 /// Below it, four plus four would give away half the secret or more.
 const MASK_REVEAL_MIN: usize = 16;
 
+fn is_key_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiKey(String);
 
 impl ApiKey {
     /// Accepts only `kn-` keys of plausible length after trimming whitespace.
     ///
-    /// Same rule as the Node CLI's `setKey`: `kn-` then at least eight ASCII
-    /// alphanumerics. Anything else (a `sk-` key pasted by mistake, a key with a
-    /// space in the middle from a bad line wrap) is refused before it is stored.
+    /// `kn-` then at least eight of `[A-Za-z0-9_-]`. Today's keys are `kn-` plus 48 hex
+    /// characters, so this is wider than the Node CLI's `setKey` (alphanumerics only) on
+    /// purpose: a future key format using `-` or `_` must not lock people out. Anything
+    /// else (a `sk-` key pasted by mistake, a key with a space in the middle from a bad
+    /// line wrap) is refused before it is stored.
     pub fn parse(raw: &str) -> Result<ApiKey> {
         let key = raw.trim();
         let valid = key
             .strip_prefix("kn-")
-            .is_some_and(|rest| rest.len() >= 8 && rest.bytes().all(|b| b.is_ascii_alphanumeric()));
+            .is_some_and(|rest| rest.len() >= 8 && rest.bytes().all(is_key_byte));
         if valid {
             Ok(ApiKey(key.to_string()))
         } else {
@@ -165,13 +170,18 @@ fn unavailable(cause: &str) -> Error {
 }
 
 /// Backend-level failures mean "this machine has no keychain we can use"; the rest
-/// (bad encoding, an oversized value) are about the entry itself and are reported as is.
-fn map_keychain_error(e: keyring::Error) -> Error {
+/// (bad encoding, an oversized value) are about the entry itself. Those say which
+/// operation failed and how to get unstuck: replace the entry, or use the file store.
+fn map_keychain_error(e: keyring::Error, doing: &str) -> Error {
     match e {
         keyring::Error::NoDefaultStore
         | keyring::Error::NoStorageAccess(_)
         | keyring::Error::PlatformFailure(_) => unavailable(&e.to_string()),
-        other => Error::msg(format!("keychain error: {other}")),
+        other => Error::msg(format!(
+            "keychain error while {doing} the kenari key: {other}. \
+             Run: kenari logout, then kenari login to replace the entry, \
+             or set {STORE_ENV}=file to keep the key in a private file instead"
+        )),
     }
 }
 
@@ -182,19 +192,21 @@ impl CredentialStore for KeychainStore {
                 Error::msg("the key in the OS keychain is not a Kenari key. Run: kenari login")
             }),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(map_keychain_error(e)),
+            Err(e) => Err(map_keychain_error(e, "reading")),
         }
     }
 
     fn set(&self, key: &ApiKey) -> Result<()> {
-        self.vault()?.set(key.expose()).map_err(map_keychain_error)
+        self.vault()?
+            .set(key.expose())
+            .map_err(|e| map_keychain_error(e, "storing"))
     }
 
     fn delete(&self) -> Result<bool> {
         match self.vault()?.delete() {
             Ok(()) => Ok(true),
             Err(keyring::Error::NoEntry) => Ok(false),
-            Err(e) => Err(map_keychain_error(e)),
+            Err(e) => Err(map_keychain_error(e, "removing")),
         }
     }
 
@@ -237,7 +249,11 @@ impl CredentialStore for FileStore {
         let raw = match fs::read_to_string(&self.path) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(self.file_error(e.to_string())),
+            Err(e) => {
+                return Err(self.file_error(format!(
+                "cannot read it ({e}). Check its permissions, or remove it and run: kenari login"
+            )))
+            }
         };
         let file: KeyFile = serde_json::from_str(&raw)
             .map_err(|_| self.file_error("is not valid JSON. Fix or remove it, then retry."))?;
@@ -255,125 +271,22 @@ impl CredentialStore for FileStore {
         })
         .expect("a string field always serializes")
             + "\n";
-        write_private_atomic(&self.path, body.as_bytes())
+        fsx::write_atomic(&self.path, body.as_bytes(), Mode::Private)
     }
 
     fn delete(&self) -> Result<bool> {
         match fs::remove_file(&self.path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(self.file_error(e.to_string())),
+            Err(e) => Err(self.file_error(format!(
+                "cannot delete it ({e}). Delete the file by hand to finish logging out"
+            ))),
         }
     }
 
     fn kind(&self) -> KeySource {
         KeySource::File
     }
-}
-
-/// Write `content` to `file` through a temp file in the same directory, so a crash
-/// never leaves a half-written key. The file is created 0600 and the parent 0700.
-/// Refuses to replace a symlink: following one would write the key wherever it points.
-fn write_private_atomic(file: &Path, content: &[u8]) -> Result<()> {
-    let file_err = |message: String| Error::File {
-        path: file.to_path_buf(),
-        message,
-    };
-    match fs::symlink_metadata(file) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(file_err(
-                "is a symlink. Refusing to replace it with a regular file. \
-                 Point kenari at the real file or edit it manually."
-                    .into(),
-            ))
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(file_err(e.to_string())),
-    }
-    let dir = file
-        .parent()
-        .ok_or_else(|| file_err("has no parent directory".into()))?;
-    create_private_dir(dir).map_err(|e| file_err(e.to_string()))?;
-
-    let name = file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.kenari-{}.tmp", std::process::id()));
-    // A leftover from a crashed run. `create_new` below would refuse it, and refusing
-    // is also what stops a planted symlink at this name from being written through.
-    let _ = fs::remove_file(&tmp);
-    let written = (|| -> std::io::Result<()> {
-        let mut f = open_private(&tmp)?;
-        f.write_all(content)?;
-        f.sync_all()
-    })();
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(file_err(e.to_string()));
-    }
-    if let Err(e) = rename_with_retry(&tmp, file) {
-        let _ = fs::remove_file(&tmp);
-        return Err(file_err(e.to_string()));
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn open_private(path: &Path) -> std::io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn open_private(path: &Path) -> std::io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-}
-
-#[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    // `mode` only applies to directories we create; tighten one that already existed
-    // (an earlier version, or `mkdir` by hand, may have left 0755).
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)
-}
-
-/// On Windows a rename onto a file another process has open (antivirus, an editor)
-/// fails transiently with EPERM/EBUSY/EACCES, so retry briefly, as the Node CLI did.
-fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
-    let attempts = if cfg!(windows) { 5 } else { 1 };
-    let mut last = None;
-    for attempt in 0..attempts {
-        match fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                let retriable = e.kind() == std::io::ErrorKind::PermissionDenied;
-                last = Some(e);
-                if !retriable || attempt + 1 == attempts {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        }
-    }
-    Err(last.expect("loop ran at least once"))
 }
 
 // ---------------------------------------------------------------------------
@@ -385,9 +298,13 @@ fn file_store_forced(env: &dyn EnvSource) -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("file"))
 }
 
-/// The store `kenari login` writes to and `kenari logout` clears: the file store when
-/// `KENARI_CREDENTIAL_STORE=file`, else the keychain when one answers, else the file
-/// store. Probes the keychain once (it can be slow on a locked Secret Service).
+/// The store `kenari login` writes to: the file store when `KENARI_CREDENTIAL_STORE=file`,
+/// else the keychain when one answers, else the file store. Probes the keychain once
+/// (it can be slow on a locked Secret Service).
+///
+/// This is the write target only. It is not what logout clears: resolution reads the
+/// keychain and then the file, so emptying just the write target can leave the other
+/// store's key active. Logout is [`clear_all`].
 pub fn default_store(env: &dyn EnvSource, paths: &Paths) -> Box<dyn CredentialStore> {
     if !file_store_forced(env) {
         let keychain = KeychainStore::new();
@@ -396,6 +313,80 @@ pub fn default_store(env: &dyn EnvSource, paths: &Paths) -> Box<dyn CredentialSt
         }
     }
     Box::new(FileStore::new(paths))
+}
+
+/// What [`clear_all`] found and did in one store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cleared {
+    /// A key was there and is gone.
+    Removed,
+    /// Nothing was stored.
+    Absent,
+    /// There is no keychain on this machine, so there was nothing to clear.
+    Unavailable,
+    /// Not touched, because `KENARI_CREDENTIAL_STORE=file` keeps the keychain off limits.
+    Skipped,
+    /// The store could not be cleared; the message says why and what to do.
+    Failed(String),
+}
+
+/// The outcome of [`clear_all`], store by store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClearReport {
+    pub keychain: Cleared,
+    pub file: Cleared,
+}
+
+impl ClearReport {
+    /// Whether a key was removed from at least one store.
+    pub fn any_removed(&self) -> bool {
+        [&self.keychain, &self.file].contains(&&Cleared::Removed)
+    }
+
+    /// `(store, message)` for every store that could not be cleared.
+    pub fn failures(&self) -> Vec<(&'static str, &str)> {
+        [
+            ("the OS keychain", &self.keychain),
+            ("the credentials file", &self.file),
+        ]
+        .into_iter()
+        .filter_map(|(name, c)| match c {
+            Cleared::Failed(m) => Some((name, m.as_str())),
+            _ => None,
+        })
+        .collect()
+    }
+}
+
+/// Remove the stored key from every store, for `kenari logout`. Both stores are always
+/// attempted, even when the first fails, and the report says what happened in each, so
+/// a half-finished logout is never presented as done: resolution reads the keychain and
+/// then the file (see [`resolve_key`]), and clearing only one would let the other's key
+/// become the active one (Astra core D1). The keychain is left alone when
+/// `KENARI_CREDENTIAL_STORE=file`.
+pub fn clear_all(env: &dyn EnvSource, paths: &Paths) -> ClearReport {
+    if file_store_forced(env) {
+        clear_all_with(paths, None)
+    } else {
+        clear_all_with(paths, Some(&KeychainStore::new()))
+    }
+}
+
+/// [`clear_all`] with the keychain injected (`None`: not to be touched).
+pub(crate) fn clear_all_with(paths: &Paths, keychain: Option<&dyn CredentialStore>) -> ClearReport {
+    let outcome = |result: Result<bool>| match result {
+        Ok(true) => Cleared::Removed,
+        Ok(false) => Cleared::Absent,
+        Err(e) if is_keychain_unavailable(&e) => Cleared::Unavailable,
+        Err(e) => Cleared::Failed(e.to_string()),
+    };
+    ClearReport {
+        keychain: match keychain {
+            Some(keychain) => outcome(keychain.delete()),
+            None => Cleared::Skipped,
+        },
+        file: outcome(FileStore::new(paths).delete()),
+    }
 }
 
 /// The key to use and where it came from: env, then keychain, then file.
@@ -473,7 +464,7 @@ mod tests {
     use crate::paths::Os;
     use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     const KEY: &str = "kn-f4kef4kef4kef4kef4kef4kef4kef4kef4kef4kef4ke1234";
 
@@ -537,10 +528,16 @@ mod tests {
             Ok(self.key.borrow().clone())
         }
         fn set(&self, key: &ApiKey) -> Result<()> {
+            if self.unavailable {
+                return Err(unavailable("test"));
+            }
             *self.key.borrow_mut() = Some(key.clone());
             Ok(())
         }
         fn delete(&self) -> Result<bool> {
+            if self.unavailable {
+                return Err(unavailable("test"));
+            }
             Ok(self.key.borrow_mut().take().is_some())
         }
         fn kind(&self) -> KeySource {
@@ -579,6 +576,10 @@ mod tests {
             assert!(ApiKey::parse(bad).is_err(), "{bad:?} must be rejected");
         }
         assert!(ApiKey::parse("kn-12345678").is_ok());
+        // `-` and `_` are accepted after the prefix, as hardening against a new format.
+        assert!(ApiKey::parse("kn-abc_def-123").is_ok());
+        assert!(ApiKey::parse("kn-_-_-_-_-").is_ok());
+        assert!(ApiKey::parse("kn-abc.def-123").is_err());
         let msg = ApiKey::parse("nope").unwrap_err().to_string();
         assert!(msg.contains("kn-") && msg.contains(KEYS_URL), "{msg}");
     }
@@ -642,12 +643,84 @@ mod tests {
         assert!(!s.delete().unwrap());
     }
 
+    /// A vault that keeps what it is given, like a real keychain, and remembers every
+    /// secret it was asked to store.
+    struct MemoryVault {
+        secret: RefCell<Option<String>>,
+        stored: std::rc::Rc<RefCell<Vec<String>>>,
+    }
+    impl Vault for MemoryVault {
+        fn get(&self) -> keyring::Result<String> {
+            self.secret.borrow().clone().ok_or(keyring::Error::NoEntry)
+        }
+        fn set(&self, secret: &str) -> keyring::Result<()> {
+            self.stored.borrow_mut().push(secret.to_owned());
+            *self.secret.borrow_mut() = Some(secret.to_owned());
+            Ok(())
+        }
+        fn delete(&self) -> keyring::Result<()> {
+            self.secret
+                .borrow_mut()
+                .take()
+                .map(|_| ())
+                .ok_or(keyring::Error::NoEntry)
+        }
+    }
+
     #[test]
     fn keychain_roundtrip_through_the_vault() {
-        let s = store_with(vec![Ok(KEY.to_string())], vec![Ok(()), Ok(())]);
+        // Astra core V1: with a queued fake the returned key was preloaded, so a setter
+        // that stored the wrong thing still passed. The vault here only ever returns
+        // what `set` gave it.
+        let stored = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let s = KeychainStore {
+            vault: Ok(Box::new(MemoryVault {
+                secret: RefCell::new(None),
+                stored: stored.clone(),
+            })),
+        };
+        assert_eq!(s.get().unwrap(), None);
         s.set(&ApiKey::parse(KEY).unwrap()).unwrap();
+        assert_eq!(
+            *stored.borrow(),
+            vec![KEY.to_owned()],
+            "the exact secret reaches the vault"
+        );
         assert_eq!(s.get().unwrap().unwrap().expose(), KEY);
+        s.set(&ApiKey::parse("kn-another12345678").unwrap())
+            .unwrap();
+        assert_eq!(s.get().unwrap().unwrap().expose(), "kn-another12345678");
         assert!(s.delete().unwrap());
+        assert_eq!(s.get().unwrap(), None, "deleting changes what is read next");
+        assert!(!s.delete().unwrap());
+    }
+
+    #[test]
+    fn keychain_errors_that_are_not_unavailability_say_how_to_recover() {
+        // Astra core K2: BadEncoding used to surface as a bare `keychain error: ...`.
+        for (failure, doing) in [
+            (keyring::Error::BadEncoding(vec![0xff]), "reading"),
+            (keyring::Error::TooLong("password".into(), 10), "reading"),
+        ] {
+            let s = store_with(vec![Err(failure)], vec![]);
+            let err = s.get().unwrap_err();
+            assert!(!is_keychain_unavailable(&err), "{err}");
+            let text = err.to_string();
+            assert!(text.contains(doing), "{text}");
+            assert!(
+                text.contains("kenari login") && text.contains("KENARI_CREDENTIAL_STORE=file"),
+                "{text}"
+            );
+        }
+        let s = store_with(vec![], vec![Err(keyring::Error::BadEncoding(vec![0xff]))]);
+        let text = s.set(&ApiKey::parse(KEY).unwrap()).unwrap_err().to_string();
+        assert!(
+            text.contains("storing") && text.contains("kenari login"),
+            "{text}"
+        );
+        let s = store_with(vec![], vec![Err(keyring::Error::BadEncoding(vec![0xff]))]);
+        let text = s.delete().unwrap_err().to_string();
+        assert!(text.contains("removing"), "{text}");
     }
 
     #[test]
@@ -954,6 +1027,177 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
         assert!(resolve_key_with(&FakeEnv::new(&[]), &paths, &Failing).is_err());
+    }
+
+    // ----- logout -----
+
+    /// A keychain whose delete fails for a reason that is not "no keychain here".
+    struct StuckKeychain;
+    impl CredentialStore for StuckKeychain {
+        fn get(&self) -> Result<Option<ApiKey>> {
+            Ok(None)
+        }
+        fn set(&self, _: &ApiKey) -> Result<()> {
+            Ok(())
+        }
+        fn delete(&self) -> Result<bool> {
+            Err(Error::msg(
+                "keychain error while removing the kenari key: locked",
+            ))
+        }
+        fn kind(&self) -> KeySource {
+            KeySource::Keychain
+        }
+    }
+
+    #[test]
+    fn logout_with_an_empty_keychain_still_removes_the_file_key() {
+        // Astra core D1: the write target was an empty keychain, so "delete the default
+        // store" left the file key active.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
+        let keychain = FakeKeychain::with(None);
+        let report = clear_all_with(&paths, Some(&keychain));
+        assert_eq!(
+            report,
+            ClearReport {
+                keychain: Cleared::Absent,
+                file: Cleared::Removed
+            }
+        );
+        assert!(report.any_removed() && report.failures().is_empty());
+        assert!(resolve_key_with(&FakeEnv::new(&[]), &paths, &keychain)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn logout_removes_both_stores_so_an_older_file_key_does_not_surface() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        FileStore::new(&paths)
+            .set(&ApiKey::parse("kn-oldfilekey12345678").unwrap())
+            .unwrap();
+        let keychain = FakeKeychain::with(Some(KEY));
+        let report = clear_all_with(&paths, Some(&keychain));
+        assert_eq!(
+            report,
+            ClearReport {
+                keychain: Cleared::Removed,
+                file: Cleared::Removed
+            }
+        );
+        assert!(resolve_key_with(&FakeEnv::new(&[]), &paths, &keychain)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn logout_reports_each_store_and_never_stops_at_the_first_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
+        let report = clear_all_with(&paths, Some(&StuckKeychain));
+        assert!(
+            matches!(&report.keychain, Cleared::Failed(m) if m.contains("locked")),
+            "{report:?}"
+        );
+        assert_eq!(
+            report.file,
+            Cleared::Removed,
+            "the file store is cleared regardless"
+        );
+        assert_eq!(report.failures().len(), 1);
+        assert_eq!(report.failures()[0].0, "the OS keychain");
+
+        let none = clear_all_with(&paths, Some(&FakeKeychain::broken()));
+        assert_eq!(
+            none,
+            ClearReport {
+                keychain: Cleared::Unavailable,
+                file: Cleared::Absent
+            }
+        );
+        assert!(!none.any_removed());
+    }
+
+    #[test]
+    fn forcing_the_file_store_keeps_logout_away_from_the_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
+        let forced = FakeEnv::new(&[("KENARI_CREDENTIAL_STORE", "file")]);
+        let report = clear_all(&forced, &paths);
+        assert_eq!(
+            report,
+            ClearReport {
+                keychain: Cleared::Skipped,
+                file: Cleared::Removed
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_store_that_cannot_be_deleted_says_what_to_do() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
+        fs::set_permissions(&paths.config, fs::Permissions::from_mode(0o500)).unwrap();
+        let result = FileStore::new(&paths).delete();
+        fs::set_permissions(&paths.config, fs::Permissions::from_mode(0o700)).unwrap();
+        // root ignores directory permissions; only assert when the delete really failed.
+        if let Err(e) = result {
+            assert!(e.to_string().contains("by hand"), "{e}");
+        }
+    }
+
+    // ----- concurrency -----
+
+    #[test]
+    fn concurrent_file_stores_each_write_a_whole_key_and_the_last_one_wins_intact() {
+        // Astra core R2: two writers shared one temp name and could publish each
+        // other's partial file while reporting success.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = std::sync::Arc::new(paths_in(dir.path()));
+        let keys: Vec<String> = (0..12)
+            .map(|i| format!("kn-writer{i:02}{}", "a".repeat(40)))
+            .collect();
+        let handles: Vec<_> = keys
+            .iter()
+            .cloned()
+            .map(|raw| {
+                let paths = paths.clone();
+                std::thread::spawn(move || {
+                    let key = ApiKey::parse(&raw).unwrap();
+                    for _ in 0..20 {
+                        FileStore::new(&paths).set(&key).unwrap();
+                        let read = FileStore::new(&paths).get().unwrap().unwrap();
+                        assert!(
+                            read.expose().starts_with("kn-writer"),
+                            "a whole key, never a mix"
+                        );
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let last = FileStore::new(&paths).get().unwrap().unwrap();
+        assert!(keys.iter().any(|k| k == last.expose()));
+        let leftovers: Vec<_> = fs::read_dir(&paths.config).unwrap().collect();
+        assert_eq!(leftovers.len(), 1, "no temp files remain");
     }
 
     // ----- legacy -----

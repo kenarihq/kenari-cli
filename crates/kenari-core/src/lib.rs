@@ -8,10 +8,12 @@ pub mod config;
 pub mod credentials;
 pub mod endpoint;
 pub mod error;
+pub mod fsx;
 pub mod gateway;
 pub mod login;
 pub mod model;
 pub mod paths;
+pub mod redact;
 
 pub use endpoint::{AuthStyle, Endpoint, KeyRef, Protocol, UrlStyle};
 pub use error::{Error, Result};

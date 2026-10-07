@@ -8,6 +8,7 @@ use kenari_core::credentials::{self, ApiKey, CredentialStore, KeySource, STORE_E
 use kenari_core::endpoint::Gateway;
 use kenari_core::gateway::Client;
 use kenari_core::paths::{EnvSource, Paths, RealEnv};
+use kenari_core::redact::redact;
 use kenari_core::Result;
 
 /// `println!` that does not panic when the reader went away (`kenari models | head`).
@@ -50,20 +51,28 @@ impl Out {
     /// `ok: <message>` on stdout. Silent with `--quiet`.
     pub fn ok(&self, message: &str) {
         if !self.quiet {
-            say!("{} {message}", paint(self.color_out, GREEN, "ok:"));
+            say!(
+                "{} {}",
+                paint(self.color_out, GREEN, "ok:"),
+                redact(message)
+            );
         }
     }
 
     /// An informational line on stderr. Silent with `--quiet`.
     pub fn note(&self, message: &str) {
         if !self.quiet {
-            sayerr!("{message}");
+            sayerr!("{}", redact(message));
         }
     }
 
     /// `warning: <message>` on stderr. Not silenced by `--quiet`.
     pub fn warn(&self, message: &str) {
-        sayerr!("{} {message}", paint(self.color_err, YELLOW, "warning:"));
+        sayerr!(
+            "{} {}",
+            paint(self.color_err, YELLOW, "warning:"),
+            redact(message)
+        );
     }
 
     /// The `error:` prefix for stderr.
@@ -124,7 +133,8 @@ impl Ctx {
         RealEnv.var(name).filter(|v| !v.is_empty())
     }
 
-    /// The store `login` writes to and `logout` clears first.
+    /// The store `login` writes to. `logout` does not use it: it clears every store
+    /// ([`credentials::clear_all`]).
     pub fn credential_store(&self) -> Box<dyn CredentialStore> {
         credentials::default_store(&RealEnv, &self.paths)
     }
