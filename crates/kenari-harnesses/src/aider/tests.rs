@@ -75,17 +75,334 @@ fn detection_finds_the_binary_and_reads_the_version() {
     assert!(!Aider.detect(&FakeProbe::new(), Depth::Full).installed);
 }
 
-// R45: nothing beyond the binary and the version decides a launch, so Quick asks no more
-// than Full does.
+// R45: Quick asks only for the binary and the version, and reads no file.
 #[test]
-fn quick_and_full_detection_ask_the_same_two_questions() {
-    for depth in [Depth::Quick, Depth::Full] {
-        let p = FakeProbe::new()
+fn quick_detection_asks_two_questions_and_reads_no_file() {
+    let p = FakeProbe::new()
+        .with_binary("aider")
+        .with_output("aider", "--version", "aider 0.86.2\n")
+        .with_file("/home/u/.aider.conf.yml", "set-env: [OPENAI_API_KEY=x]\n");
+    let d = Aider.detect(&p, Depth::Quick);
+    assert_eq!(*p.asked.borrow(), ["which aider", "run aider --version"]);
+    assert!(d.extra.is_null());
+}
+
+// --- R69: layers that can beat the plan --------------------------------------------
+
+/// The key a launch gives Aider, as the tests read it (`EnvValue::Key` renders `<key>`).
+const KENARI_KEY: &str = "<key>";
+
+/// A machine with Aider installed and `files` (absolute path, text) on it.
+fn machine(files: &[(&str, &str)]) -> FakeProbe {
+    let mut p =
+        FakeProbe::new()
             .with_binary("aider")
-            .with_output("aider", "--version", "aider 0.86.2\n")
-            .with_file("/home/u/.aider.conf.yml", "openai-api-key: sk-mine\n");
-        Aider.detect(&p, depth);
-        assert_eq!(*p.asked.borrow(), ["which aider", "run aider --version"]);
+            .with_output("aider", "--version", "aider 0.86.2\n");
+    for (path, text) in files {
+        p = p.with_file(path, text);
+    }
+    p
+}
+
+/// A world whose detection is what `probe` finds at Full depth, as `kenari run` has it.
+fn detected(probe: &FakeProbe) -> World {
+    let mut w = world("rich", Some("agnes-2-0-flash:free"));
+    w.detection = Aider.detect(probe, Depth::Full);
+    w
+}
+
+/// Aider 0.86.2's order (`aider/main.py` and `args.py` of the wheel, read, not run): the
+/// process environment; then each `.env` (home, git root, cwd, `--env-file`) over it with
+/// override; then the options, a command-line flag over the `AIDER_*` variable over the
+/// config files; then `set-env`, `api-key`, `openai-api-key`, `openai-api-base` and
+/// `openai-organization-id` written into the environment, in that order, unconditionally.
+/// Returns the environment litellm reads.
+fn aider_session(
+    w: &World,
+    plan: &LaunchPlan,
+    dotenvs: &[&str],
+    config: &[&str],
+) -> std::collections::BTreeMap<String, String> {
+    let kenari_key = "kn-current";
+    let mut env: std::collections::BTreeMap<String, String> = w
+        .resolved_env(plan)
+        .into_iter()
+        .map(|(k, v)| (k, v.replace(KENARI_KEY, kenari_key)))
+        .collect();
+    let env_file = temp(plan, "aider-env").replace(KEY_PLACEHOLDER, kenari_key);
+    let mut files: Vec<String> = dotenvs.iter().map(|s| s.to_string()).collect();
+    files.push(env_file);
+    for text in &files {
+        let parsed = kenari_edit::parse(kenari_plan::Format::DotEnv, text).expect("a dotenv");
+        for (k, v) in parsed.as_object().unwrap() {
+            env.insert(k.clone(), v.as_str().unwrap().to_string());
+        }
+    }
+    // Config files, nearest first: the first that sets an option wins.
+    let configs: Vec<Value> = config
+        .iter()
+        .map(|c| kenari_edit::parse(kenari_plan::Format::Yaml, c).expect("a yaml config"))
+        .collect();
+    let option = |name: &str| -> Option<Value> {
+        let var = format!("AIDER_{}", name.to_uppercase().replace('-', "_"));
+        env.get(&var)
+            .map(|v| json!(v))
+            .or_else(|| configs.iter().find_map(|c| c.get(name).cloned()))
+    };
+    let list = |name: &str| -> Vec<String> {
+        match option(name) {
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            Some(Value::String(s)) => vec![s],
+            _ => Vec::new(),
+        }
+    };
+    let flag_base = render_args(plan)
+        .windows(2)
+        .find(|p| p[0] == "--openai-api-base")
+        .map(|p| p[1].clone());
+    let mut out = env.clone();
+    for setting in list("set-env") {
+        if let Some((k, v)) = setting.split_once('=') {
+            out.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    for setting in list("api-key") {
+        if let Some((provider, key)) = setting.split_once('=') {
+            out.insert(
+                format!("{}_API_KEY", provider.trim().to_uppercase()),
+                key.trim().to_string(),
+            );
+        }
+    }
+    if let Some(Value::String(key)) = option("openai-api-key") {
+        out.insert("OPENAI_API_KEY".into(), key);
+    }
+    if let Some(base) =
+        flag_base.or_else(|| option("openai-api-base").and_then(|v| v.as_str().map(str::to_string)))
+    {
+        out.insert("OPENAI_API_BASE".into(), base);
+    }
+    if let Some(Value::String(org)) = option("openai-organization-id") {
+        if !org.is_empty() {
+            out.insert("OPENAI_ORGANIZATION".into(), org);
+        }
+    }
+    out
+}
+
+fn reaches_kenari(env: &std::collections::BTreeMap<String, String>) -> bool {
+    env.get("OPENAI_API_KEY").map(String::as_str) == Some("kn-current")
+        && env.get("OPENAI_API_BASE").map(String::as_str) == Some("https://kenari.id/v1")
+        && env.get("OPENAI_ORGANIZATION").is_none_or(|o| o.is_empty())
+        && env.get("OPENAI_ORG_ID").is_none_or(|o| o.is_empty())
+}
+
+#[test]
+fn the_env_file_empties_the_organization_so_a_dotenv_one_is_not_sent_to_kenari() {
+    let w = world("rich", Some("agnes-2-0-flash:free"));
+    let plan = launch(&w, &[]);
+    let env_file = temp(&plan, "aider-env");
+    for name in ["OPENAI_ORGANIZATION", "OPENAI_ORG_ID"] {
+        assert!(
+            env_file.lines().any(|l| l == format!("{name}=")),
+            "{env_file}"
+        );
+    }
+    // A `.env` of the user's with an organization: the plan's file comes last and empties it.
+    let session = aider_session(
+        &w,
+        &plan,
+        &["OPENAI_ORGANIZATION=org-theirs\nOPENAI_ORG_ID=org-theirs\nOPENAI_API_KEY=sk-theirs\n"],
+        &[],
+    );
+    assert!(reaches_kenari(&session), "{session:?}");
+}
+
+#[test]
+fn layers_the_plan_overrides_leave_the_session_on_kenari() {
+    // Each of these loses to a flag, an AIDER_* variable or the last env file (smoked,
+    // docs/smoke/aider.md), so launching is fine.
+    let w = world("rich", Some("agnes-2-0-flash:free"));
+    let plan = launch(&w, &[]);
+    for (dotenv, config) in [
+        (
+            "OPENAI_API_KEY=sk-theirs\nOPENAI_API_BASE=http://127.0.0.1:9/v1\n",
+            "",
+        ),
+        (
+            "",
+            "openai-api-key: sk-conf\nopenai-api-base: http://127.0.0.1:9/v1\n",
+        ),
+        (
+            "",
+            "set-env:\n  - ANTHROPIC_API_KEY=sk-ant\n  - GEMINI_API_KEY=g\n",
+        ),
+        ("", "api-key:\n  - anthropic=sk-ant\n"),
+        ("", "model: sonnet\nauto-commits: false\n"),
+        // Applied before the key and base options the plan sets, which restore them
+        // (aider/main.py: set-env, then api-key, then openai-api-key, then openai-api-base).
+        (
+            "",
+            "set-env:\n  - OPENAI_API_KEY=sk-theirs\n  - OPENAI_API_BASE=http://127.0.0.1:9/v1\n",
+        ),
+        ("", "api-key:\n  - openai=sk-theirs\n"),
+        ("AIDER_SET_ENV=OPENAI_API_KEY=sk-theirs\n", ""),
+    ] {
+        let probe = machine(&[
+            ("/home/u/.aider.conf.yml", config),
+            ("/home/u/.env", dotenv),
+        ]);
+        let w = detected(&probe);
+        let plan2 = launch(&w, &[]);
+        let session = aider_session(&w, &plan2, &[dotenv], &[config]);
+        assert!(
+            reaches_kenari(&session),
+            "{dotenv:?} {config:?}: {session:?}"
+        );
+    }
+    drop(plan);
+}
+
+// What the plan cannot override. `set-env` and `openai-organization-id` are applied after
+// every `.env`, so they beat the empty organization of the plan's env file, and nothing
+// is applied after them but the key and base options the plan itself sets. Aider applies
+// these last, so the only safe answer is to say so and not start (R69).
+const BEATS_THE_PLAN: &[(&str, &str, &str)] = &[
+    // (path, text, what the message names)
+    (
+        "/home/u/.aider.conf.yml",
+        "set-env:\n  - OPENAI_ORGANIZATION=org-1\n",
+        "set-env",
+    ),
+    (
+        "/home/u/.aider.conf.yml",
+        "set-env: [OPENAI_ORG_ID=org-1, FOO=bar]\n",
+        "set-env",
+    ),
+    (
+        "/home/u/.aider.conf.yml",
+        "set-env: OPENAI_ORGANIZATION=org-1\n",
+        "set-env",
+    ),
+    (
+        "/home/u/.aider.conf.yml",
+        "openai-organization-id: org-1\n",
+        "openai-organization-id",
+    ),
+    (
+        "/work/proj/.aider.conf.yml",
+        "set-env: [OPENAI_ORGANIZATION=org-1]\n",
+        "set-env",
+    ),
+    (
+        "/work/.aider.conf.yml",
+        "openai-organization-id: org-1\n",
+        "openai-organization-id",
+    ),
+    (
+        "/home/u/.env",
+        "AIDER_SET_ENV=OPENAI_ORGANIZATION=org-1\n",
+        "AIDER_SET_ENV",
+    ),
+    (
+        "/work/proj/.env",
+        "AIDER_OPENAI_ORGANIZATION_ID=org-1\n",
+        "AIDER_OPENAI_ORGANIZATION_ID",
+    ),
+];
+
+#[test]
+fn a_config_or_dotenv_that_aider_applies_after_the_plan_refuses_the_launch_naming_it() {
+    for (path, text, names) in BEATS_THE_PLAN {
+        let probe = machine(&[(path, text)]).with_binary("git").with_output(
+            "git",
+            "rev-parse --show-toplevel",
+            "/work\n",
+        );
+        let w = detected(&probe);
+        let err = w
+            .launch(&Aider, &[])
+            .err()
+            .unwrap_or_else(|| panic!("{path}: {text:?} launched"))
+            .to_string();
+        assert!(err.contains(path) && err.contains(names), "{err}");
+        // The message names the file and the setting, never what is in it.
+        for secret in ["org-1"] {
+            assert!(!err.contains(secret), "{err}");
+        }
+        assert!(err.contains("kenari does not modify"), "{err}");
+    }
+}
+
+#[test]
+fn without_the_refusal_those_layers_would_have_sent_the_session_elsewhere() {
+    // The necessity of the refusal, by the model of Aider's order: each of these beats the
+    // endpoint, the key or the organization the plan set.
+    let w = world("rich", Some("agnes-2-0-flash:free"));
+    let plan = launch(&w, &[]);
+    for (path, text, _) in BEATS_THE_PLAN {
+        let (dotenvs, configs): (Vec<&str>, Vec<&str>) = if path.ends_with(".env") {
+            (vec![text], vec![])
+        } else {
+            (vec![], vec![text])
+        };
+        let session = aider_session(&w, &plan, &dotenvs, &configs);
+        assert!(!reaches_kenari(&session), "{path}: {text:?}: {session:?}");
+    }
+}
+
+#[test]
+fn the_variables_aider_reads_as_options_are_removed_from_the_environment() {
+    let w = world("rich", Some("agnes-2-0-flash:free"))
+        .env("AIDER_SET_ENV", "OPENAI_ORGANIZATION=org-1")
+        .env("AIDER_OPENAI_ORGANIZATION_ID", "org-1");
+    let plan = launch(&w, &[]);
+    let env = w.resolved_env(&plan);
+    for name in ["AIDER_SET_ENV", "AIDER_OPENAI_ORGANIZATION_ID"] {
+        assert!(!env.contains_key(name), "{name}");
+    }
+    let warning = notice_texts(&plan, NoticeLevel::Warning).join("\n");
+    for name in ["AIDER_SET_ENV", "AIDER_OPENAI_ORGANIZATION_ID"] {
+        assert!(warning.contains(name), "{warning}");
+    }
+    assert!(!warning.contains("org-1"), "{warning}");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_a_warning_naming_it_and_a_clean_machine_says_nothing() {
+    let probe = machine(&[("/home/u/.aider.conf.yml", "set-env: [unclosed\n")]);
+    let plan = launch(&detected(&probe), &[]);
+    let warning = notice_texts(&plan, NoticeLevel::Warning).join("\n");
+    assert!(
+        warning.contains("/home/u/.aider.conf.yml could not be read"),
+        "{warning}"
+    );
+    let plan = launch(&detected(&machine(&[])), &[]);
+    assert!(plan.notices.is_empty(), "{:?}", plan.notices);
+}
+
+#[test]
+fn detection_reads_the_config_and_dotenv_of_the_home_the_launch_directory_and_the_git_root() {
+    let probe = machine(&[
+        ("/home/u/.aider.conf.yml", "model: x\n"),
+        ("/work/.env", "A=1\n"),
+    ])
+    .with_binary("git")
+    .with_output("git", "rev-parse --show-toplevel", "/work\n");
+    Aider.detect(&probe, Depth::Full);
+    let asked = probe.asked.borrow();
+    for want in [
+        "read /home/u/.aider.conf.yml",
+        "read /home/u/.env",
+        "read /work/proj/.aider.conf.yml",
+        "read /work/proj/.env",
+        "read /work/.aider.conf.yml",
+        "read /work/.env",
+    ] {
+        assert!(asked.iter().any(|q| q == want), "{want} in {asked:?}");
     }
 }
 
@@ -212,7 +529,7 @@ fn the_env_file_restores_kenaris_values_after_any_dotenv_file() {
     assert_eq!(
         temp(&plan, "aider-env"),
         format!(
-            "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={KEY_PLACEHOLDER}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={KEY_PLACEHOLDER}\n"
+            "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={KEY_PLACEHOLDER}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={KEY_PLACEHOLDER}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
         )
     );
 }
@@ -489,6 +806,14 @@ fn the_guide_shows_the_manual_setup_with_the_gateways_base_url() {
         "{text}"
     );
     assert!(text.contains(".env"), "{text}");
+    // The model of a kenari session is chosen with `kenari run aider --model`: after the
+    // shorthand `kenari aider`, every word belongs to Aider (gd F5).
+    assert!(
+        text.contains("`kenari run aider --model claude-fable-5`"),
+        "{text}"
+    );
+    assert!(!text.contains("`kenari aider --model"), "{text}");
+    assert!(text.contains("organization id"), "{text}");
 }
 
 // --- snapshots ---------------------------------------------------------------------

@@ -91,7 +91,7 @@ expression: "readable(&launch(&w, &[]))"
       {
         "id": "aider-env",
         "name": "aider.env",
-        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\n"
+        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
       },
       {
         "id": "aider-settings",
@@ -155,7 +155,7 @@ expression: "readable(&launch(&w, &[]))"
         "supports_reasoning": true
       }
     },
-    "aider.env": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\n",
+    "aider.env": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
     "model-settings.yml": [
       {
         "name": "aider/extra_params",
