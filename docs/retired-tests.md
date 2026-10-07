@@ -21,6 +21,31 @@ every slot, not just one` and `grokRoutesEverySlot` from
 | `Grok adapter only detects installation and never edits config` (`test/grok.test.js`) | not a router case | Same. |
 | `Codex adapter only detects installation and never edits config`, `Codex catalog uses gateway reasoning options, including explicit empty options` (`test/codex.test.js`) | not router cases | Detection and the rewrite of Codex's `model_catalog_json` are harness plan work (`kenari-harnesses`, `LaunchPlan::temp_files`). The router only serves the Grok model list. |
 
+### Ported in M2 review round (R40)
+
+The twelve `Claude remap: *` cases of `test/v2-runtime-supervisor.test.js:289-306` are
+ported under their own names in `src/claude/tests.rs`, `claude_remap_<label>`:
+`kenari_prefix_is_already_routed`, `mixed_main_class_full_id_stays_native`,
+`mixed_auxiliary_full_id_remaps_when_family_is_fixed`,
+`mixed_bare_alias_remaps_when_family_is_fixed`, `mixed_alias_with_1m_suffix_remaps`,
+`mixed_native_family_stays_native_even_as_auxiliary`,
+`mixed_best_prefers_fable_when_fable_is_fixed`, `mixed_opusplan_without_hints_uses_opus`,
+`mixed_opusplan_plan_agent_uses_opus` (sends the capitalised `Plan`, as the JS did),
+`mixed_opusplan_execution_uses_sonnet`,
+`all_kenari_remaps_a_leftover_built_in_id_without_hints` and
+`all_kenari_remaps_an_unrecognized_id_to_main`. They use the JS role tables
+(`REMAP_ROLES`, `ALL_FIXED`). The existing matrix tests stay: they cover cells the JS
+table does not.
+
+### Behaviour that changed on purpose
+
+| Was | Now | Why |
+|---|---|---|
+| The Node router answered `HEAD`/`GET /api/hello` locally for every harness (`router.js`). | Only the `claude` hook set answers it (`RouterHooks::answers_warmup_probe`). For Codex, Grok and `passthrough` the path is forwarded like any other. | The probe is Claude Code's. Answering it for another harness would hide a real `/api/hello` of that harness's provider and skip the capability check. |
+| A body that did not parse as JSON, whatever its content type, went native untouched. | A body that fails to parse is a 400 `request body is not valid JSON` when its content type is JSON or absent (R37). A body that declares another type still goes untouched. | serde_json refuses nesting past 128 levels, which `JSON.parse` accepts. The old rule sent such a Kenari request to the native provider. |
+| A native route forwarded whatever credential the harness sent. | A Kenari key (the current one in any header, or a `kn-` shaped token in an auth header) on a native route is a 401 (R34). | A harness logged in with a Kenari key would hand it to OpenAI, Anthropic or xAI. |
+| The trace line's `path` was the path and query. | The path only (R40). | A harness may put a credential in `?api_key=`. |
+
 `test/claude.test.js`, `test/grok.test.js` and `test/codex.test.js` contain no remap
 cases. The Claude remap matrix lives in `test/v2-router.test.js` and is ported in full,
 at two levels: through the real proxy (`tests/v2_router.rs`) and as pure functions
