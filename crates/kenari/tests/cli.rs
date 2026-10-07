@@ -1416,6 +1416,52 @@ mod status_check {
     }
 }
 
+// R54 / AH2 + AW1: every probe, Quick detection included, gets the resolved key to filter
+// with. A variable that merely holds a copy of the key is not passed to the harness's
+// version command; and with no key at all, `KENARI_API_KEY` is still dropped by name.
+#[cfg(unix)]
+mod detection_never_leaks_the_key {
+    use super::*;
+
+    /// Reports a clean version only when neither variable reaches it.
+    const SCRIPT: &str = "if [ -n \"$MY_COPY$KENARI_API_KEY\" ]; then echo leaked; else echo '2.1.290 (Claude Code)'; fi";
+
+    #[test]
+    fn a_copy_of_the_key_in_another_variable_does_not_reach_the_version_command() {
+        let gateway = fake_gateway();
+        let home = Home::with_gateway(&gateway.url());
+        home.login();
+        let bin = home.bin_with_script("claude", SCRIPT);
+        for args in [
+            vec!["harnesses", "--json"],
+            vec!["status", "--json"],
+            vec!["status"],
+        ] {
+            let mut cmd = home.kenari_with_path(&bin, &args);
+            cmd.env("MY_COPY", KEY);
+            let out = cmd.assert().success();
+            let text = stdout(&out);
+            contains(&text, "2.1.290");
+            lacks(&text, "leaked");
+            lacks(&text, "testkey1234");
+        }
+    }
+
+    #[test]
+    fn without_a_usable_key_the_named_variable_is_still_dropped() {
+        let gateway = fake_gateway();
+        let home = Home::with_gateway(&gateway.url());
+        let bin = home.bin_with_script("claude", SCRIPT);
+        let mut cmd = home.kenari_with_path(&bin, &["harnesses", "--json"]);
+        cmd.env("KENARI_API_KEY", "not-a-kenari-key");
+        let out = cmd.assert().success();
+        let text = stdout(&out);
+        contains(&text, "2.1.290");
+        lacks(&text, "leaked");
+        lacks(&text, "not-a-kenari-key");
+    }
+}
+
 // R49 / Fable wire: a config warning (an unknown key under `[defaults]` loads in an older
 // binary on purpose) was printed once per load, and `configure` and a first `run` load the
 // file up to four times. It is printed once per command.

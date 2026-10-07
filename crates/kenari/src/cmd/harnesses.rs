@@ -38,8 +38,15 @@ pub fn real_probe(ctx: &Ctx, key: Option<&ApiKey>) -> RealProbe {
     }
 }
 
+/// Quick detection for every harness. R54: the key is resolved first, only so the probe
+/// can keep it from the commands it runs; with none (or a malformed one) the probe still
+/// drops `KENARI_API_KEY` by name.
 pub fn detect_all(ctx: &Ctx) -> Vec<Row> {
-    let probe = real_probe(ctx, None);
+    let key = ctx.key();
+    let probe = real_probe(
+        ctx,
+        key.as_ref().ok().and_then(Option::as_ref).map(|(k, _)| k),
+    );
     kenari_harnesses::all()
         .iter()
         .map(|h| {
