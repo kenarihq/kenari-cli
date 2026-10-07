@@ -650,3 +650,66 @@ fn a_session_statement_without_a_final_newline_is_appended_on_its_own_line() {
     let out = merge_session("A=1", &values(""), "B=2").unwrap();
     assert_eq!(out, "A=1\nB=2\n");
 }
+
+// ---- the check R74 needs -----------------------------------------------------------
+
+#[test]
+fn hits_find_a_surviving_assignment_that_would_pick_up_a_name_kenari_sets() {
+    // N2 of the verification report: the assignment that defined KENARI_API_KEY is
+    // removed, and `MISTRAL_API_KEY` would then expand the process's injected key.
+    let text = "KENARI_API_KEY=old-value\nMISTRAL_API_KEY=\"${KENARI_API_KEY}\"\n";
+    let found = hits(text, &["KENARI_API_KEY"], &["KENARI_API_KEY"], false);
+    assert_eq!(
+        found,
+        vec![Hit {
+            key: "MISTRAL_API_KEY".into(),
+            line: 2,
+            quote: Quote::Double,
+            name: "KENARI_API_KEY".into()
+        }]
+    );
+}
+
+#[test]
+fn hits_follow_python_dotenvs_rules_not_a_shells() {
+    let watched = ["KENARI_API_KEY"];
+    let hit = |text: &str| !hits(text, &[], &watched, false).is_empty();
+    // Every quoting expands.
+    assert!(hit("A=${KENARI_API_KEY}"));
+    assert!(hit("A=\"${KENARI_API_KEY}\""));
+    assert!(hit("A='${KENARI_API_KEY}'"));
+    assert!(hit("A=pre-${KENARI_API_KEY:-fallback}-post"));
+    assert!(hit("A=\"\\${KENARI_API_KEY}\""));
+    // A bare $NAME is not expanded, nor is anything but ${..} and ${..:-..}.
+    assert!(!hit("A=$KENARI_API_KEY"));
+    assert!(!hit("A=${KENARI_API_KEY:+x}"));
+    assert!(!hit("A=${KENARI_API_KEY"));
+    // The default is not expanded again.
+    assert!(!hit("A=${OTHER:-${KENARI_API_KEY}}"));
+    // A comment and a name that merely contains it are not references.
+    assert!(!hit("# A=${KENARI_API_KEY}\nB=${KENARI_API_KEY_2}"));
+    assert!(!hit("A=1 # ${KENARI_API_KEY}"));
+}
+
+#[test]
+fn hits_skip_assignments_that_are_removed_and_can_ignore_case() {
+    let text = "VIBE_ACTIVE_MODEL=${X}\nB=${vibe_active_model}\n";
+    assert!(hits(text, &["VIBE_ACTIVE_MODEL"], &["VIBE_ACTIVE_MODEL"], false).is_empty());
+    assert_eq!(
+        hits(text, &[], &["VIBE_ACTIVE_MODEL"], true).len(),
+        1,
+        "the case-folded name is found"
+    );
+    assert!(hits(text, &[], &["VIBE_ACTIVE_MODEL"], false).is_empty());
+    // A removed assignment under another spelling is gone for a loader that folds case.
+    let text = "vibe_active_model=${X}\n";
+    assert!(hits(text, &["VIBE_ACTIVE_MODEL"], &["X"], true).is_empty());
+    assert_eq!(hits(text, &["VIBE_ACTIVE_MODEL"], &["X"], false).len(), 1);
+}
+
+#[test]
+fn hits_never_carry_a_value() {
+    let text = "SECRET=\"s3cret-${KENARI_API_KEY}\"\n";
+    let found = hits(text, &[], &["KENARI_API_KEY"], false);
+    assert!(!format!("{found:?}").contains("s3cret"));
+}

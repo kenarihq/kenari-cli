@@ -446,6 +446,52 @@ pub fn referencing_assignments(text: &str) -> Vec<ReferencingAssignment> {
         .collect()
 }
 
+/// An assignment that stays in a file and would expand a variable kenari removes or sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    /// The assignment that carries the reference.
+    pub key: String,
+    pub line: usize,
+    pub quote: Quote,
+    /// The variable it refers to, as written in the file.
+    pub name: String,
+}
+
+/// R74: the assignments of `text` that survive the removal of `removed` and whose value
+/// refers to one of `watched` (the names kenari removes or sets for the session). An
+/// assignment whose own name is in `removed` is gone and is not a hit. With `fold_case`
+/// names are compared without regard to case, for a loader that reads `vibe_active_model`
+/// as `VIBE_ACTIVE_MODEL`. Quoting does not matter ([`expands`]); only `${NAME}` and
+/// `${NAME:-default}` are references, so a `$NAME` is not one.
+///
+/// The result names the file's variables and the line numbers, never a value.
+pub fn hits(text: &str, removed: &[&str], watched: &[&str], fold_case: bool) -> Vec<Hit> {
+    let same = |a: &str, b: &str| {
+        if fold_case {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    let mut out = Vec::new();
+    for found in referencing_assignments(text) {
+        if removed.iter().any(|r| same(r, &found.key)) {
+            continue;
+        }
+        for reference in &found.references {
+            if watched.iter().any(|w| same(w, &reference.name)) {
+                out.push(Hit {
+                    key: found.key.clone(),
+                    line: found.line,
+                    quote: found.quote,
+                    name: reference.name.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn valid_key(k: &str) -> bool {
     let mut chars = k.chars();
     chars
