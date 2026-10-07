@@ -28,7 +28,10 @@ pub struct Manifest {
 
 impl Default for Manifest {
     fn default() -> Self {
-        Manifest { version: MANIFEST_VERSION, harnesses: BTreeMap::new() }
+        Manifest {
+            version: MANIFEST_VERSION,
+            harnesses: BTreeMap::new(),
+        }
     }
 }
 
@@ -105,7 +108,11 @@ impl From<FormatRecord> for Format {
 pub enum OpRecord {
     /// A file kenari wrote whole. Removal deletes it, but only if it still hashes to
     /// `sha256`: otherwise the user edited it and it is theirs now.
-    OwnedFile { path: PathBuf, sha256: String, mode: Option<u32> },
+    OwnedFile {
+        path: PathBuf,
+        sha256: String,
+        mode: Option<u32>,
+    },
     /// Keys kenari set inside a shared file.
     Patch {
         path: PathBuf,
@@ -120,9 +127,16 @@ pub enum OpRecord {
         created: bool,
     },
     /// The harness's own CLI ran. `command` is the redacted display form.
-    Run { command: String, undo: Option<UndoRecord> },
-    OpenUrl { url: String },
-    Instruct { steps: Vec<String> },
+    Run {
+        command: String,
+        undo: Option<UndoRecord>,
+    },
+    OpenUrl {
+        url: String,
+    },
+    Instruct {
+        steps: Vec<String>,
+    },
 }
 
 /// The command that reverses a `Run`, resolved so it needs no plan to execute.
@@ -159,7 +173,16 @@ impl OpRecord {
             (OpRecord::Patch { path: a, .. }, OpRecord::Patch { path: b, .. }) => a == b,
             // A command is identified by what undoes it, or by its own text when nothing does.
             (OpRecord::Run { undo: Some(a), .. }, OpRecord::Run { undo: Some(b), .. }) => a == b,
-            (OpRecord::Run { command: a, undo: None }, OpRecord::Run { command: b, undo: None }) => a == b,
+            (
+                OpRecord::Run {
+                    command: a,
+                    undo: None,
+                },
+                OpRecord::Run {
+                    command: b,
+                    undo: None,
+                },
+            ) => a == b,
             (OpRecord::OpenUrl { url: a }, OpRecord::OpenUrl { url: b }) => a == b,
             (OpRecord::Instruct { steps: a }, OpRecord::Instruct { steps: b }) => a == b,
             _ => false,
@@ -207,7 +230,8 @@ impl Manifest {
 
     fn write(&self, paths: &Paths) -> Result<()> {
         store::ensure_dir(&paths.state, true)?;
-        let mut json = serde_json::to_string_pretty(self).map_err(|e| Error::msg(format!("cannot encode the manifest: {e}")))?;
+        let mut json = serde_json::to_string_pretty(self)
+            .map_err(|e| Error::msg(format!("cannot encode the manifest: {e}")))?;
         json.push('\n');
         store::write_atomic(&paths.manifest_file(), json.as_bytes(), PRIVATE_FILE_MODE)
     }
@@ -227,7 +251,10 @@ impl LockedManifest {
         let lock = store::lock(paths, &paths.manifest_file(), timeout)?;
         // Read after locking, or another process's write between the two is lost.
         let manifest = Manifest::read(paths)?;
-        Ok(LockedManifest { manifest, _lock: lock })
+        Ok(LockedManifest {
+            manifest,
+            _lock: lock,
+        })
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -258,12 +285,20 @@ mod tests {
                 installed_at: 10,
                 updated_at: 20,
                 ops: vec![
-                    OpRecord::OwnedFile { path: "/h/.config/a.json".into(), sha256: "ab".into(), mode: Some(0o600) },
+                    OpRecord::OwnedFile {
+                        path: "/h/.config/a.json".into(),
+                        sha256: "ab".into(),
+                        mode: Some(0o600),
+                    },
                     OpRecord::Patch {
                         path: "/h/.config/zed/settings.json".into(),
                         format: FormatRecord::Jsonc,
                         applied: Applied {
-                            changes: vec![Change { pointer: "/x".into(), previous: None, written: json!({"a": 1}) }],
+                            changes: vec![Change {
+                                pointer: "/x".into(),
+                                previous: None,
+                                written: json!({"a": 1}),
+                            }],
                         },
                         pre_sha256: None,
                         post_sha256: "cd".into(),
@@ -277,10 +312,17 @@ mod tests {
                             redact: vec![],
                         }),
                     },
-                    OpRecord::OpenUrl { url: "ccr://provider".into() },
-                    OpRecord::Instruct { steps: vec!["Paste the key".into()] },
+                    OpRecord::OpenUrl {
+                        url: "ccr://provider".into(),
+                    },
+                    OpRecord::Instruct {
+                        steps: vec!["Paste the key".into()],
+                    },
                 ],
-                secret_copies: vec![SecretCopyRecord { path: "/h/.config/a.json".into(), description: "key".into() }],
+                secret_copies: vec![SecretCopyRecord {
+                    path: "/h/.config/a.json".into(),
+                    description: "key".into(),
+                }],
             },
         );
         m
@@ -311,7 +353,11 @@ mod tests {
         let err = Manifest::read(&paths).unwrap_err().to_string();
         assert!(err.contains("manifest.json"), "{err}");
         assert!(err.contains("will not guess"), "{err}");
-        assert_eq!(std::fs::read_to_string(paths.manifest_file()).unwrap(), "{oops", "never overwritten");
+        assert_eq!(
+            std::fs::read_to_string(paths.manifest_file()).unwrap(),
+            "{oops",
+            "never overwritten"
+        );
     }
 
     #[test]
@@ -320,7 +366,10 @@ mod tests {
         let paths = test_paths(dir.path());
         std::fs::create_dir_all(&paths.state).unwrap();
         std::fs::write(paths.manifest_file(), r#"{"version":99,"harnesses":{}}"#).unwrap();
-        assert!(Manifest::read(&paths).unwrap_err().to_string().contains("newer kenari"));
+        assert!(Manifest::read(&paths)
+            .unwrap_err()
+            .to_string()
+            .contains("newer kenari"));
     }
 
     #[cfg(unix)]
@@ -342,24 +391,37 @@ mod tests {
         let mut first = LockedManifest::open(&paths, Duration::from_secs(1)).unwrap();
         let err = LockedManifest::open(&paths, Duration::from_millis(80)).unwrap_err();
         assert!(err.to_string().contains("another kenari process"), "{err}");
-        first.manifest_mut().harnesses.insert("a".into(), sample().harnesses.remove("zed").unwrap());
+        first
+            .manifest_mut()
+            .harnesses
+            .insert("a".into(), sample().harnesses.remove("zed").unwrap());
         first.save(&paths).unwrap();
         drop(first);
         let second = LockedManifest::open(&paths, Duration::from_millis(80)).unwrap();
-        assert!(second.manifest().harnesses.contains_key("a"), "second reader sees the first writer's save");
+        assert!(
+            second.manifest().harnesses.contains_key("a"),
+            "second reader sees the first writer's save"
+        );
     }
 
     #[test]
     fn owner_of_file_finds_whole_file_ownership_only() {
         let m = sample();
         assert_eq!(m.owner_of_file(Path::new("/h/.config/a.json")), Some("zed"));
-        assert_eq!(m.owner_of_file(Path::new("/h/.config/zed/settings.json")), None, "patched files are shared");
+        assert_eq!(
+            m.owner_of_file(Path::new("/h/.config/zed/settings.json")),
+            None,
+            "patched files are shared"
+        );
         assert_eq!(m.owner_of_file(Path::new("/nope")), None);
     }
 
     #[test]
     fn manual_steps_are_listed_for_status() {
-        assert_eq!(sample().harnesses["zed"].manual_steps(), vec!["Paste the key"]);
+        assert_eq!(
+            sample().harnesses["zed"].manual_steps(),
+            vec!["Paste the key"]
+        );
     }
 
     #[test]
@@ -369,8 +431,14 @@ mod tests {
         assert!(ops[0].same_target(&ops[0].clone()));
         assert!(!ops[0].same_target(&ops[1]));
         assert!(ops[2].same_target(&ops[2].clone()));
-        let no_undo = OpRecord::Run { command: "x".into(), undo: None };
-        assert!(no_undo.same_target(&no_undo.clone()), "no undo: identified by its text");
+        let no_undo = OpRecord::Run {
+            command: "x".into(),
+            undo: None,
+        };
+        assert!(
+            no_undo.same_target(&no_undo.clone()),
+            "no undo: identified by its text"
+        );
         assert!(!no_undo.same_target(&ops[2]));
     }
 }

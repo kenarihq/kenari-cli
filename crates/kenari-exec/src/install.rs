@@ -28,7 +28,9 @@ use kenari_plan::{Arg, Edit, Format, InstallPlan, Notice, Op, Program, KEY_PLACE
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::manifest::{HarnessRecord, LockedManifest, Manifest, OpRecord, ProgramRecord, SecretCopyRecord, UndoRecord};
+use crate::manifest::{
+    HarnessRecord, LockedManifest, Manifest, OpRecord, ProgramRecord, SecretCopyRecord, UndoRecord,
+};
 use crate::store;
 
 /// What shows in place of the key in every diff, command line and log.
@@ -105,12 +107,24 @@ pub struct Report {
 
 impl Report {
     fn new(harness: &str, dry_run: bool) -> Report {
-        Report { harness: harness.to_string(), dry_run, changes: vec![], steps: vec![], notices: vec![], warnings: vec![] }
+        Report {
+            harness: harness.to_string(),
+            dry_run,
+            changes: vec![],
+            steps: vec![],
+            notices: vec![],
+            warnings: vec![],
+        }
     }
 
     /// Whether anything on disk differs (or would differ) afterwards.
     pub fn changed(&self) -> bool {
-        self.changes.iter().any(|c| !matches!(c.action, Action::Unchanged | Action::Skipped | Action::Printed))
+        self.changes.iter().any(|c| {
+            !matches!(
+                c.action,
+                Action::Unchanged | Action::Skipped | Action::Printed
+            )
+        })
     }
 }
 
@@ -121,22 +135,52 @@ impl Report {
 /// The four `kenari-edit` entry points the executor uses, behind a trait so the
 /// executor's own tests do not depend on the format editors' internals.
 pub(crate) trait Editor {
-    fn apply(&self, format: Format, text: &str, edits: &[Edit]) -> std::result::Result<(String, Applied), EditError>;
-    fn revert(&self, format: Format, text: &str, applied: &Applied) -> std::result::Result<String, EditError>;
-    fn drifted(&self, format: Format, text: &str, applied: &Applied) -> std::result::Result<Vec<Drift>, EditError>;
+    fn apply(
+        &self,
+        format: Format,
+        text: &str,
+        edits: &[Edit],
+    ) -> std::result::Result<(String, Applied), EditError>;
+    fn revert(
+        &self,
+        format: Format,
+        text: &str,
+        applied: &Applied,
+    ) -> std::result::Result<String, EditError>;
+    fn drifted(
+        &self,
+        format: Format,
+        text: &str,
+        applied: &Applied,
+    ) -> std::result::Result<Vec<Drift>, EditError>;
     fn parse(&self, format: Format, text: &str) -> std::result::Result<Value, EditError>;
 }
 
 pub(crate) struct KenariEdit;
 
 impl Editor for KenariEdit {
-    fn apply(&self, format: Format, text: &str, edits: &[Edit]) -> std::result::Result<(String, Applied), EditError> {
+    fn apply(
+        &self,
+        format: Format,
+        text: &str,
+        edits: &[Edit],
+    ) -> std::result::Result<(String, Applied), EditError> {
         kenari_edit::apply(format, text, edits)
     }
-    fn revert(&self, format: Format, text: &str, applied: &Applied) -> std::result::Result<String, EditError> {
+    fn revert(
+        &self,
+        format: Format,
+        text: &str,
+        applied: &Applied,
+    ) -> std::result::Result<String, EditError> {
         kenari_edit::revert(format, text, applied)
     }
-    fn drifted(&self, format: Format, text: &str, applied: &Applied) -> std::result::Result<Vec<Drift>, EditError> {
+    fn drifted(
+        &self,
+        format: Format,
+        text: &str,
+        applied: &Applied,
+    ) -> std::result::Result<Vec<Drift>, EditError> {
         kenari_edit::drifted(format, text, applied)
     }
     fn parse(&self, format: Format, text: &str) -> std::result::Result<Value, EditError> {
@@ -145,7 +189,10 @@ impl Editor for KenariEdit {
 }
 
 fn edit_err(path: &Path, e: EditError) -> Error {
-    Error::File { path: path.to_path_buf(), message: format!("{e}. Fix the file by hand, then run kenari again") }
+    Error::File {
+        path: path.to_path_buf(),
+        message: format!("{e}. Fix the file by hand, then run kenari again"),
+    }
 }
 
 // ---------------------------------------------------------------------------------
@@ -159,9 +206,15 @@ pub(crate) fn mask_keys(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("kn-") {
-        let boundary_ok = rest[..at].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
+        let boundary_ok = rest[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
         let tail = &rest[at + 3..];
-        let len = tail.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').count();
+        let len = tail
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .count();
         out.push_str(&rest[..at]);
         if boundary_ok && len >= 8 {
             out.push_str(KEY_MASK);
@@ -176,7 +229,11 @@ pub(crate) fn mask_keys(text: &str) -> String {
 }
 
 fn redact(text: &str, key: &str) -> String {
-    let text = if key.is_empty() { text.to_string() } else { text.replace(key, KEY_MASK) };
+    let text = if key.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(key, KEY_MASK)
+    };
     mask_keys(&text)
 }
 
@@ -196,36 +253,62 @@ fn value_has_placeholder(value: &Value) -> bool {
 fn substitute_value(value: &Value, key: &str) -> Value {
     match value {
         Value::String(s) => Value::String(substitute(s, key)),
-        Value::Array(items) => Value::Array(items.iter().map(|v| substitute_value(v, key)).collect()),
-        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), substitute_value(v, key))).collect()),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|v| substitute_value(v, key)).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), substitute_value(v, key)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
 
 fn edit_value(edit: &Edit) -> Option<&Value> {
     match edit {
-        Edit::Set { value, .. } | Edit::Merge { value, .. } | Edit::Upsert { value, .. } => Some(value),
+        Edit::Set { value, .. } | Edit::Merge { value, .. } | Edit::Upsert { value, .. } => {
+            Some(value)
+        }
         Edit::Remove { .. } => None,
     }
 }
 
 fn substitute_edit(edit: &Edit, key: &str) -> Edit {
     match edit {
-        Edit::Set { pointer, value } => Edit::Set { pointer: pointer.clone(), value: substitute_value(value, key) },
-        Edit::Merge { pointer, value } => Edit::Merge { pointer: pointer.clone(), value: substitute_value(value, key) },
-        Edit::Upsert { pointer, key: field, value } => {
-            Edit::Upsert { pointer: pointer.clone(), key: field, value: substitute_value(value, key) }
-        }
-        Edit::Remove { pointer } => Edit::Remove { pointer: pointer.clone() },
+        Edit::Set { pointer, value } => Edit::Set {
+            pointer: pointer.clone(),
+            value: substitute_value(value, key),
+        },
+        Edit::Merge { pointer, value } => Edit::Merge {
+            pointer: pointer.clone(),
+            value: substitute_value(value, key),
+        },
+        Edit::Upsert {
+            pointer,
+            key: field,
+            value,
+        } => Edit::Upsert {
+            pointer: pointer.clone(),
+            key: field,
+            value: substitute_value(value, key),
+        },
+        Edit::Remove { pointer } => Edit::Remove {
+            pointer: pointer.clone(),
+        },
     }
 }
 
 fn op_has_placeholder(op: &Op) -> bool {
     match op {
         Op::WriteOwnedFile { contents, .. } => contents.contains(KEY_PLACEHOLDER),
-        Op::Patch { edits, .. } => edits.iter().filter_map(edit_value).any(value_has_placeholder),
+        Op::Patch { edits, .. } => edits
+            .iter()
+            .filter_map(edit_value)
+            .any(value_has_placeholder),
         Op::Run { args, undo, .. } => {
-            args.iter().any(|a| matches!(a, Arg::Lit(s) if s.contains(KEY_PLACEHOLDER)))
+            args.iter()
+                .any(|a| matches!(a, Arg::Lit(s) if s.contains(KEY_PLACEHOLDER)))
                 || undo.as_deref().is_some_and(op_has_placeholder)
         }
         Op::OpenUrl { url } => url.contains(KEY_PLACEHOLDER),
@@ -246,9 +329,17 @@ fn unified_diff(path: &Path, before: Option<&[u8]>, after: &[u8], key: &str) -> 
         return "(binary content)".to_string();
     };
     let shown = path.display().to_string();
-    let old_name = if before.is_none() { "/dev/null".to_string() } else { format!("a/{shown}") };
+    let old_name = if before.is_none() {
+        "/dev/null".to_string()
+    } else {
+        format!("a/{shown}")
+    };
     let diff = similar::TextDiff::from_lines(before_text, after_text);
-    let text = diff.unified_diff().context_radius(3).header(&old_name, &format!("b/{shown}")).to_string();
+    let text = diff
+        .unified_diff()
+        .context_radius(3)
+        .header(&old_name, &format!("b/{shown}"))
+        .to_string();
     redact(&text, key)
 }
 
@@ -286,22 +377,41 @@ impl Step {
     fn record(&self) -> OpRecord {
         match self {
             Step::File(f) => f.record.clone(),
-            Step::Run(r) => OpRecord::Run { command: r.display.clone(), undo: r.undo.clone() },
+            Step::Run(r) => OpRecord::Run {
+                command: r.display.clone(),
+                undo: r.undo.clone(),
+            },
             Step::Open { shown, .. } => OpRecord::OpenUrl { url: shown.clone() },
-            Step::Instruct(steps) => OpRecord::Instruct { steps: steps.clone() },
+            Step::Instruct(steps) => OpRecord::Instruct {
+                steps: steps.clone(),
+            },
         }
     }
 }
 
 /// Undoing one recorded op.
 enum Cleanup {
-    Delete { path: PathBuf, before: Vec<u8> },
-    Rewrite { path: PathBuf, before: Vec<u8>, after: Vec<u8> },
-    Undo { command: UndoRecord },
+    Delete {
+        path: PathBuf,
+        before: Vec<u8>,
+    },
+    Rewrite {
+        path: PathBuf,
+        before: Vec<u8>,
+        after: Vec<u8>,
+    },
+    Undo {
+        command: UndoRecord,
+    },
     /// Left alone because the user changed it. The record stays in the manifest.
-    Keep { record: OpRecord, warning: String },
+    Keep {
+        record: OpRecord,
+        warning: String,
+    },
     /// Nothing to do on disk. The record goes.
-    Forget { warning: Option<String> },
+    Forget {
+        warning: Option<String>,
+    },
 }
 
 struct Prep<'a> {
@@ -338,7 +448,11 @@ fn unsafe_arg(program: &str) -> Error {
 
 fn validate_plan(plan: &InstallPlan, key: &str, opts: &InstallOpts) -> Result<Vec<String>> {
     let mut seen = HashSet::new();
-    let declared: HashSet<&Path> = plan.secret_copies.iter().map(|c| c.path.as_path()).collect();
+    let declared: HashSet<&Path> = plan
+        .secret_copies
+        .iter()
+        .map(|c| c.path.as_path())
+        .collect();
     let any_declared = !plan.secret_copies.is_empty();
     let mut needs_key = false;
     for op in &plan.ops {
@@ -368,11 +482,9 @@ fn validate_plan(plan: &InstallPlan, key: &str, opts: &InstallOpts) -> Result<Ve
             match undo.as_deref() {
                 None => {}
                 Some(Op::Run { args, .. }) if args.iter().all(|a| matches!(a, Arg::Lit(_))) => {}
-                Some(_) => {
-                    return Err(Error::msg(
-                        "a command's undo must be another command. This is a bug in the harness module",
-                    ))
-                }
+                Some(_) => return Err(Error::msg(
+                    "a command's undo must be another command. This is a bug in the harness module",
+                )),
             }
         }
         if op_has_placeholder(op) {
@@ -387,7 +499,9 @@ fn validate_plan(plan: &InstallPlan, key: &str, opts: &InstallOpts) -> Result<Ve
                 }
             };
             if !covered {
-                let place = path.map(|p| p.display().to_string()).unwrap_or_else(|| "a command".into());
+                let place = path
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "a command".into());
                 return Err(Error::msg(format!(
                     "the plan would write the Kenari key into {place} without declaring a plain-text copy there, so kenari refuses. This is a bug in the harness module"
                 )));
@@ -399,9 +513,16 @@ fn validate_plan(plan: &InstallPlan, key: &str, opts: &InstallOpts) -> Result<Ve
         return Err(Error::LoginRequired);
     }
     if any_declared {
-        let places: Vec<String> = plan.secret_copies.iter().map(|c| c.path.display().to_string()).collect();
+        let places: Vec<String> = plan
+            .secret_copies
+            .iter()
+            .map(|c| c.path.display().to_string())
+            .collect();
         if opts.dry_run {
-            warnings.push(format!("this would store your key in plain text at {}", places.join(", ")));
+            warnings.push(format!(
+                "this would store your key in plain text at {}",
+                places.join(", ")
+            ));
         } else if !opts.allow_literal_key {
             return Err(Error::msg(format!(
                 "this setup stores your key in plain text at {}. Nothing was changed. Run it again and accept the plain-text copy (kenari setup asks first)",
@@ -418,14 +539,39 @@ fn prepare_steps(prep: &Prep<'_>, plan: &InstallPlan) -> Result<Vec<Step>> {
 
 fn prepare_step(prep: &Prep<'_>, op: &Op) -> Result<Step> {
     match op {
-        Op::WriteOwnedFile { path, contents, mode } => prepare_owned(prep, path, contents, *mode),
-        Op::Patch { path, format, edits, create_if_missing } => prepare_patch(prep, path, *format, edits, *create_if_missing),
-        Op::Run { program, args, redact, undo } => Ok(Step::Run(prepare_run(prep, program, args, redact, undo.as_deref()))),
+        Op::WriteOwnedFile {
+            path,
+            contents,
+            mode,
+        } => prepare_owned(prep, path, contents, *mode),
+        Op::Patch {
+            path,
+            format,
+            edits,
+            create_if_missing,
+        } => prepare_patch(prep, path, *format, edits, *create_if_missing),
+        Op::Run {
+            program,
+            args,
+            redact,
+            undo,
+        } => Ok(Step::Run(prepare_run(
+            prep,
+            program,
+            args,
+            redact,
+            undo.as_deref(),
+        ))),
         Op::OpenUrl { url } => {
             if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                return Err(Error::msg(format!("{url:?} is not a valid link. This is a bug in the harness module")));
+                return Err(Error::msg(format!(
+                    "{url:?} is not a valid link. This is a bug in the harness module"
+                )));
             }
-            Ok(Step::Open { url: substitute(url, prep.key), shown: redact(&substitute(url, KEY_MASK), prep.key) })
+            Ok(Step::Open {
+                url: substitute(url, prep.key),
+                shown: redact(&substitute(url, KEY_MASK), prep.key),
+            })
         }
         Op::Instruct { steps } => Ok(Step::Instruct(steps.clone())),
     }
@@ -464,12 +610,33 @@ fn prepare_owned(prep: &Prep<'_>, path: &Path, contents: &str, mode: Option<u32>
             }
         }
     }
-    let new_mode = mode.unwrap_or(if prep.secret_paths.contains(path) { store::PRIVATE_FILE_MODE } else { 0o644 });
-    let record = OpRecord::OwnedFile { path: path.to_path_buf(), sha256: store::hash_bytes(&after), mode };
-    Ok(Step::File(FileStep { path: path.to_path_buf(), before, after, new_mode, explicit_mode: mode, record }))
+    let new_mode = mode.unwrap_or(if prep.secret_paths.contains(path) {
+        store::PRIVATE_FILE_MODE
+    } else {
+        0o644
+    });
+    let record = OpRecord::OwnedFile {
+        path: path.to_path_buf(),
+        sha256: store::hash_bytes(&after),
+        mode,
+    };
+    Ok(Step::File(FileStep {
+        path: path.to_path_buf(),
+        before,
+        after,
+        new_mode,
+        explicit_mode: mode,
+        record,
+    }))
 }
 
-fn prepare_patch(prep: &Prep<'_>, path: &Path, format: Format, edits: &[Edit], create_if_missing: bool) -> Result<Step> {
+fn prepare_patch(
+    prep: &Prep<'_>,
+    path: &Path,
+    format: Format,
+    edits: &[Edit],
+    create_if_missing: bool,
+) -> Result<Step> {
     let current_bytes = store::read_optional(path)?;
     let current = store::read_optional_string(path)?;
     if prep.enforce_ownership {
@@ -483,13 +650,28 @@ fn prepare_patch(prep: &Prep<'_>, path: &Path, format: Format, edits: &[Edit], c
     // Where the edits start from: the user's original file, rebuilt from our old record
     // when this is a re-apply.
     let (base, created, pre_sha256) = match (prep.previous_op_for(path, true), &current) {
-        (Some(OpRecord::Patch { applied, created, pre_sha256, format: recorded, .. }), Some(text)) => {
+        (
+            Some(OpRecord::Patch {
+                applied,
+                created,
+                pre_sha256,
+                format: recorded,
+                ..
+            }),
+            Some(text),
+        ) => {
             let recorded: Format = (*recorded).into();
-            let drifts = prep.editor.drifted(recorded, text, applied).map_err(|e| edit_err(path, e))?;
+            let drifts = prep
+                .editor
+                .drifted(recorded, text, applied)
+                .map_err(|e| edit_err(path, e))?;
             if !drifts.is_empty() && !prep.force {
                 return Err(drift_error(path, applied, &drifts));
             }
-            let base = prep.editor.revert(recorded, text, applied).map_err(|e| edit_err(path, e))?;
+            let base = prep
+                .editor
+                .revert(recorded, text, applied)
+                .map_err(|e| edit_err(path, e))?;
             (base, *created, pre_sha256.clone())
         }
         // The file we patched is gone: start over as if new.
@@ -502,14 +684,32 @@ fn prepare_patch(prep: &Prep<'_>, path: &Path, format: Format, edits: &[Edit], c
             }
             (String::new(), true, None)
         }
-        (None, Some(text)) => (text.clone(), false, Some(store::hash_bytes(text.as_bytes()))),
+        (None, Some(text)) => (
+            text.clone(),
+            false,
+            Some(store::hash_bytes(text.as_bytes())),
+        ),
         (Some(_), Some(_)) => unreachable!("a patch record is always an OpRecord::Patch"),
     };
     let edits: Vec<Edit> = edits.iter().map(|e| substitute_edit(e, prep.key)).collect();
-    let (after, applied) = prep.editor.apply(format, &base, &edits).map_err(|e| edit_err(path, e))?;
+    let (after, applied) = prep
+        .editor
+        .apply(format, &base, &edits)
+        .map_err(|e| edit_err(path, e))?;
     let post_sha256 = store::hash_bytes(after.as_bytes());
-    let mode = if prep.secret_paths.contains(path) { store::PRIVATE_FILE_MODE } else { 0o644 };
-    let record = OpRecord::Patch { path: path.to_path_buf(), format: format.into(), applied, pre_sha256, post_sha256, created };
+    let mode = if prep.secret_paths.contains(path) {
+        store::PRIVATE_FILE_MODE
+    } else {
+        0o644
+    };
+    let record = OpRecord::Patch {
+        path: path.to_path_buf(),
+        format: format.into(),
+        applied,
+        pre_sha256,
+        post_sha256,
+        created,
+    };
     Ok(Step::File(FileStep {
         path: path.to_path_buf(),
         before: current_bytes,
@@ -555,10 +755,21 @@ fn display_command(program: &ProgramRecord, raw_args: &[Arg], redact_idx: &[usiz
     mask_keys(&parts.join(" "))
 }
 
-fn prepare_run(prep: &Prep<'_>, program: &Program, args: &[Arg], redact_idx: &[usize], undo: Option<&Op>) -> RunStep {
+fn prepare_run(
+    prep: &Prep<'_>,
+    program: &Program,
+    args: &[Arg],
+    redact_idx: &[usize],
+    undo: Option<&Op>,
+) -> RunStep {
     let program = program_record(program);
     let undo = undo.and_then(|op| match op {
-        Op::Run { program, args, redact, .. } => Some(UndoRecord {
+        Op::Run {
+            program,
+            args,
+            redact,
+            ..
+        } => Some(UndoRecord {
             program: program_record(program),
             args: literal_args(args, KEY_MASK),
             redact: redact.clone(),
@@ -583,7 +794,11 @@ fn drift_error(path: &Path, applied: &Applied, drifts: &[Drift]) -> Error {
         path.display()
     );
     for drift in drifts {
-        let previous = applied.changes.iter().find(|c| c.pointer == drift.pointer).and_then(|c| c.previous.clone());
+        let previous = applied
+            .changes
+            .iter()
+            .find(|c| c.pointer == drift.pointer)
+            .and_then(|c| c.previous.clone());
         text.push_str(&format!(
             "  {}\n    before kenari: {}\n    kenari wrote:  {}\n    now:           {}\n",
             drift.pointer,
@@ -670,7 +885,12 @@ struct Ran {
     output: String,
 }
 
-fn run_command(program: &ProgramRecord, args: &[String], key: &str, timeout: Duration) -> Result<Ran> {
+fn run_command(
+    program: &ProgramRecord,
+    args: &[String],
+    key: &str,
+    timeout: Duration,
+) -> Result<Ran> {
     let name = program_name(program);
     let mut child = Command::new(&name)
         .args(args)
@@ -704,7 +924,10 @@ fn run_command(program: &ProgramRecord, args: &[String], key: &str, timeout: Dur
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(Error::msg(format!("{name} did not finish within {} seconds and was stopped", timeout.as_secs())));
+                return Err(Error::msg(format!(
+                    "{name} did not finish within {} seconds and was stopped",
+                    timeout.as_secs()
+                )));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => return Err(Error::msg(format!("lost track of {name}: {e}"))),
@@ -715,7 +938,10 @@ fn run_command(program: &ProgramRecord, args: &[String], key: &str, timeout: Dur
     if !stderr.trim().is_empty() {
         output.push_str(&stderr);
     }
-    Ok(Ran { code: status.code(), output: redact(output.trim(), key) })
+    Ok(Ran {
+        code: status.code(),
+        output: redact(output.trim(), key),
+    })
 }
 
 fn run_checked(program: &ProgramRecord, args: &[String], shown: &str, key: &str) -> Result<String> {
@@ -723,16 +949,29 @@ fn run_checked(program: &ProgramRecord, args: &[String], shown: &str, key: &str)
     if ran.code == Some(0) {
         return Ok(ran.output);
     }
-    let code = ran.code.map_or("a signal".to_string(), |c| format!("exit code {c}"));
+    let code = ran
+        .code
+        .map_or("a signal".to_string(), |c| format!("exit code {c}"));
     let tail: Vec<&str> = ran.output.lines().rev().take(8).collect();
     let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-    Err(Error::msg(format!("`{shown}` failed ({code}).{}", if tail.is_empty() { String::new() } else { format!("\n{tail}") })))
+    Err(Error::msg(format!(
+        "`{shown}` failed ({code}).{}",
+        if tail.is_empty() {
+            String::new()
+        } else {
+            format!("\n{tail}")
+        }
+    )))
 }
 
 fn show_undo(undo: &UndoRecord) -> String {
     let mut parts = vec![program_name(&undo.program)];
     for (i, a) in undo.args.iter().enumerate() {
-        parts.push(if undo.redact.contains(&i) { "***".into() } else { a.clone() });
+        parts.push(if undo.redact.contains(&i) {
+            "***".into()
+        } else {
+            a.clone()
+        });
     }
     mask_keys(&parts.join(" "))
 }
@@ -750,7 +989,13 @@ fn open_url(url: &str) -> bool {
         }
         ("xdg-open", vec![url])
     };
-    match Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+    match Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
         Ok(mut child) => {
             std::thread::spawn(move || {
                 let _ = child.wait();
@@ -762,7 +1007,10 @@ fn open_url(url: &str) -> bool {
 }
 
 fn now_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------------
@@ -771,8 +1019,14 @@ fn now_secs() -> i64 {
 
 /// What `apply_steps` did that `rollback` must undo.
 enum Done {
-    File { path: PathBuf, before: Option<Vec<u8>> },
-    Run { shown: String, undo: Option<UndoRecord> },
+    File {
+        path: PathBuf,
+        before: Option<Vec<u8>>,
+    },
+    Run {
+        shown: String,
+        undo: Option<UndoRecord>,
+    },
 }
 
 /// Write one file under its lock, after re-checking that nobody changed it since it was
@@ -782,7 +1036,8 @@ fn write_file(paths: &Paths, opts: &InstallOpts, step: &FileStep) -> Result<()> 
     if store::read_optional(&step.path)? != step.before {
         return Err(Error::File {
             path: step.path.clone(),
-            message: "changed while kenari was working on it. Nothing was lost; run kenari again".into(),
+            message: "changed while kenari was working on it. Nothing was lost; run kenari again"
+                .into(),
         });
     }
     store::backup(paths, &step.path)?;
@@ -800,7 +1055,9 @@ fn delete_file(paths: &Paths, opts: &InstallOpts, path: &Path, expected: &[u8]) 
         Some(now) if now != expected => {
             return Err(Error::File {
                 path: path.to_path_buf(),
-                message: "changed while kenari was working on it. Nothing was lost; run kenari again".into(),
+                message:
+                    "changed while kenari was working on it. Nothing was lost; run kenari again"
+                        .into(),
             })
         }
         Some(_) => {}
@@ -810,38 +1067,66 @@ fn delete_file(paths: &Paths, opts: &InstallOpts, path: &Path, expected: &[u8]) 
     Ok(())
 }
 
-fn rewrite_file(paths: &Paths, opts: &InstallOpts, path: &Path, before: &[u8], after: &[u8]) -> Result<()> {
+fn rewrite_file(
+    paths: &Paths,
+    opts: &InstallOpts,
+    path: &Path,
+    before: &[u8],
+    after: &[u8],
+) -> Result<()> {
     let _lock = store::lock(paths, path, opts.lock_timeout)?;
     if store::read_optional(path)?.as_deref() != Some(before) {
         return Err(Error::File {
             path: path.to_path_buf(),
-            message: "changed while kenari was working on it. Nothing was lost; run kenari again".into(),
+            message: "changed while kenari was working on it. Nothing was lost; run kenari again"
+                .into(),
         });
     }
     store::backup(paths, path)?;
     store::write_atomic(path, after, 0o644)
 }
 
-fn apply_steps(paths: &Paths, opts: &InstallOpts, key: &str, steps: &[Step], report: &mut Report, done: &mut Vec<Done>) -> Result<()> {
+fn apply_steps(
+    paths: &Paths,
+    opts: &InstallOpts,
+    key: &str,
+    steps: &[Step],
+    report: &mut Report,
+    done: &mut Vec<Done>,
+) -> Result<()> {
     for step in steps {
         match step {
             Step::File(f) => {
                 let existed = f.before.is_some();
                 if f.before.as_deref() == Some(f.after.as_slice()) {
-                    report.changes.push(Change { action: Action::Unchanged, target: f.path.display().to_string(), detail: None });
+                    report.changes.push(Change {
+                        action: Action::Unchanged,
+                        target: f.path.display().to_string(),
+                        detail: None,
+                    });
                     continue;
                 }
                 write_file(paths, opts, f)?;
-                done.push(Done::File { path: f.path.clone(), before: f.before.clone() });
+                done.push(Done::File {
+                    path: f.path.clone(),
+                    before: f.before.clone(),
+                });
                 report.changes.push(Change {
-                    action: if existed { Action::Updated } else { Action::Created },
+                    action: if existed {
+                        Action::Updated
+                    } else {
+                        Action::Created
+                    },
                     target: f.path.display().to_string(),
                     detail: Some(unified_diff(&f.path, f.before.as_deref(), &f.after, key)),
                 });
             }
             Step::Run(r) => {
                 let output = run_checked(&r.program, &r.args, &r.display, key)?;
-                done.push(Done::Run { shown: r.display.clone(), undo: r.undo.clone() });
+                done.push(Done::Run {
+                    shown: r.display.clone(),
+                    undo: r.undo.clone(),
+                });
                 report.changes.push(Change {
                     action: Action::Ran,
                     target: r.display.clone(),
@@ -861,20 +1146,30 @@ fn rollback(paths: &Paths, opts: &InstallOpts, key: &str, done: Vec<Done>) -> Ve
     for item in done.into_iter().rev() {
         match item {
             Done::File { path, before } => {
-                let result = store::lock(paths, &path, opts.lock_timeout).and_then(|_lock| match &before {
-                    Some(bytes) => store::write_atomic(&path, bytes, 0o644),
-                    None => store::remove_file(&path).map(|_| ()),
-                });
+                let result =
+                    store::lock(paths, &path, opts.lock_timeout).and_then(|_lock| match &before {
+                        Some(bytes) => store::write_atomic(&path, bytes, 0o644),
+                        None => store::remove_file(&path).map(|_| ()),
+                    });
                 if let Err(e) = result {
-                    problems.push(format!("could not restore {} ({e}); look in {}", path.display(), paths.backups_dir().display()));
+                    problems.push(format!(
+                        "could not restore {} ({e}); look in {}",
+                        path.display(),
+                        paths.backups_dir().display()
+                    ));
                 }
             }
-            Done::Run { shown, undo: Some(undo) } => {
+            Done::Run {
+                shown,
+                undo: Some(undo),
+            } => {
                 if let Err(e) = run_checked(&undo.program, &undo.args, &show_undo(&undo), key) {
                     problems.push(format!("could not undo `{shown}`: {e}"));
                 }
             }
-            Done::Run { shown, undo: None } => problems.push(format!("`{shown}` has no undo, so it stays in effect")),
+            Done::Run { shown, undo: None } => {
+                problems.push(format!("`{shown}` has no undo, so it stays in effect"))
+            }
         }
     }
     problems
@@ -891,13 +1186,27 @@ fn finish_failure(error: Error, problems: Vec<String>, rolled_back: bool) -> Err
     Error::Message(text)
 }
 
-fn perform_cleanup(paths: &Paths, opts: &InstallOpts, key: &str, cleanup: &Cleanup, report: &mut Report) -> Result<()> {
+fn perform_cleanup(
+    paths: &Paths,
+    opts: &InstallOpts,
+    key: &str,
+    cleanup: &Cleanup,
+    report: &mut Report,
+) -> Result<()> {
     match cleanup {
         Cleanup::Delete { path, before } => {
             delete_file(paths, opts, path, before)?;
-            report.changes.push(Change { action: Action::Removed, target: path.display().to_string(), detail: None });
+            report.changes.push(Change {
+                action: Action::Removed,
+                target: path.display().to_string(),
+                detail: None,
+            });
         }
-        Cleanup::Rewrite { path, before, after } => {
+        Cleanup::Rewrite {
+            path,
+            before,
+            after,
+        } => {
             if before != after {
                 rewrite_file(paths, opts, path, before, after)?;
             }
@@ -910,7 +1219,11 @@ fn perform_cleanup(paths: &Paths, opts: &InstallOpts, key: &str, cleanup: &Clean
         Cleanup::Undo { command } => {
             let shown = show_undo(command);
             let output = run_checked(&command.program, &command.args, &shown, key)?;
-            report.changes.push(Change { action: Action::Undone, target: shown, detail: (!output.is_empty()).then_some(output) });
+            report.changes.push(Change {
+                action: Action::Undone,
+                target: shown,
+                detail: (!output.is_empty()).then_some(output),
+            });
         }
         Cleanup::Keep { warning, .. } => report.warnings.push(warning.clone()),
         Cleanup::Forget { warning } => report.warnings.extend(warning.clone()),
@@ -921,17 +1234,29 @@ fn perform_cleanup(paths: &Paths, opts: &InstallOpts, key: &str, cleanup: &Clean
 /// Describe a cleanup without performing it (dry run).
 fn preview_cleanup(key: &str, cleanup: &Cleanup, report: &mut Report) {
     match cleanup {
-        Cleanup::Delete { path, .. } => {
-            report.changes.push(Change { action: Action::Removed, target: path.display().to_string(), detail: None })
-        }
-        Cleanup::Rewrite { path, before, after } => report.changes.push(Change {
-            action: if before == after { Action::Unchanged } else { Action::Updated },
+        Cleanup::Delete { path, .. } => report.changes.push(Change {
+            action: Action::Removed,
+            target: path.display().to_string(),
+            detail: None,
+        }),
+        Cleanup::Rewrite {
+            path,
+            before,
+            after,
+        } => report.changes.push(Change {
+            action: if before == after {
+                Action::Unchanged
+            } else {
+                Action::Updated
+            },
             target: path.display().to_string(),
             detail: (before != after).then(|| unified_diff(path, Some(before), after, key)),
         }),
-        Cleanup::Undo { command } => {
-            report.changes.push(Change { action: Action::Undone, target: show_undo(command), detail: None })
-        }
+        Cleanup::Undo { command } => report.changes.push(Change {
+            action: Action::Undone,
+            target: show_undo(command),
+            detail: None,
+        }),
         Cleanup::Keep { warning, .. } => report.warnings.push(warning.clone()),
         Cleanup::Forget { warning } => report.warnings.extend(warning.clone()),
     }
@@ -943,14 +1268,26 @@ fn preview_cleanup(key: &str, cleanup: &Cleanup, report: &mut Report) {
 
 /// Apply `plan` for `harness_id`: first install or re-apply (idempotent). `key` is the
 /// Kenari key, substituted only where the plan declares a plain-text copy.
-pub fn install(harness_id: &str, plan: &InstallPlan, key: &str, paths: &Paths, opts: &InstallOpts) -> Result<Report> {
+pub fn install(
+    harness_id: &str,
+    plan: &InstallPlan,
+    key: &str,
+    paths: &Paths,
+    opts: &InstallOpts,
+) -> Result<Report> {
     apply_plan(&KenariEdit, harness_id, plan, key, paths, opts, false)
 }
 
 /// Re-apply a fresh plan over what `install` recorded: new values replace old ones,
 /// ops the new plan no longer has are undone, and a changed key is rewritten. Errors
 /// when the harness was never installed.
-pub fn sync(harness_id: &str, plan: &InstallPlan, key: &str, paths: &Paths, opts: &InstallOpts) -> Result<Report> {
+pub fn sync(
+    harness_id: &str,
+    plan: &InstallPlan,
+    key: &str,
+    paths: &Paths,
+    opts: &InstallOpts,
+) -> Result<Report> {
     apply_plan(&KenariEdit, harness_id, plan, key, paths, opts, true)
 }
 
@@ -961,7 +1298,10 @@ pub fn remove(harness_id: &str, paths: &Paths, opts: &InstallOpts) -> Result<Rep
 
 /// Everything `install` would do, computed without side effects. Used by
 /// `describe_install`, which has no manifest to check ownership against.
-pub(crate) fn preview(editor: &dyn Editor, plan: &InstallPlan) -> Vec<std::result::Result<Report, Error>> {
+pub(crate) fn preview(
+    editor: &dyn Editor,
+    plan: &InstallPlan,
+) -> Vec<std::result::Result<Report, Error>> {
     let manifest = Manifest::default();
     let prep = Prep {
         harness: "",
@@ -996,11 +1336,20 @@ fn describe_step(step: &Step, key: &str, report: &mut Report) {
                     Action::Created
                 },
                 target: f.path.display().to_string(),
-                detail: (!unchanged).then(|| unified_diff(&f.path, f.before.as_deref(), &f.after, key)),
+                detail: (!unchanged)
+                    .then(|| unified_diff(&f.path, f.before.as_deref(), &f.after, key)),
             });
         }
-        Step::Run(r) => report.changes.push(Change { action: Action::Ran, target: r.display.clone(), detail: None }),
-        Step::Open { shown, .. } => report.changes.push(Change { action: Action::Printed, target: shown.clone(), detail: None }),
+        Step::Run(r) => report.changes.push(Change {
+            action: Action::Ran,
+            target: r.display.clone(),
+            detail: None,
+        }),
+        Step::Open { shown, .. } => report.changes.push(Change {
+            action: Action::Printed,
+            target: shown.clone(),
+            detail: None,
+        }),
         Step::Instruct(steps) => report.steps.extend(steps.iter().cloned()),
     }
 }
@@ -1019,7 +1368,11 @@ fn apply_plan(
     report.notices = plan.notices.clone();
 
     // Dry runs only read, so they do not wait for other kenari processes.
-    let mut locked = if opts.dry_run { None } else { Some(LockedManifest::open(paths, opts.lock_timeout)?) };
+    let mut locked = if opts.dry_run {
+        None
+    } else {
+        Some(LockedManifest::open(paths, opts.lock_timeout)?)
+    };
     let manifest = match &locked {
         Some(l) => l.manifest().clone(),
         None => Manifest::read(paths)?,
@@ -1044,7 +1397,12 @@ fn apply_plan(
     // Ops the previous install made that this plan no longer makes.
     let stale: Vec<&OpRecord> = prep
         .previous()
-        .map(|prev| prev.ops.iter().filter(|old| !records.iter().any(|new| old.same_target(new))).collect())
+        .map(|prev| {
+            prev.ops
+                .iter()
+                .filter(|old| !records.iter().any(|new| old.same_target(new)))
+                .collect()
+        })
         .unwrap_or_default();
     let cleanups: Vec<(&OpRecord, Cleanup)> = stale
         .iter()
@@ -1081,7 +1439,9 @@ fn apply_plan(
                 }
             }
             Err(e) => {
-                report.warnings.push(format!("could not undo an earlier change, it stays recorded: {e}"));
+                report.warnings.push(format!(
+                    "could not undo an earlier change, it stays recorded: {e}"
+                ));
                 retained.push((*old).clone());
             }
         }
@@ -1098,10 +1458,16 @@ fn apply_plan(
         secret_copies: plan
             .secret_copies
             .iter()
-            .map(|c| SecretCopyRecord { path: c.path.clone(), description: c.description.clone() })
+            .map(|c| SecretCopyRecord {
+                path: c.path.clone(),
+                description: c.description.clone(),
+            })
             .collect(),
     };
-    locked.manifest_mut().harnesses.insert(harness_id.to_string(), record);
+    locked
+        .manifest_mut()
+        .harnesses
+        .insert(harness_id.to_string(), record);
     if let Err(error) = locked.save(paths) {
         let problems = rollback(paths, opts, key, done);
         return Err(finish_failure(error, problems, true));
@@ -1111,7 +1477,11 @@ fn apply_plan(
     // unchanged link was already shown on an earlier run.
     for step in &steps {
         if let Step::Open { url, shown } = step {
-            let seen = prep.previous().is_some_and(|p| p.ops.iter().any(|o| matches!(o, OpRecord::OpenUrl { url } if url == shown)));
+            let seen = prep.previous().is_some_and(|p| {
+                p.ops
+                    .iter()
+                    .any(|o| matches!(o, OpRecord::OpenUrl { url } if url == shown))
+            });
             let action = if seen {
                 Action::Unchanged
             } else if opts.open_browser && open_url(url) {
@@ -1119,21 +1489,36 @@ fn apply_plan(
             } else {
                 Action::Printed
             };
-            report.changes.push(Change { action, target: shown.clone(), detail: None });
+            report.changes.push(Change {
+                action,
+                target: shown.clone(),
+                detail: None,
+            });
         }
     }
     Ok(report)
 }
 
-fn remove_with(editor: &dyn Editor, harness_id: &str, paths: &Paths, opts: &InstallOpts) -> Result<Report> {
+fn remove_with(
+    editor: &dyn Editor,
+    harness_id: &str,
+    paths: &Paths,
+    opts: &InstallOpts,
+) -> Result<Report> {
     let mut report = Report::new(harness_id, opts.dry_run);
-    let mut locked = if opts.dry_run { None } else { Some(LockedManifest::open(paths, opts.lock_timeout)?) };
+    let mut locked = if opts.dry_run {
+        None
+    } else {
+        Some(LockedManifest::open(paths, opts.lock_timeout)?)
+    };
     let manifest = match &locked {
         Some(l) => l.manifest().clone(),
         None => Manifest::read(paths)?,
     };
     let Some(record) = manifest.harnesses.get(harness_id) else {
-        report.warnings.push(format!("kenari has no setup recorded for {harness_id}, so there is nothing to remove"));
+        report.warnings.push(format!(
+            "kenari has no setup recorded for {harness_id}, so there is nothing to remove"
+        ));
         return Ok(report);
     };
     let prep = Prep {
@@ -1164,7 +1549,11 @@ fn remove_with(editor: &dyn Editor, harness_id: &str, paths: &Paths, opts: &Inst
     for (index, (_, cleanup)) in cleanups.iter().enumerate() {
         if let Err(error) = perform_cleanup(paths, opts, "", cleanup, &mut report) {
             // Keep the ops not yet undone (this one included) so a retry finishes the job.
-            let remaining: Vec<OpRecord> = cleanups[index..].iter().rev().map(|(op, _)| (*op).clone()).collect();
+            let remaining: Vec<OpRecord> = cleanups[index..]
+                .iter()
+                .rev()
+                .map(|(op, _)| (*op).clone())
+                .collect();
             if let Some(rec) = locked.manifest_mut().harnesses.get_mut(harness_id) {
                 rec.ops = remaining;
             }

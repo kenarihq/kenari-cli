@@ -20,7 +20,10 @@ pub const BACKUPS_KEPT: usize = 10;
 pub const PRIVATE_FILE_MODE: u32 = 0o600;
 
 fn file_err(path: &Path, message: impl Into<String>) -> Error {
-    Error::File { path: path.to_path_buf(), message: message.into() }
+    Error::File {
+        path: path.to_path_buf(),
+        message: message.into(),
+    }
 }
 
 /// Lowercase hex SHA-256, the content hash used by the manifest.
@@ -47,9 +50,12 @@ pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
 pub fn read_optional_string(path: &Path) -> Result<Option<String>> {
     match read_optional(path)? {
         None => Ok(None),
-        Some(bytes) => String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| file_err(path, "is not valid UTF-8, so kenari will not edit it. Fix or move it, then retry")),
+        Some(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
+            file_err(
+                path,
+                "is not valid UTF-8, so kenari will not edit it. Fix or move it, then retry",
+            )
+        }),
     }
 }
 
@@ -57,7 +63,9 @@ pub fn read_optional_string(path: &Path) -> Result<Option<String>> {
 #[cfg(unix)]
 pub fn existing_mode(path: &Path) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
-    fs::symlink_metadata(path).ok().map(|m| m.permissions().mode() & 0o777)
+    fs::symlink_metadata(path)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o777)
 }
 
 #[cfg(not(unix))]
@@ -92,7 +100,9 @@ pub fn ensure_dir(dir: &Path, private: bool) -> Result<()> {
     }
     #[cfg(not(unix))]
     let _ = private;
-    builder.create(dir).map_err(|e| file_err(dir, format!("cannot create the directory ({e})")))
+    builder
+        .create(dir)
+        .map_err(|e| file_err(dir, format!("cannot create the directory ({e})")))
 }
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -116,9 +126,15 @@ pub fn write_atomic(path: &Path, contents: &[u8], new_mode: u32) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => new_mode,
         Err(e) => return Err(file_err(path, format!("cannot inspect it ({e})"))),
     };
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     ensure_dir(parent, false)?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let tmp = parent.join(format!(
         ".{name}.kenari-{}-{}.tmp",
         std::process::id(),
@@ -217,7 +233,10 @@ impl Drop for FileLock {
 /// deleted: removing a lock file another process has open would split the lock.
 fn lock_path(paths: &Paths, target: &Path) -> PathBuf {
     let hash = hash_bytes(target.to_string_lossy().as_bytes());
-    paths.state.join("locks").join(format!("{}.lock", &hash[..24]))
+    paths
+        .state
+        .join("locks")
+        .join(format!("{}.lock", &hash[..24]))
 }
 
 /// Take an exclusive lock for `target`, polling until `timeout`.
@@ -236,9 +255,16 @@ pub fn lock(paths: &Paths, target: &Path, timeout: Duration) -> Result<FileLock>
     let deadline = Instant::now() + timeout;
     loop {
         match FileExt::try_lock(&file) {
-            Ok(()) => return Ok(FileLock { file, target: target.to_path_buf() }),
+            Ok(()) => {
+                return Ok(FileLock {
+                    file,
+                    target: target.to_path_buf(),
+                })
+            }
             Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(e)) => return Err(file_err(&lock_file, format!("cannot lock it ({e})"))),
+            Err(TryLockError::Error(e)) => {
+                return Err(file_err(&lock_file, format!("cannot lock it ({e})")))
+            }
         }
         if Instant::now() >= deadline {
             return Err(Error::msg(format!(
@@ -251,11 +277,17 @@ pub fn lock(paths: &Paths, target: &Path, timeout: Duration) -> Result<FileLock>
 }
 
 fn now_millis() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
 }
 
 fn backup_dir_for(paths: &Paths, target: &Path) -> PathBuf {
-    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
     let hash = hash_bytes(target.to_string_lossy().as_bytes());
     paths.backups_dir().join(format!("{name}-{}", &hash[..8]))
 }
@@ -264,7 +296,9 @@ fn backup_dir_for(paths: &Paths, target: &Path) -> PathBuf {
 /// it may hold a key) and prune to the newest [`BACKUPS_KEPT`]. `None` when there is
 /// nothing to back up.
 pub fn backup(paths: &Paths, target: &Path) -> Result<Option<PathBuf>> {
-    let Some(bytes) = read_optional(target)? else { return Ok(None) };
+    let Some(bytes) = read_optional(target)? else {
+        return Ok(None);
+    };
     let dir = backup_dir_for(paths, target);
     ensure_dir(&dir, true)?;
     // Strictly increasing even within one millisecond (or after a clock step back), or
@@ -273,7 +307,13 @@ pub fn backup(paths: &Paths, target: &Path) -> Result<Option<PathBuf>> {
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok())
-        .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".bak")?.parse::<u128>().ok())
+        .filter_map(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .strip_suffix(".bak")?
+                .parse::<u128>()
+                .ok()
+        })
         .max();
     let stamp = newest.map_or(now_millis(), |n| (n + 1).max(now_millis()));
     let dest = dir.join(format!("{stamp:016}.bak"));
@@ -343,7 +383,10 @@ mod tests {
         let f = dir.path().join("x.txt");
         write_atomic(&f, b"1", 0o600).unwrap();
         write_atomic(&f, b"2", 0o600).unwrap();
-        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(names.len(), 1);
     }
 
@@ -358,7 +401,10 @@ mod tests {
         let err = write_atomic(&link, b"y", 0o600).unwrap_err();
         assert!(err.to_string().contains("symlink"), "{err}");
         assert_eq!(fs::read_to_string(&real).unwrap(), "x");
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[cfg(unix)]
@@ -370,7 +416,10 @@ mod tests {
         fs::write(&f, "x").unwrap();
         fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
         write_atomic(&f, b"y", 0o600).unwrap();
-        assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(
+            fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
     }
 
     #[cfg(unix)]
@@ -380,7 +429,10 @@ mod tests {
         let dir = tmp();
         let f = dir.path().join("secret.txt");
         write_atomic(&f, b"k", 0o600).unwrap();
-        assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
@@ -394,7 +446,10 @@ mod tests {
         let dir = tmp();
         let f = dir.path().join("bin");
         fs::write(&f, [0xff, 0xfe]).unwrap();
-        assert!(read_optional_string(&f).unwrap_err().to_string().contains("UTF-8"));
+        assert!(read_optional_string(&f)
+            .unwrap_err()
+            .to_string()
+            .contains("UTF-8"));
     }
 
     #[cfg(unix)]
@@ -413,7 +468,10 @@ mod tests {
 
     #[test]
     fn hash_is_stable_sha256() {
-        assert_eq!(hash_bytes(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(
+            hash_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 
     #[test]
@@ -477,9 +535,17 @@ mod tests {
         }
         let kept = list_backups(&paths, &f);
         assert_eq!(kept.len(), BACKUPS_KEPT);
-        assert_eq!(fs::read_to_string(&kept[0]).unwrap(), "v4", "oldest four are pruned");
+        assert_eq!(
+            fs::read_to_string(&kept[0]).unwrap(),
+            "v4",
+            "oldest four are pruned"
+        );
         assert_eq!(fs::read_to_string(kept.last().unwrap()).unwrap(), "v13");
-        assert_eq!(list_backups(&paths, &other).len(), 1, "other files are untouched");
+        assert_eq!(
+            list_backups(&paths, &other).len(),
+            1,
+            "other files are untouched"
+        );
     }
 
     #[cfg(unix)]
@@ -491,7 +557,17 @@ mod tests {
         let f = dir.path().join("cfg.json");
         fs::write(&f, "key").unwrap();
         let b = backup(&paths, &f).unwrap().unwrap();
-        assert_eq!(fs::metadata(&b).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(b.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&b).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(b.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
     }
 }
