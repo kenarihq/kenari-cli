@@ -61,6 +61,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
 
+  # The advertised minimum supported Rust version (`rust-version` in Cargo.toml). The
+  # default Linux keychain path needs 1.89 (aes 0.9.3, uuid 1.27), so this is exactly
+  # 1.89 and not a floating toolchain. --locked builds the dependency versions in
+  # Cargo.lock, the ones a release ships. Raise it here and in Cargo.toml together.
+  msrv:
+    name: msrv (1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.89
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+
   # Validates dist-workspace.toml and that .github/workflows/release.yml is
   # what `dist generate` would write. Nothing is built or published here.
   dist-plan:
