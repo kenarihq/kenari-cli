@@ -171,7 +171,12 @@ pub(crate) fn launch_with(
             NoticeLevel::Info => "note",
             NoticeLevel::Warning => "warning",
         };
-        let _ = writeln!(diag, "{label}: {}", notice.text);
+        // R52: a notice can quote a configured value, and every printed line is redacted.
+        let _ = writeln!(
+            diag,
+            "{label}: {}",
+            kenari_core::redact::redact(&notice.text)
+        );
     }
     if let Some(trace) = router.as_ref().and_then(|r| r.trace_file()) {
         let _ = writeln!(

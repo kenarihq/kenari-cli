@@ -110,6 +110,18 @@ pub enum Role {
     },
 }
 
+/// An effort level, trimmed. R52: a value shaped like a Kenari key is a mistake, and
+/// the message does not repeat it (levels are printed in notices and recorded).
+fn effort_value(text: &str, at: &str) -> Result<String> {
+    let text = text.trim();
+    if crate::redact::redact(text) != text {
+        return Err(config_error(format!(
+            "{at} looks like a Kenari key; an effort is a level such as \"high\""
+        )));
+    }
+    Ok(text.to_owned())
+}
+
 impl Role {
     fn from_toml(value: &Value, path: &str) -> Result<Role> {
         const WORDS: &str = "\"native\", \"picker\", \"inherit\" or { model = \"<id>\" }";
@@ -145,7 +157,9 @@ impl Role {
                     // and it is open (seven levels in production including minimal), so
                     // a client-side allowlist would reject levels that work. The
                     // gateway clamps what a model cannot do.
-                    Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+                    Some(Value::String(s)) if !s.trim().is_empty() => {
+                        Some(effort_value(s, &format!("{path}.effort"))?)
+                    }
                     Some(_) => {
                         return Err(config_error(format!(
                             "{path}.effort must be a non-empty string"
@@ -494,7 +508,10 @@ fn v2_role(
             .ok_or_else(|| format!("{at} fixed model must use kenari/<model-id>"))?;
         let effort = match object.get("effort") {
             None => None,
-            Some(Json::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            Some(Json::String(s)) if !s.trim().is_empty() => Some(
+                effort_value(s, &format!("{at}.effort"))
+                    .map_err(|e| e.to_string().replace(".effort", " effort"))?,
+            ),
             Some(_) => return Err(format!("{at} effort must be a non-empty string")),
         };
         return Ok(Role::Model {

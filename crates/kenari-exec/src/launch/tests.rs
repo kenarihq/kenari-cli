@@ -572,6 +572,24 @@ fn notices_are_printed_to_the_diagnostic_stream_before_the_harness_runs() {
     );
 }
 
+// R52 / N2: a notice goes through the redaction boundary like every printed line.
+#[cfg(unix)]
+#[test]
+fn a_key_shaped_value_in_a_notice_is_redacted_on_the_diagnostic_stream() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let plan = sh("exit 0").notice(
+        NoticeLevel::Warning,
+        "roles.subagents effort \"kn-testkey1234abcdWXYZ\" is ignored",
+    );
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(
+        diag, "warning: roles.subagents effort \"kn-****\" is ignored\n",
+        "{diag}"
+    );
+}
+
 // ---- refusals ----
 
 #[test]

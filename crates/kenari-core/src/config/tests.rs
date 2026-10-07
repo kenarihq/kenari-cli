@@ -665,6 +665,27 @@ fn v2_roles_reject_stray_fields_models_and_efforts() {
     );
 }
 
+// R52: a key-shaped effort is a config error, and the error does not echo it.
+#[test]
+fn a_key_shaped_effort_is_a_config_error_that_does_not_repeat_it() {
+    let message = err(
+        "version = 3\n[harness.claude.roles]\nmain = { model = \"x\", effort = \"kn-testkey1234abcdWXYZ\" }\n",
+    );
+    assert!(
+        message.contains("harness.claude.roles.main.effort") && message.contains("key"),
+        "{message}"
+    );
+    assert!(!message.contains("testkey1234"), "{message}");
+
+    let mut claude = v2_roles("claude");
+    claude["main"] =
+        json!({ "mode": "fixed", "model": "kenari/x", "effort": "kn-testkey1234abcdWXYZ" });
+    let message =
+        convert(json!({ "version": 2, "tools": { "claude": { "roles": claude } } })).unwrap_err();
+    assert!(message.contains("claude.main effort"), "{message}");
+    assert!(!message.contains("testkey1234"), "{message}");
+}
+
 fn legacy_home() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("config.json"), LEGACY).unwrap();
