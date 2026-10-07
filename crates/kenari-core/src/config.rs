@@ -401,6 +401,20 @@ impl Config {
             .or_default()
             .insert("roles".into(), Value::Table(table));
     }
+
+    /// Remove `[harness.<harness>.roles]`, leaving the harness's other keys alone. A
+    /// harness table that held nothing else goes with it, so a reset leaves no empty
+    /// `[harness.claude]` behind. Returns whether there was anything to remove.
+    pub fn clear_roles(&mut self, harness: &str) -> bool {
+        let Some(table) = self.harness.get_mut(harness) else {
+            return false;
+        };
+        let had = table.remove("roles").is_some();
+        if table.is_empty() {
+            self.harness.remove(harness);
+        }
+        had
+    }
 }
 
 fn parse_roles(value: &Value, path: &str) -> Result<BTreeMap<String, Role>> {

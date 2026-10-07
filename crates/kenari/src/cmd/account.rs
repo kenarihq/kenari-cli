@@ -20,6 +20,12 @@ recorded in your shell history and visible in `ps`. Run `kenari login --api-key`
 prompt, or pipe it: echo \"$KENARI_KEY\" | kenari login --api-key";
 
 pub fn login(ctx: &Ctx, args: &LoginArgs) -> Result<i32> {
+    if let Some(flag) = args.removed_flag() {
+        return Err(Error::msg(format!(
+            "--{flag} was removed. On a machine with no browser, run `kenari login --api-key` \
+and paste a key from https://kenari.id/keys.\nusage: kenari login [--api-key]"
+        )));
+    }
     let key = match args.api_key.as_deref() {
         Some(value) if !value.is_empty() => return Err(Error::msg(ARGV_KEY_REJECTED)),
         Some(_) => read_api_key(stdin_is_tty())?,

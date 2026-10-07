@@ -7,6 +7,7 @@ mod cmd;
 mod ctx;
 mod fmt;
 mod migrate;
+mod prompt;
 
 use clap::{CommandFactory, Parser};
 use kenari_core::redact::redact;
@@ -60,6 +61,8 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
         Some(Command::Env { shell }) => cmd::env::env(&ctx, shell),
         Some(Command::Harnesses { json }) => cmd::harnesses::harnesses(&ctx, json),
         Some(Command::Run(args)) => cmd::run::run(&ctx, &args),
+        Some(Command::Configure(args)) => cmd::configure::configure(&ctx, &args),
+        Some(Command::Reset { harness }) => cmd::configure::reset(&ctx, harness.as_deref()),
         Some(Command::Update { check }) => cmd::update::update(&ctx, check),
         Some(Command::External(words)) => cmd::run::shorthand(&ctx, &words),
         Some(Command::Completions { .. }) => unreachable!("handled above"),

@@ -3,17 +3,74 @@
 use std::time::{Duration, Instant};
 
 use kenari_core::catalog::{self, Catalog, CatalogSource};
-use kenari_core::config::Config;
+use kenari_core::config::{Config, Role};
 use kenari_core::credentials::KeySource;
 use kenari_core::redact::redact;
 use kenari_core::Result;
 use serde_json::{json, Value};
 
 use crate::cmd::harnesses::{self, detect_all};
+use crate::cmd::routing;
 use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 use crate::fmt;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// One mixed-routing harness as `status` shows it: its slots and what each one does, or
+/// nothing when it has never been configured.
+struct Routing {
+    id: &'static str,
+    roles: Option<Vec<(&'static str, Role)>>,
+}
+
+/// Every mixed-routing harness, in registry order. A config that cannot be read shows
+/// every harness as not configured: the config problem is reported on its own row.
+fn routing_view(config: &Result<Option<kenari_core::config::Parsed>>) -> Vec<Routing> {
+    let parsed = config.as_ref().ok().and_then(Option::as_ref);
+    kenari_harnesses::all()
+        .iter()
+        .copied()
+        .filter(|h| routing::is_routed(*h))
+        .map(|h| {
+            let roles = parsed
+                .and_then(|p| routing::configured(&p.config, h.meta().id).ok().flatten())
+                .map(|roles| routing::effective(h, &roles));
+            Routing {
+                id: h.meta().id,
+                roles,
+            }
+        })
+        .collect()
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// `kenari/<model> requested=max (pinned) gated=high 200 5m ago`. Neither absent value
+/// borrows the word none, because none is itself a level a client can pick and a gateway
+/// can apply: `unset` is a client that sent no level, `unreported` a gateway that sent
+/// no header. The `kenari/` prefix matches how the model is named everywhere else the
+/// user sees it.
+fn effort_summary(record: &kenari_exec::effort::EffortRecord, now_ms: i64) -> String {
+    let asked = match &record.requested {
+        None => "unset".to_string(),
+        Some(level) if record.pinned => format!("{level} (pinned)"),
+        Some(level) => level.clone(),
+    };
+    let age = u64::try_from((now_ms - record.at).max(0) / 1000).unwrap_or(0);
+    format!(
+        "kenari/{} requested={asked} gated={} {} {} ago",
+        record.model,
+        record.gated.as_deref().unwrap_or("unreported"),
+        record.status,
+        fmt::age(age)
+    )
+}
 
 /// `kenari` with no arguments: a welcome and the next step on a first run at a
 /// terminal, otherwise the same as `kenari status`.
@@ -84,6 +141,8 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
     let config = Config::load_with_warnings(&ctx.paths.config_file());
     let catalog = catalog_view(ctx);
     let rows = detect_all(ctx);
+    let routes = routing_view(&config);
+    let efforts = kenari_exec::effort::load(&ctx.paths.state);
     let probe = check.then(|| probe_gateway(ctx));
     let check_failed = probe.as_ref().is_some_and(|c| !c.ok);
 
@@ -124,6 +183,23 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
             "catalog": catalog_json,
             "config": config_json,
             "harnesses": rows,
+            "routing": routes.iter().map(|r| {
+                let roles = r.roles.as_ref().map(|roles| {
+                    roles
+                        .iter()
+                        .map(|(slot, role)| (slot.to_string(), json!(routing::target(role))))
+                        .collect::<serde_json::Map<String, Value>>()
+                });
+                (r.id.to_string(), json!(roles))
+            }).collect::<serde_json::Map<String, Value>>(),
+            "effort_pins": routes.iter().filter_map(|r| {
+                let pins: serde_json::Map<String, Value> = r.roles.iter().flatten().filter_map(|(slot, role)| match role {
+                    Role::Model { effort: Some(level), .. } => Some((slot.to_string(), json!(level))),
+                    _ => None,
+                }).collect();
+                (!pins.is_empty()).then(|| (r.id.to_string(), Value::Object(pins)))
+            }).collect::<serde_json::Map<String, Value>>(),
+            "effort": efforts,
         });
         if let Some(c) = &probe {
             out["check"] = json!({
@@ -209,6 +285,24 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
                 )
             },
         );
+    }
+    // One line per model, newest first. The pre-launch banner lists every fixed slot, so
+    // reporting a single global record could not answer what that banner raises.
+    let now_ms = now_millis();
+    for record in &efforts {
+        row("effort", effort_summary(record, now_ms));
+    }
+    for r in &routes {
+        row(
+            r.id,
+            match &r.roles {
+                Some(_) => "configured".to_string(),
+                None => format!("not configured. Run: kenari configure {}", r.id),
+            },
+        );
+        for (slot, role) in r.roles.iter().flatten() {
+            say!("  {slot:<12} {}", routing::target_with_pin(role));
+        }
     }
     if let Some(c) = &probe {
         row(

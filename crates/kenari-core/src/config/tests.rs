@@ -425,6 +425,20 @@ fn set_roles_keeps_the_harnesss_other_keys() {
 }
 
 #[test]
+fn clear_roles_removes_only_the_roles_and_an_emptied_harness_table() {
+    let mut config = parse(
+        "version = 3\n[harness.claude]\nsmall = \"x\"\n[harness.claude.roles]\nmain = \"native\"\n[harness.codex.roles]\nmain = \"picker\"\n",
+    );
+    assert!(config.clear_roles("claude"));
+    assert!(config.roles("claude").unwrap().is_empty());
+    assert_eq!(config.harness["claude"]["small"].as_str(), Some("x"));
+    assert!(config.clear_roles("codex"));
+    assert!(!config.harness.contains_key("codex"));
+    assert!(!config.clear_roles("codex"));
+    assert!(!config.clear_roles("grok"));
+}
+
+#[test]
 fn role_serde_round_trips_through_json() {
     for role in [
         Role::Native,

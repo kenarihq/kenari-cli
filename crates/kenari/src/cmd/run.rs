@@ -7,17 +7,19 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-use kenari_core::config::Config;
+use kenari_core::config::{Config, Role};
 use kenari_core::paths::{EnvSource, RealEnv};
-use kenari_core::{Effort, Error, Preset, Result};
+use kenari_core::{Effort, Error, ModelSpec, Preset, Result};
 use kenari_exec::describe::describe_launch;
-use kenari_exec::launch::launch;
+use kenari_exec::launch::{launch, RouterInputs};
 use kenari_plan::{Choices, Harness, LaunchCx, SharedCx};
 
 use crate::cli::RunArgs;
+use crate::cmd::configure::configure_interactively_and_save;
 use crate::cmd::harnesses::real_probe;
 use crate::cmd::models::load_catalog;
-use crate::ctx::{now, say, Ctx};
+use crate::cmd::routing;
+use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 
 pub fn run(ctx: &Ctx, args: &RunArgs) -> Result<i32> {
     run_harness(ctx, &Options::from(args))
@@ -99,24 +101,66 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         }
     }
 
-    let config = Config::load_with_warnings(&ctx.paths.config_file())?;
-    if let Some(parsed) = &config {
-        for warning in &parsed.warnings {
-            ctx.out.warn(warning);
-        }
-    }
-    let config = config.map(|p| p.config).unwrap_or_default();
+    let mut config = load_config(ctx)?;
 
-    let catalog = load_catalog(ctx, false)?;
-    if let Some(kenari_core::catalog::CatalogSource::StaleCache { error, .. }) = &catalog.source {
-        ctx.out.warn(&format!(
-            "using a stale model list (refresh failed: {error})"
-        ));
+    // Claude Code, Codex and Grok Build mix native and Kenari models by slot. What each
+    // slot does is `[harness.<id>.roles]`, written by `kenari configure`; the model
+    // flags of the other harnesses have no meaning for them.
+    let mut routed: Option<BTreeMap<String, Role>> = None;
+    if routing::is_routed(harness) {
+        reject_model_flags(meta.id, opts)?;
+        let roles = match routing::configured(&config, meta.id)? {
+            Some(roles) => roles,
+            // A preview must not ask questions or write a file.
+            None if opts.dry_run => BTreeMap::new(),
+            None if stdin_is_tty() && stdout_is_tty() => {
+                configure_interactively_and_save(ctx, harness)?;
+                config = load_config(ctx)?;
+                routing::configured(&config, meta.id)?.unwrap_or_default()
+            }
+            None => {
+                return Err(Error::msg(format!(
+                    "missing {0} configuration, run: kenari configure {0}",
+                    meta.id
+                )))
+            }
+        };
+        routed = Some(roles);
+    }
+
+    // A native-only launch needs no login and no model list. Anything that sends a
+    // request to Kenari needs both.
+    let needs_kenari = routed.as_ref().is_none_or(routing::routes_to_kenari);
+    let key = ctx.key()?.map(|(key, _)| key);
+    if needs_kenari && routed.is_some() && key.is_none() && !opts.dry_run {
+        return Err(Error::LoginRequired);
+    }
+    let models: Vec<ModelSpec> = if needs_kenari {
+        let catalog = load_catalog(ctx, false)?;
+        if let Some(kenari_core::catalog::CatalogSource::StaleCache { error, .. }) = &catalog.source
+        {
+            ctx.out.warn(&format!(
+                "using a stale model list (refresh failed: {error})"
+            ));
+        }
+        catalog.models
+    } else {
+        Vec::new()
+    };
+    if let Some(roles) = &routed {
+        for (_, id) in routing::fixed(harness, roles) {
+            if !models.iter().any(|m| m.id == id) {
+                return Err(Error::msg(format!(
+                    "selected model \"kenari/{id}\" is unavailable. Run: kenari configure {}",
+                    meta.id
+                )));
+            }
+        }
     }
 
     let choices = resolve_choices(&config, meta.id, opts)?;
     for id in [&choices.model, &choices.small_model].into_iter().flatten() {
-        if !catalog.models.iter().any(|m| &m.id == id) {
+        if !models.iter().any(|m| &m.id == id) {
             return Err(Error::msg(format!(
                 "model `{id}` is not in Kenari's catalog. Run: kenari models"
             )));
@@ -133,7 +177,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     let client = format!("kenari/{}", env!("CARGO_PKG_VERSION"));
     let shared = SharedCx {
         gateway: &ctx.gateway,
-        catalog: &catalog.models,
+        catalog: &models,
         now: now(),
         os: RealEnv.os(),
         home: &home,
@@ -142,6 +186,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         client: &client,
         attribution: config.defaults.attribution.unwrap_or(true),
     };
+    let attribution = shared.attribution_headers(meta.id, &detection);
     let cx = LaunchCx {
         shared,
         detection: &detection,
@@ -154,8 +199,42 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         say!("{}", describe_launch(&plan).trim_end());
         return Ok(0);
     }
-    let key = ctx.key()?.map(|(key, _)| key);
-    launch(&plan, key.as_ref(), &ctx.paths)
+    let router = RouterInputs {
+        catalog: &models,
+        attribution: &attribution,
+    };
+    launch(&plan, key.as_ref(), &ctx.paths, &router)
+}
+
+fn load_config(ctx: &Ctx) -> Result<Config> {
+    let parsed = Config::load_with_warnings(&ctx.paths.config_file())?;
+    if let Some(parsed) = &parsed {
+        for warning in &parsed.warnings {
+            ctx.out.warn(warning);
+        }
+    }
+    Ok(parsed.map(|p| p.config).unwrap_or_default())
+}
+
+/// `--model`, `--small-model` and `--effort` choose one default model. These harnesses
+/// have several slots, and a default would silently send the main one to Kenari, so
+/// the flags are refused instead of ignored.
+fn reject_model_flags(id: &str, opts: &Options) -> Result<()> {
+    let given: Vec<&str> = [
+        ("--model", opts.model.is_some()),
+        ("--small-model", opts.small_model.is_some()),
+        ("--effort", opts.effort.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(flag, set)| set.then_some(flag))
+    .collect();
+    if given.is_empty() {
+        return Ok(());
+    }
+    Err(Error::msg(format!(
+        "{} does not apply to {id}, which has a model per slot. Set the slots with: kenari configure {id}",
+        given.join(" and ")
+    )))
 }
 
 /// The variables that are valid Unicode, as the harness modules see the environment.

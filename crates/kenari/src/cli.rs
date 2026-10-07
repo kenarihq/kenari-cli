@@ -72,6 +72,13 @@ pub enum Command {
     },
     /// Launch a harness through Kenari (same as `kenari <harness>`).
     Run(RunArgs),
+    /// Choose which model slots of Claude Code, Codex or Grok Build use Kenari.
+    Configure(Box<ConfigureArgs>),
+    /// Clear the routing configuration of Claude Code, Codex or Grok Build.
+    Reset {
+        /// claude, codex or grok. Without one, every harness with routing is reset.
+        harness: Option<String>,
+    },
     /// Update kenari to the latest release.
     Update {
         /// Report the current and latest versions without changing anything.
@@ -99,6 +106,29 @@ pub struct LoginArgs {
         value_name = "REJECTED"
     )]
     pub api_key: Option<String>,
+
+    // Flags the Node CLI had and then removed. They stay parseable, hidden, so that
+    // someone with an old script or an old doc is told what replaced them instead of
+    // getting a bare "unexpected argument" on a machine with no browser.
+    #[arg(long = "no-browser", hide = true)]
+    pub no_browser: bool,
+    #[arg(long, hide = true)]
+    pub paste: bool,
+    #[arg(long, hide = true)]
+    pub stdin: bool,
+}
+
+impl LoginArgs {
+    /// The removed flag that was given, if any.
+    pub fn removed_flag(&self) -> Option<&'static str> {
+        [
+            ("no-browser", self.no_browser),
+            ("paste", self.paste),
+            ("stdin", self.stdin),
+        ]
+        .into_iter()
+        .find_map(|(name, given)| given.then_some(name))
+    }
 }
 
 #[derive(Debug, Args)]
@@ -123,6 +153,75 @@ pub struct RunArgs {
     /// Arguments passed to the harness untouched (after `--`).
     #[arg(last = true)]
     pub args: Vec<String>,
+}
+
+/// `kenari configure [claude|codex|grok] [--yes --main V --opus V ...]`.
+///
+/// A slot's value is `native`, `inherit` or `picker` (where the harness has them) or
+/// `kenari/<model-id>`. With `--yes` every slot of the tool is required; a slot pinned to
+/// a Kenari model can take `--<slot>-effort <level>`.
+#[derive(Debug, Args)]
+pub struct ConfigureArgs {
+    /// claude, codex or grok. Without one, ask which.
+    pub harness: Option<String>,
+    /// Never prompt: take every slot from its flag.
+    #[arg(long)]
+    pub yes: bool,
+    /// The session's main model.
+    #[arg(long, value_name = "VALUE")]
+    pub main: Option<String>,
+    /// Claude Code's opus slot.
+    #[arg(long, value_name = "VALUE")]
+    pub opus: Option<String>,
+    /// Claude Code's sonnet slot.
+    #[arg(long, value_name = "VALUE")]
+    pub sonnet: Option<String>,
+    /// Claude Code's haiku slot.
+    #[arg(long, value_name = "VALUE")]
+    pub haiku: Option<String>,
+    /// Claude Code's fable slot.
+    #[arg(long, value_name = "VALUE")]
+    pub fable: Option<String>,
+    /// Codex's /review model.
+    #[arg(long, value_name = "VALUE")]
+    pub review: Option<String>,
+    /// The model for subagents.
+    #[arg(long, value_name = "VALUE")]
+    pub subagents: Option<String>,
+    /// Reasoning level to pin on the main slot's Kenari model.
+    #[arg(long = "main-effort", value_name = "LEVEL")]
+    pub main_effort: Option<String>,
+    #[arg(long = "opus-effort", value_name = "LEVEL")]
+    pub opus_effort: Option<String>,
+    #[arg(long = "sonnet-effort", value_name = "LEVEL")]
+    pub sonnet_effort: Option<String>,
+    #[arg(long = "haiku-effort", value_name = "LEVEL")]
+    pub haiku_effort: Option<String>,
+    #[arg(long = "fable-effort", value_name = "LEVEL")]
+    pub fable_effort: Option<String>,
+    #[arg(long = "review-effort", value_name = "LEVEL")]
+    pub review_effort: Option<String>,
+    #[arg(long = "subagents-effort", value_name = "LEVEL")]
+    pub subagents_effort: Option<String>,
+}
+
+impl ConfigureArgs {
+    /// Each slot name with the value and effort flags given for it.
+    pub fn slot_flags(&self) -> Vec<(&'static str, Option<String>, Option<String>)> {
+        vec![
+            ("main", self.main.clone(), self.main_effort.clone()),
+            ("opus", self.opus.clone(), self.opus_effort.clone()),
+            ("sonnet", self.sonnet.clone(), self.sonnet_effort.clone()),
+            ("haiku", self.haiku.clone(), self.haiku_effort.clone()),
+            ("fable", self.fable.clone(), self.fable_effort.clone()),
+            ("review", self.review.clone(), self.review_effort.clone()),
+            (
+                "subagents",
+                self.subagents.clone(),
+                self.subagents_effort.clone(),
+            ),
+        ]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

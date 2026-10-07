@@ -29,6 +29,7 @@ clap_complete = "4"
 assert_cmd = "2"
 tempfile.workspace = true
 kenari-fakegw.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

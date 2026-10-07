@@ -97,7 +97,11 @@ pub struct Detection {
     /// (`codex debug models`) and login method (`codex login status`), or which
     /// credential Grok Build is logged in with. Opaque to everything but the harness
     /// module that wrote it. `Null` when there is nothing.
-    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    ///
+    /// Never serialized: it can be large (Codex's whole native catalog, with its base
+    /// instructions) and `kenari harnesses --json` and `kenari status --json` print a
+    /// `Detection`.
+    #[serde(skip)]
     pub extra: serde_json::Value,
 }
 
