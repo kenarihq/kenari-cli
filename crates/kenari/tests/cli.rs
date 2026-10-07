@@ -1225,3 +1225,45 @@ fn an_unknown_harness_key_is_refused_by_run_and_configure() {
         .assert()
         .success();
 }
+
+// R47 / F4: `[defaults] model` is the model of harnesses that take one default. Claude,
+// Codex and Grok have a model per slot and never read it, so a default the catalog does
+// not list (another harness's, or one retired since) must not stop their launch, whether
+// all their slots are native or some go to Kenari.
+#[cfg(unix)]
+#[test]
+fn a_default_model_the_catalog_lacks_does_not_block_a_slot_routed_harness() {
+    let gateway = fake_gateway();
+    let home = Home::with_gateway(&gateway.url());
+    home.login();
+    let bin = home.bin_with_tool("claude", "2.1.206 (Claude Code)");
+    let slots = ["main", "opus", "sonnet", "haiku", "fable", "subagents"];
+    let configure = |sonnet: &str| {
+        let mut args: Vec<String> = vec!["configure".into(), "claude".into(), "--yes".into()];
+        for slot in slots {
+            args.push(format!("--{slot}"));
+            args.push(if slot == "sonnet" { sonnet } else { "native" }.to_string());
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        home.kenari(&args).assert().success();
+        let mut text = std::fs::read_to_string(home.config_file()).unwrap();
+        if !text.contains("[defaults]") {
+            text.push_str("\n[defaults]\nmodel = \"retired-model-9\"\nsmall_model = \"gone-model-1\"\n");
+            std::fs::write(home.config_file(), text).unwrap();
+        }
+    };
+
+    // Nothing routes to Kenari: no catalog is even loaded.
+    configure("native");
+    home.kenari_with_path(&bin, &["run", "claude", "--dry-run"])
+        .assert()
+        .success();
+
+    // One slot routes to Kenari: the catalog is loaded for it, the unused default is not
+    // held against it.
+    std::fs::remove_file(home.config_file()).unwrap();
+    configure("kenari/glm-5-2");
+    home.kenari_with_path(&bin, &["run", "claude", "--dry-run"])
+        .assert()
+        .success();
+}

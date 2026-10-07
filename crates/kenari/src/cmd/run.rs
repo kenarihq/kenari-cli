@@ -170,11 +170,16 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     }
 
     let choices = resolve_choices(&config, meta.id, opts)?;
-    for id in [&choices.model, &choices.small_model].into_iter().flatten() {
-        if !models.iter().any(|m| &m.id == id) {
-            return Err(Error::msg(format!(
-                "model `{id}` is not in Kenari's catalog. Run: kenari models"
-            )));
+    // The default model and small model belong to harnesses that take one of each (R47).
+    // A slot-routed harness never reads them, and an unrelated default the catalog lacks
+    // must not stop it, all native or mixed.
+    if routed.is_none() {
+        for id in [&choices.model, &choices.small_model].into_iter().flatten() {
+            if !models.iter().any(|m| &m.id == id) {
+                return Err(Error::msg(format!(
+                    "model `{id}` is not in Kenari's catalog. Run: kenari models"
+                )));
+            }
         }
     }
 
