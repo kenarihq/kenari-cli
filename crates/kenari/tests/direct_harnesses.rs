@@ -1,0 +1,386 @@
+//! `kenari run droid`, `qwen` and `goose` end to end with a stand-in program: the real
+//! binary builds the plan, the executor writes the temp files and the shadow home, and the
+//! stand-in reports what it was given (arguments, environment, the files it can see) the
+//! way the real tool would see them. Nothing is installed; the real tools were driven
+//! the same way by hand (`docs/smoke/`).
+//!
+//! What only the whole assembly can get wrong: the key reaching the tool only as the
+//! variable `KENARI_API_KEY` and in no file, the files being private and gone afterwards,
+//! and Goose's config directory being a mirror that leaves the user's real one untouched.
+
+#![cfg(unix)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::*;
+use serde_json::Value;
+
+/// A PATH of the stand-in's directory plus the system's own, which the stand-in's `cat`
+/// and `ls` need.
+fn path_with(bin: &Path) -> PathBuf {
+    std::env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")])
+        .unwrap()
+        .into()
+}
+
+struct Rig {
+    home: Home,
+    _gateway: kenari_fakegw::Handle,
+    report: PathBuf,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let gateway = fake_gateway();
+        let home = Home::with_gateway(&gateway.url());
+        home.login();
+        let report = home.path().join("report.txt");
+        Rig {
+            home,
+            _gateway: gateway,
+            report,
+        }
+    }
+
+    /// `kenari run <harness> --model glm-5-2 ... -- <words>` with `script` as the tool.
+    fn run(&self, harness: &str, script: &str, flags: &[&str], words: &[&str]) -> String {
+        let bin = self.home.bin_with_script(harness, script);
+        let mut argv = vec!["run", harness, "--model", "glm-5-2"];
+        argv.extend_from_slice(flags);
+        argv.push("--");
+        argv.extend_from_slice(words);
+        self.home
+            .kenari_with_path(&path_with(&bin), &argv)
+            .env("REPORT", &self.report)
+            .assert()
+            .success();
+        std::fs::read_to_string(&self.report).expect("the stand-in wrote its report")
+    }
+}
+
+/// The value of the `name=` line of a report.
+fn field<'a>(report: &'a str, name: &str) -> &'a str {
+    report
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{name}=")))
+        .unwrap_or_else(|| panic!("no {name}= line in:\n{report}"))
+}
+
+/// Everything after the `<marker>` line, up to the next line that starts with `=== `.
+fn section(report: &str, marker: &str) -> String {
+    report
+        .lines()
+        .skip_while(|l| *l != format!("=== {marker}"))
+        .skip(1)
+        .take_while(|l| !l.starts_with("=== "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const DROID: &str = r#"
+{
+  echo "args=$*"
+  echo "key=$KENARI_API_KEY"
+  echo "perms=$(ls -l "$2" | cut -c1-10)"
+  echo "file=$2"
+  echo "=== settings"
+  cat "$2"
+  echo
+} > "$REPORT"
+"#;
+
+#[test]
+fn droid_starts_with_a_private_settings_file_that_names_the_key_by_reference() {
+    let rig = Rig::new();
+    let report = rig.run("droid", DROID, &[], &["exec", "say hi"]);
+
+    assert!(field(&report, "args").starts_with("--settings "));
+    assert!(field(&report, "args").ends_with(" exec say hi"));
+    assert_eq!(field(&report, "key"), KEY);
+    assert_eq!(field(&report, "perms"), "-rw-------");
+    let settings: Value = serde_json::from_str(&section(&report, "settings")).unwrap();
+    assert_eq!(settings["model"], "custom:glm-5-2");
+    let models = settings["customModels"].as_array().unwrap();
+    assert!(models.len() > 20, "{} models", models.len());
+    assert!(models.iter().all(|m| m["apiKey"] == "${KENARI_API_KEY}"));
+    let claude = models
+        .iter()
+        .find(|m| m["model"] == "claude-sonnet-5")
+        .unwrap();
+    assert_eq!(claude["provider"], "anthropic");
+    assert!(!claude["baseUrl"].as_str().unwrap().ends_with("/v1"));
+    let glm = models.iter().find(|m| m["model"] == "glm-5-2").unwrap();
+    assert_eq!(glm["provider"], "generic-chat-completion-api");
+    assert!(glm["baseUrl"].as_str().unwrap().ends_with("/v1"));
+    assert!(glm["extraHeaders"]["X-Kenari-Client"]
+        .as_str()
+        .unwrap()
+        .starts_with("kenari/"));
+    lacks(&report.replace(KEY, ""), "kn-testkey");
+    assert!(!section(&report, "settings").contains("kn-"));
+    // The file is the session's and goes with it.
+    assert!(!Path::new(field(&report, "file")).exists());
+    assert!(
+        rig.home.run_dir_entries().is_empty(),
+        "{:?}",
+        rig.home.run_dir_entries()
+    );
+}
+
+#[test]
+fn droids_interactive_login_requirement_is_said_before_it_takes_the_terminal() {
+    let rig = Rig::new();
+    let bin = rig.home.bin_with_script("droid", DROID);
+    let interactive = rig
+        .home
+        .kenari_with_path(&path_with(&bin), &["run", "droid", "--model", "glm-5-2"])
+        .env("REPORT", &rig.report)
+        .assert()
+        .success();
+    contains(&stderr(&interactive), "asks for a Factory login");
+    let exec = rig
+        .home
+        .kenari_with_path(
+            &path_with(&bin),
+            &["run", "droid", "--model", "glm-5-2", "--", "exec", "hi"],
+        )
+        .env("REPORT", &rig.report)
+        .assert()
+        .success();
+    lacks(&stderr(&exec), "Factory login");
+}
+
+const QWEN: &str = r#"
+{
+  echo "args=$*"
+  echo "key=$KENARI_API_KEY"
+  echo "file=$QWEN_CODE_SYSTEM_SETTINGS_PATH"
+  echo "perms=$(ls -l "$QWEN_CODE_SYSTEM_SETTINGS_PATH" | cut -c1-10)"
+  echo "=== settings"
+  cat "$QWEN_CODE_SYSTEM_SETTINGS_PATH"
+  echo
+} > "$REPORT"
+"#;
+
+#[test]
+fn qwen_reads_a_private_system_settings_file_and_the_key_from_its_environment() {
+    let rig = Rig::new();
+    let report = rig.run("qwen", QWEN, &[], &["-p", "say hi", "--yolo"]);
+
+    // No `--auth-type` and no `--model`: the file selects both.
+    assert_eq!(field(&report, "args"), "-p say hi --yolo");
+    assert_eq!(field(&report, "key"), KEY);
+    assert_eq!(field(&report, "perms"), "-rw-------");
+    let settings: Value = serde_json::from_str(&section(&report, "settings")).unwrap();
+    assert_eq!(settings["security"]["auth"]["selectedType"], "openai");
+    assert_eq!(settings["model"]["name"], "glm-5-2");
+    let openai = settings["modelProviders"]["openai"].as_array().unwrap();
+    let glm = openai.iter().find(|m| m["id"] == "glm-5-2").unwrap();
+    assert_eq!(glm["envKey"], "KENARI_API_KEY");
+    assert_eq!(glm["wireApi"], "chat-completions");
+    assert!(glm["baseUrl"].as_str().unwrap().ends_with("/v1"));
+    let anthropic = settings["modelProviders"]["anthropic"].as_array().unwrap();
+    assert!(anthropic.iter().any(|m| m["id"] == "claude-sonnet-5"));
+    assert!(!section(&report, "settings").contains("kn-"));
+    assert!(!Path::new(field(&report, "file")).exists());
+}
+
+#[test]
+fn qwen_keeps_the_users_own_providers_and_says_when_it_cannot_read_them() {
+    let rig = Rig::new();
+    let qwen_home = rig.home.path().join(".qwen");
+    std::fs::create_dir_all(&qwen_home).unwrap();
+    std::fs::write(
+        qwen_home.join("settings.json"),
+        "{\n  // mine\n  \"modelProviders\": {\"openai\": [{\"id\": \"mine\", \"envKey\": \"MINE\"}]}\n}\n",
+    )
+    .unwrap();
+    let report = rig.run("qwen", QWEN, &[], &["-p", "hi"]);
+    let settings: Value = serde_json::from_str(&section(&report, "settings")).unwrap();
+    let ids: Vec<&str> = settings["modelProviders"]["openai"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"glm-5-2") && ids.contains(&"mine"), "{ids:?}");
+    assert_eq!(
+        std::fs::read_to_string(qwen_home.join("settings.json")).unwrap(),
+        "{\n  // mine\n  \"modelProviders\": {\"openai\": [{\"id\": \"mine\", \"envKey\": \"MINE\"}]}\n}\n",
+        "the user's file is not touched"
+    );
+
+    std::fs::write(qwen_home.join("settings.json"), "{ not json").unwrap();
+    let bin = rig.home.bin_with_script("qwen", QWEN);
+    let out = rig
+        .home
+        .kenari_with_path(
+            &path_with(&bin),
+            &["run", "qwen", "--model", "glm-5-2", "--", "-p", "hi"],
+        )
+        .env("REPORT", &rig.report)
+        .assert()
+        .success();
+    contains(&stderr(&out), "could not be read");
+}
+
+const GOOSE: &str = r#"
+{
+  echo "args=$*"
+  echo "key=$KENARI_API_KEY"
+  echo "provider=$GOOSE_PROVIDER"
+  echo "model=$GOOSE_MODEL"
+  echo "xdg=$XDG_CONFIG_HOME"
+  echo "root=${GOOSE_PATH_ROOT:-unset}"
+  echo "=== providers"
+  ls "$XDG_CONFIG_HOME/goose/custom_providers"
+  echo "=== kenari.json"
+  cat "$XDG_CONFIG_HOME/goose/custom_providers/kenari.json"
+  echo
+  echo "=== config.yaml"
+  cat "$XDG_CONFIG_HOME/goose/config.yaml"
+  echo "=== other"
+  ls "$XDG_CONFIG_HOME"
+} > "$REPORT"
+"#;
+
+#[test]
+fn goose_sees_a_mirror_of_the_users_config_with_the_owned_providers_added() {
+    let rig = Rig::new();
+    let real = rig.home.path().join(".config");
+    std::fs::create_dir_all(real.join("goose").join("custom_providers")).unwrap();
+    std::fs::create_dir_all(real.join("other")).unwrap();
+    std::fs::write(real.join("goose").join("config.yaml"), "GOOSE_MODE: auto\n").unwrap();
+    std::fs::write(
+        real.join("goose")
+            .join("custom_providers")
+            .join("mine.json"),
+        "{\"name\": \"mine\"}\n",
+    )
+    .unwrap();
+    let before = tree(&real);
+
+    let report = rig.run("goose", GOOSE, &[], &["session"]);
+
+    assert_eq!(field(&report, "args"), "session");
+    assert_eq!(field(&report, "key"), KEY);
+    assert_eq!(field(&report, "provider"), "kenari");
+    assert_eq!(field(&report, "model"), "glm-5-2");
+    assert_eq!(field(&report, "root"), "unset");
+    // The shadow, not the real directory.
+    assert!(
+        field(&report, "xdg").contains("/run/"),
+        "{}",
+        field(&report, "xdg")
+    );
+    assert_ne!(Path::new(field(&report, "xdg")), real);
+    let providers = section(&report, "providers");
+    for name in ["kenari.json", "kenari-messages.json", "mine.json"] {
+        assert!(providers.lines().any(|l| l == name), "{providers}");
+    }
+    assert_eq!(
+        section(&report, "config.yaml"),
+        "GOOSE_MODE: auto",
+        "{report}"
+    );
+    assert!(section(&report, "other").lines().any(|l| l == "other"));
+    let provider: Value = serde_json::from_str(&section(&report, "kenari.json")).unwrap();
+    assert_eq!(provider["engine"], "openai");
+    assert_eq!(provider["api_key_env"], "KENARI_API_KEY");
+    assert_eq!(provider["dynamic_models"], false);
+    assert!(provider["base_url"].as_str().unwrap().ends_with("/v1"));
+    assert!(provider["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["name"] == "glm-5-2"));
+    assert!(!section(&report, "kenari.json").contains("kn-"));
+
+    // The real directory is what it was: nothing was written back, the owned files only
+    // ever existed in the session's mirror.
+    assert_eq!(tree(&real), before);
+    assert!(rig.home.run_dir_entries().is_empty());
+}
+
+#[test]
+fn goose_with_a_users_own_path_root_mirrors_that_root() {
+    let rig = Rig::new();
+    let root = rig.home.path().join("groot");
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    std::fs::write(
+        root.join("config").join("config.yaml"),
+        "GOOSE_MODE: auto\n",
+    )
+    .unwrap();
+    let before = tree(&root);
+    let script = r#"
+{
+  echo "root=$GOOSE_PATH_ROOT"
+  echo "xdg=${XDG_CONFIG_HOME:-unset}"
+  echo "=== providers"
+  ls "$GOOSE_PATH_ROOT/config/custom_providers"
+  echo "=== config.yaml"
+  cat "$GOOSE_PATH_ROOT/config/config.yaml"
+  echo "=== data"
+  ls -d "$GOOSE_PATH_ROOT/data"
+  touch "$GOOSE_PATH_ROOT/data/session.db"
+} > "$REPORT"
+"#;
+    let bin = rig.home.bin_with_script("goose", script);
+    rig.home
+        .kenari_with_path(
+            &path_with(&bin),
+            &["run", "goose", "--model", "glm-5-2", "--", "session"],
+        )
+        .env("REPORT", &rig.report)
+        .env("GOOSE_PATH_ROOT", &root)
+        .assert()
+        .success();
+    let report = std::fs::read_to_string(&rig.report).unwrap();
+    assert_eq!(field(&report, "xdg"), "unset");
+    assert_ne!(Path::new(field(&report, "root")), root);
+    assert!(section(&report, "providers")
+        .lines()
+        .any(|l| l == "kenari.json"));
+    assert_eq!(section(&report, "config.yaml"), "GOOSE_MODE: auto");
+    // Writes to a linked directory land in the user's own, and the owned files do not.
+    assert!(root.join("data").join("session.db").exists());
+    let after = tree(&root);
+    assert_eq!(
+        after
+            .iter()
+            .filter(|p| !before.contains(p))
+            .collect::<Vec<_>>(),
+        [
+            &"data/session.db".to_string(),
+            &"data/session.db:".to_string()
+        ]
+    );
+}
+
+/// Every path below `dir`, relative, with the contents of files, sorted: enough to see
+/// whether anything was added, removed or changed.
+fn tree(dir: &Path) -> Vec<String> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let rel = path.strip_prefix(base).unwrap().display().to_string();
+            if path.is_dir() {
+                out.push(format!("{rel}/"));
+                walk(&path, base, out);
+            } else {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                out.push(rel.clone());
+                out.push(format!("{rel}:{text}"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out
+}
