@@ -117,6 +117,45 @@ kenari    resp-only-1                      100K     8.2K     yes       yes
 
 (16.4K is Pi's default when the gateway publishes no `max_output_tokens`; the fixture has none, and `resp-only-1` has 8192.)
 
+## 7. State the plan must not lose to (R64, R71)
+
+Same clean environment as section 4, a throwaway prefix `/tmp/m3gb` for the home directories, `kenari-fakegw` copied to a unique file name (another process on this host kills processes with that name), and the `kenari` of this branch against the `kenari` of the commit before it (the base `275073c`). `showthink.py` (this directory) prints, for each POST of a `rec.jsonl`, the model and the `thinking`, `output_config`, `reasoning` and `reasoning_effort` fields of the body.
+
+**A stored `kenari` login beats the session's key.** Pi resolves a credential saved by `/login` before the `apiKey` of `models.json` (`provider-composer.js`). The user's real `auth.json` holds another provider's login and a stale `kenari` entry:
+
+```sh
+cat $HOME/.pi/agent/auth.json
+{ "openrouter": {"type":"api_key","key":"sk-or-user-own-login"},
+  "kenari":     {"type":"api_key","key":"sk-stale-from-an-earlier-login-0123456789"} }
+K run pi --model agnes-2-0-flash:free -- -p ping --no-session
+```
+
+```
+base 275073c:  POST /v1/chat/completions status 401          (invalid key: the stale entry was sent)
+this branch:   POST /v1/chat/completions status 200  model=agnes-2-0-flash:free ... the echo came back
+               real auth.json afterwards: sha256 identical to before (both entries still there)
+```
+
+The shadow owns `auth.json` as a merge that removes `/kenari`; the real file is never edited while the session runs.
+
+**A login saved during the session is kept.** A wrapper named `pi` that rewrites `auth.json` the way Pi does (write a temp file, rename it over) with a new `anthropic` login, run under the plan:
+
+```
+base 275073c:  real auth.json holds openrouter, kenari, anthropic          (linked: the save went through)
+this branch:   real auth.json holds openrouter, anthropic, kenari          (owned: the save is written back with the hidden entry restored)
+               without that write-back (the first version of this change) the real file kept only openrouter and kenari: the login was lost
+```
+
+**`--effort none` over Chat.** `gpt-5-4-mini` advertises `none`. Pi sends a reasoning-off value over Chat Completions only when `thinkingLevelMap.off` is a string:
+
+```
+K run pi --model gpt-5-4-mini --effort none -- -p ping --no-session
+base 275073c:  /v1/chat/completions 200 {'model': 'gpt-5-4-mini'}
+this branch:   /v1/chat/completions 200 {'model': 'gpt-5-4-mini', 'reasoning_effort': 'none'}
+```
+
+**A model id that ends in a thinking level.** With a catalog that lists `big-model:high` (and `big-model`), `K run pi --model big-model:high` on the base sends `model=big-model:high`: Pi 1.0.4 matches a listed id exactly before it looks for a level suffix (`parseModelPattern`, `resolveCliModel`), and only splits an id it does not know. So this was not reproduced as a misrouting. The module still refuses such an id (R71) with `Pi would read the model id ... as a model at thinking level "high"`: no real catalog id ends that way today (`hy3:free` ends in `:free`), and the refusal costs nothing until one does. Drop it if a later Pi makes the exact match unconditional.
+
 ## Verified here
 
 - `PI_CODING_AGENT_DIR` moves everything, and Pi reads its `settings.json` through the symlink the shadow home puts there; files Pi creates are written back by the executor. That is the Pi part of DESIGN.md §16 for headless runs, with one gap: no run made Pi replace a linked file by an atomic save, so that write-back branch was not exercised.

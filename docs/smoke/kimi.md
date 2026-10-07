@@ -110,6 +110,36 @@ provider "kenari" declares credential env var "KENARI_API_KEY" (dash in the orig
 
 It writes `[providers.kenari]` with `api_key = ""` and `[models."kenari/<id>"]` for every model, which is the alias scheme this module uses too. The guide says to replace `api_key = ""` with `api_key_env = "KENARI_API_KEY"`, because Kimi never binds the registry's variable by itself. The document is one provider of type `openai`, so Claude models come over Chat there; the per-protocol providers are what `kenari kimi` adds. (DESIGN.md §12.3 names `/v1/registry.json` for this document; that path was a 404 today and `/.well-known/models.dev.json` is live.)
 
+## 7. State the plan must not lose to (R71)
+
+Same clean environment as section 4, a throwaway prefix `/tmp/m3gb` for the home directories, `kenari-fakegw` copied to a unique file name, and the `kenari` of this branch against the `kenari` of the commit before it (the base `275073c`). `showthink.py` (this directory) prints, for each POST of a `rec.jsonl`, the model and the `thinking`, `output_config`, `reasoning` and `reasoning_effort` fields of the body.
+
+**The `KIMI_MODEL_*` family.** The user once followed the Env recipe and still exports it (`KIMI_MODEL_NAME=env-model KIMI_MODEL_PROVIDER_TYPE=openai KIMI_MODEL_BASE_URL=<the gateway>/v1 KIMI_MODEL_API_KEY=... KIMI_MODEL_MAX_CONTEXT_SIZE=200000`). Kimi's environment overlay makes that model the default over `default_model`:
+
+```
+K run kimi --model agnes-2-0-flash:free -- -p ping
+base 275073c:  POST /v1/chat/completions status 400  model=env-model        (the exported model won; the chosen one was never asked for)
+this branch:   warning: ignoring KIMI_MODEL_API_KEY, KIMI_MODEL_BASE_URL, KIMI_MODEL_MAX_CONTEXT_SIZE, KIMI_MODEL_NAME and KIMI_MODEL_PROVIDER_TYPE from your environment; ...
+               POST /v1/chat/completions status 200  model=agnes-2-0-flash:free
+```
+
+**`[thinking] enabled = false` in the user's file.** Kimi resolves disabled thinking to `off` before it reads the effort. `gpt-oss-120b` (a toggle, not always-thinking), `--effort high`, a real `config.toml` with `enabled = false`:
+
+```
+base 275073c:  no request at all in 120 s (Kimi 2.1.1 -p waits and never calls the model: the effort was defeated)
+this branch:   /v1/chat/completions 200 {'model': 'gpt-oss-120b', 'reasoning_effort': 'high'}
+control:       the base with `enabled = true` in the user's file: reasoning_effort high, as above
+```
+
+(`claude-fable-5` is always-thinking, so it ignores `enabled = false` on both sides and cannot show this.)
+
+**An effort Kimi does not document.** `--effort minimal` on `claude-fable-5`:
+
+```
+base 275073c:  /v1/messages 200 {'thinking': {'type': 'adaptive', ...}, 'output_config': {'effort': 'minimal'}}   (written to [thinking] and passed on)
+this branch:   /v1/messages 200 {'thinking': {'type': 'adaptive', ...}, 'output_config': {'effort': 'high'}}      (withheld, with the notice; the model's own default)
+```
+
 ## Verified here
 
 - `KIMI_CODE_HOME` moves everything; Kimi reads its config and writes its state through the shadow home's symlinks.

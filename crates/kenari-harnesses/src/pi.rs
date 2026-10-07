@@ -257,7 +257,8 @@ impl Harness for Pi {
                 ),
                 "Create an API key under API Keys in the Kenari dashboard and export it in the shell that runs Pi: export KENARI_API_KEY=kn-...  The \"$KENARI_API_KEY\" in models.json is read from the environment, so the key is never written to disk.".into(),
                 format!("Start Pi with: pi --provider kenari --model {model}. /model lists the others, and a reply to a short prompt means the connection works."),
-                "`kenari pi` does all of this per session without editing models.json: it gives Pi a temporary agent directory that links your own files and carries a generated models.json, listing the live catalog with each model's capabilities.".into(),
+                "Pi uses a credential saved with /login for a provider before the apiKey in models.json. If you once saved a login named kenari and have since changed your key, the old one still wins: use /logout and pick kenari, or delete the \"kenari\" entry from auth.json in the agent directory.".into(),
+                "`kenari pi` does all of this per session without editing models.json: it gives Pi a temporary agent directory that links your own files, carries a generated models.json, listing the live catalog with each model's capabilities, and hides a stored kenari login from Pi for the session.".into(),
             ],
             links: vec![
                 (
