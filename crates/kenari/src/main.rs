@@ -9,6 +9,7 @@ mod fmt;
 mod migrate;
 
 use clap::{CommandFactory, Parser};
+use kenari_core::redact::redact;
 use kenari_core::Result;
 
 use crate::cli::{Cli, Command};
@@ -24,7 +25,9 @@ fn main() {
     let code = match run(cli, out) {
         Ok(code) => code,
         Err(e) => {
-            sayerr!("{} {e}", out.error_label());
+            // `Error`'s Display already redacts; this is the last line of defence for any
+            // text that reached it some other way.
+            sayerr!("{} {}", out.error_label(), redact(&e.to_string()));
             1
         }
     };
