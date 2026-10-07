@@ -190,6 +190,49 @@ pub fn is_valid_model_id(id: &str) -> bool {
     !id.is_empty() && !id.chars().any(|c| c == '/' || c.is_whitespace())
 }
 
+/// The longest display name a catalog entry keeps, in characters.
+pub const MAX_NAME_CHARS: usize = 80;
+
+/// A model id as the catalog may publish it: `[A-Za-z0-9._:+-]{1,128}` (R59). Stricter
+/// than [`is_valid_model_id`], which also guards what a person types into a config: a
+/// catalog id ends up inside other programs' config files, so anything with a shell,
+/// template or path meaning is refused where the catalog is parsed.
+pub fn is_catalog_model_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'+' | b'-'))
+}
+
+/// A reasoning level as the catalog may publish it: `[a-z0-9_-]{1,32}` (R59).
+pub fn is_effort_level(level: &str) -> bool {
+    (1..=32).contains(&level.len())
+        && level
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+/// A display name made inert (R59): printable text only, without `{`, `}`, `$`, a
+/// backtick or `\`, no leading `!`, at most [`MAX_NAME_CHARS`] characters. May be empty.
+pub fn sanitize_display_name(raw: &str) -> String {
+    let kept: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !is_invisible_format(*c))
+        .filter(|c| !matches!(c, '{' | '}' | '$' | '`' | '\\'))
+        .collect();
+    let kept = kept.trim().trim_start_matches(['!', ' ']);
+    let capped: String = kept.chars().take(MAX_NAME_CHARS).collect();
+    capped.trim_end().to_owned()
+}
+
+/// Zero-width, bidirectional and line-separator characters: not control characters to
+/// Rust, but invisible, and able to make a name read as something it is not.
+fn is_invisible_format(c: char) -> bool {
+    matches!(c,
+        '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206f}' | '\u{feff}')
+}
+
 impl<'de> Deserialize<'de> for Preset {
     /// Hand-written rather than `untagged` so a typo says what was expected, instead
     /// of serde's "data did not match any variant".

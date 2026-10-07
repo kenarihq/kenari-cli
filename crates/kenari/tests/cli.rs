@@ -474,6 +474,28 @@ fn models_fetches_live_then_serves_the_cache_when_the_gateway_is_gone() {
 }
 
 #[test]
+fn models_says_what_the_catalog_parse_dropped_or_cleaned() {
+    let gateway = gateway_with_models(serde_json::json!([
+        { "id": "good-one", "name": "{env:KENARI_API_KEY}", "endpoints": ["chat"],
+          "reasoning_options": ["low", "$(id)"] },
+        { "id": "../../etc/passwd", "endpoints": ["chat"] },
+        { "id": "fine-two", "endpoints": ["chat"] },
+    ]));
+    let home = Home::with_gateway(&gateway.url());
+    let out = home
+        .kenari(&["models", "--preset", "all"])
+        .assert()
+        .success();
+    let (table, err) = (stdout(&out), stderr(&out));
+    contains(&table, "good-one");
+    contains(&table, "fine-two");
+    assert!(!table.contains("passwd") && !table.contains("{env:"), "{table}");
+    contains(&err, "warning: ignored a catalog entry: model id \"../../etc/passwd\"");
+    contains(&err, "model `good-one`: its display name had characters kenari does not pass on");
+    contains(&err, "model `good-one`: 1 reasoning level(s) outside");
+}
+
+#[test]
 fn models_json_carries_every_field_and_the_source() {
     let gateway = fake_gateway();
     let home = Home::with_gateway(&gateway.url());

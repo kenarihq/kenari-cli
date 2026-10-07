@@ -90,11 +90,9 @@ fn rejects_a_body_without_a_data_array() {
 }
 
 #[test]
-fn rejects_invalid_or_duplicate_ids() {
+fn rejects_duplicate_missing_and_non_string_ids() {
     for text in [
         include_str!("../../fixtures/catalog/invalid-duplicate-id.json"),
-        include_str!("../../fixtures/catalog/invalid-id-slash.json"),
-        include_str!("../../fixtures/catalog/invalid-id-space.json"),
         include_str!("../../fixtures/catalog/invalid-id-type.json"),
     ] {
         let err = parse(text).unwrap_err().to_string();
@@ -103,14 +101,214 @@ fn rejects_invalid_or_duplicate_ids() {
             "{text}"
         );
     }
-    for model in [
-        json!({}),
-        json!(5),
-        json!(null),
-        json!({ "id": "" }),
-        json!({ "id": null }),
-    ] {
+    for model in [json!({}), json!(5), json!(null), json!({ "id": null })] {
         assert!(parse_models_response(&json!({ "data": [model] })).is_err());
+    }
+}
+
+// ---- R59: catalog text is inert
+
+fn parsed(entries: Value) -> ParsedModels {
+    parse_models(&json!({ "data": entries })).unwrap()
+}
+
+#[test]
+fn an_id_outside_the_catalog_charset_is_dropped_with_a_warning_not_fatal() {
+    let long = "x".repeat(129);
+    let hostile = [
+        "kenari/glm-5-2",
+        "glm 5",
+        "",
+        "{env:KENARI_API_KEY}",
+        "${KENARI_API_KEY}",
+        "$(id)",
+        "a`b",
+        "a\\b",
+        "!cat",
+        "a\nb",
+        "caf\u{e9}",
+        long.as_str(),
+    ];
+    let mut entries: Vec<Value> = hostile.iter().map(|id| json!({ "id": id })).collect();
+    entries.push(json!({ "id": "glm-5-2" }));
+    entries.push(json!({ "id": "a.b_c:d+e-F9" }));
+    entries.push(json!({ "id": "x".repeat(128) }));
+    let out = parsed(Value::Array(entries));
+    let kept: Vec<&str> = out.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(kept, ["glm-5-2", "a.b_c:d+e-F9", "x".repeat(128).as_str()]);
+    assert_eq!(out.warnings.len(), hostile.len(), "{:?}", out.warnings);
+    assert!(
+        out.warnings.iter().all(|w| w.contains("model id")),
+        "{:?}",
+        out.warnings
+    );
+    // A warning never carries a raw control character into the terminal.
+    assert!(
+        out.warnings.iter().all(|w| !w.chars().any(char::is_control)),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn an_all_hostile_catalog_is_empty_with_warnings_not_an_error() {
+    let out = parsed(json!([{ "id": "a/b" }, { "id": "c d" }]));
+    assert!(out.models.is_empty());
+    assert_eq!(out.warnings.len(), 2);
+}
+
+#[test]
+fn model_id_charset_is_ascii_alnum_and_dot_underscore_colon_plus_dash() {
+    assert!(is_catalog_model_id("glm-5-2"));
+    assert!(is_catalog_model_id("agnes-2-0-flash:free"));
+    assert!(is_catalog_model_id("A.b_c:d+e-f"));
+    assert!(is_catalog_model_id(&"a".repeat(128)));
+    assert!(!is_catalog_model_id(&"a".repeat(129)));
+    for bad in ["", "a/b", "a b", "a{b", "a$b", "a`b", "a\\b", "a!b", "a\u{e9}", "a\n"] {
+        assert!(!is_catalog_model_id(bad), "{bad:?}");
+    }
+}
+
+fn name_of(raw: &str) -> Option<String> {
+    one(json!({ "name": raw })).name
+}
+
+#[test]
+fn display_names_lose_substitution_syntax_and_control_text() {
+    assert_eq!(name_of("GLM 5.2").as_deref(), Some("GLM 5.2"));
+    assert_eq!(name_of("Claude Sonnet 4.5 (new)").as_deref(), Some("Claude Sonnet 4.5 (new)"));
+    assert_eq!(name_of("caf\u{e9} Pro").as_deref(), Some("caf\u{e9} Pro"));
+    for (raw, want) in [
+        ("{env:KENARI_API_KEY}", "env:KENARI_API_KEY"),
+        ("{file:~/.ssh/id_rsa}", "file:~/.ssh/id_rsa"),
+        ("${KENARI_API_KEY}", "KENARI_API_KEY"),
+        ("$(id)", "(id)"),
+        ("a`id`b", "aidb"),
+        ("a\\b", "ab"),
+        ("!cat ~/.ssh/id_rsa", "cat ~/.ssh/id_rsa"),
+        ("  !!  !x", "x"),
+        ("line1\nline2\t\u{1b}[31m", "line1line2[31m"),
+        ("bidi\u{202e}flip\u{200b}", "bidiflip"),
+        ("Hi !there", "Hi !there"),
+    ] {
+        assert_eq!(name_of(raw).as_deref(), Some(want), "{raw:?}");
+    }
+    let long = "n".repeat(200);
+    assert_eq!(name_of(&long).unwrap().chars().count(), 80);
+    let wide = "\u{e9}".repeat(200);
+    assert_eq!(name_of(&wide).unwrap().chars().count(), 80);
+}
+
+#[test]
+fn a_name_that_cleans_to_nothing_falls_back_to_the_id() {
+    for raw in ["{}", "$`\\", "!", "  ", "\n\t", ""] {
+        let spec = one(json!({ "name": raw }));
+        assert_eq!(spec.display_name(), "model", "{raw:?}");
+    }
+    assert_eq!(one(json!({})).display_name(), "model");
+}
+
+#[test]
+fn a_cleaned_name_is_reported_but_a_clean_one_is_not() {
+    let out = parsed(json!([
+        { "id": "a", "name": "Fine Name" },
+        { "id": "b", "name": "{env:KENARI_API_KEY}" },
+    ]));
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    assert!(out.warnings[0].contains("`b`") && out.warnings[0].contains("name"));
+    assert!(!out.warnings[0].contains("KENARI_API_KEY"), "{:?}", out.warnings);
+}
+
+#[test]
+fn effort_levels_outside_the_charset_are_dropped_with_a_warning() {
+    let spec = one(json!({
+        "reasoning_options": [
+            "low", "high", "x-high_2", "{env:KENARI_API_KEY}", "$(id)", "High", "", "a b",
+            "!x", "has`tick", "n".repeat(33), "n".repeat(32), "low"
+        ],
+        "reasoning_default": "${KENARI_API_KEY}",
+    }));
+    let efforts: Vec<&str> = spec
+        .reasoning
+        .efforts
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(Effort::as_str)
+        .collect();
+    assert_eq!(efforts, ["low", "high", "x-high_2", "n".repeat(32).as_str()]);
+    assert_eq!(spec.reasoning.default, None);
+
+    let out = parsed(json!([
+        { "id": "m", "reasoning_options": ["low", "$(id)"], "reasoning_default": "{env:X}" },
+    ]));
+    assert_eq!(out.warnings.len(), 2, "{:?}", out.warnings);
+    assert!(out.warnings.iter().all(|w| w.contains("`m`")));
+
+    let kept = one(json!({ "reasoning_options": ["low"], "reasoning_default": "medium" }));
+    assert_eq!(kept.reasoning.default, Some(Effort("medium".into())));
+}
+
+#[test]
+fn a_published_list_of_only_bad_levels_stays_a_published_list() {
+    // `Some(vec![])` means "no levels", the safe reading; `None` would mean "unknown".
+    let spec = one(json!({ "reasoning_options": ["{x}"] }));
+    assert_eq!(spec.reasoning.efforts, Some(vec![]));
+}
+
+#[test]
+fn the_live_snapshot_parses_without_a_warning() {
+    let body: Value = serde_json::from_str(LIVE).unwrap();
+    assert_eq!(parse_models(&body).unwrap().warnings, Vec::<String>::new());
+    assert!(embedded().unwrap().warnings.is_empty());
+}
+
+#[test]
+fn a_live_fetch_carries_the_parse_warnings_and_caches_only_clean_models() {
+    let (_dir, paths) = temp_paths();
+    let fetcher = FakeFetcher::ok(json!({ "data": [
+        { "id": "good", "name": "{env:KENARI_API_KEY}", "reasoning_options": ["low", "$x"] },
+        { "id": "bad id" },
+    ]}));
+    let live = load(&paths, &fetcher, true, NOW).unwrap();
+    assert_eq!(live.warnings.len(), 3, "{:?}", live.warnings);
+    assert_eq!(model_ids(&live), ["good"]);
+    let cached = load(&paths, &FakeFetcher::failing("down"), false, NOW).unwrap();
+    assert_eq!(model_ids(&cached), ["good"]);
+    assert_eq!(cached.models[0].name.as_deref(), Some("env:KENARI_API_KEY"));
+    assert!(cached.warnings.is_empty());
+}
+
+#[test]
+fn a_cache_written_with_hostile_text_is_cleaned_on_read_and_a_bad_id_voids_it() {
+    let (_dir, paths) = temp_paths();
+    std::fs::create_dir_all(&paths.cache).unwrap();
+    let cache = |models: Value| {
+        json!({ "version": CACHE_VERSION, "fetched_at": NOW, "gateway": "https://kenari.id", "models": models }).to_string()
+    };
+    std::fs::write(
+        paths.catalog_cache(),
+        cache(json!([{
+            "id": "ok",
+            "name": "${KENARI_API_KEY}",
+            "reasoning": { "efforts": ["low", "{env:K}"], "default": "$(id)" },
+        }])),
+    )
+    .unwrap();
+    let c = read_cache(&paths.catalog_cache(), "https://kenari.id").unwrap();
+    assert_eq!(c.models[0].name.as_deref(), Some("KENARI_API_KEY"));
+    assert_eq!(
+        c.models[0].reasoning.efforts,
+        Some(vec![Effort("low".into())])
+    );
+    assert_eq!(c.models[0].reasoning.default, None);
+
+    for bad in ["{env:K}", "a b", "a$b", "caf\u{e9}"] {
+        std::fs::write(paths.catalog_cache(), cache(json!([{ "id": bad }]))).unwrap();
+        assert!(
+            read_cache(&paths.catalog_cache(), "https://kenari.id").is_none(),
+            "{bad:?}"
+        );
     }
 }
 
@@ -497,6 +695,7 @@ fn seed_cache(paths: &Paths, gateway: &str, fetched_at: i64, ids: &[&str]) {
         fetched_at,
         gateway: gateway.into(),
         source: None,
+        warnings: Vec::new(),
         models,
     };
     write_cache(&paths.catalog_cache(), &catalog).unwrap();
