@@ -1,10 +1,16 @@
 //! First-run migration from the v2 Node CLI. DESIGN.md §9.
 //!
-//! If there is no v3 `config.toml` and the legacy home (`~/.kenari`, or `KENARI_HOME`)
-//! holds `config.json` or `credentials.json`, import them: config first, then the key,
-//! and only then move the originals to `<legacy>/migrated-<timestamp>/`. Nothing is
-//! deleted. After a successful run the legacy files are gone from the legacy home and
-//! the v3 config exists, so a second run finds nothing to do.
+//! The legacy home (`~/.kenari`, or `KENARI_HOME`) may hold `config.json` and
+//! `credentials.json`. Each is imported on its own terms, then the imported originals
+//! move to `<legacy>/migrated-<timestamp>/`. Nothing is deleted:
+//!
+//! - `config.json` is imported only while there is no v3 `config.toml`;
+//! - `credentials.json` is imported whenever it exists, `config.toml` or not (R17), so a
+//!   key import that failed once is retried on the next launch. It is archived only after
+//!   the key is stored, or when a key was already stored.
+//!
+//! After a successful run the imported legacy files are gone from the legacy home, so a
+//! second run finds nothing to do.
 //!
 //! A step that fails is reported and skipped; it never blocks the command the person
 //! actually ran. `KENARI_NO_MIGRATE=1` turns the whole thing off.
@@ -48,10 +54,8 @@ pub fn migrate(paths: &Paths, store: &dyn CredentialStore, now: i64) -> Report {
     let mut report = Report::default();
     let config_file = paths.config_file();
     let legacy = &paths.legacy_home;
-    if config_file.exists() {
-        return report;
-    }
-    let has_config = legacy.join("config.json").is_file();
+    // The config import is skipped once a v3 config exists. The key import is not (R17).
+    let has_config = !config_file.exists() && legacy.join("config.json").is_file();
     let has_credentials = legacy.join("credentials.json").is_file();
     if !has_config && !has_credentials {
         return report;
