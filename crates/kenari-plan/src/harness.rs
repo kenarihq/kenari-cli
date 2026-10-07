@@ -104,15 +104,26 @@ pub struct Guide {
 #[derive(Debug, thiserror::Error)]
 pub enum PlanError {
     #[error("{harness} cannot be launched by kenari: {reason}")]
-    LaunchUnsupported { harness: &'static str, reason: String },
+    LaunchUnsupported {
+        harness: &'static str,
+        reason: String,
+    },
     #[error("{harness} has no persistent setup: {reason}")]
-    InstallUnsupported { harness: &'static str, reason: String },
+    InstallUnsupported {
+        harness: &'static str,
+        reason: String,
+    },
     /// A model or option the user asked for does not fit this harness.
     #[error("{0}")]
     Invalid(String),
     /// The installed version is outside the supported range.
     #[error("{harness} {found} is not supported (needs {required}). {hint}")]
-    Version { harness: &'static str, found: Version, required: VersionReq, hint: String },
+    Version {
+        harness: &'static str,
+        found: Version,
+        required: VersionReq,
+        hint: String,
+    },
 }
 
 /// One supported coding tool. See DESIGN.md §6.3 and `crates/kenari-harnesses` for

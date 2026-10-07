@@ -42,7 +42,9 @@ pub enum EnvValue {
     TempPath(TempId),
     ShadowHome,
     /// `http://127.0.0.1:<port>` of the router, plus `suffix` (e.g. `/v1`).
-    RouterUrl { suffix: &'static str },
+    RouterUrl {
+        suffix: &'static str,
+    },
     /// The router capability token, for harnesses that can send a custom header.
     RouterToken,
     /// A random stand-in credential for tools that insist on their own key. Never
@@ -158,7 +160,8 @@ impl LaunchPlan {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.args.extend(values.into_iter().map(|v| Arg::Lit(v.into())));
+        self.args
+            .extend(values.into_iter().map(|v| Arg::Lit(v.into())));
         self
     }
 
@@ -176,13 +179,25 @@ impl LaunchPlan {
         self
     }
 
-    pub fn temp(mut self, id: TempId, name: impl Into<String>, contents: impl Into<String>) -> Self {
-        self.temp_files.push(TempFile { id, name: name.into(), contents: contents.into() });
+    pub fn temp(
+        mut self,
+        id: TempId,
+        name: impl Into<String>,
+        contents: impl Into<String>,
+    ) -> Self {
+        self.temp_files.push(TempFile {
+            id,
+            name: name.into(),
+            contents: contents.into(),
+        });
         self
     }
 
     pub fn notice(mut self, level: NoticeLevel, text: impl Into<String>) -> Self {
-        self.notices.push(Notice { level, text: text.into() });
+        self.notices.push(Notice {
+            level,
+            text: text.into(),
+        });
         self
     }
 }

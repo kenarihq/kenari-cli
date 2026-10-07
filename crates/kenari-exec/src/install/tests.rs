@@ -95,7 +95,9 @@ impl Editor for FakeEditor {
             changes.push(EditChange {
                 pointer: pointer.clone(),
                 previous,
+                previous_raw: None,
                 written: value.clone(),
+                removed: false,
             });
         }
         Ok((render_doc(&doc), Applied { changes }))

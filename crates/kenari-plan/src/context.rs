@@ -53,12 +53,19 @@ impl<'a> SharedCx<'a> {
     }
 
     pub fn chosen_small_model(&self) -> Option<&'a ModelSpec> {
-        self.choices.small_model.as_deref().and_then(|id| self.model(id))
+        self.choices
+            .small_model
+            .as_deref()
+            .and_then(|id| self.model(id))
     }
 
     /// `X-Kenari-Client: kenari/0.1.0 opencode/1.18.35`. Empty when attribution is off.
     /// DESIGN.md §10 and §12.4.
-    pub fn attribution_headers(&self, harness_id: &str, detection: &Detection) -> Vec<(String, String)> {
+    pub fn attribution_headers(
+        &self,
+        harness_id: &str,
+        detection: &Detection,
+    ) -> Vec<(String, String)> {
         if !self.attribution {
             return Vec::new();
         }
@@ -66,11 +73,17 @@ impl<'a> SharedCx<'a> {
             Some(v) => format!("{harness_id}/{v}"),
             None => harness_id.to_string(),
         };
-        vec![("X-Kenari-Client".to_string(), format!("{} {harness}", self.client))]
+        vec![(
+            "X-Kenari-Client".to_string(),
+            format!("{} {harness}", self.client),
+        )]
     }
 
     pub fn env(&self, name: &str) -> Option<&'a str> {
-        self.env.get(name).map(String::as_str).filter(|v| !v.is_empty())
+        self.env
+            .get(name)
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
     }
 }
 

@@ -297,7 +297,9 @@ mod tests {
                             changes: vec![Change {
                                 pointer: "/x".into(),
                                 previous: None,
+                                previous_raw: None,
                                 written: json!({"a": 1}),
+                                removed: false,
                             }],
                         },
                         pre_sha256: None,

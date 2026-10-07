@@ -29,8 +29,11 @@ pub enum Protocol {
 }
 
 impl Protocol {
-    pub const ALL: [Protocol; 3] =
-        [Protocol::OpenAiChat, Protocol::OpenAiResponses, Protocol::AnthropicMessages];
+    pub const ALL: [Protocol; 3] = [
+        Protocol::OpenAiChat,
+        Protocol::OpenAiResponses,
+        Protocol::AnthropicMessages,
+    ];
 
     /// The path after `/v1`.
     pub fn endpoint_path(self) -> &'static str {
@@ -136,7 +139,9 @@ impl Gateway {
             }
         }
         if !url.username().is_empty() || url.password().is_some() {
-            return Err(Error::msg("Kenari gateway URL must not contain credentials."));
+            return Err(Error::msg(
+                "Kenari gateway URL must not contain credentials.",
+            ));
         }
         if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
             return Err(Error::msg(
@@ -182,7 +187,10 @@ mod tests {
         let m = Protocol::AnthropicMessages;
         assert_eq!(gw.base_url(m, UrlStyle::Root), "https://kenari.id");
         assert_eq!(gw.base_url(m, UrlStyle::V1), "https://kenari.id/v1");
-        assert_eq!(gw.base_url(m, UrlStyle::Full), "https://kenari.id/v1/messages");
+        assert_eq!(
+            gw.base_url(m, UrlStyle::Full),
+            "https://kenari.id/v1/messages"
+        );
         assert_eq!(
             gw.base_url(Protocol::OpenAiChat, UrlStyle::Full),
             "https://kenari.id/v1/chat/completions"
@@ -195,7 +203,12 @@ mod tests {
         assert!(Gateway::parse("http://localhost:8080", true).is_ok());
         assert!(Gateway::parse("https://kenari.id/v1", false).is_err());
         assert!(Gateway::parse("https://u:p@kenari.id", false).is_err());
-        assert_eq!(Gateway::parse("https://kenari.id/", false).unwrap().origin(), "https://kenari.id");
+        assert_eq!(
+            Gateway::parse("https://kenari.id/", false)
+                .unwrap()
+                .origin(),
+            "https://kenari.id"
+        );
     }
 
     #[test]

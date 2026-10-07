@@ -9,18 +9,18 @@
 
 pub mod context;
 pub mod harness;
-pub mod launch;
 pub mod install;
+pub mod launch;
 pub mod options;
 pub mod probe;
 
+pub use context::Choices;
 pub use context::{InstallCx, LaunchCx, SharedCx};
 pub use harness::{Detection, Guide, Harness, Kind, Lifecycle, Meta, PlanError, Strategy, Tier};
 pub use install::{Edit, Format, InstallPlan, Op, SecretCopy, KEY_PLACEHOLDER};
-pub use context::Choices;
 pub use launch::{
-    Arg, EnvValue, LaunchPlan, Notice, NoticeLevel, Program, RouterSpec, ShadowContent, ShadowFile, ShadowSpec,
-    TempFile, TempId,
+    Arg, EnvValue, LaunchPlan, Notice, NoticeLevel, Program, RouterSpec, ShadowContent, ShadowFile,
+    ShadowSpec, TempFile, TempId,
 };
 pub use options::{OptionSchema, OptionSpec, OptionValueKind};
 pub use probe::Probe;

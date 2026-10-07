@@ -31,15 +31,25 @@ pub enum Format {
 #[serde(rename_all = "kebab-case", tag = "op")]
 pub enum Edit {
     /// Create parents as objects; replace whatever is at `pointer`.
-    Set { pointer: String, value: serde_json::Value },
+    Set {
+        pointer: String,
+        value: serde_json::Value,
+    },
     /// Deep-merge an object into whatever object is at `pointer` (created if missing).
     /// Keys kenari sets are recorded; on removal only those keys go.
-    Merge { pointer: String, value: serde_json::Value },
+    Merge {
+        pointer: String,
+        value: serde_json::Value,
+    },
     /// Remove `pointer` if present.
     Remove { pointer: String },
     /// For arrays of objects (Copilot's `chatLanguageModels.json`, Continue's
     /// `models`): replace the element whose `key` field equals `value[key]`, or append.
-    Upsert { pointer: String, key: &'static str, value: serde_json::Value },
+    Upsert {
+        pointer: String,
+        key: &'static str,
+        value: serde_json::Value,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,13 +57,27 @@ pub enum Edit {
 pub enum Op {
     /// A file kenari owns outright. Removal deletes it. Refuses to overwrite a file
     /// that exists and is not in the manifest.
-    WriteOwnedFile { path: PathBuf, contents: String, mode: Option<u32> },
+    WriteOwnedFile {
+        path: PathBuf,
+        contents: String,
+        mode: Option<u32>,
+    },
     /// Surgical edits in a file the user also owns. Formatting and comments outside
     /// the edited values are preserved byte for byte.
-    Patch { path: PathBuf, format: Format, edits: Vec<Edit>, create_if_missing: bool },
+    Patch {
+        path: PathBuf,
+        format: Format,
+        edits: Vec<Edit>,
+        create_if_missing: bool,
+    },
     /// The harness's own CLI (ToolCommand). `redact` lists arg indexes that hold the
     /// key. `undo` is the command that reverses it, when there is one.
-    Run { program: Program, args: Vec<Arg>, redact: Vec<usize>, undo: Option<Box<Op>> },
+    Run {
+        program: Program,
+        args: Vec<Arg>,
+        redact: Vec<usize>,
+        undo: Option<Box<Op>>,
+    },
     /// DeepLink. The executor opens it, or prints it when there is no browser.
     OpenUrl { url: String },
     /// Manual steps, printed and recorded so `status` can say "needs a manual step".

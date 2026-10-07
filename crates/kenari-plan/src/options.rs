@@ -21,10 +21,14 @@ pub enum OptionValueKind {
     Effort,
     Preset,
     Bool,
-    Choice { values: &'static [&'static str] },
+    Choice {
+        values: &'static [&'static str],
+    },
     /// A routed slot (Claude Code, Codex, Grok): `"native"`, one of `extra`, or
     /// `{ model = "<id>", effort = "<level>" }`.
-    Role { extra: &'static [&'static str] },
+    Role {
+        extra: &'static [&'static str],
+    },
 }
 
 impl OptionSchema {
@@ -32,10 +36,26 @@ impl OptionSchema {
     pub fn default_models() -> OptionSchema {
         OptionSchema {
             specs: vec![
-                OptionSpec { key: "model", kind: OptionValueKind::Model, help: "default Kenari model" },
-                OptionSpec { key: "small_model", kind: OptionValueKind::Model, help: "model for background tasks, if the harness has one" },
-                OptionSpec { key: "preset", kind: OptionValueKind::Preset, help: "which models the harness lists: agentic, all, free, or a list" },
-                OptionSpec { key: "effort", kind: OptionValueKind::Effort, help: "reasoning level to pin, if the harness supports it" },
+                OptionSpec {
+                    key: "model",
+                    kind: OptionValueKind::Model,
+                    help: "default Kenari model",
+                },
+                OptionSpec {
+                    key: "small_model",
+                    kind: OptionValueKind::Model,
+                    help: "model for background tasks, if the harness has one",
+                },
+                OptionSpec {
+                    key: "preset",
+                    kind: OptionValueKind::Preset,
+                    help: "which models the harness lists: agentic, all, free, or a list",
+                },
+                OptionSpec {
+                    key: "effort",
+                    kind: OptionValueKind::Effort,
+                    help: "reasoning level to pin, if the harness supports it",
+                },
             ],
         }
     }
