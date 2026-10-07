@@ -15,10 +15,18 @@
 //!   requests get `Authorization: Bearer <key>`, and every native auth header is
 //!   stripped first. The `kenari/` prefix (and Claude's `[1m]` marker) is removed
 //!   from `model`. Native requests pass through untouched to `native_base`.
-//! - Bodies stream in both directions. The request body limit is 64 MiB (413 above
-//!   it). Hop-by-hop headers and `x-kenari-capability` are never forwarded. An
+//! - Responses stream: every upstream chunk is written downstream as it arrives
+//!   (SSE is never buffered). The one exception is the Grok model list, which is
+//!   rewritten whole. The request body is read in full first, because the route and
+//!   the rewrite depend on `model`, which can be anywhere in the JSON; it is limited
+//!   to 64 MiB (413 above it, answered before the body is read when the length is
+//!   declared). Hop-by-hop headers and `x-kenari-capability` are never forwarded. An
 //!   upstream that closes early aborts the downstream response; a client that goes
-//!   away aborts the upstream request.
+//!   away aborts the upstream request, whether the response has started or not.
+//! - With `native_base: None` every request is Kenari's (a `kenari trace` on a harness
+//!   that already talks to Kenari): the key replaces whatever credential the harness
+//!   sent, a `kenari/` prefix is still honoured and checked, and an unprefixed model is
+//!   forwarded as it is. The `passthrough` hook set rewrites nothing in either mode.
 //! - With `capability_token`, every request except the Claude warmup probe
 //!   (`HEAD`/`GET /api/hello`) must carry `x-kenari-capability: <token>`, else 403.
 //! - Unknown or unavailable `kenari/<id>` (not in the catalog) is a 400, and a
@@ -30,41 +38,53 @@
 //! - The attribution header from the plan (`X-Kenari-Client`) is added to Kenari
 //!   requests only.
 //! - `trace` writes one redacted line per request/response to the trace sink
-//!   (`kenari trace`, DESIGN.md §5.5); nothing is logged otherwise.
+//!   (`kenari trace`, DESIGN.md §5.5); nothing is logged otherwise. A line is JSON:
+//!   `ts` (epoch ms), `route` (`kenari`, `native` or `local` for an answer the router
+//!   gave itself), `method`, `path`, `model`, `status`, `ms` (to the response head),
+//!   `req_bytes`, and when present `gated_effort`, `request_id` (`x-request-id`) and
+//!   `error`. No header and no body is ever in it, and the whole line goes through
+//!   [`kenari_core::redact::redact`].
+//!
+//! # Hook configuration
+//!
+//! `RouterSpec::hooks_config` for `claude`, `codex` and `grok` is
+//! `{"roles": {"<slot>": <role>}}`, the shape the v2 config used. A role is
+//! `{"mode":"native"}` or `{"mode":"fixed","model":"kenari/<id>","effort":"<level>"}`;
+//! the words `"native"`, `"inherit"` and `"picker"` and the v3 form
+//! `{"model":"<id>","effort":"<level>"}` are accepted as well. `effort` pins the
+//! level on that Kenari model (for every hook set that has roles). `claude` also
+//! remaps from the slots (see [`claude`]) and answers the warmup probe; `grok` serves
+//! the Kenari model list when `main` and `subagents` are both fixed and injects
+//! `kenari:web_search`. `passthrough` takes no configuration and rewrites nothing.
 
+pub mod claude;
+mod hooks;
+mod plan;
+mod proxy;
+mod roles;
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use http::header::{HeaderName, HeaderValue};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use kenari_core::credentials::ApiKey;
 use kenari_core::ModelSpec;
 use kenari_plan::RouterSpec;
+use tokio::net::TcpListener;
 
-/// Per-tool behaviour, selected by `RouterSpec::hooks` (`"claude"`, `"codex"`,
-/// `"grok"`, `"passthrough"`), configured by `RouterSpec::hooks_config`.
-pub trait RouterHooks: Send + Sync {
-    /// Rewrite the request's `model` before routing (Claude's bare-alias and
-    /// side-request remap). Default: unchanged.
-    fn remap_model(&self, model: &str, headers: &http::HeaderMap) -> String {
-        let _ = headers;
-        model.to_string()
-    }
-    /// Answer a `GET .../models` from Kenari's catalog with ids prefixed
-    /// `kenari/` (Grok all-Kenari). Default: false.
-    fn serve_kenari_catalog(&self) -> bool {
-        false
-    }
-    /// Server tools to append to Kenari requests that lack them (Grok:
-    /// `kenari:web_search`). Default: none.
-    fn inject_tools(&self) -> &[String] {
-        &[]
-    }
-}
+pub use hooks::{hooks_for, RouterHooks, GROK_WEB_SEARCH_TOOL};
+pub use roles::Roles;
 
-/// Built-in hook sets by id. Unknown ids are an error at [`start`].
-pub fn hooks_for(
-    id: &str,
-    config: &serde_json::Value,
-) -> Result<Box<dyn RouterHooks>, RouterError> {
-    let _ = (id, config);
-    todo!("M2")
-}
+use plan::Planner;
+use proxy::{State, Target, BODY_LIMIT};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouterEvent {
@@ -94,13 +114,70 @@ pub struct RouterHandle {
     pub url: String,
     /// The capability token clients must send, when the spec asked for one.
     pub capability_token: Option<String>,
-    _private: (),
+    stop: Option<Stop>,
+}
+
+struct Stop {
+    signal: tokio::sync::watch::Sender<bool>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl RouterHandle {
-    pub fn shutdown(self) {
-        todo!("M2")
+    /// Stop accepting, close every open connection (an in-flight stream is cut) and
+    /// wait for the router thread to finish.
+    pub fn shutdown(mut self) {
+        self.stop();
     }
+
+    fn stop(&mut self) {
+        if let Some(Stop { signal, thread }) = self.stop.take() {
+            let _ = signal.send(true);
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for RouterHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl std::fmt::Debug for RouterHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The token is a credential for the local proxy: never printed.
+        f.debug_struct("RouterHandle")
+            .field("url", &self.url)
+            .field(
+                "capability_token",
+                &self.capability_token.as_ref().map(|_| "..."),
+            )
+            .finish()
+    }
+}
+
+fn random_token() -> Result<String, RouterError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| {
+        RouterError::Bind(std::io::Error::other(format!("no system randomness: {e}")))
+    })?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn attribution_headers(
+    pairs: &[(String, String)],
+) -> Result<Vec<(HeaderName, HeaderValue)>, RouterError> {
+    pairs
+        .iter()
+        .map(|(name, value)| {
+            let bad =
+                |what: &str| RouterError::Config(format!("attribution header \"{name}\": {what}"));
+            Ok((
+                HeaderName::from_bytes(name.as_bytes()).map_err(|_| bad("not a header name"))?,
+                HeaderValue::from_str(value).map_err(|_| bad("not a header value"))?,
+            ))
+        })
+        .collect()
 }
 
 /// Start the router for one launch. `catalog` is the live model list (for the
@@ -112,8 +189,125 @@ pub fn start(
     key: Option<&ApiKey>,
     attribution: &[(String, String)],
     catalog: &[ModelSpec],
-    events: std::sync::mpsc::SyncSender<RouterEvent>,
+    events: SyncSender<RouterEvent>,
 ) -> Result<RouterHandle, RouterError> {
-    let _ = (spec, key, attribution, catalog, events);
-    todo!("M2")
+    let hooks = hooks_for(spec.hooks, &spec.hooks_config)?;
+    let kenari = Target::parse(&spec.kenari_base, "kenari_base", true)?;
+    let native = spec
+        .native_base
+        .as_deref()
+        .map(|base| Target::parse(base, "native_base", false))
+        .transpose()?;
+    let attribution = attribution_headers(attribution)?;
+    let token = spec.capability_token.then(random_token).transpose()?;
+
+    let planner = Arc::new(Planner {
+        hooks,
+        models: catalog.iter().map(|m| m.id.clone()).collect::<HashSet<_>>(),
+        has_key: key.is_some(),
+        has_native: native.is_some(),
+    });
+    let state = Arc::new(State {
+        planner,
+        kenari,
+        native,
+        key: key.cloned(),
+        attribution,
+        token: token.clone(),
+        events,
+        trace: spec.trace,
+        client: build_client(),
+        body_limit: BODY_LIMIT,
+        last_effort: Mutex::new(Default::default()),
+    });
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<SocketAddr, std::io::Error>>();
+    let (signal, stop_rx) = tokio::sync::watch::channel(false);
+    let thread = std::thread::Builder::new()
+        .name("kenari-router".into())
+        .spawn(move || serve(state, ready_tx, stop_rx))?;
+    let addr = match ready_rx.recv() {
+        Ok(Ok(addr)) => addr,
+        Ok(Err(error)) => {
+            let _ = thread.join();
+            return Err(RouterError::Bind(error));
+        }
+        Err(_) => {
+            let _ = thread.join();
+            return Err(RouterError::Bind(std::io::Error::other(
+                "the router thread exited before it was ready",
+            )));
+        }
+    };
+    Ok(RouterHandle {
+        url: format!("http://{addr}"),
+        capability_token: token,
+        stop: Some(Stop { signal, thread }),
+    })
+}
+
+fn build_client() -> proxy::UpstreamClient {
+    let https = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_webpki_roots()
+        .https_or_http()
+        .enable_http1()
+        .build();
+    hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(https)
+}
+
+/// The router thread: a small runtime that owns the listener and every connection.
+/// Dropping the runtime on the way out closes whatever is still open.
+fn serve(
+    state: Arc<State>,
+    ready: std::sync::mpsc::Sender<Result<SocketAddr, std::io::Error>>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("kenari-router-io")
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
+    runtime.block_on(async {
+        let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                let _ = ready.send(Err(error));
+                return;
+            }
+        };
+        match listener.local_addr() {
+            Ok(addr) => {
+                let _ = ready.send(Ok(addr));
+            }
+            Err(error) => {
+                let _ = ready.send(Err(error));
+                return;
+            }
+        }
+        loop {
+            tokio::select! {
+                _ = stop.changed() => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { continue };
+                    let state = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        let service = service_fn(move |req| Arc::clone(&state).handle(req));
+                        let _ = http1::Builder::new()
+                            .header_read_timeout(None)
+                            .serve_connection(TokioIo::new(stream), service)
+                            .await;
+                    });
+                }
+            }
+        }
+    });
+    // Connections are tasks on this runtime: this closes them.
+    runtime.shutdown_timeout(Duration::from_secs(2));
 }
