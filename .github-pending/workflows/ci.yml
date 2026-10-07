@@ -61,18 +61,54 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
 
-  # The advertised minimum supported Rust version (`rust-version` in Cargo.toml). The
-  # default Linux keychain path needs 1.89 (aes 0.9.3, uuid 1.27), so this is exactly
-  # 1.89 and not a floating toolchain. --locked builds the dependency versions in
-  # Cargo.lock, the ones a release ships. Raise it here and in Cargo.toml together.
+  # The advertised minimum supported Rust version. The toolchain is not written here:
+  # it is read from `rust-version` in Cargo.toml, so lowering the declaration without
+  # lowering what the dependencies need fails this job (a toolchain older than a
+  # dependency's own rust-version is refused by cargo), and raising it moves the job
+  # with it. The default Linux keychain path needs 1.89 (aes 0.9.3, uuid 1.27).
+  # --locked builds the dependency versions in Cargo.lock, the ones a release ships.
   msrv:
-    name: msrv (1.89)
+    name: msrv
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.89
+      - name: Read the declared minimum from Cargo.toml
+        id: declared
+        shell: bash
+        run: |
+          set -euo pipefail
+          versions=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '[.packages[].rust_version | select(. != null)] | unique | .[]')
+          if [ "$(printf '%s\n' "$versions" | grep -c .)" -ne 1 ]; then
+            echo "::error::expected one rust-version across the workspace, found: ${versions:-none}"
+            exit 1
+          fi
+          if ! printf '%s' "$versions" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+            echo "::error::rust-version '$versions' is not a plain version number"
+            exit 1
+          fi
+          echo "version=$versions" >> "$GITHUB_OUTPUT"
+      - name: Install exactly that toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${{ steps.declared.outputs.version }}" --profile minimal
+          # rust-toolchain.toml pins `stable` in this repo and would win over the default
+          # toolchain, so the job would silently build on stable. RUSTUP_TOOLCHAIN
+          # overrides it for every later step.
+          echo "RUSTUP_TOOLCHAIN=${{ steps.declared.outputs.version }}" >> "$GITHUB_ENV"
+      - name: Check the job really runs on the declared minimum
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual=$(rustc --version)
+          echo "$actual"
+          case "$actual" in
+            "rustc ${{ steps.declared.outputs.version }}."* | "rustc ${{ steps.declared.outputs.version }} "*) ;;
+            *) echo "::error::building with '$actual', not the declared ${{ steps.declared.outputs.version }}"; exit 1 ;;
+          esac
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --all-targets --locked
       - run: cargo test --workspace --locked
