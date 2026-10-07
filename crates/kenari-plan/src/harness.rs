@@ -174,6 +174,20 @@ pub trait Harness: Sync {
         OptionSchema::default_models()
     }
 
+    /// Check a `[harness.<id>]` table against [`Harness::options`]: unknown keys are
+    /// errors that name `harness.<id>.<key>` and list the accepted ones. The CLI calls
+    /// this before any plan is built (R43).
+    fn validate_options(
+        &self,
+        table: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), PlanError> {
+        crate::options::check_options(
+            &self.options(),
+            table,
+            &format!("harness.{}", self.meta().id),
+        )
+    }
+
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let _ = cx;
         Err(PlanError::LaunchUnsupported {
