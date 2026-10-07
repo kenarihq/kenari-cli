@@ -137,7 +137,6 @@ mod tests {
                     Arg::Lit("auth".into()),
                     Arg::Lit("-k".into()),
                     Arg::Lit("a-token-the-plan-marks-sensitive".into()),
-                    Arg::Lit(format!("--echo={KEY}")),
                 ],
                 redact: vec![2],
                 undo: None,
@@ -154,7 +153,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("2. Run: cline auth -k *** --echo=kn-****"),
+            text.contains("2. Run: cline auth -k ***"),
             "{text}"
         );
         assert!(
@@ -162,6 +161,21 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Cline reads it from here"), "{text}");
+    }
+
+    // R22: a command that carries the key is refused, and the refusal does not show it.
+    #[test]
+    fn a_command_carrying_the_key_is_refused_in_the_preview_without_showing_it() {
+        let p = plan(vec![Op::Run {
+            program: Program::Name("cline"),
+            args: vec![Arg::Lit("auth".into()), Arg::Lit(format!("--echo={KEY}"))],
+            redact: vec![],
+            undo: None,
+        }]);
+        let text = describe_install_with(&FakeEditor, &p);
+        assert!(text.contains("Cannot preview"), "{text}");
+        assert!(text.contains("command line"), "{text}");
+        assert!(!text.contains(KEY) && !text.contains("kn-abcdef"), "{text}");
     }
 
     #[test]

@@ -1083,12 +1083,120 @@ fn the_key_placeholder_is_refused_in_a_command_a_link_and_an_undo() {
     assert!(!f.paths.manifest_file().exists());
 }
 
+// R22 (A6): the executor refuses the literal key, and any key-shaped string, not only
+// the placeholder, in a command's arguments, its undo and a link.
+#[test]
+fn a_literal_key_or_any_key_shaped_string_is_refused_in_a_command_an_undo_and_a_link() {
+    let f = fx();
+    let marker = f.file("ran.txt");
+    let touch = sh(
+        "echo x > \"$0\"",
+        &[lit(marker.to_str().unwrap())],
+        vec![],
+        None,
+    );
+    // The key kenari holds is not always key-shaped, so the exact key is refused too.
+    let plain_key = "plain-secret-without-prefix";
+    let cases: Vec<(Op, &str, &str)> = vec![
+        (sh("true", &[lit(KEY)], vec![], None), KEY, "command line"),
+        (
+            sh("echo \"stored $0\"", &[lit(KEY)], vec![2], None),
+            KEY,
+            "command line",
+        ),
+        (
+            sh("true", &[lit("--k=kn-0123456789zzzz")], vec![], None),
+            KEY,
+            "command line",
+        ),
+        (
+            sh("true", &[lit(&format!("--api-key={plain_key}"))], vec![], None),
+            plain_key,
+            "command line",
+        ),
+        (
+            sh("echo kn-abcdefgh12345", &[], vec![], None),
+            KEY,
+            "command line",
+        ),
+        (
+            sh(
+                "true",
+                &[],
+                vec![],
+                Some(sh("true", &[lit(KEY)], vec![], None)),
+            ),
+            KEY,
+            "command line",
+        ),
+        (
+            sh(
+                "true",
+                &[],
+                vec![],
+                Some(sh("true", &[lit("kn-0123456789zzzz")], vec![], None)),
+            ),
+            KEY,
+            "command line",
+        ),
+        (
+            Op::OpenUrl {
+                url: format!("ccr://provider?key={KEY}"),
+            },
+            KEY,
+            "link",
+        ),
+        (
+            Op::OpenUrl {
+                url: "ccr://provider?key=kn-0123456789zzzz".into(),
+            },
+            KEY,
+            "link",
+        ),
+        (
+            Op::OpenUrl {
+                url: format!("ccr://provider?key={plain_key}"),
+            },
+            plain_key,
+            "link",
+        ),
+    ];
+    for (bad, key, what) in cases {
+        for dry_run in [false, true] {
+            let mut o = key_opts();
+            o.dry_run = dry_run;
+            let p = plan(vec![owned(&f.file("first.json"), "x"), touch.clone(), bad.clone()]);
+            let err = f
+                .apply("cline", &p, key, &o, false)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(what) && err.contains("harness module"),
+                "{what}: {err}"
+            );
+            assert!(!err.contains(key) && !err.contains("0123456789zzzz"), "{err}");
+        }
+    }
+    assert!(
+        !f.file("first.json").exists() && !marker.exists(),
+        "refused before anything ran or was written"
+    );
+    assert!(!f.paths.manifest_file().exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn command_output_that_echoes_a_key_is_redacted_in_the_report() {
     let f = fx();
     // A harness CLI that prints what it was given, as `cline auth` does.
-    let op = sh(&format!("echo \"stored {KEY}\""), &[], vec![], None);
+    // The literal is split in the script so the argument is not key-shaped (R22), while
+    // the output is.
+    let op = sh(
+        "echo \"stored $(printf 'kn-abc''def1234567890abcd')\"",
+        &[],
+        vec![],
+        None,
+    );
     let report = f.install("cline", &plan(vec![op])).unwrap();
     let change = &report.changes[0];
     assert_eq!(change.detail.as_deref(), Some("stored kn-****"));

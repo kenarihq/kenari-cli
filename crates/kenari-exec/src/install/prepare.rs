@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::run::program_name;
 use super::secret::{
-    only_the_key_differs, op_has_placeholder, placeholderize, redact, substitute, substitute_edit,
+    holds_key, only_the_key_differs, op_has_placeholder, placeholderize, redact, substitute, substitute_edit,
     KEY_MASK,
 };
 use super::{edit_err, Editor, InstallOpts};
@@ -157,10 +157,31 @@ fn key_on_a_command_line(what: &str) -> Error {
     ))
 }
 
-/// R1: the key is never part of a command line or a link. Checked wherever a plan is
-/// looked at, so a preview says what an install would refuse.
-pub(super) fn reject_key_in_command(op: &Op) -> Result<()> {
-    if !op_has_placeholder(op) {
+/// Whether `text` carries the key: the exact key (it need not look like one), or
+/// anything key-shaped (`kn-` plus 8 or more key characters).
+fn text_carries_key(text: &str, key: &str) -> bool {
+    holds_key(text.as_bytes()) || (!key.is_empty() && key != KEY_MASK && text.contains(key))
+}
+
+/// Whether a command or link of `op` would carry the key: the placeholder that becomes
+/// it, the literal key, or any key-shaped string, in an argument, an undo or a URL.
+fn op_carries_key(op: &Op, key: &str) -> bool {
+    let carries = |text: &str| text.contains(KEY_PLACEHOLDER) || text_carries_key(text, key);
+    match op {
+        Op::Run { args, undo, .. } => {
+            args.iter().any(|a| matches!(a, Arg::Lit(s) if carries(s)))
+                || undo.as_deref().is_some_and(|u| op_carries_key(u, key))
+        }
+        Op::OpenUrl { url } => carries(url),
+        _ => false,
+    }
+}
+
+/// R1 and R22: the key is never part of a command line or a link, whether the plan
+/// spells it as the placeholder, as the literal key, or as any key-shaped string.
+/// Checked wherever a plan is looked at, so a preview says what an install would refuse.
+pub(super) fn reject_key_in_command(op: &Op, key: &str) -> Result<()> {
+    if !op_carries_key(op, key) {
         return Ok(());
     }
     match op {
@@ -229,7 +250,7 @@ pub(super) fn validate_plan(
                 )),
             }
         }
-        reject_key_in_command(op)?;
+        reject_key_in_command(op, key)?;
         if op_has_placeholder(op) {
             match op {
                 Op::Run { .. } | Op::OpenUrl { .. } => unreachable!("refused above"),
@@ -280,7 +301,7 @@ pub(super) fn prepare_steps(prep: &Prep<'_>, plan: &InstallPlan) -> Result<Vec<S
 }
 
 pub(super) fn prepare_step(prep: &Prep<'_>, op: &Op) -> Result<Step> {
-    reject_key_in_command(op)?;
+    reject_key_in_command(op, prep.key)?;
     match op {
         Op::WriteOwnedFile {
             path,
