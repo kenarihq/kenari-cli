@@ -38,3 +38,5 @@ M2 (router, Claude/Codex/Grok modules, launch and CLI wiring) was reviewed by si
 | R56 | An empty preset result in the picker is stated plainly ("no models match preset free"), and the user may choose to see all chat models. It never silently falls back (AW8). |
 | R57 | Amends R41: an equal duplicate effort on Grok's follower slot is accepted. Only a conflicting one is refused (FW3). |
 | R58 | The tested-range comments drop the README citation (FH4). |
+
+Follow-up, not blocking: interactive `kenari configure` should reject a key-shaped effort at the prompt rather than at the next config load (R52 covers config load only).
