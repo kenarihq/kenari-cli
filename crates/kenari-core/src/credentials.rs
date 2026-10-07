@@ -147,6 +147,13 @@ impl KeychainStore {
     }
 
     fn with_service(service: &str) -> KeychainStore {
+        // Unit tests plant an in-memory vault under a unique service name, so the
+        // public entry points (`clear_all`, `resolve_key`) can be driven end to end
+        // without a Secret Service. Not compiled into the product.
+        #[cfg(test)]
+        if let Some(vault) = tests::planted_vault(service) {
+            return KeychainStore { vault: Ok(vault) };
+        }
         let vault = keyring::Entry::new(service, KEYCHAIN_ACCOUNT)
             .map(|entry| Box::new(KeyringVault(entry)) as Box<dyn Vault>)
             .map_err(|e| e.to_string());
@@ -1138,6 +1145,83 @@ mod tests {
             }
         );
         assert!(!none.any_removed());
+    }
+
+    type PlantedKey = std::rc::Rc<RefCell<Option<String>>>;
+
+    struct PlantedVault(PlantedKey);
+    impl Vault for PlantedVault {
+        fn get(&self) -> keyring::Result<String> {
+            self.0.borrow().clone().ok_or(keyring::Error::NoEntry)
+        }
+        fn set(&self, secret: &str) -> keyring::Result<()> {
+            *self.0.borrow_mut() = Some(secret.to_owned());
+            Ok(())
+        }
+        fn delete(&self) -> keyring::Result<()> {
+            self.0
+                .borrow_mut()
+                .take()
+                .map(|_| ())
+                .ok_or(keyring::Error::NoEntry)
+        }
+    }
+
+    thread_local! {
+        static PLANTED: RefCell<HashMap<String, PlantedKey>> = RefCell::new(HashMap::new());
+    }
+
+    /// The vault planted for `service` on this thread, if any (see `with_service`).
+    pub(super) fn planted_vault(service: &str) -> Option<Box<dyn Vault>> {
+        PLANTED.with(|p| {
+            p.borrow()
+                .get(service)
+                .map(|key| Box::new(PlantedVault(key.clone())) as Box<dyn Vault>)
+        })
+    }
+
+    /// An in-memory keychain entry that every `KeychainStore` for `service` on this
+    /// thread talks to, holding `key`. The returned cell shows what is left in it.
+    fn plant_keychain(service: &str, key: Option<&str>) -> PlantedKey {
+        let cell = std::rc::Rc::new(RefCell::new(key.map(str::to_owned)));
+        PLANTED.with(|p| p.borrow_mut().insert(service.to_owned(), cell.clone()));
+        cell
+    }
+
+    #[test]
+    fn clear_all_with_the_file_store_forced_still_clears_the_keychain() {
+        // Astra core A2 (round 3), R16. The earlier regression called `clear_all_with`,
+        // which already cleared whatever keychain it was handed, so restoring the
+        // forced-file bypass in `clear_all` itself would not have failed it. This one
+        // goes through the public wrapper with KENARI_CREDENTIAL_STORE=file set and a
+        // keychain (isolated with KENARI_KEYCHAIN_SERVICE) holding an older key.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        let service = "kenari-test-a2-forced-file-logout";
+        let keychain = plant_keychain(service, Some("kn-oldkeychainkey12345678"));
+        FileStore::new(&paths)
+            .set(&ApiKey::parse(KEY).unwrap())
+            .unwrap();
+        let forced = FakeEnv::new(&[(STORE_ENV, "file"), (KEYCHAIN_SERVICE_ENV, service)]);
+        assert_eq!(
+            default_store(&forced, &paths).kind(),
+            KeySource::File,
+            "the premise: login writes to the file store here"
+        );
+
+        let report = clear_all(&forced, &paths);
+
+        assert_eq!(
+            report,
+            ClearReport {
+                keychain: Cleared::Removed,
+                file: Cleared::Removed
+            }
+        );
+        assert_eq!(*keychain.borrow(), None, "the keychain entry is gone");
+        // The variable is unset again: no stored key may come back.
+        let unforced = FakeEnv::new(&[(KEYCHAIN_SERVICE_ENV, service)]);
+        assert!(resolve_key(&unforced, &paths).unwrap().is_none());
     }
 
     #[test]
