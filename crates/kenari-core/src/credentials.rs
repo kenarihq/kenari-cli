@@ -1169,7 +1169,10 @@ mod tests {
     fn the_keychain_service_name_can_be_overridden_for_tests() {
         assert_eq!(keychain_service(&FakeEnv::new(&[])), "kenari");
         assert_eq!(
-            keychain_service(&FakeEnv::new(&[("KENARI_KEYCHAIN_SERVICE", "kenari-test-7")])),
+            keychain_service(&FakeEnv::new(&[(
+                "KENARI_KEYCHAIN_SERVICE",
+                "kenari-test-7"
+            )])),
             "kenari-test-7"
         );
         assert_eq!(
