@@ -3,9 +3,11 @@
 //!
 //! Credentials never reach either (review decision R5). A harness pointed at the fake
 //! gateway may still hold a real Kenari key, and a record file ends up in CI artifacts.
-//! So the secret in `authorization`, `proxy-authorization`, `x-api-key` and `api-key` is
-//! replaced by [`MASK`] (the scheme word stays: `Bearer kn-****`), and any key-shaped
-//! text in any other header is hidden too. Whether a request was accepted is what the
+//! So the value of `authorization`, `proxy-authorization`, `x-api-key`, `api-key` and any
+//! header named like a credential (key, token, secret, cookie) is
+//! replaced by [`MASK`] whole (R27: not even the scheme word stays, because the first
+//! token can be the key), and any key-shaped text in any other header, in the path and
+//! anywhere in the JSON body is hidden too. Whether a request was accepted is what the
 //! recorded `status` is for. The record file is created private (0600) and a symlink at
 //! its path is refused.
 
@@ -43,24 +45,44 @@ impl Recorded {
 /// What a credential becomes in the log.
 pub const MASK: &str = "kn-****";
 
-/// Header names whose whole value is a credential.
-const SECRET_HEADERS: [&str; 4] = [
-    "authorization",
-    "proxy-authorization",
-    "x-api-key",
-    "api-key",
-];
+/// Whether a header's whole value is a credential, judged by its name: the well-known
+/// ones, and any name that says it carries a key, token, secret, credential or cookie
+/// (`x-goog-api-key`, `x-auth-token`, ...).
+fn is_credential_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["auth", "key", "token", "secret", "credential", "cookie"]
+        .iter()
+        .any(|word| name.contains(word))
+}
 
-/// A header value as it may be recorded.
+/// A header value as it may be recorded. R27: a credential header is hidden whole, not
+/// only the part after a scheme word, because the first token may itself be the key.
+/// Any other header has its key-shaped text hidden.
 pub(crate) fn redact_header(name: &str, value: &str) -> String {
-    if SECRET_HEADERS.iter().any(|h| h.eq_ignore_ascii_case(name)) {
-        // `Bearer <token>` keeps its scheme so a test can still tell Bearer from Basic.
-        return match value.split_once(' ') {
-            Some((scheme, _)) if !scheme.is_empty() => format!("{scheme} {MASK}"),
-            _ => MASK.to_string(),
-        };
+    if is_credential_header(name) {
+        return MASK.to_string();
     }
     kenari_core::redact::redact(value)
+}
+
+/// A request path as it may be recorded: key-shaped text hidden.
+pub(crate) fn redact_path(path: &str) -> String {
+    kenari_core::redact::redact(path)
+}
+
+/// A parsed body as it may be recorded: every string, and every object key, anywhere in
+/// it has its key-shaped text hidden.
+pub(crate) fn redact_json(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(kenari_core::redact::redact(s)),
+        Value::Array(items) => Value::Array(items.iter().map(redact_json).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (kenari_core::redact::redact(k), redact_json(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 pub struct Sink {

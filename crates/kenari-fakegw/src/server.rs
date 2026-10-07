@@ -17,7 +17,7 @@ use futures_util::stream;
 use serde_json::{json, Value};
 
 use crate::inspect::{inspect, Seen};
-use crate::record::{redact_header, Recorded, Sink};
+use crate::record::{redact_header, redact_json, redact_path, Recorded, Sink};
 use crate::wire::{self, Ctx, Rendered, Reply, Usage, Wire};
 use crate::{Options, Script};
 
@@ -119,9 +119,9 @@ async fn handler(State(shared): State<Arc<Shared>>, req: Request) -> Response {
     // already see the request.
     shared.record(Recorded {
         method: parts.method.as_str().to_owned(),
-        path: parts.uri.path().to_owned(),
+        path: redact_path(parts.uri.path()),
         headers,
-        body_json,
+        body_json: redact_json(&body_json),
         status: status.as_u16(),
     });
     response
