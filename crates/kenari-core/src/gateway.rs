@@ -25,7 +25,12 @@ use serde_json::Value;
 use crate::catalog::CatalogFetcher;
 use crate::credentials::{ApiKey, KEYS_URL};
 use crate::endpoint::Gateway;
+use crate::redact::redact_capped;
 use crate::{Error, Result};
+
+/// Most characters of a gateway's own message that reach an error.
+const DETAIL_CAP: usize = 200;
+const LOGIN_AGAIN: &str = "Run: kenari login to start over";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -183,7 +188,9 @@ impl Client {
     /// `verifier` for a key. `POST /api/cli-auth/token` with `{code, verifier}`.
     ///
     /// A failing status carries the gateway's own plain-text reason ("code expired"),
-    /// which is what the person needs to see, so it is passed through as is.
+    /// which is what the person needs to see. It is shown, but redacted and capped at
+    /// 200 characters (a proxy page or a diagnostic can echo anything, including the
+    /// key), and followed by what to do next.
     pub fn exchange_cli_code(&self, code: &str, verifier: &str) -> Result<CliGrant> {
         let payload = serde_json::json!({ "code": code, "verifier": verifier });
         let mut response = self
@@ -197,11 +204,13 @@ impl Client {
             .read_to_string()
             .map_err(|e| self.unreachable(&e))?;
         if !(200..300).contains(&status) {
-            let message = body.trim();
+            let message = redact_capped(body.trim(), DETAIL_CAP);
             return Err(if message.is_empty() {
-                Error::msg(format!("login failed (HTTP {status})"))
+                Error::msg(format!("login failed (HTTP {status}). {LOGIN_AGAIN}"))
             } else {
-                Error::msg(message.to_string())
+                Error::msg(format!(
+                    "login failed (HTTP {status}): {message}. {LOGIN_AGAIN}"
+                ))
             });
         }
         let grant: GrantWire = serde_json::from_str(&body)
@@ -263,12 +272,17 @@ fn check(status: u16, body: &str, what: &str) -> Result<()> {
         return Err(Error::Unauthorized { status });
     }
     let detail = field("message")
-        .map(|m| m.trim().chars().take(200).collect::<String>())
+        .map(|m| redact_capped(m.trim(), DETAIL_CAP))
         .filter(|m| !m.is_empty())
         .map(|m| format!(": {m}"))
         .unwrap_or_default();
+    let hint = if status == 429 || status >= 500 {
+        "Try again in a minute, or run: kenari status"
+    } else {
+        "Check the gateway and your key with: kenari status"
+    };
     Err(Error::msg(format!(
-        "Kenari {what} error (HTTP {status}){detail}"
+        "Kenari {what} error (HTTP {status}){detail}. {hint}"
     )))
 }
 
@@ -627,11 +641,25 @@ mod tests {
             )
         });
         let err = client_for(&server, None).models().unwrap_err().to_string();
-        assert_eq!(err, "Kenari catalog error (HTTP 429): slow down");
+        assert_eq!(
+            err,
+            "Kenari catalog error (HTTP 429): slow down. Try again in a minute, or run: kenari status"
+        );
 
         let server = TestServer::start(|_| Reply::text(502, "<html>bad gateway</html>"));
         let err = client_for(&server, None).models().unwrap_err().to_string();
-        assert_eq!(err, "Kenari catalog error (HTTP 502)");
+        assert_eq!(
+            err,
+            "Kenari catalog error (HTTP 502). Try again in a minute, or run: kenari status"
+        );
+
+        let server =
+            TestServer::start(|_| Reply::json(404, r#"{"error":{"message":"no such route"}}"#));
+        let err = client_for(&server, None).models().unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "Kenari catalog error (HTTP 404): no such route. Check the gateway and your key with: kenari status"
+        );
     }
 
     #[test]
@@ -831,7 +859,10 @@ mod tests {
             .balance()
             .unwrap_err()
             .to_string();
-        assert_eq!(err, "Kenari account error (HTTP 500): balance read failed");
+        assert_eq!(
+            err,
+            "Kenari account error (HTTP 500): balance read failed. Try again in a minute, or run: kenari status"
+        );
     }
 
     #[test]
@@ -882,13 +913,107 @@ mod tests {
             .exchange_cli_code("c", "v")
             .unwrap_err()
             .to_string();
-        assert_eq!(err, "code expired");
+        assert_eq!(
+            err,
+            "login failed (HTTP 400): code expired. Run: kenari login to start over"
+        );
         let server = TestServer::start(|_| Reply::text(500, ""));
         let err = client_for(&server, None)
             .exchange_cli_code("c", "v")
             .unwrap_err()
             .to_string();
-        assert_eq!(err, "login failed (HTTP 500)");
+        assert_eq!(
+            err,
+            "login failed (HTTP 500). Run: kenari login to start over"
+        );
+    }
+
+    // ----- errors never carry a key (Astra core I3, review decision R5) -----
+
+    fn json_error(message: &str) -> String {
+        serde_json::json!({"error": {"message": message}}).to_string()
+    }
+
+    #[test]
+    fn a_server_diagnostic_that_echoes_the_current_key_is_redacted() {
+        let body = json_error(&format!("failed for Bearer {KEY}"));
+        let server = TestServer::start(move |_| Reply::json(500, &body));
+        let err = client_for(&server, Some(KEY))
+            .balance()
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("f4kef4ke"), "{err}");
+        assert!(err.contains("Bearer kn-****"), "{err}");
+        assert!(err.ends_with("run: kenari status"), "{err}");
+    }
+
+    #[test]
+    fn an_unrelated_key_in_a_diagnostic_is_redacted_too() {
+        let other = "kn-0123456789abcdef0123456789abcdef";
+        let body = json_error(&format!("duplicate of {other}"));
+        let server = TestServer::start(move |_| Reply::json(409, &body));
+        let err = client_for(&server, None).models().unwrap_err().to_string();
+        assert!(!err.contains("0123456789abcdef"), "{err}");
+        assert!(err.contains("kn-****"), "{err}");
+    }
+
+    #[test]
+    fn a_key_straddling_the_200_character_cut_is_not_half_shown() {
+        let message = format!("{}{KEY}", "x".repeat(195));
+        let body = json_error(&message);
+        let server = TestServer::start(move |_| Reply::json(500, &body));
+        let err = client_for(&server, Some(KEY))
+            .balance()
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("kn-f4"), "{err}");
+    }
+
+    #[test]
+    fn long_gateway_messages_are_capped_at_200_characters() {
+        let body = json_error(&"y".repeat(5000));
+        let server = TestServer::start(move |_| Reply::json(500, &body));
+        let err = client_for(&server, None).models().unwrap_err().to_string();
+        assert!(err.len() < 400, "{} chars", err.len());
+        assert!(
+            err.contains(&"y".repeat(200)) && !err.contains(&"y".repeat(201)),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn exchange_errors_are_redacted_capped_and_end_with_a_fix() {
+        let echoing = format!("bad request for {KEY}");
+        let server = TestServer::start(move |_| Reply::text(400, &echoing));
+        let err = client_for(&server, None)
+            .exchange_cli_code("c", "v")
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("f4kef4ke"), "{err}");
+        assert!(
+            err.contains("kn-****") && err.ends_with("Run: kenari login to start over"),
+            "{err}"
+        );
+
+        let server = TestServer::start(|_| Reply::text(502, &"<html>".repeat(1000)));
+        let err = client_for(&server, None)
+            .exchange_cli_code("c", "v")
+            .unwrap_err()
+            .to_string();
+        assert!(err.len() < 400, "{} chars", err.len());
+        assert!(err.ends_with("Run: kenari login to start over"), "{err}");
+    }
+
+    #[test]
+    fn a_malformed_account_body_that_echoes_a_key_is_redacted() {
+        // serde's "invalid type: string \"kn-...\"" would otherwise carry the value.
+        let body = format!(r#"{{"balance_micro_idr":"{KEY}"}}"#);
+        let server = TestServer::start(move |_| Reply::json(200, &body));
+        let err = client_for(&server, Some(KEY))
+            .balance()
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("f4kef4ke"), "{err}");
     }
 
     #[test]
