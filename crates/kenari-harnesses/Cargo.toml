@@ -12,6 +12,7 @@ kenari-core.workspace = true
 # Detection reads a config file through the probe and needs to know what it says (Vibe).
 kenari-edit.workspace = true
 kenari-plan.workspace = true
+kenari-edit.workspace = true
 semver.workspace = true
 serde_json.workspace = true
 

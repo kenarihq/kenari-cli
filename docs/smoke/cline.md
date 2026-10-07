@@ -135,6 +135,39 @@ temp dirs left: 0
 makes Cline reject the **whole file** and run on its account login, so the module writes only
 `tools`, `reasoning` and `vision`, and a test checks every catalog fixture against the list.
 
+## Reasoning levels and limits Cline accepts (R66)
+
+Taken 2026-10-07 on the same Cline 3.0.69 (a second install in the prefix `/tmp/m3fgcd`, wrapper as above), against a fake gateway that records the request body. First by hand: a one-provider `providers.json` whose only variation is one field, run with `CLINE_PROVIDER_SETTINGS_PATH=... CLINE_SESSION_BACKEND_MODE=local cline -P kenari -m agnes-2-0-flash:free --json "say hi"`; the line is what the gateway recorded (`requests=0` means the file was discarded and Cline fell back to its own account login):
+
+```text
+reasoning.effort = none        requests=1  reasoning_effort: (absent)
+reasoning.effort = minimal     requests=1  reasoning_effort: medium
+reasoning.effort = low         requests=1  reasoning_effort: low
+reasoning.effort = medium      requests=1  reasoning_effort: medium
+reasoning.effort = high        requests=1  reasoning_effort: high
+reasoning.effort = xhigh       requests=1  reasoning_effort: xhigh
+reasoning.effort = max         requests=1  reasoning_effort: medium
+reasoning.effort = ultra       requests=0
+(no reasoning object)          requests=1  reasoning_effort: (absent)
+maxTokens = 0                  requests=0
+contextWindow = 0              requests=0
+maxTokens 8192, contextWindow 100000   requests=1
+```
+
+So the file schema accepts seven levels and discards the whole file for any other word, but Cline sends `minimal` and `max` as `medium`, which silently changes what the person asked for. The module therefore writes only `none low medium high xhigh`, maps `minimal` to `low` and `max` to `xhigh` with a notice, drops any other word with a warning, and leaves out a limit that is not positive (the catalog keeps a published 0).
+
+Then through kenari (`kenari run cline --model gpt-5-chat-only --effort <level> -- --json "say hi"`, the catalog `fixture-extra.json`, the model publishing `low medium high`), before and after the change:
+
+```text
+--effort   before the change                       after
+max        reasoning_effort: medium                reasoning_effort: xhigh   note: effort max is sent to Cline as xhigh: Cline CLI 3.0.69 accepts max in its settings but sends it as medium
+minimal    reasoning_effort: medium                reasoning_effort: low     note: effort minimal is sent to Cline as low: ...
+high       reasoning_effort: high                  reasoning_effort: high
+xhigh      reasoning_effort: xhigh                 reasoning_effort: xhigh   (the model does not publish it: the gateway-adjusts warning, as before)
+none       (absent)                                (absent)
+ultra      requests=0 (file discarded)             reasoning_effort: (absent)   warning: ignoring effort "ultra": Cline CLI accepts none, low, medium, high, xhigh (minimal is sent as low, max as xhigh)
+```
+
 ## Verified, and what is not
 
 Verified by running 3.0.69: `CLINE_PROVIDER_SETTINGS_PATH` with a one-provider file, the

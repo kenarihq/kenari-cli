@@ -83,6 +83,31 @@ expression: "launch(&w, &[])"
               }
             ]
           }
+        },
+        {
+          "rel": ".env",
+          "content": {
+            "kind": "merge",
+            "format": "dot-env",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/KENARI_API_KEY"
+              },
+              {
+                "op": "remove",
+                "pointer": "/HERMES_INFERENCE_PROVIDER"
+              },
+              {
+                "op": "remove",
+                "pointer": "/HERMES_INFERENCE_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/HERMES_MODEL"
+              }
+            ]
+          }
         }
       ]
     }

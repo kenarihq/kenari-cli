@@ -1,6 +1,9 @@
 //! Plan snapshots over the shared catalog fixtures, unit tests for the `ModelSpec`
-//! renderer, and the key rules. Every behaviour named here was also run against the real
-//! binary (`docs/smoke/droid.md`).
+//! renderer, and the key rules. What was run against the real binary is what
+//! `docs/smoke/droid.md` records: the three wires, the key reference, headers and effort
+//! on the request. These tests assert more than that: `noImageSupport` and the model
+//! picker entries are the documented schema, and the smoke says it did not verify their
+//! effect.
 
 use std::path::PathBuf;
 

@@ -115,6 +115,43 @@ the plan, the same config file made the gateway answer **401 invalid key**: the 
 key was sent to Kenari. That is why the plan sets both variables, repeats them in the
 `--env-file`, and passes `--openai-api-base`.
 
+## What can still win over the plan (R69): read in source, not run
+
+The runs above show a `.env` (`OPENAI_API_KEY`, `OPENAI_API_BASE`) and a config file
+(`openai-api-key`, `openai-api-base`) losing to the plan. R69 asks the same of `api-key:` and
+`set-env:` in `~/.aider.conf.yml` and of `OPENAI_ORGANIZATION` in a `.env`. **These were not run:
+the session that wrote this section was refused permission to install aider-chat** (a `uv` tool
+install into a throwaway prefix, as the install section above), so the answers below are from
+reading the 0.86.2 wheel's `aider/main.py` and `args.py`, and the plan-level tests model that
+order. A later smoke (or the canary) should run the scenarios of the last paragraph.
+
+`main()` applies, in this order and unconditionally: the `.env` files (home, git root, launch
+directory, then `--env-file`, each with `override=True`), then the option parse (a flag over the
+`AIDER_*` variable over the config files), then each `set-env` entry, each `api-key` entry,
+`--openai-api-key`, `--openai-api-base`, and last `--openai-organization-id`. So:
+
+| layer | beats the plan? | why |
+|---|---|---|
+| `.env` with `OPENAI_API_KEY`, `OPENAI_API_BASE` | no (smoked) | `--env-file` is the last `.env` and repeats both |
+| `.env` with `OPENAI_ORGANIZATION` or `OPENAI_ORG_ID` | no, since the env file now empties both | before: the organization id was sent to Kenari as `OpenAI-Organization` |
+| config `openai-api-key`, `openai-api-base` | no (smoked) | `AIDER_OPENAI_API_KEY` and the flag |
+| config `set-env: OPENAI_API_KEY=...`, `api-key: openai=...` | no | written before `--openai-api-key`, which is `AIDER_OPENAI_API_KEY`, the plan's |
+| config `set-env: OPENAI_API_BASE=...` | no | written before `--openai-api-base`, the plan's flag |
+| config `set-env: OPENAI_ORGANIZATION=...` or `OPENAI_ORG_ID=...` | **yes** | written after every `.env`, so after the empty value in the env file |
+| config `openai-organization-id` | **yes** | the option is applied last |
+| `.env` `AIDER_SET_ENV`, `AIDER_OPENAI_ORGANIZATION_ID` | **yes**, as the two above | Aider reads `AIDER_*` variables from a loaded `.env` as options |
+
+The plan therefore refuses a launch (`kenari run aider`) when the home, git root or launch
+directory has a config or `.env` of the last three kinds, naming the file and the setting and
+never its value; the same two variables in the process environment are removed with the usual
+notice. The key and endpoint rows are not refused because nothing of theirs can be applied after
+the plan's own values. Whether the real Aider and litellm treat an empty `OPENAI_ORGANIZATION`
+as "no organization" (litellm's `get_secret("OPENAI_ORGANIZATION") or None`) is the one point
+the read leaves to a run; the scenarios for it: (1) a `.env` with `OPENAI_ORGANIZATION=org-x`
+and the gateway recording no `OpenAI-Organization` header; (2) `set-env: [OPENAI_ORGANIZATION=org-x]`
+in `~/.aider.conf.yml` and the launch refused; (3) `set-env: [OPENAI_API_KEY=sk-x]` and
+`api-key: [openai=sk-x]`, each with the gateway recording the Kenari key.
+
 ## Verified, and what is not
 
 Verified by running 0.86.2: the endpoint and key variables, `--model openai/<id>`,

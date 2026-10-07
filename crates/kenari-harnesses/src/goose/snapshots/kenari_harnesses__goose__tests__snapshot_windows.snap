@@ -42,7 +42,7 @@ expression: "view(&launch_on(Os::Windows, &w))"
   "shadows": [
     {
       "id": "home",
-      "real": "/win/AppData/Roaming/Block/goose",
+      "real": "C:\\Users\\u\\AppData\\Roaming/Block/goose",
       "files": [
         {
           "rel": "config/custom_providers/kenari.json",
@@ -53,7 +53,8 @@ expression: "view(&launch_on(Os::Windows, &w))"
               "engine": "openai",
               "display_name": "Kenari",
               "api_key_env": "KENARI_API_KEY",
-              "base_url": "https://kenari.id/v1",
+              "base_url": "https://kenari.id",
+              "base_path": "v1/chat/completions?",
               "requires_auth": true,
               "supports_streaming": true,
               "dynamic_models": false,

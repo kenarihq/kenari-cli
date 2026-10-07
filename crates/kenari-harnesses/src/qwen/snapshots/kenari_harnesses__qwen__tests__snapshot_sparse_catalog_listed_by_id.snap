@@ -51,7 +51,8 @@ expression: "view(&launch(&w, &[]))"
           }
         },
         "model": {
-          "name": "glm-5-2"
+          "name": "glm-5-2",
+          "baseUrl": "https://kenari.id/v1"
         }
       }
     }

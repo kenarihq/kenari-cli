@@ -52,7 +52,7 @@ HOME=h XDG_CONFIG_HOME=x    Config dir x/goose                   Sessions h/.loc
 HOME=h GOOSE_PATH_ROOT=r    Config dir r/config                  Sessions r/data/sessions                 Logs r/state/logs
 ```
 
-`ShadowSpec::real` mirrors one directory, and without a user-set `GOOSE_PATH_ROOT` the three are unrelated directories, so a `GOOSE_PATH_ROOT` shadow would start Goose with no sessions and no history. On Linux and macOS the plan therefore moves only the config, through `XDG_CONFIG_HOME` (Goose's `etcetera` strategy is XDG on both; the macOS part is from its source, not run), and mirrors the real `$XDG_CONFIG_HOME`. With the user's own `GOOSE_PATH_ROOT` the whole root is mirrored. On Windows the layout is `%APPDATA%\Block\goose\{config,data}`, which `GOOSE_PATH_ROOT` can mirror (not run, no Windows host).
+`ShadowSpec::real` mirrors one directory, and without a user-set `GOOSE_PATH_ROOT` the three are unrelated directories, so a `GOOSE_PATH_ROOT` shadow would start Goose with no sessions and no history. On Linux and macOS the plan therefore moves only the config, through `XDG_CONFIG_HOME` (Goose's `etcetera` strategy is XDG on both; the macOS part is from its source, not run), and mirrors the real `$XDG_CONFIG_HOME`. With the user's own `GOOSE_PATH_ROOT` the whole root is mirrored. On Windows the layout is `%APPDATA%\Block\goose\{config,data}`, which `GOOSE_PATH_ROOT` can mirror (not run, no Windows host). R63 (several shadows per launch) does not change this: shadows are separate directories, never siblings under one root, so they cannot stand in for `GOOSE_PATH_ROOT`'s three; and since each of Goose's three directories has its own XDG variable (`strings` of the 1.53.0 binary lists `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`), only the config home needs a shadow and sessions stay in the user's data directory, as the runs below show.
 
 ## Scenarios
 
@@ -152,7 +152,7 @@ POST /v1/messages 200
 
 `kenari run goose --model gpt-5-4-mini --effort high -- run -t "say hi" --no-session --no-profile`
 
-Goose's OpenAI engine picks Responses by itself for `gpt-5` names, so this goes to `POST /v1/responses`; `GOOSE_THINKING_EFFORT=high` shows as `reasoning.effort: high` (the first request is Goose's title request, which uses `none`).
+Goose's OpenAI engine picks Responses by itself for `gpt-5` names (taken before the plan set the wire; see "Chat or Responses" below for what the plan does now), so this went to `POST /v1/responses`; `GOOSE_THINKING_EFFORT=high` shows as `reasoning.effort: high` (the first request is Goose's title request, which uses `none`).
 
 ```
 listening on http://127.0.0.1:33343
@@ -170,6 +170,35 @@ POST /v1/responses 200
    [['authorization', 'kn-****'], ['x-kenari-client', 'kenari/0.1.0 goose/1.53.0']]
    {'model': 'gpt-5-4-mini', 'input': '...', 'store': False, 'reasoning': {'effort': 'high', 'summary': 'auto'}, 'max_output_tokens': 128000, 'stream': True}
 ```
+
+### Chat or Responses: the wire is set by the plan (gc F3)
+
+Taken 2026-10-07 on the same Goose 1.53.0 (copied to the prefix `/tmp/m3fgcd`), with the kenari binary built before and after the change. The first table is Goose's `openai` engine on a hand-written `custom_providers/kenari.json` (`base_url` the fake gateway's origin plus `/v1`, no kenari), one `goose run -t "say hi" --no-session --no-profile` per row, listing the path the gateway recorded:
+
+```text
+no base_path                  glm-5-2 gpt-4o gpt-4-1 gpt-oss-* codex-mini-latest claude-sonnet-5 kimi-k2   POST /v1/chat/completions
+no base_path                  o1 o3 o3-mini o4-mini gpt-5 gpt-5-chat gpt-5-codex gpt-5-4-mini gpt-5-5 gpt-6-sol    POST /v1/responses
+base_path v1/chat/completions (the default, any leading slash)    gpt-5-4-mini    POST /v1/responses   the name still decides
+base_path "v1/chat/completions?"                                  gpt-5-4-mini    POST /v1/chat/completions, body {messages, max_completion_tokens, reasoning_effort}
+base_path "v1/responses"                                          glm-5-2, gpt-5-4-mini    POST /v1/responses, body {input, max_output_tokens}
+base_path "chat/completions" or "responses", base_url ending /v1  POST /chat/completions or /responses       a base_path replaces the URL's path
+```
+
+So Goose chooses Responses by model name, unless `base_path` is set to something else than the default; a `base_path` replaces the path of `base_url` (a prefix such as `/pre/v1` is dropped), and a path ending in `responses` makes the engine speak Responses for every model of that provider. The plan therefore writes the origin as `base_url` and a `base_path` in every `openai` provider file: `v1/chat/completions?` for `kenari` (the same request, with an empty query, so it is not the default) and `v1/responses` for `kenari-responses`.
+
+Run: `docs/smoke/fixture-extra.json` (the `rich` catalog plus `resp-only-1`, served over `openai-responses` only, and `gpt-5-chat-only`, a GPT-named model served over `openai-chat` only). `kenari run goose --model <id> -- run -t "say hi" --no-session --no-profile`, the live catalog for the last row:
+
+```text
+                                   before the change                          after
+gpt-5-chat-only                    POST /v1/responses   (not served so)       POST /v1/chat/completions {'model': 'gpt-5-chat-only', 'messages': ..., 'reasoning_effort': 'low'}
+resp-only-1                        error: model `resp-only-1` cannot be used   kenari-responses: POST /v1/responses {'model': 'resp-only-1', 'input': ...}
+                                   with Goose: it is served over openai-responses
+agnes-2-0-flash:free (Chat)        POST /v1/chat/completions                    POST /v1/chat/completions
+claude-fable-5 (Messages)          POST /v1/messages                            POST /v1/messages
+gpt-5-4-mini --effort high (live)  POST /v1/responses, reasoning.effort high    kenari-responses: POST /v1/responses, {'reasoning': {'effort': 'high', 'summary': 'auto'}, 'max_output_tokens': 128000}
+```
+
+Every request carried `kn-****` and `X-Kenari-Client: kenari/0.1.0 goose/1.53.0`. The module sends the OpenAI families Goose itself would send over Responses (`o1`.., `gpt-5*`, `gpt-6*`) over Responses when the gateway lists it, so the GPT row behaves as before; `gpt-oss-*` and older models stay on Chat. A family missed by that rule goes over Chat, which `base_path` now makes certain.
 
 ### The user's own `GOOSE_PATH_ROOT`
 
@@ -270,7 +299,7 @@ GET /v1/models 200
 
 ## Findings checked against the real binary
 
-- A `custom_providers/*.json` with `engine: openai`, `api_key_env`, `base_url` ending in `/v1`, `dynamic_models: false` and a `models` list holding only `name`, `context_limit` and `reasoning` is accepted; `GOOSE_PROVIDER=kenari GOOSE_MODEL=<id>` selects it with no config file. `engine: anthropic` with the root URL posts to `/v1/messages`. A hyphen in the provider id (`kenari-messages`) is accepted.
+- A `custom_providers/*.json` with `engine: openai`, `api_key_env`, `base_url` the origin with a `base_path` (earlier runs of this page: `base_url` ending in `/v1` and no path), `dynamic_models: false` and a `models` list holding only `name`, `context_limit` and `reasoning` is accepted; `GOOSE_PROVIDER=kenari GOOSE_MODEL=<id>` selects it with no config file. `engine: anthropic` with the root URL posts to `/v1/messages`. A hyphen in the provider id (`kenari-messages`) is accepted.
 - The key is read from `KENARI_API_KEY` through `api_key_env` (the environment wins over the keyring, so no keyring was needed).
 - `headers` become request headers (`X-Kenari-Client`).
 - Goose has no per-model field for images, output limit, tools or documents. The output limit is its own default (`max_tokens` 131072 on Chat, `max_tokens` 128000 on Messages, `max_output_tokens` 128000 on Responses in the runs above).

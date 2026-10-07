@@ -105,7 +105,7 @@ POST /v1/messages 200
 
 ### Responses (`wireApi: responses`)
 
-`docs/smoke/fixture-extra.json` is the `rich` catalog plus `resp-only-1`, a model that publishes only `openai-responses`.
+`docs/smoke/fixture-extra.json` is the `rich` catalog plus `resp-only-1`, a model that publishes only `openai-responses` (and `gpt-5-chat-only`, which publishes only `openai-chat`, used by the Goose and Cline pages).
 
 `FIXTURE=docs/smoke/fixture-extra.json`, `kenari run qwen --model resp-only-1 --effort high -- -p "say hi"`
 
@@ -203,6 +203,37 @@ GET /v1/models 200
 ```
 
 The settings file is mode 600, holds no `kn-` text, and names the key only as `envKey: "KENARI_API_KEY"` on each entry (72 here). The key is in the child's environment under that one name.
+
+## Inherited settings do not beat the plan (R65)
+
+Taken 2026-10-07 on Qwen Code 0.25.0 with a second fake gateway B standing for "another service", the same install copied to a prefix (`/tmp/m3fgcd`), and the kenari binary built before the fix (`pre`) and after it (`post`) from this branch. Each scenario has a fresh `$HOME`, `KENARI_HOME` and fake gateways; the driver is `qwen-pre.sh` of that prefix, which uses the preamble of this directory's README. A is the gateway kenari points at; the line lists what each gateway recorded (`method path status`, auth and attribution headers, the request fields that matter).
+
+**1. A same-id provider of the user's at another address.** `~/.qwen/settings.json` holds an `openai` entry `glm-5-2` with `baseUrl` B and `envKey` `OTHER_KEY`, plus `model.name = glm-5-2` and `model.baseUrl` = B (what Qwen's `/model` persists after a pick). `kenari run qwen --model glm-5-2 -- -p "say hi"`.
+
+```text
+pre   A: (nothing)       B: POST /v1/chat/completions 401 ... {'model': 'glm-5-2', 'max_tokens': 64000}
+post  A: POST /v1/chat/completions 200 {'authorization': 'kn-****', 'x-kenari-client': 'kenari/0.1.0 qwen/0.25.0'} {'model': 'glm-5-2', ...}   B: (nothing)
+```
+
+Before the fix the session went to the user's other service with their other key (B answers 401 only because it is a fake gateway that accepts nothing but `kn-` keys). The plan now writes `model.baseUrl` (the default model's route) beside `model.name`.
+
+**2. `/effort` saved as `model.reasoningEffort`.** `~/.qwen/settings.json` is `{"model": {"reasoningEffort": "low"}}`; `FIXTURE=rich.json`, `kenari run qwen --model claude-fable-5 --effort max -- -p "say hi"`.
+
+```text
+pre   POST /v1/messages 200 ... {'model': 'claude-fable-5', 'thinking': {'type': 'adaptive', ...}, 'output_config': {'effort': 'low'}}
+post  note: your Qwen settings set reasoningEffort to low (/effort); this session uses max, the effort you chose
+      POST /v1/messages 200 ... {'model': 'claude-fable-5', 'thinking': {'type': 'adaptive', ...}, 'output_config': {'effort': 'max'}}
+```
+
+**3. A project-defined provider.** `./.qwen/settings.json` in the launch directory holds an `openai` entry `project-model` at B (`envKey` `OTHER_KEY`). `kenari run qwen --model glm-5-2 -- -m project-model -p "say hi"`.
+
+```text
+pre   A: POST /v1/chat/completions 200 {'model': 'agnes-2-0-flash:free', ...}   B: (nothing)     the project model was not in the registry; Qwen fell back
+post  note: this project's .qwen/settings.json defines model providers; they are listed after Kenari's in /model (Qwen's workspace trust is not checked here)
+      B: POST /v1/chat/completions 401 ... {'model': 'project-model', 'max_tokens': 32000}        the project's model is reached
+```
+
+Not run against the real binary: the same model over both wires (the dedupe of R65 follows the route identity `model-providers.md` documents, tested in the unit tests only; a headless run cannot choose a route), the interactive `/model` and `/effort`, and a Qwen workspace marked untrusted.
 
 ## Findings checked against the real binary
 

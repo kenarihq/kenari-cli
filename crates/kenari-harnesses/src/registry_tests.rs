@@ -483,7 +483,9 @@ fn a_model_with_no_protocol_or_no_chat_endpoint_is_refused_and_never_listed() {
     let mut wrong = Vec::new();
     for h in model_harnesses() {
         let id = h.meta().id;
-        for bad in ["mute-1", "pic-1"] {
+        // `gpt-image-2` is the rich fixture's own image model (gc F4): the real parser's
+        // output, not only a hand-written entry.
+        for bad in ["mute-1", "pic-1", "gpt-image-2"] {
             let named = launch_on(
                 h,
                 awkward_catalog(),

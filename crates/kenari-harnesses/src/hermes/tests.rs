@@ -202,6 +202,85 @@ fn small_model_is_not_an_option_of_hermes() {
     );
 }
 
+// --- R64: the .env Hermes loads with override --------------------------------------
+
+/// What Hermes's dotenv load leaves in the environment: the process environment, then
+/// the home's `.env` over it (`load_hermes_dotenv`, `override=True`: `hermes_cli/
+/// env_loader.py`, read in the 2026-10 checkout), every assignment replacing what is
+/// there. A key the file does not set stays as the process had it (the one clearing step
+/// there is limited to Copilot's ACP variables).
+fn hermes_loads(
+    process: &[(&str, &str)],
+    dotenv: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let mut env: std::collections::BTreeMap<String, String> = process
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let file = kenari_edit::parse(Format::DotEnv, dotenv).expect("a dotenv file");
+    for (k, v) in file.as_object().unwrap() {
+        env.insert(k.clone(), v.as_str().unwrap().to_string());
+    }
+    env
+}
+
+const STALE_DOTENV: &str = "# mine\nKENARI_API_KEY=kn-stale-key-0000\nHERMES_INFERENCE_PROVIDER=openrouter\nHERMES_INFERENCE_MODEL=some/model\nHERMES_MODEL=other\nWORK_KEY=work-secret\nexport SPACED=\"two words # kept\"\nQUOTED='single $quoted'\n";
+
+#[test]
+fn the_shadow_owns_the_dotenv_and_a_stale_key_in_it_no_longer_wins() {
+    let plan = launch(&world("live", Some("glm-5-2")), &[]);
+    // What the user's linked `.env` would do: the stale key replaces the current one.
+    let linked = hermes_loads(&[("KENARI_API_KEY", "kn-current")], STALE_DOTENV);
+    assert_eq!(linked["KENARI_API_KEY"], "kn-stale-key-0000", "the hazard");
+    // What the shadow's copy does.
+    let owned = crate::gwmodel::testing::merged(&plan, ".env", STALE_DOTENV);
+    let loaded = hermes_loads(&[("KENARI_API_KEY", "kn-current")], &owned);
+    assert_eq!(loaded["KENARI_API_KEY"], "kn-current");
+    for name in OVERRIDES {
+        assert!(!loaded.contains_key(name), "{name} came back from the file");
+    }
+    // Everything else in the user's file is kept, values intact.
+    assert_eq!(loaded["WORK_KEY"], "work-secret");
+    assert_eq!(loaded["SPACED"], "two words # kept");
+    assert_eq!(loaded["QUOTED"], "single $quoted");
+}
+
+#[test]
+fn a_missing_or_empty_dotenv_gets_an_empty_copy_and_nothing_is_invented() {
+    let plan = launch(&world("live", Some("glm-5-2")), &[]);
+    for user in ["", "  \n"] {
+        let owned = crate::gwmodel::testing::merged(&plan, ".env", user);
+        assert!(owned.trim().is_empty(), "{owned:?}");
+    }
+}
+
+#[test]
+fn the_dotenv_edits_only_remove_the_four_variables_and_never_write_a_key() {
+    let plan = launch(&world("live", Some("glm-5-2")), &[]);
+    let file = &plan.shadows[0].files[1];
+    let ShadowContent::Merge { format, edits } = &file.content else {
+        panic!("the .env is a merge");
+    };
+    assert_eq!(*format, Format::DotEnv);
+    let mut removed: Vec<&str> = edits
+        .iter()
+        .map(|e| match e {
+            Edit::Remove { pointer } => pointer.trim_start_matches('/'),
+            other => panic!("only removals: {other:?}"),
+        })
+        .collect();
+    removed.sort_unstable();
+    assert_eq!(
+        removed,
+        [
+            "HERMES_INFERENCE_MODEL",
+            "HERMES_INFERENCE_PROVIDER",
+            "HERMES_MODEL",
+            "KENARI_API_KEY"
+        ]
+    );
+}
+
 // --- the plan -------------------------------------------------------------------
 
 #[test]
@@ -243,8 +322,10 @@ fn the_plan_shadows_the_home_and_hands_hermes_the_key_by_variable() {
     assert_eq!(env["KENARI_API_KEY"], "<key>");
     let shadow = plan.shadows.first().unwrap();
     assert_eq!(shadow.real, PathBuf::from("/home/u/.hermes"));
-    assert_eq!(shadow.files.len(), 1);
+    // `config.yaml` and `.env` are the two files the plan owns (R64).
+    assert_eq!(shadow.files.len(), 2);
     assert_eq!(shadow.files[0].rel, PathBuf::from("config.yaml"));
+    assert_eq!(shadow.files[1].rel, PathBuf::from(".env"));
     assert!(plan.temp_files.is_empty());
     assert!(plan.router.is_none());
 }
@@ -587,6 +668,13 @@ fn the_guide_shows_the_provider_block_with_the_gateways_url() {
     assert!(text.contains("api: https://kenari.id/v1"), "{text}");
     assert!(text.contains("key_env: KENARI_API_KEY"), "{text}");
     assert!(text.contains("supports_vision: true"), "{text}");
+    // The model of a kenari session is chosen with `kenari run hermes --model`: after
+    // the shorthand `kenari hermes`, every word belongs to Hermes.
+    assert!(
+        text.contains("`kenari run hermes --model claude-fable-5`"),
+        "{text}"
+    );
+    assert!(text.contains(".env"), "{text}");
 }
 
 // --- snapshots --------------------------------------------------------------------------------
@@ -617,6 +705,15 @@ fn snapshot_the_live_catalog_with_a_short_preset_and_a_stale_environment() {
         "deepseek-v4-flash".into(),
     ]);
     insta::assert_json_snapshot!(launch(&w, &[]));
+}
+
+#[test]
+fn snapshot_the_empty_catalog_is_an_error_not_a_plan() {
+    let err = world("empty", Some("glm-5-2"))
+        .launch(&Hermes, &[])
+        .unwrap_err()
+        .to_string();
+    insta::assert_snapshot!(err);
 }
 
 #[test]

@@ -1,7 +1,15 @@
 //! Plan snapshots over the shared catalog fixtures, unit tests for the `ModelSpec`
-//! renderer and the config-directory modes, and the key rules. Every behaviour named
-//! here except the Windows mode was also run against the real binary
-//! (`docs/smoke/goose.md`).
+//! renderer and the config-directory modes, and the key rules. What was run against the
+//! real binary is what `docs/smoke/goose.md` records (Linux, `goose run`): the provider
+//! files, the three wires, the config-directory modes for `XDG_CONFIG_HOME` and the
+//! user's `GOOSE_PATH_ROOT`. The Windows and macOS layouts are derived from Goose's and
+//! `etcetera`'s source and were not run, and the interactive session was not driven.
+//!
+//! Which directory variable counts as absolute depends on the OS the plan is for, not on
+//! the host (`is_absolute`), so the layout tests build their paths per OS (`abs`) and run
+//! on every host. The tests that assert POSIX path literals, or snapshot a plan that
+//! serializes host-joined paths, are `#[cfg(unix)]`: on a Windows runner the same joins
+//! spell `\` and the snapshots would differ for that reason alone.
 
 use std::path::PathBuf;
 
@@ -84,7 +92,52 @@ fn mode(os: Os, env: &[(&str, &str)]) -> Mode {
     Mode::of(os, Path::new("/home/u"), &|name| env.get(name).cloned())
 }
 
+/// A directory a user of `os` would write: POSIX on Linux and macOS, drive-letter on Windows.
+fn abs(os: Os, rest: &str) -> String {
+    match os {
+        Os::Windows => format!("C:\\{}", rest.replace('/', "\\")),
+        Os::Linux | Os::MacOs => format!("/{rest}"),
+    }
+}
+
 #[test]
+fn each_os_reads_directory_variables_by_its_own_rules_whatever_host_runs_the_plan() {
+    // `Path::is_absolute` follows the host, so a Windows plan built on Linux (or by a
+    // test) used to reject `C:\...` and a native Windows runner rejected `/data/goose`.
+    let appdata = abs(Os::Windows, "Users/u/AppData/Roaming");
+    let m = mode(Os::Windows, &[("APPDATA", &appdata)]);
+    assert_eq!(
+        m.real(),
+        Path::new(&appdata).join("Block").join("goose"),
+        "{m:?}"
+    );
+    let root = abs(Os::Windows, "data/goose");
+    let m = mode(Os::Windows, &[("GOOSE_PATH_ROOT", &root)]);
+    assert_eq!(
+        m,
+        Mode::PathRoot {
+            real: PathBuf::from(&root)
+        }
+    );
+    // On Windows a drive-less rooted path is not absolute, UNC and `C:/` are.
+    for (text, ok) in [
+        ("/data/goose", false),
+        ("data\\goose", false),
+        ("C:data", false),
+        ("C:/data/goose", true),
+        ("\\\\server\\share\\goose", true),
+    ] {
+        assert_eq!(is_absolute(Os::Windows, text), ok, "{text}");
+    }
+    // And on the others only a leading slash is.
+    for os in [Os::Linux, Os::MacOs] {
+        assert!(is_absolute(os, "/data/goose"));
+        assert!(!is_absolute(os, "C:\\data") && !is_absolute(os, "data"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn on_linux_and_macos_only_the_config_directory_is_moved() {
     for os in [Os::Linux, Os::MacOs] {
         let m = mode(os, &[]);
@@ -103,6 +156,7 @@ fn on_linux_and_macos_only_the_config_directory_is_moved() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_relative_directory_variable_is_ignored_as_goose_does() {
     let m = mode(
         Os::Linux,
@@ -118,41 +172,49 @@ fn a_relative_directory_variable_is_ignored_as_goose_does() {
 #[test]
 fn a_users_goose_path_root_is_mirrored_whole_on_every_os() {
     for os in [Os::Linux, Os::MacOs, Os::Windows] {
+        let root = abs(os, "data/goose");
         let m = mode(
             os,
             &[
-                ("GOOSE_PATH_ROOT", "/data/goose"),
-                ("XDG_CONFIG_HOME", "/xdg"),
+                ("GOOSE_PATH_ROOT", &root),
+                ("XDG_CONFIG_HOME", &abs(os, "xdg")),
             ],
         );
         assert_eq!(
             m,
             Mode::PathRoot {
-                real: PathBuf::from("/data/goose")
+                real: PathBuf::from(&root)
             }
         );
         assert_eq!(m.env_name(), "GOOSE_PATH_ROOT");
-        assert_eq!(m.config_dir(), PathBuf::from("/data/goose/config"));
+        assert_eq!(m.config_dir(), Path::new(&root).join("config"));
     }
 }
 
 #[test]
 fn on_windows_goose_is_moved_as_a_whole_under_appdata() {
-    let m = mode(Os::Windows, &[("APPDATA", "/win/AppData/Roaming")]);
+    let appdata = abs(Os::Windows, "Users/u/AppData/Roaming");
+    let m = mode(Os::Windows, &[("APPDATA", &appdata)]);
     assert_eq!(
         m,
         Mode::PathRoot {
-            real: PathBuf::from("/win/AppData/Roaming/Block/goose")
+            real: Path::new(&appdata).join("Block").join("goose")
         }
     );
     // Without APPDATA the conventional location under the home directory is used.
     let m = mode(Os::Windows, &[]);
-    assert_eq!(m.real(), Path::new("/home/u/AppData/Roaming/Block/goose"));
+    let expected = Path::new("/home/u")
+        .join("AppData")
+        .join("Roaming")
+        .join("Block")
+        .join("goose");
+    assert_eq!(m.real(), expected);
 }
 
 // ---- detection ----
 
 #[test]
+#[cfg(unix)]
 fn detection_finds_the_binary_the_version_and_the_config_file() {
     let bare = FakeProbe::new();
     let detection = Goose.detect(&bare, Depth::Full);
@@ -197,6 +259,7 @@ fn the_tested_range_is_the_release_the_module_ran_against_and_stops_below_the_ne
 // ---- the plan ----
 
 #[test]
+#[cfg(unix)]
 fn the_plan_adds_an_owned_provider_file_to_a_mirror_of_the_config_directory() {
     let w = with_model("live", "glm-5-2");
     let plan = launch(&w, &["session", "--name", "x"]);
@@ -206,11 +269,18 @@ fn the_plan_adds_an_owned_provider_file_to_a_mirror_of_the_config_directory() {
         crate::testkit::render_args(&plan),
         ["session", "--name", "x"]
     );
+    // One shadow, of the config home only: sessions (`XDG_DATA_HOME`) and logs
+    // (`XDG_STATE_HOME`) stay where the user has them.
+    assert_eq!(plan.shadows.len(), 1);
+    for name in ["XDG_DATA_HOME", "XDG_STATE_HOME", "GOOSE_PATH_ROOT"] {
+        assert!(env_of(&plan, name).is_none(), "{name}");
+    }
     let shadow = plan.shadows.first().unwrap();
     assert_eq!(shadow.real, PathBuf::from("/home/u/.config"));
     let files = files(&plan);
-    // The live catalog has Anthropic's models, which get their own provider.
-    assert_eq!(files.len(), 2);
+    // The live catalog has Anthropic's models, which get their own provider, and
+    // OpenAI's, which are served over Responses.
+    assert_eq!(files.len(), 3);
     assert_eq!(
         env_of(&plan, "XDG_CONFIG_HOME"),
         Some(&EnvValue::ShadowPath(ShadowId("home")))
@@ -229,6 +299,7 @@ fn the_plan_adds_an_owned_provider_file_to_a_mirror_of_the_config_directory() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_owned_file_sits_where_goose_looks_for_custom_providers() {
     let plan = launch(&with_model("rich", "agnes-2-0-flash:free"), &[]);
     let names: Vec<String> = files(&plan).into_iter().map(|(n, _)| n).collect();
@@ -297,33 +368,140 @@ fn a_provider_with_no_models_is_not_written() {
     assert!(files[0].0.ends_with("/kenari.json"));
 }
 
+/// What Goose 1.53.0's `openai` engine does with a custom provider (observed on the
+/// real binary, `docs/smoke/goose.md`, "Chat or Responses"): the request goes to
+/// `<origin>/<base_path>`. With no `base_path`, or the default `v1/chat/completions`,
+/// the engine chooses by model name: Responses for `o3` and `gpt-5*`, Chat for the
+/// rest. Any other `base_path` is used as given, the engine then speaks Responses when
+/// it ends in `responses` and Chat otherwise, and the model's name no longer matters.
+/// The query part is not a path: `v1/chat/completions?` is the path `/v1/chat/completions`
+/// and is not the default.
+fn goose_wire(file: &Value, model: &str) -> (String, Protocol) {
+    if file["engine"] == "anthropic" {
+        return ("/v1/messages".into(), Protocol::AnthropicMessages);
+    }
+    let by_name = |model: &str| {
+        if model == "o3" || model.starts_with("gpt-5") {
+            "v1/responses"
+        } else {
+            "v1/chat/completions"
+        }
+    };
+    let configured = file["base_path"]
+        .as_str()
+        .map(|p| p.trim_start_matches('/'))
+        .filter(|p| *p != "v1/chat/completions");
+    let path = configured.unwrap_or_else(|| by_name(model));
+    let protocol = if path.ends_with("responses") {
+        Protocol::OpenAiResponses
+    } else {
+        Protocol::OpenAiChat
+    };
+    (
+        format!("/{}", path.split('?').next().unwrap_or(path)),
+        protocol,
+    )
+}
+
 #[test]
-fn responses_only_models_are_left_out_with_a_note_and_refused_as_the_default() {
+fn every_provider_file_makes_goose_speak_the_protocol_kenari_picked_for_each_model() {
+    // A GPT-named model the gateway serves over Chat only is the case Goose's own
+    // by-name choice gets wrong: it would post to /v1/responses.
     let w = World::new(specs(vec![
+        json!({"id": "gpt-5-4-mini", "owned_by": "openai", "endpoints": ["chat"], "protocols": ["openai-chat"]}),
+        json!({"id": "o3", "endpoints": ["chat"], "protocols": ["openai-chat"]}),
+        json!({"id": "gpt-5-both", "owned_by": "openai", "endpoints": ["chat"], "protocols": ["openai-chat", "openai-responses"]}),
+        json!({"id": "resp-only", "endpoints": ["chat"], "protocols": ["openai-responses"]}),
+        json!({"id": "glm-5-2", "endpoints": ["chat"], "protocols": ["openai-chat"]}),
+        json!({"id": "claude-x", "owned_by": "anthropic", "endpoints": ["chat"], "protocols": ["anthropic-messages"]}),
+    ]));
+    let plan = launch(&w, &[]);
+    let origin = gateway().origin();
+    let mut seen = 0;
+    for (name, file) in files(&plan) {
+        for model in file["models"].as_array().unwrap() {
+            let id = model["name"].as_str().unwrap();
+            let (path, wire) = goose_wire(&file, id);
+            let expected = match (id, name.rsplit('/').next().unwrap()) {
+                ("claude-x", "kenari-messages.json") => Protocol::AnthropicMessages,
+                ("claude-x", other) => panic!("{id} in {other}"),
+                ("resp-only" | "gpt-5-both", "kenari-responses.json") => Protocol::OpenAiResponses,
+                (_, "kenari.json") => Protocol::OpenAiChat,
+                (id, other) => panic!("{id} in {other}"),
+            };
+            assert_eq!(wire, expected, "{id} in {name}: Goose posts to {path}");
+            assert!(
+                file["base_url"].as_str().unwrap().starts_with(&origin),
+                "{file}"
+            );
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 6);
+}
+
+#[test]
+fn a_model_only_served_over_responses_gets_the_responses_provider_and_can_be_the_default() {
+    let mut w = World::new(specs(vec![
         json!({"id": "g", "endpoints": ["chat"], "protocols": ["openai-chat"]}),
         json!({"id": "r", "endpoints": ["chat"], "protocols": ["openai-responses"]}),
     ]));
-    let plan = launch(&w, &[]);
-    let listed = files(&plan)[0].1["models"].to_string();
-    assert!(
-        listed.contains("\"g\"") && !listed.contains("\"r\""),
-        "{listed}"
-    );
-    assert!(
-        all_notice_text(&plan).contains(
-            "1 Kenari model left out: r offers no protocol Goose speaks (openai-chat or anthropic-messages)"
-        ),
-        "{}",
-        all_notice_text(&plan)
-    );
-
-    let mut w = w;
     w.choices.model = Some("r".into());
-    let err = w.launch(&Goose, &[]).unwrap_err().to_string();
-    assert!(
-        err.contains("model `r` cannot be used with Goose: it is served over openai-responses, and Goose speaks openai-chat or anthropic-messages"),
-        "{err}"
+    let plan = launch(&w, &[]);
+    assert_eq!(
+        env_of(&plan, "GOOSE_PROVIDER"),
+        Some(&EnvValue::Lit("kenari-responses".into()))
     );
+    let files = files(&plan);
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "goose/custom_providers/kenari.json",
+            "goose/custom_providers/kenari-responses.json"
+        ]
+    );
+    let responses = &files[1].1;
+    assert_eq!(responses["engine"], "openai");
+    assert_eq!(responses["base_path"], "v1/responses");
+    assert_eq!(responses["models"][0]["name"], "r");
+    assert_eq!(responses["api_key_env"], "KENARI_API_KEY");
+    assert!(all_notice_text(&plan).is_empty());
+}
+
+#[test]
+fn an_openai_model_that_speaks_both_goes_over_responses_as_goose_would_pick_it() {
+    let mut w = World::new(specs(vec![json!({
+        "id": "gpt-5-both", "owned_by": "openai", "endpoints": ["chat"],
+        "protocols": ["openai-chat", "openai-responses"],
+    })]));
+    w.choices.model = Some("gpt-5-both".into());
+    let plan = launch(&w, &[]);
+    assert_eq!(
+        env_of(&plan, "GOOSE_PROVIDER"),
+        Some(&EnvValue::Lit("kenari-responses".into()))
+    );
+}
+
+#[test]
+fn only_the_families_goose_itself_sends_over_responses_are_moved_off_chat() {
+    // Open-weight and older OpenAI models that list both stay on Chat, which is what
+    // Goose did for them by name.
+    for (id, wire) in [
+        ("gpt-oss-120b", "kenari.json"),
+        ("gpt-4-1", "kenari.json"),
+        ("o4-mini", "kenari-responses.json"),
+        ("gpt-6-sol", "kenari-responses.json"),
+    ] {
+        let mut w = World::new(specs(vec![json!({
+            "id": id, "owned_by": "openai", "endpoints": ["chat"],
+            "protocols": ["openai-chat", "openai-responses"],
+        })]));
+        w.choices.model = Some(id.into());
+        let files = files(&launch(&w, &[]));
+        assert_eq!(files.len(), 1, "{id}");
+        assert!(files[0].0.ends_with(wire), "{id} in {}", files[0].0);
+    }
 }
 
 #[test]
@@ -406,13 +584,11 @@ fn effort_becomes_goose_thinking_effort_and_an_unknown_level_is_dropped_with_a_w
 
 #[test]
 fn on_windows_the_whole_goose_directory_moves_and_the_agents_directory_is_said_to_be_hidden() {
-    let w = with_model("rich", "agnes-2-0-flash:free").env("APPDATA", "/win/AppData/Roaming");
+    let appdata = abs(Os::Windows, "Users/u/AppData/Roaming");
+    let w = with_model("rich", "agnes-2-0-flash:free").env("APPDATA", &appdata);
     let plan = launch_on(Os::Windows, &w);
     let shadow = plan.shadows.first().unwrap();
-    assert_eq!(
-        shadow.real,
-        PathBuf::from("/win/AppData/Roaming/Block/goose")
-    );
+    assert_eq!(shadow.real, Path::new(&appdata).join("Block").join("goose"));
     assert_eq!(
         env_of(&plan, "GOOSE_PATH_ROOT"),
         Some(&EnvValue::ShadowPath(ShadowId("home")))
@@ -420,7 +596,7 @@ fn on_windows_the_whole_goose_directory_moves_and_the_agents_directory_is_said_t
     assert!(all_notice_text(&plan).contains("skills and plugins under ~/.agents are not visible"));
     assert_key_discipline(&plan);
     // A user's own GOOSE_PATH_ROOT already contains `.agents`, so nothing is hidden.
-    let w = w.env("GOOSE_PATH_ROOT", "/data/goose");
+    let w = w.env("GOOSE_PATH_ROOT", &abs(Os::Windows, "data/goose"));
     let plan = launch_on(Os::Windows, &w);
     assert!(!all_notice_text(&plan).contains(".agents"));
 }
@@ -428,7 +604,7 @@ fn on_windows_the_whole_goose_directory_moves_and_the_agents_directory_is_said_t
 // ---- the renderer, cell by cell ----
 
 #[test]
-fn the_openai_engine_gets_the_v1_base_the_anthropic_engine_the_root() {
+fn the_openai_engine_gets_the_origin_and_its_own_path_the_anthropic_engine_the_root() {
     let m = spec(json!({"id": "m"}));
     let chat = render_provider(
         &gateway(),
@@ -439,7 +615,11 @@ fn the_openai_engine_gets_the_v1_base_the_anthropic_engine_the_root() {
         &[],
     );
     assert_eq!(chat["engine"], "openai");
-    assert_eq!(chat["base_url"], "https://kenari.id/v1");
+    // A `base_path` replaces the path of the URL, so the URL is the origin; the path is
+    // the default Chat path made not-the-default, which keeps Goose from choosing
+    // Responses by model name.
+    assert_eq!(chat["base_url"], "https://kenari.id");
+    assert_eq!(chat["base_path"], "v1/chat/completions?");
     let messages = render_provider(
         &gateway(),
         "kenari-messages",
@@ -452,7 +632,18 @@ fn the_openai_engine_gets_the_v1_base_the_anthropic_engine_the_root() {
     assert_eq!(messages["base_url"], "https://kenari.id");
     let local = Gateway::parse("http://127.0.0.1:8123", true).unwrap();
     let v = render_provider(&local, "kenari", "Kenari", Protocol::OpenAiChat, &[&m], &[]);
-    assert_eq!(v["base_url"], "http://127.0.0.1:8123/v1");
+    assert_eq!(v["base_url"], "http://127.0.0.1:8123");
+    assert_eq!(v["base_path"], "v1/chat/completions?");
+    let responses = render_provider(
+        &local,
+        "kenari-responses",
+        "Kenari (Responses)",
+        Protocol::OpenAiResponses,
+        &[&m],
+        &[],
+    );
+    assert_eq!(responses["base_url"], "http://127.0.0.1:8123");
+    assert_eq!(responses["base_path"], "v1/responses");
 }
 
 #[test]
@@ -544,7 +735,14 @@ fn the_guide_documents_the_env_only_fallback_and_the_owned_file() {
         "{text}"
     );
     assert!(text.contains("custom_providers/kenari.json"));
-    assert!(text.contains("\"base_url\": \"https://kenari.id/v1\""));
+    // The file fixes the wire with `base_path`, which replaces the URL's path.
+    assert!(
+        text.contains(
+            "\"base_url\": \"https://kenari.id\", \"base_path\": \"v1/chat/completions?\""
+        ),
+        "{text}"
+    );
+    assert!(text.contains("base_path \"v1/responses\""), "{text}");
     assert!(!text.contains("kn-"));
     assert!(!guide.links.is_empty());
 }
@@ -552,18 +750,21 @@ fn the_guide_documents_the_env_only_fallback_and_the_owned_file() {
 // ---- snapshots ----
 
 #[test]
+#[cfg(unix)]
 fn snapshot_rich_catalog_with_a_messages_default() {
     let w = with_model("rich", "claude-fable-5");
     insta::assert_json_snapshot!(view(&launch(&w, &["session"])));
 }
 
 #[test]
+#[cfg(unix)]
 fn snapshot_rich_catalog_on_a_users_goose_path_root() {
     let w = with_model("rich", "agnes-2-0-flash:free").env("GOOSE_PATH_ROOT", "/data/goose");
     insta::assert_json_snapshot!(view(&launch(&w, &[])));
 }
 
 #[test]
+#[cfg(unix)]
 fn snapshot_sparse_catalog_listed_by_id() {
     let mut w = with_model("sparse", "glm-5-2");
     w.choices.preset = Preset::Ids(vec!["glm-5-2".into(), "mystery".into()]);
@@ -571,6 +772,7 @@ fn snapshot_sparse_catalog_listed_by_id() {
 }
 
 #[test]
+#[cfg(unix)]
 fn snapshot_live_catalog_with_an_effort_and_a_local_gateway() {
     let mut w = with_model("live", "claude-sonnet-5");
     w.choices.effort = Some(Effort("high".into()));
@@ -580,8 +782,10 @@ fn snapshot_live_catalog_with_an_effort_and_a_local_gateway() {
 }
 
 #[test]
+#[cfg(unix)]
 fn snapshot_windows() {
-    let w = with_model("rich", "agnes-2-0-flash:free").env("APPDATA", "/win/AppData/Roaming");
+    let appdata = abs(Os::Windows, "Users/u/AppData/Roaming");
+    let w = with_model("rich", "agnes-2-0-flash:free").env("APPDATA", &appdata);
     insta::assert_json_snapshot!(view(&launch_on(Os::Windows, &w)));
 }
 

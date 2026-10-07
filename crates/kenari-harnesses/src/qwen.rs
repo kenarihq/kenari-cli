@@ -8,18 +8,35 @@
 //! ```json
 //! { "modelProviders": { "openai": [ ... ], "anthropic": [ ... ] },
 //!   "security": { "auth": { "selectedType": "openai" } },
-//!   "model": { "name": "<default model id>" } }
+//!   "model": { "name": "<default model id>", "baseUrl": "<its base URL>",
+//!              "reasoningEffort": "<the pin, only to replace the user's own>" } }
 //! ```
 //!
 //! The key is named by reference, `envKey: "KENARI_API_KEY"`, so the one `EnvValue::Key`
 //! the plan carries is that variable and the key is in no file. The `OPENAI_*` variables
 //! of the user's shell do not take over from the file (checked).
 //!
+//! # What the plan does not leave to inherited settings (R65)
+//!
 //! `modelProviders` is a REPLACE key in Qwen's settings merge, so the system layer's
-//! value hides the user's own. `detect` therefore reads the user's `settings.json`
-//! through the probe, and the plan appends the user's own entries after Kenari's, so the
-//! providers they set up keep working. A file that cannot be read gives a warning
-//! instead.
+//! value hides the user's own. `detect` therefore reads the two layers under it through
+//! the probe (the user's `settings.json`, and the project's `.qwen/settings.json` in the
+//! launch directory), and the plan appends their entries after Kenari's: for each group
+//! the project's list replaces the user's, which is what Qwen itself would have had. An
+//! entry on the same route as one of ours (wire, id and base URL: `model-providers.md`,
+//! "Model uniqueness") is dropped, and the same model over the other wire stays. A file
+//! that cannot be read gives a warning. Qwen's workspace trust is not evaluated here: an
+//! untrusted project's providers would only be listed, never selected, and a notice says
+//! the project file is in use.
+//!
+//! Two inherited settings would otherwise beat what the plan selects, both seen on the
+//! real binary (`docs/smoke/qwen.md`): `model.name` alone does not name a route, because
+//! Qwen also reads the `model.baseUrl` an earlier `/model` pick persisted and prefers the
+//! user's same-id entry at that address, so the plan writes the default model's base URL
+//! too; and `model.reasoningEffort` (`/effort`) is applied after the entry's own effort
+//! and replaces it, so an explicit pin that the default model can take also replaces that
+//! setting, with a notice that names the value it replaced. Without a pin the user's
+//! `/effort` is left alone.
 //!
 //! Per model (`render_model_entry`):
 //!
@@ -39,6 +56,7 @@
 //! written, so Qwen's own detection by model name stays in charge.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use kenari_core::endpoint::Gateway;
 use kenari_core::{Modality, ModelSpec, Protocol};
@@ -73,6 +91,9 @@ static META: Meta = Meta {
 };
 
 const SETTINGS: TempId = TempId("qwen-settings");
+
+/// The project layer, relative to the launch directory.
+const PROJECT_SETTINGS: &str = ".qwen/settings.json";
 const SETTINGS_ENV: &str = "QWEN_CODE_SYSTEM_SETTINGS_PATH";
 
 /// Qwen's reasoning ladder (`core/reasoning-effort.ts`): a model declaration with any
@@ -102,16 +123,26 @@ impl Harness for Qwen {
         if !detection.installed || depth == Depth::Quick {
             return detection;
         }
-        detection.extra = match probe.read_to_string(&settings) {
-            None => json!({ "user_settings": "absent", "user_model_providers": null }),
-            Some(text) => match serde_json::from_str::<Value>(&strip_comments(&text)) {
-                Ok(doc) => json!({
-                    "user_settings": "ok",
-                    "user_model_providers": doc.get("modelProviders").cloned().unwrap_or(Value::Null),
-                }),
-                Err(_) => json!({ "user_settings": "unreadable", "user_model_providers": null }),
-            },
-        };
+        // Two layers sit under the system file the plan writes (R65): the user's
+        // `settings.json` and the project's `.qwen/settings.json` in the launch directory.
+        let user = Layer::read(probe.read_to_string(&settings));
+        // Launched from the home directory, the project file is the user's own.
+        let same_file = probe
+            .cwd()
+            .is_some_and(|cwd| cwd.join(PROJECT_SETTINGS) == settings);
+        let project = Layer::read(if same_file {
+            None
+        } else {
+            probe.read_project_file(Path::new(PROJECT_SETTINGS))
+        });
+        detection.extra = json!({
+            "user_settings": user.state,
+            "user_model_providers": user.providers,
+            "user_reasoning_effort": user.effort,
+            "project_settings": project.state,
+            "project_model_providers": project.providers,
+            "project_reasoning_effort": project.effort,
+        });
         detection
     }
 
@@ -176,6 +207,9 @@ impl Harness for Qwen {
         // Qwen sends a level only for a model that declares its levels, and a declaration
         // needs a default (below), so a pin the gateway published no such level for
         // cannot be sent. Said, not dropped silently.
+        let applied_pin = effort
+            .clone()
+            .filter(|level| levels(default).contains(&level.as_str()));
         let pin_note = effort
             .as_deref()
             .filter(|level| !levels(default).contains(level))
@@ -209,32 +243,69 @@ impl Harness for Qwen {
             providers.insert("anthropic".into(), Value::Array(anthropic));
         }
         let mut plan_notices = Vec::new();
-        match cx
-            .detection
-            .extra
-            .get("user_settings")
-            .and_then(Value::as_str)
-        {
-            Some("unreadable") => plan_notices.push(notice(
+        let user = Layer::inherited(&cx.detection.extra, "user");
+        let project = Layer::inherited(&cx.detection.extra, "project");
+        if user.state == "unreadable" {
+            plan_notices.push(notice(
                 NoticeLevel::Warning,
                 "your Qwen settings.json could not be read (is it valid JSON?), so the providers it defines are not available in this session",
-            )),
-            _ => {
-                if let Some(Value::Object(theirs)) = cx.detection.extra.get("user_model_providers")
-                {
-                    merge_user_providers(&mut providers, theirs);
-                }
-            }
+            ));
+        }
+        if project.state == "unreadable" {
+            plan_notices.push(notice(
+                NoticeLevel::Warning,
+                format!(
+                    "this project's {PROJECT_SETTINGS} could not be read (is it valid JSON?), so the providers it defines are not available in this session"
+                ),
+            ));
+        }
+        // What Qwen would have had under the system file: the user's groups, each group
+        // replaced as a whole by the project's own (Qwen merges objects and replaces
+        // arrays), so the registry keeps exactly what it would have shown.
+        let mut inherited = user.providers.clone();
+        for (group, entries) in &project.providers {
+            inherited.insert(group.clone(), entries.clone());
+        }
+        merge_user_providers(&mut providers, &inherited);
+        if !project.providers.is_empty() {
+            plan_notices.push(notice(
+                NoticeLevel::Info,
+                format!(
+                    "this project's {PROJECT_SETTINGS} defines model providers; they are listed after Kenari's in /model (Qwen's workspace trust is not checked here)"
+                ),
+            ));
         }
 
         let selected = match default_protocol {
             Protocol::AnthropicMessages => "anthropic",
             Protocol::OpenAiChat | Protocol::OpenAiResponses => "openai",
         };
+        // `model.name` alone does not select a route: Qwen also reads the persisted
+        // `model.baseUrl` of an earlier pick, and a same-id entry of the user's at that
+        // address then wins over ours (R65). Both are set.
+        let mut model = Map::new();
+        model.insert("name".into(), json!(default.id));
+        model.insert(
+            "baseUrl".into(),
+            json!(base_url(shared.gateway, default_protocol)),
+        );
+        // `model.reasoningEffort` (what `/effort` saves) is applied after the entry's own
+        // effort and replaces it, so an explicit pin has to replace it too.
+        if let Some(level) = applied_pin.as_deref() {
+            if let Some(inherited) = project.effort.as_deref().or(user.effort.as_deref()) {
+                model.insert("reasoningEffort".into(), json!(level));
+                plan_notices.push(notice(
+                    NoticeLevel::Info,
+                    format!(
+                        "your Qwen settings set reasoningEffort to {inherited} (/effort); this session uses {level}, the effort you chose"
+                    ),
+                ));
+            }
+        }
         let settings = json!({
             "modelProviders": providers,
             "security": { "auth": { "selectedType": selected } },
-            "model": { "name": default.id },
+            "model": model,
         });
 
         let mut plan = LaunchPlan::new(program(cx.detection, "qwen"))
@@ -264,7 +335,7 @@ impl Harness for Qwen {
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
         let steps = vec![
             "Run Qwen Code through kenari: kenari qwen. It writes a temporary settings file (modelProviders for every Kenari model, the key by reference as envKey KENARI_API_KEY) and points QWEN_CODE_SYSTEM_SETTINGS_PATH at it, which Qwen reads above every other settings layer for that process only. Nothing is written to ~/.qwen.".to_string(),
-            "That variable replaces the system settings path, so an administrator's /etc/qwen-code/settings.json does not apply to that session. modelProviders is replaced, not merged, by Qwen, so kenari adds your own entries from ~/.qwen/settings.json after Kenari's.".to_string(),
+            "That variable replaces the system settings path, so an administrator's /etc/qwen-code/settings.json does not apply to that session. modelProviders is replaced, not merged, by Qwen, so kenari adds your own entries from ~/.qwen/settings.json, and the project's .qwen/settings.json, after Kenari's.".to_string(),
             format!(
                 "By hand, in ~/.qwen/settings.json: {{\"modelProviders\": {{\"openai\": [{{\"id\": \"<id>\", \"name\": \"<id> (Kenari)\", \"baseUrl\": \"{}\", \"envKey\": \"KENARI_API_KEY\"}}]}}, \"security\": {{\"auth\": {{\"selectedType\": \"openai\"}}}}, \"model\": {{\"name\": \"<id>\"}}}}, then export KENARI_API_KEY. For Claude models use the \"anthropic\" group, with baseUrl {} (the root, without /v1).",
                 base_url(cx.gateway, Protocol::OpenAiChat),
@@ -401,27 +472,105 @@ fn reasoning_capability(spec: &ModelSpec, protocol: Protocol, default: &str) -> 
     Some(json!({ "profile": profile, "efforts": efforts, "defaultEffort": default }))
 }
 
-/// Add the user's own `modelProviders` after Kenari's. An entry of theirs with the same
-/// id and base URL as one of ours is dropped, so a hand-written Kenari entry does not
-/// list a model twice.
+/// What one of Qwen's settings layers (the user's, the project's) holds that the plan
+/// has to account for.
+struct Layer {
+    /// `ok`, `absent` or `unreadable`.
+    state: &'static str,
+    /// The `modelProviders` groups it defines, each a list.
+    providers: Map<String, Value>,
+    /// `model.reasoningEffort`, which `/effort` saves.
+    effort: Option<String>,
+}
+
+impl Layer {
+    /// The layer from the text of its file, `None` for no file.
+    fn read(text: Option<String>) -> Layer {
+        let none = |state| Layer {
+            state,
+            providers: Map::new(),
+            effort: None,
+        };
+        let Some(text) = text else {
+            return none("absent");
+        };
+        match serde_json::from_str::<Value>(&strip_comments(&text)) {
+            Ok(doc) => Layer {
+                state: "ok",
+                providers: doc
+                    .get("modelProviders")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default(),
+                effort: doc
+                    .pointer("/model/reasoningEffort")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            },
+            Err(_) => none("unreadable"),
+        }
+    }
+
+    /// The layer as detection left it in `extra` (`<which>_settings` and friends). Keys
+    /// that are not there mean no file.
+    fn inherited(extra: &Value, which: &str) -> Layer {
+        let state = match extra
+            .get(format!("{which}_settings"))
+            .and_then(Value::as_str)
+        {
+            Some("ok") => "ok",
+            Some("unreadable") => "unreadable",
+            _ => "absent",
+        };
+        Layer {
+            state,
+            providers: extra
+                .get(format!("{which}_model_providers"))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+            effort: extra
+                .get(format!("{which}_reasoning_effort"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        }
+    }
+}
+
+/// How Qwen tells routes apart: the wire, the model id and the base URL
+/// (`model-providers.md`, "Model uniqueness"). `None` for an entry without an id or a
+/// base URL, which cannot be the same route as one of ours.
+fn route(group: &str, entry: &Value) -> Option<(String, String, String)> {
+    let wire = match (group, entry.get("wireApi").and_then(Value::as_str)) {
+        ("openai" | "openai-responses", Some("responses")) => "openai-responses",
+        (group, _) => group,
+    };
+    Some((
+        wire.to_string(),
+        text(entry, "id")?,
+        text(entry, "baseUrl")?,
+    ))
+}
+
+/// Add the user's own `modelProviders` after Kenari's. An entry of theirs on the same
+/// route as one of ours (wire, id and base URL) is dropped, so a hand-written Kenari
+/// entry does not list a model twice; the same model over another wire is another route
+/// and stays.
 fn merge_user_providers(ours: &mut Map<String, Value>, theirs: &Map<String, Value>) {
     for (provider, entries) in theirs {
         let Some(entries) = entries.as_array() else {
             continue;
         };
-        let taken: BTreeSet<(String, String)> = ours
+        let taken: BTreeSet<(String, String, String)> = ours
             .get(provider)
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|e| Some((text(e, "id")?, text(e, "baseUrl")?)))
+            .filter_map(|e| route(provider, e))
             .collect();
         let kept = entries
             .iter()
-            .filter(|e| match (text(e, "id"), text(e, "baseUrl")) {
-                (Some(id), Some(url)) => !taken.contains(&(id, url)),
-                _ => true,
-            });
+            .filter(|e| route(provider, e).is_none_or(|key| !taken.contains(&key)));
         match ours.get_mut(provider).and_then(Value::as_array_mut) {
             Some(list) => list.extend(kept.cloned()),
             None => {
