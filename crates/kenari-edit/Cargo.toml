@@ -8,7 +8,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-kenari-core.workspace = true
 kenari-plan.workspace = true
 serde.workspace = true
 serde_json.workspace = true

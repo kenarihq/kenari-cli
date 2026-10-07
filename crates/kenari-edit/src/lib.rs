@@ -1,60 +1,81 @@
 //! Format-preserving editors. DESIGN.md §5.6.
 //!
-//! Contract for every format (JSONC/JSON first; TOML via `toml_edit`; YAML and
-//! DotEnv read and whole-file write only):
-//! - `apply(text, edits) -> (new_text, Applied)` where `Applied` records, per edit,
-//!   the exact keys kenari created or replaced and their previous values.
-//! - Bytes outside the edited values are preserved exactly: comments, ordering,
-//!   indentation, trailing commas, line endings (CRLF stays CRLF).
-//! - Idempotent: applying the same edits to the output changes nothing.
+//! Two engines live here, with different promises.
+//!
+//! **The persistent editor** ([`apply`], [`revert`], [`drifted`]) edits files the user
+//! also owns (JSONC/JSON and TOML; YAML and DotEnv are read and whole-file write only).
+//! Its contract is deliberately narrow, because every shape it refuses is a shape whose
+//! revert would be ambiguous:
+//!
+//! - Ownership is per object key. A pointer is a chain of object keys; a numeric segment
+//!   or `-` below an object is just a key. A pointer that would step *into* an array
+//!   (an index, `-`, anything) is an error.
+//! - Arrays are reached only by [`Edit::Upsert`], whose element identity is the value of
+//!   its `key` field: never an index, never the element's content.
+//! - [`Edit::Remove`] is an error. It exists for temporary copies ([`apply_value`]).
+//! - `Set` needs a key: it cannot replace the whole document (merge at the empty
+//!   pointer instead, which creates the document when the file has no value yet).
+//! - TOML: `Set` over an existing table or array of tables is an error (use `Merge`,
+//!   which only touches the keys it names), `Upsert` will not replace an `[[array]]`
+//!   entry, and nothing is edited under a dotted-key table (`a.b = 1`). A `Set` over a
+//!   plain TOML value keeps it a value (an object becomes an inline table) so that revert
+//!   can give back its exact text.
+//!
+//! What the persistent editor guarantees:
+//! - `apply(text, edits) -> (new_text, Applied)` where `Applied` records, per edit, the
+//!   exact keys kenari created or replaced and their previous values.
+//! - Bytes outside the edited values are preserved: comments, ordering, indentation,
+//!   trailing commas, line endings (CRLF stays CRLF; a file with mixed endings gets the
+//!   dominant one in what kenari writes).
 //! - `revert(text, applied)` removes only kenari's keys and restores previous values;
 //!   with no other changes in between, the result is byte-identical to the original.
 //! - `drifted(text, applied)` reports keys the user changed after kenari wrote them;
 //!   `sync` and `remove` stop and show a three-way diff instead of overwriting.
+//! - All edits in one `apply` succeed or the call fails and returns nothing.
 //!
 //! How a `Change` list reads back (the manifest stores it as JSON):
-//! - `previous: None` and `written` a non-empty value: kenari created that key.
-//! - `previous: None` and `written` an empty object or array: kenari created that
-//!   container only as the parent of something else. Revert removes it once empty, and
-//!   drift ignores it.
-//! - `removed: true`: kenari removed that key (`Edit::Remove`); `previous` is what it held.
-//! - anything else with `previous: Some`: kenari replaced a value. `previous_raw` holds
-//!   the replaced text exactly as the user wrote it, so revert restores their
-//!   formatting and comments inside it, not just the value.
+//! - `created_parent: true`: kenari created that object (or, for an upsert, that array)
+//!   only so something else could live in it. Revert removes it once it is empty, and
+//!   drift makes no claim on it.
+//! - `previous: None`, not a created parent: kenari created that key and answers for its
+//!   whole value. An explicit `Set /a = {}` is this, not a created parent.
+//! - `previous: Some`: kenari replaced a value. `previous_raw` holds the replaced text
+//!   exactly as the user wrote it, so revert restores their formatting and comments
+//!   inside it, not just the value.
+//! - `element: Some`: the change is an upserted array element. `pointer` names the
+//!   array and `element` the identity (`key` field and its value) to find it by.
 //! - an edit that found its value already in place still records a change, with
 //!   `previous == written`, so a second `apply` is a no-op in text. Fold such a result
 //!   into the manifest with [`Applied::merge`], which keeps the first `previous`.
 //!
 //! Where the contract bends (each is covered by a test):
-//! - A removed key goes back at the end of its object, and a removed array element at
-//!   its old index, not at its old position among the object's keys. `Edit::Remove` also
-//!   takes the comment trailing the removed line; revert does not bring that comment back.
 //! - JSON/JSONC: an empty object written over several lines (`{` newline `}`) comes back
 //!   from a revert as `{}`, because both fill to the same text. A document that held only
-//!   comments gets a trailing newline when kenari creates its root value.
+//!   comments gets a trailing newline when kenari creates its root value, and one that
+//!   held only whitespace comes back empty.
 //! - TOML: `toml_edit` cannot keep CRLF, so the file's endings are put back around it; a
 //!   file with mixed endings keeps them on the untouched lines at its start and end and
-//!   takes the dominant one for the lines in between. A replaced `[table]` is restored
-//!   from its value, so comments inside it are not; replaced plain values are restored
-//!   exactly. Comment lines directly above a key leave with the key. An array of tables
+//!   takes the dominant one for the lines in between. Comment lines directly above a key
+//!   leave with the key when revert removes a key kenari created. An array of tables
 //!   (`[[x]]`) can only hold tables, and `null` has no TOML spelling: both are errors that
 //!   say so.
 //!
-//! The edits mean the same in every format. `Set` replaces what is at the pointer and
-//! creates missing parents as objects; `Merge` sets only the leaves it is given;
-//! `Upsert` replaces the array element whose `key` field matches, else appends; `-` as
-//! the last pointer segment appends to an array. All edits in one `apply` succeed or the
-//! call fails and returns nothing.
+//! **Plain values** ([`apply_value`], [`parse`], [`render`]) serve ShadowHome merges and
+//! `doctor`: the same four edits on a parsed value, where nothing needs to be restored,
+//! so `Remove` and array indexes are fine there.
 
 mod engine;
 mod jsonc;
 mod plain;
-mod pointer;
+pub mod pointer;
 mod syntax;
 mod toml;
+mod value;
 
 use kenari_plan::{Edit, Format};
 use serde_json::Value;
+
+pub use value::apply_value;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditError {
@@ -73,9 +94,18 @@ pub struct Applied {
     pub changes: Vec<Change>,
 }
 
+/// How an upserted array element is found again: the element of the array at
+/// [`Change::pointer`] whose `key` field equals `id`. Never an index.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Element {
+    pub key: String,
+    pub id: Value,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Change {
-    /// JSON pointer of a leaf or object kenari created or replaced.
+    /// JSON pointer, a chain of object keys, of what kenari created or replaced. For an
+    /// upserted element it is the pointer of the array that holds it.
     pub pointer: String,
     /// What was there before (`None`: it did not exist). Absent from the JSON when
     /// `None`, so that a previous `null` is not mistaken for "did not exist".
@@ -86,16 +116,19 @@ pub struct Change {
     )]
     pub previous: Option<Value>,
     /// The replaced value exactly as it was written in the file (comments and
-    /// formatting included), so revert can restore it byte for byte. Absent in
-    /// manifests written before this field existed and for created keys.
+    /// formatting included), so revert can restore it byte for byte. Absent for created
+    /// keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_raw: Option<String>,
-    /// kenari removed this key (`Edit::Remove`); `written` is then `null` and means
-    /// "nothing", not the JSON value.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub removed: bool,
     /// What kenari wrote.
     pub written: Value,
+    /// kenari created this object or array only as the parent of something else. Revert
+    /// removes it once empty; drift ignores it. Never set for a value an edit asked for.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub created_parent: bool,
+    /// Set when the change is an array element written by `Edit::Upsert`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element: Option<Element>,
 }
 
 /// A present key is `Some`, even when it holds `null` (serde would read that as `None`).
@@ -111,15 +144,25 @@ fn is_false(b: &bool) -> bool {
 }
 
 impl Applied {
-    /// Fold the result of a later `apply` on the same file into this one. For a key
-    /// both touched, the first `previous` wins (it is what the user had) and the later
-    /// `written` wins (it is what is on disk now). Without this a re-apply, which
-    /// reports the value it found as `previous`, would make revert restore kenari's
-    /// own old value instead of the user's.
+    /// Fold the result of a later `apply` on the same file into this one. A change is
+    /// the same change when its pointer and element identity match. For one both
+    /// touched, the first `previous` and `previous_raw` win (they are what the user
+    /// had), while `written` and `created_parent` come from the later one (they describe
+    /// what is on disk now: a parent kenari created and later wrote explicitly is a
+    /// value it answers for). Without this a re-apply, which reports the value it found
+    /// as `previous`, would make revert restore kenari's own old value instead of the
+    /// user's. Changes only the later apply made are appended.
     pub fn merge(&mut self, later: Applied) {
         for ch in later.changes {
-            match self.changes.iter_mut().find(|c| c.pointer == ch.pointer) {
-                Some(first) => first.written = ch.written,
+            match self
+                .changes
+                .iter_mut()
+                .find(|c| c.pointer == ch.pointer && c.element == ch.element)
+            {
+                Some(first) => {
+                    first.written = ch.written;
+                    first.created_parent = ch.created_parent;
+                }
                 None => self.changes.push(ch),
             }
         }
@@ -129,6 +172,9 @@ impl Applied {
 /// Keys the user changed after kenari wrote them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drift {
+    /// The key's JSON pointer. For an upserted array element it is
+    /// `<array pointer>[<key>=<id>]` (for example `/models[id="kenari"]`), which names the
+    /// element by identity and is not a JSON pointer.
     pub pointer: String,
     pub written: Value,
     pub current: Option<Value>,

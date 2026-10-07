@@ -1,9 +1,10 @@
-//! JSON pointer (RFC 6901) parsing and escaping.
+//! JSON pointer (RFC 6901) parsing and escaping, shared with `kenari-exec`.
 
 use crate::EditError;
 
-/// Split a pointer into unescaped reference tokens. `""` is the whole document.
-pub(crate) fn parse(pointer: &str) -> Result<Vec<String>, EditError> {
+/// Split a pointer into unescaped reference tokens. `""` is the whole document. Strict:
+/// a pointer that is not empty must start with `/`, and `~` must be followed by `0` or `1`.
+pub fn parse(pointer: &str) -> Result<Vec<String>, EditError> {
     if pointer.is_empty() {
         return Ok(Vec::new());
     }
@@ -43,22 +44,24 @@ fn unescape(pointer: &str, seg: &str) -> Result<String, EditError> {
     Ok(out)
 }
 
-/// Escape one key for use inside a pointer.
-pub(crate) fn escape(seg: &str) -> String {
+/// Escape one key for use inside a pointer (`~` becomes `~0`, `/` becomes `~1`).
+pub fn escape(seg: &str) -> String {
     seg.replace('~', "~0").replace('/', "~1")
 }
 
-pub(crate) fn join(parent: &str, seg: &str) -> String {
+/// Append one key to a pointer.
+pub fn join(parent: &str, seg: &str) -> String {
     format!("{parent}/{}", escape(seg))
 }
 
-pub(crate) fn from_segments(segs: &[String]) -> String {
+/// Build a pointer from unescaped segments.
+pub fn from_segments(segs: &[String]) -> String {
     segs.iter().fold(String::new(), |acc, s| join(&acc, s))
 }
 
-/// An array index token: `0` or a number without leading zeros. `-` (one past the
-/// end) is handled by callers.
-pub(crate) fn index(seg: &str) -> Option<usize> {
+/// An array index token: `0` or a number without leading zeros (`01` and `+1` are not
+/// indexes). `-` (one past the end) is handled by callers.
+pub fn index(seg: &str) -> Option<usize> {
     if seg.is_empty() || (seg.len() > 1 && seg.starts_with('0')) {
         return None;
     }

@@ -2,21 +2,17 @@
 //! `KENARI_BLESS=1 cargo test -p kenari-edit --test golden` rewrites the `.expected`
 //! files; review the diff by hand before committing it.
 
+mod common;
+
 use std::path::PathBuf;
 
+use common::set;
 use kenari_edit::{apply, drifted, parse, revert};
 use kenari_plan::{Edit, Format};
 use serde_json::{json, Value};
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
-}
-
-fn set(pointer: &str, value: Value) -> Edit {
-    Edit::Set {
-        pointer: pointer.into(),
-        value,
-    }
 }
 
 struct Case {
@@ -153,10 +149,11 @@ fn codex_toml_adds_provider_and_replaces_the_model_in_place() {
         edits: vec![
             set("/model", json!("glm-5-2")),
             set("/model_provider", json!("kenari")),
-            set(
-                "/model_providers/kenari",
-                json!({"name": "Kenari", "base_url": "https://kenari.id/v1", "env_key": "KENARI_API_KEY", "wire_api": "responses"}),
-            ),
+            // A table is added by merging into its parent, never by replacing it.
+            Edit::Merge {
+                pointer: "/model_providers".into(),
+                value: json!({"kenari": {"name": "Kenari", "base_url": "https://kenari.id/v1", "env_key": "KENARI_API_KEY", "wire_api": "responses"}}),
+            },
         ],
     });
 }

@@ -3,12 +3,16 @@
 //! against the contract in the crate docs: idempotency, byte-identical revert, bytes
 //! outside the edits preserved, drift detection.
 
-use kenari_edit::{apply, drifted, parse, revert, Applied};
+use kenari_edit::{apply, apply_value, drifted, parse, render, revert, Applied};
 use kenari_plan::{Edit, Format};
 use proptest::prelude::*;
 use serde_json::{json, Map, Value};
 
 // ---- the model: what the edits mean, on plain JSON ------------------------------------
+//
+// The persistent contract: a pointer is a chain of object keys (anything that would step
+// into an array is refused), `Set` needs a key, `Remove` does not exist, and an upsert
+// matches by its identity field.
 
 fn unescape(p: &str) -> Vec<String> {
     if p.is_empty() {
@@ -26,79 +30,31 @@ fn escape(segs: &[String]) -> String {
         .collect()
 }
 
-fn index(seg: &str) -> Option<usize> {
-    if seg.is_empty()
-        || (seg.len() > 1 && seg.starts_with('0'))
-        || !seg.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    seg.parse().ok()
-}
-
-/// The container at `segs`, creating missing ones as objects.
+/// The object at `segs`, creating missing ones as objects. Arrays are never entered.
 fn walk_create<'a>(mut cur: &'a mut Value, segs: &[String]) -> Result<&'a mut Value, ()> {
     for seg in segs {
         cur = match cur {
             Value::Object(m) => m
                 .entry(seg.clone())
                 .or_insert_with(|| Value::Object(Map::new())),
-            Value::Array(a) => {
-                let i = index(seg).ok_or(())?;
-                if i == a.len() {
-                    a.push(Value::Object(Map::new()));
-                } else if i > a.len() {
-                    return Err(());
-                }
-                &mut a[i]
-            }
             _ => return Err(()),
         };
     }
     match cur {
-        Value::Object(_) | Value::Array(_) => Ok(cur),
-        _ => Err(()),
-    }
-}
-
-fn put(container: &mut Value, seg: &str, v: Value) -> Result<(), ()> {
-    match container {
-        Value::Object(m) => {
-            m.insert(seg.to_string(), v);
-            Ok(())
-        }
-        Value::Array(a) => {
-            let i = index(seg).ok_or(())?;
-            match i.cmp(&a.len()) {
-                std::cmp::Ordering::Less => a[i] = v,
-                std::cmp::Ordering::Equal => a.push(v),
-                std::cmp::Ordering::Greater => return Err(()),
-            }
-            Ok(())
-        }
+        Value::Object(_) => Ok(cur),
         _ => Err(()),
     }
 }
 
 fn m_set(doc: &mut Value, segs: &[String], v: Value) -> Result<(), ()> {
     let Some((last, parent)) = segs.split_last() else {
-        *doc = v;
-        return Ok(());
+        return Err(());
     };
-    let c = walk_create(doc, parent)?;
-    put(c, last, v)
-}
-
-fn child_mut<'a>(c: &'a mut Value, seg: &str) -> Option<&'a mut Value> {
-    match c {
-        Value::Object(m) => m.get_mut(seg),
-        Value::Array(a) => a.get_mut(index(seg)?),
-        _ => None,
-    }
-}
-
-fn find_mut<'a>(doc: &'a mut Value, segs: &[String]) -> Option<&'a mut Value> {
-    segs.iter().try_fold(doc, |cur, s| child_mut(cur, s))
+    let Value::Object(m) = walk_create(doc, parent)? else {
+        return Err(());
+    };
+    m.insert(last.clone(), v);
+    Ok(())
 }
 
 fn m_merge_obj(target: &mut Map<String, Value>, obj: &Map<String, Value>) {
@@ -132,11 +88,11 @@ fn model(doc: &mut Value, edits: &[Edit]) -> Result<(), ()> {
                 let target = match segs.split_last() {
                     None => &mut *doc,
                     Some((last, parent)) => {
-                        let c = walk_create(doc, parent)?;
-                        if child_mut(c, last).is_none() {
-                            put(c, last, Value::Object(Map::new()))?;
-                        }
-                        child_mut(c, last).ok_or(())?
+                        let Value::Object(m) = walk_create(doc, parent)? else {
+                            return Err(());
+                        };
+                        m.entry(last.clone())
+                            .or_insert_with(|| Value::Object(Map::new()))
                     }
                 };
                 let Value::Object(t) = target else {
@@ -144,25 +100,7 @@ fn model(doc: &mut Value, edits: &[Edit]) -> Result<(), ()> {
                 };
                 m_merge_obj(t, obj);
             }
-            Edit::Remove { pointer } => {
-                let segs = unescape(pointer);
-                let Some((last, parent)) = segs.split_last() else {
-                    return Err(());
-                };
-                if let Some(cur) = find_mut(doc, parent) {
-                    match cur {
-                        Value::Object(m) => {
-                            m.shift_remove(last);
-                        }
-                        Value::Array(a) => {
-                            if let Some(i) = index(last).filter(|i| *i < a.len()) {
-                                a.remove(i);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            Edit::Remove { .. } => return Err(()),
             Edit::Upsert {
                 pointer,
                 key,
@@ -170,21 +108,17 @@ fn model(doc: &mut Value, edits: &[Edit]) -> Result<(), ()> {
             } => {
                 let id = value.get(*key).cloned().ok_or(())?;
                 let segs = unescape(pointer);
-                let new_array = Value::Array(vec![value.clone()]);
-                match segs.split_last() {
+                let Some((last, parent)) = segs.split_last() else {
+                    return Err(());
+                };
+                let Value::Object(m) = walk_create(doc, parent)? else {
+                    return Err(());
+                };
+                match m.get_mut(last) {
+                    Some(Value::Array(a)) => upsert_into(a, key, &id, value),
+                    Some(_) => return Err(()),
                     None => {
-                        let Value::Array(a) = &mut *doc else {
-                            return Err(());
-                        };
-                        upsert_into(a, key, &id, value);
-                    }
-                    Some((last, parent)) => {
-                        let c = walk_create(doc, parent)?;
-                        match child_mut(c, last) {
-                            Some(Value::Array(a)) => upsert_into(a, key, &id, value),
-                            Some(_) => return Err(()),
-                            None => put(c, last, new_array)?,
-                        }
+                        m.insert(last.clone(), Value::Array(vec![value.clone()]));
                     }
                 }
             }
@@ -288,7 +222,7 @@ fn pointer_in(doc: &Value) -> BoxedStrategy<String> {
         .boxed()
 }
 
-fn edit_for(doc: &Value, allow_null: bool, allow_remove: bool) -> BoxedStrategy<Edit> {
+fn edit_for(doc: &Value, allow_null: bool) -> BoxedStrategy<Edit> {
     let set = (pointer_for(doc), value(allow_null, 2))
         .prop_map(|(pointer, value)| Edit::Set { pointer, value });
     let merge = (pointer_in(doc), object(allow_null))
@@ -307,12 +241,7 @@ fn edit_for(doc: &Value, allow_null: bool, allow_remove: bool) -> BoxedStrategy<
                 value: Value::Object(m),
             }
         });
-    if allow_remove {
-        let remove = pointer_for(doc).prop_map(|pointer| Edit::Remove { pointer });
-        prop_oneof![4 => set, 3 => merge, 2 => upsert, 2 => remove].boxed()
-    } else {
-        prop_oneof![4 => set, 3 => merge, 2 => upsert].boxed()
-    }
+    prop_oneof![4 => set, 3 => merge, 2 => upsert].boxed()
 }
 
 // ---- JSONC printer with random style --------------------------------------------------
@@ -367,7 +296,7 @@ fn jprint(v: &Value, st: &JStyle, depth: usize, f: &mut Flags) -> String {
     }
     match v {
         Value::Object(m) if !m.is_empty() => {
-            if st.inline && scalars(m.values()) && f.next() % 2 == 0 {
+            if st.inline && scalars(m.values()) && f.next().is_multiple_of(2) {
                 let sep = if st.tight { "" } else { " " };
                 let colon = if st.tight { ":" } else { ": " };
                 let body: Vec<String> = m
@@ -400,7 +329,7 @@ fn jprint(v: &Value, st: &JStyle, depth: usize, f: &mut Flags) -> String {
                 if i + 1 < n || st.tc {
                     out.push(',');
                 }
-                if st.comments && f.next() % 5 == 0 {
+                if st.comments && f.next().is_multiple_of(5) {
                     out.push_str(" // trailing");
                 }
                 out.push_str(eol);
@@ -411,7 +340,7 @@ fn jprint(v: &Value, st: &JStyle, depth: usize, f: &mut Flags) -> String {
         }
         Value::Object(_) => "{}".into(),
         Value::Array(a) if !a.is_empty() => {
-            if st.inline && scalars(a.iter()) && f.next() % 2 == 0 {
+            if st.inline && scalars(a.iter()) && f.next().is_multiple_of(2) {
                 let body: Vec<String> = a.iter().map(Value::to_string).collect();
                 return format!("[{}]", body.join(if st.tight { "," } else { ", " }));
             }
@@ -423,7 +352,7 @@ fn jprint(v: &Value, st: &JStyle, depth: usize, f: &mut Flags) -> String {
                 if i + 1 < a.len() || st.tc {
                     out.push(',');
                 }
-                if st.comments && f.next() % 5 == 0 {
+                if st.comments && f.next().is_multiple_of(5) {
                     out.push_str(" /* e */");
                 }
                 out.push_str(eol);
@@ -445,7 +374,7 @@ fn jdoc(v: &Value, st: &JStyle, flags: Vec<u8>) -> String {
         out.push_str(&format!("// header comment{eol}"));
     }
     out.push_str(&jprint(v, st, 0, &mut f));
-    if st.comments && f.next() % 3 == 0 {
+    if st.comments && f.next().is_multiple_of(3) {
         out.push_str(" // after the document");
     }
     if st.final_newline {
@@ -500,7 +429,7 @@ fn tprint(
     let eq = if st.spaced { "   =   " } else { " = " };
     let mut tables = Vec::new();
     for (k, v) in m {
-        let is_table = v.is_object() && f.next() % 3 != 0;
+        let is_table = v.is_object() && !f.next().is_multiple_of(3);
         let is_aot = v
             .as_array()
             .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_object));
@@ -508,11 +437,11 @@ fn tprint(
             tables.push((k, v));
             continue;
         }
-        if st.comments && f.next() % 4 == 0 {
+        if st.comments && f.next().is_multiple_of(4) {
             out.push_str(&format!("# about key{eol}"));
         }
         out.push_str(&format!("{}{eq}{}", tkey(k), tinline(v)));
-        if st.comments && f.next() % 4 == 0 {
+        if st.comments && f.next().is_multiple_of(4) {
             out.push_str("  # trailing");
         }
         out.push_str(eol);
@@ -523,7 +452,7 @@ fn tprint(
         match v {
             Value::Object(sub) => {
                 out.push_str(eol);
-                if st.comments && f.next() % 3 == 0 {
+                if st.comments && f.next().is_multiple_of(3) {
                     out.push_str(&format!("# table comment{eol}"));
                 }
                 out.push_str(&format!("[{header}]{eol}"));
@@ -609,6 +538,20 @@ fn is_subsequence(needle: &str, hay: &str) -> bool {
     needle.bytes().all(|b| it.any(|h| h == b))
 }
 
+/// The refusals only TOML has, which the plain model cannot know: they are the
+/// narrowed contract's answer to shapes that revert could not give back exactly.
+fn toml_refusal(e: &kenari_edit::EditError) -> bool {
+    let msg = e.to_string();
+    [
+        "array of tables can only hold tables",
+        "is a TOML table",
+        "[[table]] entry",
+        "dotted-key table",
+    ]
+    .iter()
+    .any(|m| msg.contains(m))
+}
+
 fn check(format: Format, text: &str, doc: &Value, edits: &[Edit]) -> Result<(), TestCaseError> {
     let mut want = doc.clone();
     let expected = model(&mut want, edits);
@@ -616,14 +559,7 @@ fn check(format: Format, text: &str, doc: &Value, edits: &[Edit]) -> Result<(), 
     let (out, applied) = match (expected, got) {
         (Err(()), Err(_)) => return Ok(()),
         (Ok(()), Ok(r)) => r,
-        // The one thing the model allows and TOML cannot spell: a non-table inside an
-        // array of tables (`[[x]]`).
-        (Ok(()), Err(e))
-            if e.to_string()
-                .contains("array of tables can only hold tables") =>
-        {
-            return Ok(())
-        }
+        (Ok(()), Err(e)) if format == Format::Toml && toml_refusal(&e) => return Ok(()),
         (Ok(()), Err(e)) => {
             return Err(TestCaseError::fail(format!(
                 "model accepts, editor says: {e}\ninput:\n{text}\nedits: {edits:?}"
@@ -637,64 +573,50 @@ fn check(format: Format, text: &str, doc: &Value, edits: &[Edit]) -> Result<(), 
     };
     let ctx = || format!("input:\n{text:?}\nedits: {edits:?}\noutput:\n{out:?}");
 
-    // 1. The result means what the edits say.
+    // 1. The result means what the edits say, and the plain-value engine that serves
+    //    temporary copies agrees with it.
     let parsed = parse(format, &out).map_err(|e| TestCaseError::fail(format!("{e}\n{}", ctx())))?;
     prop_assert_eq!(&parsed, &want, "{}", ctx());
-
-    let has_remove = edits.iter().any(|e| matches!(e, Edit::Remove { .. }));
+    let mut plain = parse(format, text).unwrap();
+    apply_value(&mut plain, edits)
+        .map_err(|e| TestCaseError::fail(format!("apply_value: {e}\n{}", ctx())))?;
+    prop_assert_eq!(&plain, &want, "apply_value disagrees\n{}", ctx());
 
     // 2. Idempotent: the same edits on the output change nothing. Edit lists that
     //    contradict themselves (a merge into /a, then /a set to a string) cannot be
     //    replayed on their own result, so only lists whose replay the model accepts
-    //    and leaves unchanged are held to this. Removals are excluded: remove-then-set
-    //    moves a key on every replay.
-    // Stable means every single edit already holds in the result: a later edit that
-    // rewrites what an earlier one set up (set /a {} then merge into it) would redo
-    // that work on every replay.
+    //    and leaves unchanged are held to this. Stable means every single edit already
+    //    holds in the result: a later edit that rewrites what an earlier one set up
+    //    (set /a {} then merge into it) would redo that work on every replay.
     let mut replay = want.clone();
     let stable = edits.iter().all(|e| {
         let before = replay.clone();
         model(&mut replay, std::slice::from_ref(e)).is_ok() && replay == before
     });
-    if !has_remove && stable {
+    if stable {
         match apply(format, &out, edits) {
             Ok((again, _)) => prop_assert_eq!(&again, &out, "not idempotent\n{}", ctx()),
-            Err(e)
-                if e.to_string()
-                    .contains("array of tables can only hold tables") => {}
+            Err(e) if format == Format::Toml && toml_refusal(&e) => {}
             Err(e) => return Err(TestCaseError::fail(format!("re-apply: {e}\n{}", ctx()))),
         }
     }
 
-    // 3. Revert: byte-identical, except that a removed key returns at the end of its
-    //    object, so with removals compare values.
+    // 3. Revert is byte-identical, and revert-then-apply (what `sync` does) gives the
+    //    same file back. Reverting twice is harmless.
     let back = revert(format, &out, &applied)
         .map_err(|e| TestCaseError::fail(format!("revert: {e}\n{}", ctx())))?;
-    if has_remove {
-        prop_assert_eq!(
-            &parse(format, &back).unwrap(),
-            doc,
-            "revert changed meaning\n{}",
-            ctx()
-        );
-    } else if format == Format::Toml && applied.changes.iter().any(changes_table_kind) {
-        // Turning a `key = value` into a `[table]` (or back) rewrites the key's own
-        // spacing, which cannot be restored from the value alone.
-        prop_assert_eq!(
-            &parse(format, &back).unwrap(),
-            doc,
-            "revert changed meaning\n{}",
-            ctx()
-        );
-    } else {
-        prop_assert_eq!(&back, text, "revert not byte-identical\n{}", ctx());
-    }
+    prop_assert_eq!(&back, text, "revert not byte-identical\n{}", ctx());
+    let again = revert(format, &back, &applied)
+        .map_err(|e| TestCaseError::fail(format!("second revert: {e}\n{}", ctx())))?;
+    prop_assert_eq!(&again, &back, "second revert changed the file\n{}", ctx());
+    let (resynced, _) = apply(format, &back, edits)
+        .map_err(|e| TestCaseError::fail(format!("sync: {e}\n{}", ctx())))?;
+    prop_assert_eq!(&resynced, &out, "revert then apply differs\n{}", ctx());
 
     // 4. Nothing the user wrote is lost: comments survive unless they sat inside a
-    //    value the edits replaced or removed; and with additions only, every input
-    //    byte is still there, in order.
-    // (A removal also takes the comment trailing the removed line.)
-    if format != Format::Toml && !has_remove {
+    //    value the edits replaced; and with additions only, every input byte is still
+    //    there, in order.
+    if format != Format::Toml {
         for c in comments(text) {
             let replaced = applied
                 .changes
@@ -716,7 +638,7 @@ fn check(format: Format, text: &str, doc: &Value, edits: &[Edit]) -> Result<(), 
         );
     }
 
-    // 5. Drift: none right after applying; a user edit to a value we wrote shows up,
+    // 5. Drift: none right after applying; a user edit to anything we claim shows up,
     //    one elsewhere does not.
     let d = drifted(format, &out, &applied).unwrap();
     prop_assert!(d.is_empty(), "false drift {d:?}\n{}", ctx());
@@ -724,71 +646,110 @@ fn check(format: Format, text: &str, doc: &Value, edits: &[Edit]) -> Result<(), 
     Ok(())
 }
 
-fn table_like(v: &Value) -> bool {
-    v.is_object()
-        || v.as_array()
-            .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_object))
-}
-
-fn shape(v: &Value) -> u8 {
-    match v {
-        Value::Object(_) => 1,
-        Value::Array(_) => 2,
-        _ => 0,
+/// The user's hands on the file: parse, change the value, write it back.
+fn tampered(format: Format, out: &str, segs: &[String], how: Tamper) -> Option<String> {
+    let mut v = parse(format, out).ok()?;
+    let (last, parent) = segs.split_last()?;
+    let mut cur = &mut v;
+    for s in parent {
+        cur = cur.as_object_mut()?.get_mut(s)?;
     }
+    let map = cur.as_object_mut()?;
+    match how {
+        Tamper::Overwrite => {
+            *map.get_mut(last)? = json!("tampered by the user");
+        }
+        Tamper::Delete => {
+            map.shift_remove(last)?;
+        }
+    }
+    render(format, &v).ok()
 }
 
-/// TOML restores a replaced table from its value, so comments and spacing inside it
-/// do not come back (JSON restores the exact text), and turning a `key = value` into a
-/// `[table]` or back rewrites the key's own spacing.
-fn changes_table_kind(c: &kenari_edit::Change) -> bool {
-    c.previous.as_ref().is_some_and(|p| {
-        let containers = shape(p) != 0 || shape(&c.written) != 0;
-        table_like(p)
-            || (containers && shape(p) != shape(&c.written))
-            || table_like(p) != table_like(&c.written)
-    })
+#[derive(Clone, Copy)]
+enum Tamper {
+    Overwrite,
+    Delete,
 }
 
 fn drift_probe(format: Format, out: &str, applied: &Applied) -> Result<(), TestCaseError> {
     // An unrelated user key does not count as drift.
-    let unrelated = [Edit::Set {
-        pointer: "/zz_user".into(),
-        value: json!("mine"),
-    }];
-    if let Ok((edited, _)) = apply(format, out, &unrelated) {
-        let d = drifted(format, &edited, applied).unwrap();
-        prop_assert!(d.is_empty(), "unrelated key reported as drift {d:?}");
-    }
-    // Overwrite a scalar leaf we wrote: it must be reported.
-    let related = |a: &str, b: &str| {
-        a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
-    };
+    let mut v = parse(format, out).unwrap();
+    apply_value(
+        &mut v,
+        &[Edit::Set {
+            pointer: "/zz_user".into(),
+            value: json!("mine"),
+        }],
+    )
+    .unwrap();
+    let edited = render(format, &v).unwrap();
+    let d = drifted(format, &edited, applied).unwrap();
+    prop_assert!(d.is_empty(), "unrelated key reported as drift {d:?}");
+
+    // Whatever kenari claims, replaced or created, scalar or container, array element or
+    // key: overwriting or deleting it must be reported (on it, or on the value around it).
     for (i, ch) in applied.changes.iter().enumerate() {
-        let untouched_later = applied.changes[i + 1..]
-            .iter()
-            .all(|c| !related(&c.pointer, &ch.pointer));
-        let scalar = !ch.written.is_object() && !ch.written.is_array() && ch.written != Value::Null;
-        let indexed = ch.pointer.split('/').skip(1).any(|s| index(s).is_some());
-        if !(untouched_later && scalar && ch.previous.is_none() && !indexed) {
+        if ch.created_parent {
             continue;
         }
-        let tamper = [Edit::Set {
-            pointer: ch.pointer.clone(),
-            value: json!("tampered by the user"),
-        }];
-        let Ok((edited, _)) = apply(format, out, &tamper) else {
+        let segs = kenari_edit::pointer::parse(&ch.pointer).unwrap();
+        // A later change to the same place or one around it took over the claim.
+        let taken_over = applied.changes[i + 1..].iter().any(|c| {
+            let later = kenari_edit::pointer::parse(&c.pointer).unwrap();
+            match (&c.element, &ch.element) {
+                (None, _) => segs.starts_with(&later),
+                (Some(a), Some(b)) => later == segs && a == b,
+                (Some(_), None) => false,
+            }
+        });
+        if taken_over {
             continue;
+        }
+        let hit = |d: &[kenari_edit::Drift]| {
+            d.iter().any(|x| {
+                x.pointer == ch.pointer
+                    || ch.pointer.starts_with(&format!("{}/", x.pointer))
+                    || x.pointer.starts_with(&format!("{}[", ch.pointer))
+            })
         };
-        let d = drifted(format, &edited, applied).unwrap();
-        prop_assert!(
-            d.iter()
-                .any(|x| x.pointer == ch.pointer
-                    || ch.pointer.starts_with(&format!("{}/", x.pointer))),
-            "tampering with {} not detected\n{edited:?}",
-            ch.pointer
-        );
-        break;
+        match &ch.element {
+            None => {
+                for how in [Tamper::Overwrite, Tamper::Delete] {
+                    let Some(edited) = tampered(format, out, &segs, how) else {
+                        continue;
+                    };
+                    let d = drifted(format, &edited, applied).unwrap();
+                    prop_assert!(
+                        hit(&d),
+                        "tampering with {} not detected\n{edited:?}\n{applied:?}",
+                        ch.pointer
+                    );
+                }
+            }
+            Some(el) => {
+                // Take our element away, or change its content.
+                let mut v = parse(format, out).unwrap();
+                let Some(Value::Array(items)) = segs
+                    .iter()
+                    .try_fold(&mut v, |cur, s| cur.as_object_mut()?.get_mut(s))
+                else {
+                    continue;
+                };
+                let Some(at) = items.iter().position(|it| it.get(&el.key) == Some(&el.id)) else {
+                    continue;
+                };
+                items[at]["tampered"] = json!("by the user");
+                let edited = render(format, &v).unwrap();
+                let d = drifted(format, &edited, applied).unwrap();
+                prop_assert!(
+                    hit(&d),
+                    "tampering with element {:?} of {} not detected\n{edited:?}",
+                    el.id,
+                    ch.pointer
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -805,7 +766,7 @@ fn config() -> ProptestConfig {
     }
 }
 
-fn jsonc_case(allow_remove: bool) -> impl Strategy<Value = (String, Value, Vec<Edit>)> {
+fn jsonc_case() -> impl Strategy<Value = (String, Value, Vec<Edit>)> {
     (
         object(true),
         jstyle(),
@@ -813,12 +774,12 @@ fn jsonc_case(allow_remove: bool) -> impl Strategy<Value = (String, Value, Vec<E
     )
         .prop_flat_map(move |(doc, st, flags)| {
             let text = jdoc(&doc, &st, flags);
-            let edits = prop::collection::vec(edit_for(&doc, true, allow_remove), 1..4);
+            let edits = prop::collection::vec(edit_for(&doc, true), 1..4);
             edits.prop_map(move |e| (text.clone(), doc.clone(), e))
         })
 }
 
-fn toml_case(allow_remove: bool) -> impl Strategy<Value = (String, Value, Vec<Edit>)> {
+fn toml_case() -> impl Strategy<Value = (String, Value, Vec<Edit>)> {
     (
         object(false),
         (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()),
@@ -833,7 +794,7 @@ fn toml_case(allow_remove: bool) -> impl Strategy<Value = (String, Value, Vec<Ed
                     spaced,
                 };
                 let text = tdoc(&doc, &st, flags);
-                let edits = prop::collection::vec(edit_for(&doc, false, allow_remove), 1..4);
+                let edits = prop::collection::vec(edit_for(&doc, false), 1..4);
                 edits.prop_map(move |e| (text.clone(), doc.clone(), e))
             },
         )
@@ -843,13 +804,8 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
-    fn jsonc_additions_roundtrip((text, doc, edits) in jsonc_case(false)) {
+    fn jsonc_roundtrip((text, doc, edits) in jsonc_case()) {
         prop_assert_eq!(&parse(Format::Jsonc, &text).unwrap(), &doc, "generator bug: {:?}", text);
-        check(Format::Jsonc, &text, &doc, &edits)?;
-    }
-
-    #[test]
-    fn jsonc_with_removals((text, doc, edits) in jsonc_case(true)) {
         check(Format::Jsonc, &text, &doc, &edits)?;
     }
 
@@ -858,7 +814,7 @@ proptest! {
         (object(true), any::<bool>(), prop::sample::select(vec!["  ", "\t"])).prop_flat_map(|(doc, crlf, unit)| {
             let st = JStyle { unit, crlf, tc: false, inline: true, comments: false, tight: false, final_newline: true };
             let text = jdoc(&doc, &st, vec![0; 64]);
-            prop::collection::vec(edit_for(&doc, true, false), 1..4)
+            prop::collection::vec(edit_for(&doc, true), 1..4)
                 .prop_map(move |e| (text.clone(), doc.clone(), e))
         })) {
         check(Format::Json, &text, &doc, &edits)?;
@@ -868,13 +824,8 @@ proptest! {
     }
 
     #[test]
-    fn toml_additions_roundtrip((text, doc, edits) in toml_case(false)) {
+    fn toml_roundtrip((text, doc, edits) in toml_case()) {
         prop_assert_eq!(&parse(Format::Toml, &text).unwrap(), &doc, "generator bug: {:?}", text);
-        check(Format::Toml, &text, &doc, &edits)?;
-    }
-
-    #[test]
-    fn toml_with_removals((text, doc, edits) in toml_case(true)) {
         check(Format::Toml, &text, &doc, &edits)?;
     }
 
@@ -916,12 +867,12 @@ fn generators_are_not_vacuous() {
     use proptest::test_runner::TestRunner;
     let mut runner = TestRunner::deterministic();
     for (format, toml) in [(Format::Jsonc, false), (Format::Toml, true)] {
-        let (mut ok, mut by_op, total) = (0, [0usize; 4], 300);
+        let (mut ok, mut by_op, total) = (0, [0usize; 3], 300);
         for _ in 0..total {
             let (text, _, edits) = if toml {
-                toml_case(true).new_tree(&mut runner).unwrap().current()
+                toml_case().new_tree(&mut runner).unwrap().current()
             } else {
-                jsonc_case(true).new_tree(&mut runner).unwrap().current()
+                jsonc_case().new_tree(&mut runner).unwrap().current()
             };
             if apply(format, &text, &edits).is_ok() {
                 ok += 1;
@@ -929,8 +880,8 @@ fn generators_are_not_vacuous() {
                     by_op[match e {
                         Edit::Set { .. } => 0,
                         Edit::Merge { .. } => 1,
-                        Edit::Remove { .. } => 2,
-                        Edit::Upsert { .. } => 3,
+                        Edit::Upsert { .. } => 2,
+                        Edit::Remove { .. } => unreachable!("never generated"),
                     }] += 1;
                 }
             }

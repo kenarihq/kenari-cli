@@ -216,9 +216,6 @@ impl Parser<'_> {
                 Some(_) => self.pos += 1,
             }
         }
-        if self.pos > self.bytes.len() {
-            return Err(self.err_at(start, "unterminated string"));
-        }
         serde_json::from_str::<String>(&self.text[start..self.pos])
             .map_err(|e| self.err_at(start, &format!("invalid string: {e}")))
     }
@@ -306,11 +303,15 @@ impl Parser<'_> {
 
 // ---- text helpers shared by the editor -------------------------------------------
 
-/// The document's line ending: CRLF if the first newline is one, else LF.
+/// The document's line ending: the one most lines use (CRLF only when it is the
+/// majority, so a tie or a file without line breaks gets LF).
 pub(crate) fn eol_of(text: &str) -> &'static str {
-    match text.find('\n') {
-        Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => "\r\n",
-        _ => "\n",
+    let lf = text.matches('\n').count();
+    let crlf = text.matches("\r\n").count();
+    if crlf * 2 > lf {
+        "\r\n"
+    } else {
+        "\n"
     }
 }
 
@@ -496,6 +497,10 @@ mod tests {
         let t = "{\r\n  \"a\": 1, // note\r\n  \"b\": 2\r\n}";
         assert_eq!(eol_of(t), "\r\n");
         assert_eq!(eol_of("{}"), "\n");
+        // The dominant ending decides, not the first one.
+        assert_eq!(eol_of("a\nb\r\nc\r\nd\r\n"), "\r\n");
+        assert_eq!(eol_of("a\r\nb\nc\nd\n"), "\n");
+        assert_eq!(eol_of("a\r\nb\n"), "\n");
         let comma = t.find(',').unwrap();
         let end = line_end_after(t, comma + 1);
         assert_eq!(&t[comma + 1..end], " // note");

@@ -1,60 +1,23 @@
 //! Behaviour of the TOML editor. The first block is carried over from the Node CLI's
 //! `test/toml.test.js`, same scenarios and same names, now through the `apply` API.
 
+mod common;
+
+use common::{applied, merge, remove, roundtrip, set, upsert, user_edit};
 use kenari_edit::{apply, drifted, parse, revert, Applied, EditError};
 use kenari_plan::{Edit, Format};
 use serde_json::{json, Value};
 
-fn set(pointer: &str, value: Value) -> Edit {
-    Edit::Set {
-        pointer: pointer.into(),
-        value,
-    }
-}
-
-fn merge(pointer: &str, value: Value) -> Edit {
-    Edit::Merge {
-        pointer: pointer.into(),
-        value,
-    }
-}
-
-fn remove(pointer: &str) -> Edit {
-    Edit::Remove {
-        pointer: pointer.into(),
-    }
-}
-
-fn upsert(pointer: &str, key: &'static str, value: Value) -> Edit {
-    Edit::Upsert {
-        pointer: pointer.into(),
-        key,
-        value,
-    }
-}
-
 fn tm(text: &str, edits: &[Edit]) -> (String, Applied) {
-    apply(Format::Toml, text, edits).unwrap()
+    applied(Format::Toml, text, edits)
 }
 
 fn doc(text: &str) -> Value {
     parse(Format::Toml, text).unwrap()
 }
 
-/// Apply, then check what every edit must keep: still parses, idempotent, no drift,
-/// revert byte-identical.
 fn rt(text: &str, edits: &[Edit]) -> String {
-    let (out, applied) = tm(text, edits);
-    parse(Format::Toml, &out).unwrap_or_else(|e| panic!("{e}\n{out}"));
-    let (again, _) = tm(&out, edits);
-    assert_eq!(again, out, "not idempotent");
-    assert!(drifted(Format::Toml, &out, &applied).unwrap().is_empty());
-    assert_eq!(
-        revert(Format::Toml, &out, &applied).unwrap(),
-        text,
-        "revert is not byte-identical; output was:\n{out}"
-    );
-    out
+    roundtrip(Format::Toml, text, edits)
 }
 
 const SAMPLE: &str = r#"# my codex config
@@ -103,59 +66,6 @@ fn set_top_level_on_empty_content() {
 }
 
 #[test]
-fn delete_top_level_removes_only_that_line() {
-    let (out, _) = tm(SAMPLE, &[remove("/model")]);
-    assert_eq!(doc(&out).get("model"), None);
-    assert_eq!(doc(&out)["approval_policy"], json!("never"));
-    // toml_edit ties the comment lines directly above a key to that key, so the
-    // header comment goes with it. (The JSON editor keeps comments; there a comment is
-    // not attached to the member below it.)
-    assert_eq!(
-        out,
-        SAMPLE.replace(
-            "# my codex config\nmodel = \"gpt-5-5\"  # keep me fast\n",
-            ""
-        )
-    );
-}
-
-#[test]
-fn table_roundtrip_set_get_replace_delete() {
-    let body = json!({"name": "Kenari", "base_url": "https://kenari.id/v1"});
-    let (mut out, _) = tm(SAMPLE, &[set("/model_providers/kenari", body)]);
-    assert!(out.contains("[model_providers.kenari]"));
-    let got = &doc(&out)["model_providers"]["kenari"];
-    assert_eq!(got["base_url"], json!("https://kenari.id/v1"));
-    // replace
-    out = tm(
-        &out,
-        &[set("/model_providers/kenari", json!({"name": "K2"}))],
-    )
-    .0;
-    assert!(!out.contains("base_url"));
-    assert!(out.contains("[profiles.work]"));
-    // delete
-    out = tm(&out, &[remove("/model_providers/kenari")]).0;
-    assert!(doc(&out)["model_providers"].get("kenari").is_none());
-    assert!(out.contains("[mcp_servers.db]"));
-}
-
-#[test]
-fn table_at_eof_and_mid_file_both_bounded_correctly() {
-    let v = doc(SAMPLE);
-    assert_eq!(v["profiles"]["work"], json!({"model": "o5"}));
-    assert_eq!(v["mcp_servers"]["db"], json!({"command": "npx"}));
-    // Replacing the mid-file table must not eat the table after it, and the one at
-    // EOF must not eat what precedes it.
-    let (out, _) = tm(SAMPLE, &[set("/profiles/work", json!({"model": "o6"}))]);
-    assert_eq!(doc(&out)["profiles"]["work"], json!({"model": "o6"}));
-    assert_eq!(doc(&out)["mcp_servers"]["db"], json!({"command": "npx"}));
-    let (out, _) = tm(SAMPLE, &[set("/mcp_servers/db", json!({"command": "uvx"}))]);
-    assert_eq!(doc(&out)["profiles"]["work"], json!({"model": "o5"}));
-    assert_eq!(doc(&out)["mcp_servers"]["db"], json!({"command": "uvx"}));
-}
-
-#[test]
 fn crlf_preserved() {
     let crlf = SAMPLE.replace('\n', "\r\n");
     let out = rt(&crlf, &[set("/model", json!("glm-5-2"))]);
@@ -200,14 +110,6 @@ fn mixed_eol_set_top_level_keeps_every_table_line_and_key() {
     assert_eq!(v["approval_policy"], json!("never"));
 }
 
-#[test]
-fn mixed_eol_set_table_replace_does_not_duplicate_the_table() {
-    let (out, _) = tm(MIXED, &[set("/profiles/work", json!({"model": "o5"}))]);
-    assert_eq!(out.matches("[profiles.work]").count(), 1);
-    assert!(!out.contains("extra = \"keep\""));
-    assert!(out.contains("[mcp_servers.db]"));
-}
-
 // ---- structure ------------------------------------------------------------------------
 
 #[test]
@@ -243,38 +145,7 @@ fn revert_restores_values_exactly_as_the_user_spelled_them() {
 }
 
 #[test]
-fn inline_tables_and_arrays_are_addressed_by_pointer() {
-    let text = "[x]\ninline = { a = 1, b = [10, 20] }\n";
-    let out = rt(
-        text,
-        &[
-            set("/x/inline/c", json!(3)),
-            set("/x/inline/b/1", json!(99)),
-        ],
-    );
-    assert_eq!(
-        doc(&out)["x"]["inline"],
-        json!({"a": 1, "b": [10, 99], "c": 3})
-    );
-    assert!(
-        out.contains("inline = { a = 1, b = [10, 99], c = 3 }"),
-        "{out}"
-    );
-}
-
-#[test]
-fn array_elements_can_be_set_appended_and_removed() {
-    let text = "list = [1, 2, 3]\n";
-    let out = rt(text, &[set("/list/1", json!(20)), set("/list/3", json!(4))]);
-    assert_eq!(doc(&out)["list"], json!([1, 20, 3, 4]));
-    let (out, applied) = tm(text, &[remove("/list/1")]);
-    assert_eq!(doc(&out)["list"], json!([1, 3]));
-    // Reverting a removal puts the element back where it was.
-    assert_eq!(revert(Format::Toml, &out, &applied).unwrap(), text);
-}
-
-#[test]
-fn arrays_of_tables_are_edited_by_upsert() {
+fn arrays_of_tables_take_new_entries_by_upsert_and_never_replace_one() {
     let text = "[[servers]]\nname = \"a\"\nport = 1\n\n[[servers]]\nname = \"b\"\n";
     let out = rt(
         text,
@@ -285,11 +156,49 @@ fn arrays_of_tables_are_edited_by_upsert() {
         json!([{"name": "a", "port": 1}, {"name": "b"}, {"name": "c", "port": 3}])
     );
     assert_eq!(out.matches("[[servers]]").count(), 3);
-    let out = rt(
+    // An existing `[[servers]]` entry cannot be given back exactly, so it is not replaced.
+    let e = apply(
+        Format::Toml,
         text,
         &[upsert("/servers", "name", json!({"name": "b", "port": 2}))],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("[[table]]") && e.contains("\"b\""), "{e}");
+}
+
+#[test]
+fn inline_arrays_of_inline_tables_are_upserted_and_restored_exactly() {
+    let text = "models = [ {id = \"a\", v = 1},   { id = \"b\" } ]  # mine\n";
+    let out = rt(
+        text,
+        &[
+            upsert("/models", "id", json!({"id": "b", "v": 2})),
+            upsert("/models", "id", json!({"id": "c"})),
+        ],
     );
-    assert_eq!(doc(&out)["servers"][1], json!({"name": "b", "port": 2}));
+    assert_eq!(
+        doc(&out)["models"],
+        json!([{"id": "a", "v": 1}, {"id": "b", "v": 2}, {"id": "c"}])
+    );
+    assert!(out.ends_with("# mine\n"), "{out}");
+}
+
+#[test]
+fn toml_elements_are_found_by_identity_not_position() {
+    let text = "models = [{id = \"a\"}]\n";
+    let (out, applied) = tm(text, &[upsert("/models", "id", json!({"id": "b"}))]);
+    // The user puts another entry in front of ours, and one that looks like ours after.
+    let user = "models = [{id = \"z\"}, {id = \"a\"}, {id = \"b\"}]\n";
+    assert!(drifted(Format::Toml, user, &applied).unwrap().is_empty());
+    let back = revert(Format::Toml, user, &applied).unwrap();
+    assert_eq!(doc(&back)["models"], json!([{"id": "z"}, {"id": "a"}]));
+    // The user deleted ours: nothing else is touched, and drift says so.
+    let gone = "models = [{id = \"a\"}]\n";
+    let d = drifted(Format::Toml, gone, &applied).unwrap();
+    assert_eq!(d[0].pointer, "/models[id=\"b\"]");
+    assert_eq!(revert(Format::Toml, gone, &applied).unwrap(), gone);
+    let _ = out;
 }
 
 #[test]
@@ -299,23 +208,6 @@ fn upsert_creates_an_array_of_tables() {
         &[upsert("/hooks", "id", json!({"id": "x", "cmd": "run"}))],
     );
     assert_eq!(out, "[[hooks]]\nid = \"x\"\ncmd = \"run\"\n");
-}
-
-#[test]
-fn array_of_tables_elements_are_addressed_by_index() {
-    let text = "[[s]]\nn = 1\n\n[[s]]\nn = 2\n";
-    let out = rt(
-        text,
-        &[set("/s/1/n", json!(20)), set("/s/0/extra", json!(true))],
-    );
-    assert_eq!(doc(&out)["s"], json!([{"n": 1, "extra": true}, {"n": 20}]));
-}
-
-#[test]
-fn dotted_keys_are_tables() {
-    let text = "a.b = 1\na.c = 2\n";
-    let out = rt(text, &[set("/a/b", json!(10)), set("/a/d", json!(3))]);
-    assert_eq!(doc(&out)["a"], json!({"b": 10, "c": 2, "d": 3}));
 }
 
 #[test]
@@ -350,16 +242,6 @@ fn merge_records_only_the_leaves_it_wrote() {
 fn an_empty_object_is_a_visible_empty_table() {
     let out = rt("", &[set("/empty", json!({}))]);
     assert_eq!(doc(&out), json!({"empty": {}}));
-}
-
-#[test]
-fn removing_a_table_removes_its_header_comments_with_it_only_when_they_belong_to_it() {
-    let text = "a = 1\n\n# about t\n[t]\nx = 1\n\n[u]\ny = 2\n";
-    let (out, applied) = tm(text, &[remove("/t")]);
-    assert_eq!(doc(&out), json!({"a": 1, "u": {"y": 2}}));
-    assert!(out.contains("[u]"));
-    let back = revert(Format::Toml, &out, &applied).unwrap();
-    assert_eq!(doc(&back), doc(text));
 }
 
 #[test]
@@ -487,37 +369,205 @@ fn render_makes_readable_toml() {
     assert!(kenari_edit::render(Format::Toml, &json!({"a": null})).is_err());
 }
 
+// ---- the narrowed contract, TOML side ------------------------------------------------
+
 #[test]
-fn a_non_table_cannot_go_into_an_array_of_tables_and_the_error_says_so() {
-    let text = "[[s]]\nn = 1\n";
-    for edit in [
-        set("/s/0", json!(5)),
-        set("/s/1", json!("x")),
-        upsert("/s", "n", json!({"n": 2})),
-    ] {
-        let r = apply(Format::Toml, text, std::slice::from_ref(&edit));
-        match edit {
-            Edit::Upsert { .. } => assert!(r.is_ok()),
-            _ => {
-                let e = r.unwrap_err().to_string();
-                assert!(e.contains("array of tables can only hold tables"), "{e}");
-            }
-        }
-    }
+fn revert_of_a_created_key_removes_only_that_line() {
+    // The comment above a key leaves with it, as toml_edit ties it to that key; a comment
+    // kenari did not write is not above the key kenari adds, so nothing of the user's goes.
+    let out = rt(SAMPLE, &[set("/model_provider", json!("kenari"))]);
+    assert!(out.contains("model_provider = \"kenari\""));
 }
 
 #[test]
-fn reverting_into_an_inline_array_never_writes_array_of_tables_headers() {
-    // The array was inline in the file; once its table value is rebuilt from JSON the
-    // editor must not turn it into `[[x]]` sections.
-    let text = "x = [1]\n";
-    let (out, applied) = tm(text, &[set("/x", json!([{"a": 1}]))]);
-    assert!(out.contains("[[x]]"), "{out}");
+fn a_table_is_created_merged_into_and_reverted_without_touching_the_rest() {
+    let body = json!({"name": "Kenari", "base_url": "https://kenari.id/v1"});
+    let (out, applied) = tm(SAMPLE, &[set("/model_providers/kenari", body)]);
+    assert!(out.contains("[model_providers.kenari]"));
+    assert_eq!(
+        doc(&out)["model_providers"]["kenari"]["base_url"],
+        json!("https://kenari.id/v1")
+    );
+    assert_eq!(revert(Format::Toml, &out, &applied).unwrap(), SAMPLE);
+    // Changing the table later is a merge into it, which touches only the named keys.
+    let (out2, applied2) = tm(
+        &SAMPLE.replace(
+            "[mcp_servers.db]",
+            "[model_providers.mine]\nx = 1\n\n[mcp_servers.db]",
+        ),
+        &[merge(
+            "/model_providers",
+            json!({"mine": {"y": 2}, "kenari": {"name": "K2"}}),
+        )],
+    );
+    let v = doc(&out2);
+    assert_eq!(v["model_providers"]["mine"], json!({"x": 1, "y": 2}));
+    assert_eq!(v["model_providers"]["kenari"], json!({"name": "K2"}));
+    assert!(out2.contains("[mcp_servers.db]") && out2.contains("[profiles.work]"));
+    let back = revert(Format::Toml, &out2, &applied2).unwrap();
+    assert!(
+        !back.contains("kenari") && !back.contains("y = 2"),
+        "{back}"
+    );
+}
+
+#[test]
+fn merge_into_a_table_at_end_of_file_and_mid_file_leaves_its_neighbours() {
+    let (out, applied) = tm(SAMPLE, &[merge("/profiles/work", json!({"model": "o6"}))]);
+    assert_eq!(doc(&out)["profiles"]["work"], json!({"model": "o6"}));
+    assert_eq!(doc(&out)["mcp_servers"]["db"], json!({"command": "npx"}));
+    assert_eq!(revert(Format::Toml, &out, &applied).unwrap(), SAMPLE);
+    let (out, applied) = tm(
+        SAMPLE,
+        &[merge("/mcp_servers/db", json!({"command": "uvx"}))],
+    );
+    assert_eq!(doc(&out)["profiles"]["work"], json!({"model": "o5"}));
+    assert_eq!(doc(&out)["mcp_servers"]["db"], json!({"command": "uvx"}));
+    assert_eq!(revert(Format::Toml, &out, &applied).unwrap(), SAMPLE);
+}
+
+#[test]
+fn merge_into_a_table_with_mixed_endings_keeps_every_other_line() {
+    let (out, applied) = tm(MIXED, &[merge("/profiles/work", json!({"model": "o6"}))]);
+    assert_eq!(out.matches("[profiles.work]").count(), 1);
+    assert!(out.contains("extra = \"keep\""));
+    assert!(out.contains("[mcp_servers.db]"));
+    // Lines between the first and last untouched ones take the dominant ending (the
+    // documented bend), so compare meaning after the revert.
     let back = revert(Format::Toml, &out, &applied).unwrap();
-    assert_eq!(back, text);
-    let text = "[t]\nx = [{ a = 1 }]\n";
-    let (out, applied) = tm(text, &[set("/t", json!(1))]);
+    assert_eq!(doc(&back), doc(MIXED));
+    assert!(back.starts_with("# my codex config\r\nmodel = \"gpt-5-5\"\r\n"));
+    assert!(back.ends_with("[mcp_servers.db]\r\ncommand = \"npx\"\r\n"));
+}
+
+#[test]
+fn inline_tables_are_edited_by_key_and_arrays_are_not_stepped_into() {
+    let text = "[x]\ninline = { a = 1, b = [10, 20] }\n";
+    let out = rt(
+        text,
+        &[set("/x/inline/c", json!(3)), set("/x/inline/a", json!(5))],
+    );
+    assert!(
+        out.contains("inline = { a = 5, b = [10, 20], c = 3 }"),
+        "{out}"
+    );
+    let e = apply(Format::Toml, text, &[set("/x/inline/b/1", json!(99))]).unwrap_err();
+    assert!(e.to_string().contains("upsert"), "{e}");
+}
+
+#[test]
+fn replacing_a_value_with_an_object_keeps_it_a_value_and_restores_its_text() {
+    let text = "a = 1  # one\nb = [1, 2]\nc = { x = 1 }  # inline\n";
+    let (out, applied) = tm(
+        text,
+        &[
+            set("/a", json!({"k": "v"})),
+            set("/b", json!([{"id": 1}])),
+            set("/c", json!({"y": 2})),
+        ],
+    );
+    assert_eq!(
+        out,
+        "a = { k = \"v\" }  # one\nb = [{ id = 1 }]\nc = { y = 2 }  # inline\n"
+    );
+    assert_eq!(revert(Format::Toml, &out, &applied).unwrap(), text);
+    assert!(drifted(Format::Toml, &out, &applied).unwrap().is_empty());
+}
+
+#[test]
+fn dotted_keys_read_fine_and_sibling_tables_are_editable() {
+    let text = "a.b = 1\na.c = 2\n\n[t]\nx = 1\n";
+    assert_eq!(doc(text)["a"], json!({"b": 1, "c": 2}));
+    let out = rt(text, &[set("/t/y", json!(2)), set("/z", json!(3))]);
+    assert_eq!(doc(&out)["t"], json!({"x": 1, "y": 2}));
+    // Inside the dotted table, or into a dotted table by merge, it is refused.
+    for edit in [
+        set("/a/b", json!(9)),
+        merge("/a", json!({"d": 3})),
+        set("/a", json!(0)),
+    ] {
+        let e = apply(Format::Toml, text, std::slice::from_ref(&edit)).unwrap_err();
+        assert!(
+            e.to_string().contains("dotted") || e.to_string().contains("is a TOML table"),
+            "{edit:?}: {e}"
+        );
+    }
+    // A dotted key inside a [table] and in an inline table is refused the same way.
+    let e = apply(Format::Toml, "[t]\nd.e = 1\n", &[set("/t/d/f", json!(2))]).unwrap_err();
+    assert!(e.to_string().contains("dotted"), "{e}");
+    let e = apply(
+        Format::Toml,
+        "i = { d.e = 1 }\n",
+        &[set("/i/d/f", json!(2))],
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("dotted"), "{e}");
+}
+
+#[test]
+fn drift_in_toml_counts_a_table_the_user_changed_and_a_key_inside_a_created_parent() {
+    let (out, applied) = tm(SAMPLE, &[set("/new/deeper/key", json!("v"))]);
+    // [new] and [new.deeper] are created parents: the user adding to them is not drift.
+    let user = format!("{out}\n[new]\nmine = 1\n");
+    assert!(drifted(Format::Toml, &user, &applied).unwrap().is_empty());
+    // Changing the key is.
+    let d = drifted(Format::Toml, &out.replace("\"v\"", "\"w\""), &applied).unwrap();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].pointer, "/new/deeper/key");
+    // The user deleting it is drift too, played through values.
+    let gone = user_edit(Format::Toml, &out, &[remove("/new/deeper/key")]);
+    let d = drifted(Format::Toml, &gone, &applied).unwrap();
+    assert_eq!(
+        (d[0].pointer.as_str(), d[0].current.clone()),
+        ("/new/deeper/key", None)
+    );
+}
+
+#[test]
+fn an_explicitly_set_empty_table_is_owned() {
+    // Astra edit F4, TOML side.
+    let (out, applied) = tm("", &[set("/a", json!({}))]);
+    assert!(applied.changes.iter().all(|c| !c.created_parent));
+    assert!(drifted(Format::Toml, &out, &applied).unwrap().is_empty());
+    let user = user_edit(Format::Toml, &out, &[set("/a/keep", json!(1))]);
+    assert_eq!(drifted(Format::Toml, &user, &applied).unwrap().len(), 1);
+}
+
+#[test]
+fn array_of_tables_entries_kenari_added_go_away_on_revert() {
+    let text = "x = 1\n";
+    let out = rt(text, &[upsert("/hooks", "id", json!({"id": "a"}))]);
+    assert!(out.contains("[[hooks]]"));
+    let (out, applied) = tm(&out, &[upsert("/hooks", "id", json!({"id": "b"}))]);
+    assert_eq!(out.matches("[[hooks]]").count(), 2);
     let back = revert(Format::Toml, &out, &applied).unwrap();
-    assert!(!back.contains("[["), "{back}");
-    assert_eq!(doc(&back), doc(text));
+    assert_eq!(doc(&back)["hooks"], json!([{"id": "a"}]));
+    let out = rt(
+        text,
+        &[
+            upsert("/hooks", "id", json!({"id": "a"})),
+            upsert("/hooks", "id", json!({"id": "b"})),
+        ],
+    );
+    assert_eq!(out.matches("[[hooks]]").count(), 2);
+}
+
+#[test]
+fn toml_parse_errors_say_where_and_what_never_the_line() {
+    for text in [
+        "key = \"kn-0123456789abcdef\" oops\n",
+        "key = kn-0123456789abcdef\n",
+        "[kn-0123456789abcdef\n",
+        "\"kn-0123456789abcdef\" = = 1\n",
+    ] {
+        for e in [
+            parse(Format::Toml, text).unwrap_err().to_string(),
+            apply(Format::Toml, text, &[set("/x", json!(1))])
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(e.contains("line 1 column"), "{e}");
+            assert!(!e.contains("kn-0123"), "{text:?} leaked into {e}");
+        }
+    }
 }
