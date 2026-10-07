@@ -1,0 +1,19 @@
+version = 3
+
+[defaults]
+model = "glm-5-2"
+small_model = "deepseek-v4-1-flash"
+preset = "agentic"            # agentic | all | free | ["id", ...]
+attribution = true
+
+[harness.opencode]
+model = "gpt-6-sol"
+
+[harness.claude.roles]
+main = "native"
+sonnet = { model = "glm-5-2", effort = "max" }
+haiku = "native"
+
+[profiles.cheap]
+model = "deepseek-v4-1-flash"
+preset = "free"
