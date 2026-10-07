@@ -3,12 +3,13 @@
 //! Every primitive (insert a member, replace a value, remove a member) has an exact
 //! inverse: removal deletes precisely what insertion adds, including the separating
 //! comma and line break. That is what makes `revert` byte-identical when nothing else
-//! changed in between.
+//! changed in between. What the edits mean (`Set`, `Merge`, ...) lives in `engine`.
 
 use serde_json::Value;
 
-use crate::syntax::{self, Item, Kind, Node};
-use crate::{pointer, Applied, Change, Drift, EditError};
+use crate::engine::{self, Backend};
+use crate::syntax::{self, Kind, Node};
+use crate::{pointer, Applied, Drift, EditError};
 use kenari_plan::{Edit, Format};
 
 pub(crate) fn parse_value(format: Format, text: &str) -> Result<Value, EditError> {
@@ -18,7 +19,8 @@ pub(crate) fn parse_value(format: Format, text: &str) -> Result<Value, EditError
 }
 
 fn parse_syntax(format: Format, text: &str) -> Result<Option<Node>, EditError> {
-    syntax::parse(text, format == Format::Json).map_err(|message| EditError::Parse { format, message })
+    syntax::parse(text, format == Format::Json)
+        .map_err(|message| EditError::Parse { format, message })
 }
 
 pub(crate) fn render(value: &Value) -> String {
@@ -34,60 +36,13 @@ pub(crate) fn apply(
     edits: &[Edit],
 ) -> Result<(String, Applied), EditError> {
     let mut ed = Ed::new(format, text)?;
-    let mut changes = Vec::new();
-    for edit in edits {
-        match edit {
-            Edit::Set { pointer, value } => {
-                let segs = pointer::parse(pointer)?;
-                ed.set(&segs, value, &mut changes)?;
-            }
-            Edit::Merge { pointer, value } => ed.merge(pointer, value, &mut changes)?,
-            Edit::Remove { pointer } => ed.remove(pointer, &mut changes)?,
-            Edit::Upsert {
-                pointer,
-                key,
-                value,
-            } => ed.upsert(pointer, key, value, &mut changes)?,
-        }
-    }
-    Ok((ed.text, Applied { changes }))
+    let applied = engine::apply(&mut ed, edits)?;
+    Ok((ed.text, applied))
 }
 
 pub(crate) fn revert(format: Format, text: &str, applied: &Applied) -> Result<String, EditError> {
     let mut ed = Ed::new(format, text)?;
-    for ch in applied.changes.iter().rev() {
-        let segs = pointer::parse(&ch.pointer)?;
-        let removal = is_removal(ch);
-        let marker = is_marker(ch);
-        let Some(segs) = ed.locate(&segs, &ch.written, removal)? else {
-            continue;
-        };
-        let found = ed.find(&segs)?;
-        match (&ch.previous, found) {
-            (None, Some(node)) => {
-                if !marker || node.is_empty_container {
-                    ed.remove_at(&segs)?;
-                }
-            }
-            (None, None) => {}
-            (Some(prev), Some(_)) => {
-                let text = restored_text(&ed, ch, prev, &segs)?;
-                ed.replace_at(&segs, text)?;
-            }
-            (Some(prev), None) => {
-                // The user deleted what we replaced; put the old value back where it
-                // belongs if its parent is still there.
-                if segs.is_empty() {
-                    ed.insert_root(prev);
-                } else {
-                    let (parent, last) = segs.split_at(segs.len() - 1);
-                    if ed.find(parent)?.is_some_and(|n| n.container) {
-                        ed.insert_child(parent, &last[0], prev, ch.previous_raw.as_deref())?;
-                    }
-                }
-            }
-        }
-    }
+    engine::revert(&mut ed, applied)?;
     Ok(ed.text)
 }
 
@@ -96,76 +51,14 @@ pub(crate) fn drifted(
     text: &str,
     applied: &Applied,
 ) -> Result<Vec<Drift>, EditError> {
-    let doc = parse_value(format, text)?;
-    let mut out = Vec::new();
-    for ch in &applied.changes {
-        if is_marker(ch) {
-            continue;
-        }
-        let segs = pointer::parse(&ch.pointer)?;
-        let current = doc.pointer(&ch.pointer).cloned();
-        let removal = is_removal(ch);
-        let drift = if removal {
-            current.as_ref().is_some_and(|c| *c != Value::Null)
-        } else if let Some(items) = array_parent(&doc, &segs) {
-            // Array indexes shift when the user adds or removes elements, so look for
-            // our element by content before calling it drifted.
-            !items.iter().any(|e| *e == ch.written)
-        } else {
-            current.as_ref() != Some(&ch.written)
-        };
-        if drift {
-            out.push(Drift {
-                pointer: ch.pointer.clone(),
-                written: ch.written.clone(),
-                current,
-            });
-        }
-    }
-    Ok(out)
+    engine::drifted(&parse_value(format, text)?, applied)
 }
 
-fn array_parent<'a>(doc: &'a Value, segs: &[String]) -> Option<&'a Vec<Value>> {
-    let (last, parent) = segs.split_last()?;
-    pointer::index(last)?;
-    doc.pointer(&pointer::from_segments(parent))?.as_array()
-}
-
-/// A change that only records "kenari created this container as a parent". Revert
-/// removes it again once it is empty.
-pub(crate) fn is_marker(ch: &Change) -> bool {
-    ch.previous.is_none()
-        && match &ch.written {
-            Value::Object(m) => m.is_empty(),
-            Value::Array(a) => a.is_empty(),
-            _ => false,
-        }
-}
-
-/// A change made by `Edit::Remove`: it replaced something with nothing.
-pub(crate) fn is_removal(ch: &Change) -> bool {
-    ch.previous.is_some() && ch.written == Value::Null
-}
-
-fn restored_text(ed: &Ed, ch: &Change, prev: &Value, segs: &[String]) -> Result<String, EditError> {
-    if let Some(raw) = &ch.previous_raw {
-        return Ok(raw.clone());
-    }
-    let view = ed.view()?;
-    Ok(view.render_at(segs, prev))
-}
-
-// ---- the editor ---------------------------------------------------------------------
+// ---- the backend --------------------------------------------------------------------
 
 struct Ed {
     format: Format,
     text: String,
-}
-
-/// What the editor needs to know about a node it located.
-struct Found {
-    container: bool,
-    is_empty_container: bool,
 }
 
 struct Style {
@@ -179,14 +72,6 @@ struct View<'a> {
     text: &'a str,
     root: Option<Node>,
     style: Style,
-}
-
-enum Res {
-    Found(Vec<usize>),
-    Missing,
-    NoRoot,
-    /// A scalar sits in the way at this depth.
-    Blocked { depth: usize },
 }
 
 struct Splice {
@@ -220,62 +105,33 @@ impl Ed {
             self.text.replace_range(s.start..s.end, &s.text);
         }
     }
+}
 
-    fn find(&self, segs: &[String]) -> Result<Option<Found>, EditError> {
-        let view = self.view()?;
-        Ok(match resolve(&view.root, segs, true)? {
-            Res::Found(path) => {
-                let node = node_at(view.root.as_ref(), &path);
-                Some(Found {
-                    container: node.is_container(),
-                    is_empty_container: node.is_empty_container(),
-                })
-            }
-            _ => None,
-        })
+fn missing(segs: &[String]) -> EditError {
+    pointer::bad(
+        &pointer::from_segments(segs),
+        "internal error: the node to edit is not in the document",
+    )
+}
+
+impl Backend for Ed {
+    fn snapshot(&self) -> Result<Option<Value>, EditError> {
+        Ok(parse_syntax(self.format, &self.text)?.map(|n| n.to_value()))
     }
 
-    /// For a pointer that ends in an array index, the element's index may have moved
-    /// since kenari wrote it. Find it by content. `None` means it is gone.
-    fn locate(
-        &self,
-        segs: &[String],
-        written: &Value,
-        removal: bool,
-    ) -> Result<Option<Vec<String>>, EditError> {
-        let Some((last, parent)) = segs.split_last() else {
-            return Ok(Some(segs.to_vec()));
-        };
-        if pointer::index(last).is_none() {
-            return Ok(Some(segs.to_vec()));
-        }
+    fn raw(&self, segs: &[String]) -> Result<Option<String>, EditError> {
         let view = self.view()?;
-        let Res::Found(path) = resolve(&view.root, parent, true)? else {
-            return Ok(Some(segs.to_vec()));
+        let Some(root) = &view.root else {
+            return Ok(None);
         };
-        let Some(items) = node_at(view.root.as_ref(), &path).items() else {
-            return Ok(Some(segs.to_vec()));
-        };
-        if !matches!(node_at(view.root.as_ref(), &path).kind, Kind::Array(_)) || removal {
-            return Ok(Some(segs.to_vec()));
-        }
-        let at = pointer::index(last).unwrap_or(usize::MAX);
-        let hit = if items.get(at).is_some_and(|i| i.node.to_value() == *written) {
-            Some(at)
-        } else {
-            items.iter().position(|i| i.node.to_value() == *written)
-        };
-        Ok(hit.map(|i| {
-            let mut s = parent.to_vec();
-            s.push(i.to_string());
-            s
+        Ok(find_path(root, segs).map(|p| {
+            let n = node_at(root, &p);
+            view.text[n.start..n.end].to_string()
         }))
     }
 
-    // -- primitives ------------------------------------------------------------------
-
     /// Create the root value in a document that has none.
-    fn insert_root(&mut self, value: &Value) {
+    fn insert_root(&mut self, value: &Value) -> Result<(), EditError> {
         let eol = syntax::eol_of(&self.text);
         let body = render_value(value, "", &Style::default_for(eol), false);
         if self.text.trim().is_empty() {
@@ -292,71 +148,6 @@ impl Ed {
             self.text.push_str(&body);
             self.text.push_str(eol);
         }
-    }
-
-    /// Append `value` to the container at `parent` (`key` is the member name, or for
-    /// an array an index equal to its length / `-`). `raw` is already-formatted
-    /// text for the value, used when restoring what a user had.
-    fn insert_child(
-        &mut self,
-        parent: &[String],
-        key: &str,
-        value: &Value,
-        raw: Option<&str>,
-    ) -> Result<String, EditError> {
-        let view = self.view()?;
-        let Res::Found(path) = resolve(&view.root, parent, false)? else {
-            return Err(pointer::bad(
-                &pointer::from_segments(parent),
-                "cannot add a child here, the parent does not exist",
-            ));
-        };
-        let container = node_at(view.root.as_ref(), &path);
-        let is_object = matches!(container.kind, Kind::Object(_));
-        let actual = if is_object {
-            key.to_string()
-        } else {
-            container.items().map_or(0, <[Item]>::len).to_string()
-        };
-        let splices = insert_splices(
-            view.text,
-            container,
-            is_object.then_some(key),
-            value,
-            raw,
-            &view.style,
-            self.format == Format::Json,
-        );
-        self.splice(splices);
-        Ok(actual)
-    }
-
-    fn replace_at(&mut self, segs: &[String], new_text: String) -> Result<(), EditError> {
-        let view = self.view()?;
-        let Res::Found(path) = resolve(&view.root, segs, true)? else {
-            return Ok(());
-        };
-        let node = node_at(view.root.as_ref(), &path);
-        let (start, end) = (node.start, node.end);
-        self.splice(vec![Splice {
-            start,
-            end,
-            text: new_text,
-        }]);
-        Ok(())
-    }
-
-    fn remove_at(&mut self, segs: &[String]) -> Result<(), EditError> {
-        let view = self.view()?;
-        let Res::Found(path) = resolve(&view.root, segs, true)? else {
-            return Ok(());
-        };
-        let Some((&idx, parent_path)) = path.split_last() else {
-            return self.remove_root();
-        };
-        let parent = node_at(view.root.as_ref(), parent_path);
-        let splices = remove_splices(view.text, parent, idx);
-        self.splice(splices);
         Ok(())
     }
 
@@ -375,392 +166,93 @@ impl Ed {
         Ok(())
     }
 
-    // -- edits -----------------------------------------------------------------------
-
-    /// Make sure every strict prefix of `segs` exists as a container, creating missing
-    /// ones as empty objects.
-    fn ensure_parents(
+    fn insert_child(
         &mut self,
-        segs: &[String],
-        changes: &mut Vec<Change>,
-    ) -> Result<(), EditError> {
-        for n in 0..segs.len() {
-            self.ensure_container(&segs[..n], changes)?;
-        }
-        Ok(())
-    }
-
-    fn ensure_container(
-        &mut self,
-        segs: &[String],
-        changes: &mut Vec<Change>,
-    ) -> Result<(), EditError> {
-        let view = self.view()?;
-        match resolve(&view.root, segs, false)? {
-            Res::Found(path) => {
-                let node = node_at(view.root.as_ref(), &path);
-                if !node.is_container() {
-                    return Err(pointer::bad(
-                        &pointer::from_segments(segs),
-                        &format!(
-                            "holds {}, not an object, so nothing can be added inside it; \
-                             remove it or fix the file by hand",
-                            node.kind_name()
-                        ),
-                    ));
-                }
-                Ok(())
-            }
-            Res::NoRoot => {
-                self.insert_root(&empty_object());
-                changes.push(marker_change(String::new()));
-                Ok(())
-            }
-            Res::Missing => {
-                let (last, parent) = segs.split_last().ok_or_else(|| {
-                    pointer::bad("", "internal error: missing root with a path")
-                })?;
-                let actual = self.insert_child(parent, last, &empty_object(), None)?;
-                let mut at = parent.to_vec();
-                at.push(actual);
-                changes.push(marker_change(pointer::from_segments(&at)));
-                Ok(())
-            }
-            Res::Blocked { depth } => Err(blocked(segs, depth)),
-        }
-    }
-
-    fn set(
-        &mut self,
-        segs: &[String],
-        value: &Value,
-        changes: &mut Vec<Change>,
-    ) -> Result<(), EditError> {
-        self.ensure_parents(segs, changes)?;
-        let view = self.view()?;
-        match resolve(&view.root, segs, false)? {
-            Res::Found(path) => {
-                let node = node_at(view.root.as_ref(), &path);
-                let current = node.to_value();
-                let raw = view.text[node.start..node.end].to_string();
-                let new_text = (current != *value).then(|| view.render_at(segs, value));
-                changes.push(Change {
-                    pointer: pointer::from_segments(segs),
-                    previous: Some(current),
-                    previous_raw: Some(raw),
-                    written: value.clone(),
-                });
-                if let Some(t) = new_text {
-                    self.replace_at(segs, t)?;
-                }
-                Ok(())
-            }
-            Res::NoRoot => {
-                self.insert_root(value);
-                changes.push(Change {
-                    pointer: String::new(),
-                    previous: None,
-                    previous_raw: None,
-                    written: value.clone(),
-                });
-                Ok(())
-            }
-            Res::Missing => {
-                let (last, parent) = segs.split_last().ok_or_else(|| {
-                    pointer::bad("", "internal error: missing root with a path")
-                })?;
-                let actual = self.insert_child(parent, last, value, None)?;
-                let mut at = parent.to_vec();
-                at.push(actual);
-                changes.push(Change {
-                    pointer: pointer::from_segments(&at),
-                    previous: None,
-                    previous_raw: None,
-                    written: value.clone(),
-                });
-                Ok(())
-            }
-            Res::Blocked { depth } => Err(blocked(segs, depth)),
-        }
-    }
-
-    fn merge(
-        &mut self,
-        pointer_str: &str,
-        value: &Value,
-        changes: &mut Vec<Change>,
-    ) -> Result<(), EditError> {
-        let Value::Object(obj) = value else {
-            return Err(pointer::bad(
-                pointer_str,
-                &format!(
-                    "merge needs an object, got {}; use set for other values",
-                    syntax::value_kind(value)
-                ),
-            ));
-        };
-        let segs = pointer::parse(pointer_str)?;
-        self.ensure_parents(&segs, changes)?;
-        let view = self.view()?;
-        match resolve(&view.root, &segs, false)? {
-            Res::Found(path) => {
-                let node = node_at(view.root.as_ref(), &path);
-                if !matches!(node.kind, Kind::Object(_)) {
-                    return Err(pointer::bad(
-                        pointer_str,
-                        &format!(
-                            "holds {}, not an object, so it cannot be merged into; use set to replace it",
-                            node.kind_name()
-                        ),
-                    ));
-                }
-            }
-            _ => self.ensure_container(&segs, changes)?,
-        }
-        self.merge_object(&segs, obj, changes)
-    }
-
-    fn merge_object(
-        &mut self,
-        segs: &[String],
-        obj: &serde_json::Map<String, Value>,
-        changes: &mut Vec<Change>,
-    ) -> Result<(), EditError> {
-        for (k, v) in obj {
-            let mut child = segs.to_vec();
-            child.push(k.clone());
-            let Value::Object(sub) = v else {
-                self.set(&child, v, changes)?;
-                continue;
-            };
-            let view = self.view()?;
-            let existing_is_object = match resolve(&view.root, &child, false)? {
-                Res::Found(path) => Some(matches!(
-                    node_at(view.root.as_ref(), &path).kind,
-                    Kind::Object(_)
-                )),
-                _ => None,
-            };
-            drop(view);
-            match existing_is_object {
-                Some(true) => {}
-                // Something that is not an object is in the way: replace it.
-                Some(false) => {
-                    self.set(&child, v, changes)?;
-                    continue;
-                }
-                None => self.ensure_container(&child, changes)?,
-            }
-            self.merge_object(&child, sub, changes)?;
-        }
-        Ok(())
-    }
-
-    fn remove(&mut self, pointer_str: &str, changes: &mut Vec<Change>) -> Result<(), EditError> {
-        let segs = pointer::parse(pointer_str)?;
-        if segs.is_empty() {
-            return Err(pointer::bad(
-                pointer_str,
-                "cannot remove the whole document; delete the file instead",
-            ));
-        }
-        let view = self.view()?;
-        let Res::Found(path) = resolve(&view.root, &segs, true)? else {
-            return Ok(());
-        };
-        let node = node_at(view.root.as_ref(), &path);
-        changes.push(Change {
-            pointer: pointer::from_segments(&segs),
-            previous: Some(node.to_value()),
-            previous_raw: Some(view.text[node.start..node.end].to_string()),
-            written: Value::Null,
-        });
-        drop(view);
-        self.remove_at(&segs)
-    }
-
-    fn upsert(
-        &mut self,
-        pointer_str: &str,
+        parent: &[String],
         key: &str,
         value: &Value,
-        changes: &mut Vec<Change>,
+        raw: Option<&str>,
     ) -> Result<(), EditError> {
-        let id = value.get(key).filter(|_| value.is_object()).cloned();
-        let Some(id) = id else {
-            return Err(pointer::bad(
-                pointer_str,
-                &format!("upsert needs an object with a \"{key}\" field to match on"),
-            ));
-        };
-        let segs = pointer::parse(pointer_str)?;
-        self.ensure_parents(&segs, changes)?;
         let view = self.view()?;
-        let array_path = match resolve(&view.root, &segs, false)? {
-            Res::Found(path) => {
-                let node = node_at(view.root.as_ref(), &path);
-                if !matches!(node.kind, Kind::Array(_)) {
-                    return Err(pointer::bad(
-                        pointer_str,
-                        &format!(
-                            "holds {}, not an array, so elements cannot be upserted into it",
-                            node.kind_name()
-                        ),
-                    ));
-                }
-                true
-            }
-            _ => false,
-        };
-        drop(view);
-        if !array_path {
-            if segs.is_empty() {
-                self.insert_root(&Value::Array(Vec::new()));
-                changes.push(marker_change(String::new()));
-            } else {
-                let (last, parent) = segs.split_at(segs.len() - 1);
-                let actual = self.insert_child(parent, &last[0], &Value::Array(Vec::new()), None)?;
-                let mut at = parent.to_vec();
-                at.push(actual);
-                changes.push(marker_change(pointer::from_segments(&at)));
-            }
-        }
+        let root = view.root.as_ref().ok_or_else(|| missing(parent))?;
+        let path = find_path(root, parent).ok_or_else(|| missing(parent))?;
+        let container = node_at(root, &path);
+        let is_object = matches!(container.kind, Kind::Object(_));
+        let splices = insert_splices(
+            view.text,
+            container,
+            is_object.then_some(key),
+            value,
+            raw,
+            &view.style,
+            self.format == Format::Json,
+        );
+        self.splice(splices);
+        Ok(())
+    }
+
+    fn replace(
+        &mut self,
+        segs: &[String],
+        value: &Value,
+        raw: Option<&str>,
+    ) -> Result<(), EditError> {
         let view = self.view()?;
-        let Res::Found(path) = resolve(&view.root, &segs, false)? else {
-            return Err(pointer::bad(pointer_str, "internal error: array vanished"));
+        let root = view.root.as_ref().ok_or_else(|| missing(segs))?;
+        let path = find_path(root, segs).ok_or_else(|| missing(segs))?;
+        let node = node_at(root, &path);
+        let text = raw.map_or_else(|| view.render_at(segs, value), str::to_string);
+        let splice = Splice {
+            start: node.start,
+            end: node.end,
+            text,
         };
-        let array = node_at(view.root.as_ref(), &path);
-        let items = array.items().unwrap_or_default();
-        let hit = items.iter().position(|it| {
-            it.node.to_value().get(key).is_some_and(|v| *v == id)
-        });
-        match hit {
-            Some(i) => {
-                let mut elem = segs.clone();
-                elem.push(i.to_string());
-                let node = &items[i].node;
-                let current = node.to_value();
-                let raw = view.text[node.start..node.end].to_string();
-                let new_text = (current != *value).then(|| view.render_at(&elem, value));
-                changes.push(Change {
-                    pointer: pointer::from_segments(&elem),
-                    previous: Some(current),
-                    previous_raw: Some(raw),
-                    written: value.clone(),
-                });
-                drop(view);
-                if let Some(t) = new_text {
-                    self.replace_at(&elem, t)?;
-                }
-            }
-            None => {
-                let len = items.len();
-                drop(view);
-                self.insert_child(&segs, "-", value, None)?;
-                let mut elem = segs.clone();
-                elem.push(len.to_string());
-                changes.push(Change {
-                    pointer: pointer::from_segments(&elem),
-                    previous: None,
-                    previous_raw: None,
-                    written: value.clone(),
-                });
-            }
-        }
+        self.splice(vec![splice]);
+        Ok(())
+    }
+
+    fn remove(&mut self, segs: &[String]) -> Result<(), EditError> {
+        let view = self.view()?;
+        let root = view.root.as_ref().ok_or_else(|| missing(segs))?;
+        let path = find_path(root, segs).ok_or_else(|| missing(segs))?;
+        let Some((&idx, parent_path)) = path.split_last() else {
+            return Err(missing(segs));
+        };
+        let parent = node_at(root, parent_path);
+        let splices = remove_splices(view.text, parent, idx);
+        self.splice(splices);
         Ok(())
     }
 }
 
-fn empty_object() -> Value {
-    Value::Object(Default::default())
-}
-
-fn marker_change(pointer: String) -> Change {
-    Change {
-        pointer,
-        previous: None,
-        previous_raw: None,
-        written: empty_object(),
-    }
-}
-
-fn blocked(segs: &[String], depth: usize) -> EditError {
-    pointer::bad(
-        &pointer::from_segments(&segs[..depth]),
-        "holds a value that is not an object or array, so nothing can be added inside it",
-    )
-}
-
-// ---- resolving pointers ---------------------------------------------------------------
-
-/// Walk `segs` from the root. `lenient` turns an out-of-range array index into
-/// `Missing` instead of an error (removal and revert treat "not there" as done).
-fn resolve(root: &Option<Node>, segs: &[String], lenient: bool) -> Result<Res, EditError> {
-    let Some(root) = root else {
-        return Ok(Res::NoRoot);
-    };
+/// The item indexes leading from the root to the node at `segs`, if it exists.
+fn find_path(root: &Node, segs: &[String]) -> Option<Vec<usize>> {
     let mut node = root;
     let mut path = Vec::new();
-    for (depth, seg) in segs.iter().enumerate() {
-        match &node.kind {
-            Kind::Scalar(_) => return Ok(Res::Blocked { depth }),
-            Kind::Object(items) => {
-                // The last of repeated keys wins, as in serde_json.
-                match items
-                    .iter()
-                    .rposition(|it| it.key.as_deref() == Some(seg.as_str()))
-                {
-                    Some(i) => {
-                        path.push(i);
-                        node = &items[i].node;
-                    }
-                    None => return Ok(Res::Missing),
-                }
-            }
-            Kind::Array(items) => {
-                if seg == "-" {
-                    return Ok(Res::Missing);
-                }
-                let Some(i) = pointer::index(seg) else {
-                    if lenient {
-                        return Ok(Res::Missing);
-                    }
-                    return Err(pointer::bad(
-                        &pointer::from_segments(&segs[..=depth]),
-                        &format!("'{seg}' is not an array index (this is an array)"),
-                    ));
-                };
-                match i.cmp(&items.len()) {
-                    std::cmp::Ordering::Less => {
-                        path.push(i);
-                        node = &items[i].node;
-                    }
-                    std::cmp::Ordering::Equal => return Ok(Res::Missing),
-                    std::cmp::Ordering::Greater => {
-                        if lenient {
-                            return Ok(Res::Missing);
-                        }
-                        return Err(pointer::bad(
-                            &pointer::from_segments(&segs[..=depth]),
-                            &format!("index {i} is past the end of an array of {}", items.len()),
-                        ));
-                    }
-                }
-            }
-        }
+    for seg in segs {
+        let i = match &node.kind {
+            Kind::Scalar(_) => return None,
+            // The last of repeated keys wins, as in serde_json.
+            Kind::Object(items) => items
+                .iter()
+                .rposition(|it| it.key.as_deref() == Some(seg.as_str()))?,
+            Kind::Array(items) => pointer::index(seg).filter(|i| *i < items.len())?,
+        };
+        path.push(i);
+        node = &node.items()?[i].node;
     }
-    Ok(Res::Found(path))
+    Some(path)
 }
 
-fn node_at<'a>(root: Option<&'a Node>, path: &[usize]) -> &'a Node {
-    let mut node = root.expect("a path implies a root");
+// ---- style, rendering and splice planning --------------------------------------------
+
+fn node_at<'a>(root: &'a Node, path: &[usize]) -> &'a Node {
+    let mut node = root;
     for &i in path {
         node = &node.items().expect("a path walks containers")[i].node;
     }
     node
 }
-
-// ---- style, rendering and splice planning --------------------------------------------
 
 impl Style {
     fn default_for(eol: &'static str) -> Self {
@@ -821,13 +313,13 @@ impl View<'_> {
         let Some(root) = &self.root else {
             return render_value(value, "", &self.style, false);
         };
-        let Ok(Res::Found(path)) = resolve(&self.root, segs, true) else {
+        let Some(path) = find_path(root, segs) else {
             return render_value(value, "", &self.style, self.style.tc);
         };
         match path.split_last() {
             None => render_value(value, "", &self.style, self.style.tc),
             Some((&idx, parent_path)) => {
-                let parent = node_at(Some(root), parent_path);
+                let parent = node_at(root, parent_path);
                 let items = parent.items().unwrap_or_default();
                 let base = syntax::line_indent(self.text, items[idx].start);
                 let tc = items.last().is_some_and(|l| l.comma.is_some());

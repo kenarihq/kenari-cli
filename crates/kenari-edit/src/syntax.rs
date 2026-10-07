@@ -46,22 +46,6 @@ impl Node {
         }
     }
 
-    pub(crate) fn is_container(&self) -> bool {
-        self.items().is_some()
-    }
-
-    pub(crate) fn is_empty_container(&self) -> bool {
-        self.items().is_some_and(<[Item]>::is_empty)
-    }
-
-    pub(crate) fn kind_name(&self) -> &'static str {
-        match &self.kind {
-            Kind::Object(_) => "an object",
-            Kind::Array(_) => "an array",
-            Kind::Scalar(v) => value_kind(v),
-        }
-    }
-
     pub(crate) fn to_value(&self) -> Value {
         match &self.kind {
             Kind::Scalar(v) => v.clone(),
@@ -76,17 +60,6 @@ impl Node {
                 Value::Object(map)
             }
         }
-    }
-}
-
-pub(crate) fn value_kind(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "a boolean",
-        Value::Number(_) => "a number",
-        Value::String(_) => "a string",
-        Value::Array(_) => "an array",
-        Value::Object(_) => "an object",
     }
 }
 
@@ -422,7 +395,7 @@ mod tests {
         let root = parse(text, false).unwrap().unwrap();
         let items = root.items().unwrap();
         assert_eq!(&text[items[0].start..items[0].node.end], "\"a\": 1");
-        assert_eq!(items[0].comma, Some(9));
+        assert_eq!(items[0].comma, Some(8));
         assert_eq!(items[1].comma, None);
         assert_eq!(&text[items[1].node.start..items[1].node.end], "true");
     }

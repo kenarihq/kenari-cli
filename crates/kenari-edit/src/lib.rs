@@ -28,6 +28,7 @@
 //! Revert puts back removed keys at the end of their object (array elements at the
 //! end of the array), not at their old position.
 
+mod engine;
 mod jsonc;
 mod plain;
 mod pointer;
