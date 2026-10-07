@@ -1,0 +1,427 @@
+//! Mistral Vibe (`mistral-vibe`, binary `vibe`). DESIGN.md §13: ShadowHome over
+//! `VIBE_HOME` with `config.toml` merged.
+//!
+//! Vibe reads providers (`[[providers]]`) and models (`[[models]]`) from
+//! `$VIBE_HOME/config.toml` and an API key from the environment variable a provider
+//! names in `api_key_env_var`. So the plan gives Vibe a shadow of its home (every real
+//! entry linked, so `.env`, history, trusted folders and logs stay visible) whose
+//! `config.toml` is the user's file with Kenari's providers and models upserted, and
+//! gives the child `KENARI_API_KEY`. The key is never written to disk. The model is
+//! selected with `active_model` in that file; an exported `VIBE_ACTIVE_MODEL`, which
+//! Vibe's environment layer would let outvote it (and a `/model` switch inside Vibe,
+//! which is saved to the file), is removed from the child with a notice.
+//!
+//! The renderer ([`render_model`]) maps one `ModelSpec` to a Vibe `[[models]]` entry:
+//!
+//! | `ModelSpec` | Vibe model |
+//! |---|---|
+//! | `id`, `name` | `name`, `display_name`, with `alias` `kenari/<id>` |
+//! | protocol | `provider` (`kenari`, `kenari-responses`, `kenari-anthropic`) |
+//! | `context` | `max_context_length` (left out when unknown: Vibe then has no window to compact against) |
+//! | `Image` input | `supports_images` (Vibe has no pdf, file, audio or video input) |
+//! | efforts, toggle | `thinking_levels`, `thinking` (see [`thinking_levels`] and [`vibe_level`]) |
+//!
+//! `max_output` has no Vibe field (its Anthropic style asks for 32768 tokens when thinking
+//! and 8192 otherwise), `tool_call` none either, and `price` is not mapped: Kenari's is
+//! rupiah, Vibe's is per-million dollars.
+//!
+//! Protocol per model comes from [`pick_protocol`], one provider each: `kenari`
+//! (`api_style = "openai"`, base URL with `/v1`), `kenari-responses`
+//! (`openai-responses`, same base) and `kenari-anthropic` (`anthropic`, base URL without
+//! `/v1`, because Vibe appends `/v1/messages`). The `reasoning` style is Mistral's own
+//! thinking-block format and is not used. Only the providers a model uses are written.
+
+use kenari_core::endpoint::Gateway;
+use kenari_core::{ModelSpec, Protocol, UrlStyle};
+use semver::{Version, VersionReq};
+use serde_json::{json, Map, Value};
+
+use kenari_plan::{
+    Depth, Detection, Edit, EnvValue, Format, Guide, Harness, Kind, LaunchCx, LaunchPlan,
+    Lifecycle, Meta, NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe,
+    ShadowContent, ShadowFile, ShadowSpec, SharedCx, Strategy, Tier,
+};
+
+use crate::common::{notice, override_notice, program};
+use crate::gwmodel::{
+    can_turn_off, detect_binary, effort_notice, efforts, models_for_run, no_model_notice,
+    pick_protocol, probe_home, real_home, reasons, takes_images, tool_notice, KEY_ENV, PROVIDER,
+};
+
+pub struct Vibe;
+
+static META: Meta = Meta {
+    id: "vibe",
+    name: "Mistral Vibe",
+    aliases: &["mistral-vibe"],
+    kind: Kind::Cli,
+    lifecycle: Lifecycle::Active,
+    tier: Tier::One,
+    homepage: "https://github.com/mistralai/mistral-vibe",
+    provider_docs: "https://github.com/mistralai/mistral-vibe#configuration",
+    alternative: None,
+};
+
+const SUPPORTED: [Protocol; 3] = [
+    Protocol::OpenAiChat,
+    Protocol::OpenAiResponses,
+    Protocol::AnthropicMessages,
+];
+
+const HOME_VAR: &str = "VIBE_HOME";
+const HOME_DEFAULT: &str = ".vibe";
+/// The variable Vibe's environment layer reads `active_model` from.
+const ACTIVE_MODEL_VAR: &str = "VIBE_ACTIVE_MODEL";
+
+/// The levels Vibe's `thinking` and `thinking_levels` accept, in its picker order
+/// (`vibe/config_values.py`).
+const VIBE_LEVELS: [&str; 5] = ["off", "low", "medium", "high", "max"];
+
+impl Harness for Vibe {
+    fn meta(&self) -> &'static Meta {
+        &META
+    }
+
+    fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
+        let home = probe_home(probe, HOME_VAR, HOME_DEFAULT);
+        detect_binary(
+            probe,
+            "vibe",
+            vec![home.join("config.toml"), home.join(".env")],
+        )
+    }
+
+    /// The release the smoke in `docs/smoke/vibe.md` ran against, bounded below the next
+    /// minor: an initial range, widened by the canary (DESIGN.md §10).
+    fn tested(&self) -> Option<VersionReq> {
+        Some(VersionReq::parse(">=2.26.0, <2.27.0").expect("a valid range"))
+    }
+
+    fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
+        &[Strategy::Env, Strategy::ShadowHome]
+    }
+
+    fn options(&self) -> OptionSchema {
+        // No `small_model`: Vibe's utility models are chosen by Vibe itself.
+        OptionSchema {
+            specs: vec![
+                OptionSpec {
+                    key: "model",
+                    kind: OptionValueKind::Model,
+                    help: "Kenari model Vibe starts on (active_model)",
+                },
+                OptionSpec {
+                    key: "preset",
+                    kind: OptionValueKind::Preset,
+                    help: "which Kenari models Vibe lists: agentic, all, free, or a list",
+                },
+                OptionSpec {
+                    key: "effort",
+                    kind: OptionValueKind::Effort,
+                    help: "thinking level Vibe starts the chosen model at",
+                },
+            ],
+        }
+    }
+
+    fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
+        let shared = &cx.shared;
+        let models = models_for_run(shared, "Mistral Vibe")?;
+        let headers = shared.attribution_headers("vibe", cx.detection);
+        let chosen_id = shared.choices.model.as_deref();
+        let mut notices = Vec::new();
+
+        let picked: Vec<(&ModelSpec, Protocol)> = models
+            .iter()
+            .map(|spec| {
+                let protocol = pick_protocol(spec, &SUPPORTED).unwrap_or(Protocol::OpenAiChat);
+                (*spec, protocol)
+            })
+            .collect();
+
+        let mut edits = Vec::new();
+        for protocol in SUPPORTED {
+            if picked.iter().any(|(_, p)| *p == protocol) {
+                edits.push(Edit::Upsert {
+                    pointer: "/providers".into(),
+                    key: "name",
+                    value: render_provider(shared.gateway, protocol, &headers),
+                });
+            }
+        }
+        for (spec, protocol) in &picked {
+            let mut model = render_model(spec, *protocol);
+            if Some(spec.id.as_str()) == chosen_id {
+                notices.extend(pin_effort(shared, spec, *protocol, &mut model));
+            }
+            edits.push(Edit::Upsert {
+                pointer: "/models".into(),
+                key: "alias",
+                value: model,
+            });
+        }
+
+        let mut plan = LaunchPlan::new(program(cx.detection, "vibe"))
+            .env(KEY_ENV, EnvValue::Key)
+            .env(HOME_VAR, EnvValue::ShadowHome);
+        match shared.chosen_model() {
+            Some(model) => {
+                // In the shadow config, not the environment: Vibe's environment layer sits
+                // above the user's file, and a model switched inside Vibe is saved to that
+                // file, so a variable would outvote the person's own `/model`.
+                edits.push(Edit::Set {
+                    pointer: "/active_model".into(),
+                    value: json!(alias(&model.id)),
+                });
+                notices.extend(tool_notice("Mistral Vibe", model));
+                // An exported `VIBE_ACTIVE_MODEL` would still outvote the file, so it is
+                // dropped for the session, and the person hears it.
+                if shared.env(ACTIVE_MODEL_VAR).is_some() {
+                    plan.env_remove.push(ACTIVE_MODEL_VAR.to_string());
+                    notices.extend(override_notice(
+                        &[ACTIVE_MODEL_VAR.to_string()],
+                        "your environment",
+                    ));
+                }
+            }
+            None => {
+                notices.push(no_model_notice("Mistral Vibe", "kenari vibe --model <id>"));
+                if shared.choices.effort.is_some() {
+                    notices.push(notice(
+                        NoticeLevel::Warning,
+                        "the effort setting applies to a chosen Kenari model, and none is chosen, so Vibe keeps its own thinking level",
+                    ));
+                }
+            }
+        }
+        plan.shadow_home = Some(ShadowSpec {
+            real: real_home(shared, HOME_VAR, HOME_DEFAULT),
+            files: vec![ShadowFile {
+                rel: "config.toml".into(),
+                content: ShadowContent::Merge {
+                    format: Format::Toml,
+                    edits,
+                },
+            }],
+        });
+        plan.notices.extend(notices);
+        plan.args
+            .extend(cx.args.iter().map(|a| kenari_plan::Arg::Lit(a.clone())));
+        Ok(plan)
+    }
+
+    fn guide(&self, cx: &SharedCx<'_>) -> Guide {
+        let chat = cx.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
+        let messages = cx
+            .gateway
+            .base_url(Protocol::AnthropicMessages, UrlStyle::Root);
+        let model = cx
+            .choices
+            .model
+            .clone()
+            .unwrap_or_else(|| "glm-5-2".to_string());
+        Guide {
+            steps: vec![
+                format!(
+                    "Mistral Vibe reads providers and models from ~/.vibe/config.toml (or $VIBE_HOME/config.toml). Add Kenari:\n\nactive_model = \"kenari/{model}\"\n\n[[providers]]\nname = \"kenari\"\napi_base = \"{chat}\"\napi_key_env_var = \"KENARI_API_KEY\"\napi_style = \"openai\"\nbackend = \"generic\"\n\n[[models]]\nname = \"{model}\"\nprovider = \"kenari\"\nalias = \"kenari/{model}\"\nsupports_images = true\nmax_context_length = 200000\nthinking_levels = [\"off\", \"low\", \"medium\", \"high\"]"
+                ),
+                "api_key_env_var names the variable that holds the key. Create an API key under API Keys in the Kenari dashboard and export it in the shell that runs vibe: export KENARI_API_KEY=kn-...  Vibe also reads it from ~/.vibe/.env, but exporting keeps the key out of files.".into(),
+                format!(
+                    "Claude models also speak Messages: add a provider with api_style = \"anthropic\" and api_base = \"{messages}\" (no /v1: Vibe adds /v1/messages). api_style = \"openai-responses\" with the /v1 URL is the Responses API. Leave \"reasoning\" alone: that is Mistral's own thinking-block format."
+                ),
+                "Each model says what it can do: supports_images = true for a model that reads images, max_context_length for its window, and thinking_levels for the thinking levels it offers (Vibe knows off, low, medium, high and max). `kenari models` shows what each Kenari model supports.".into(),
+                format!("Pick the model with active_model in config.toml, or VIBE_ACTIVE_MODEL=kenari/{model} vibe."),
+                "`kenari vibe` does this per session without editing config.toml: it gives Vibe a temporary home that links your own files and carries a generated config.toml with the live catalog.".into(),
+            ],
+            links: vec![
+                ("Mistral Vibe".into(), META.homepage.to_string()),
+                ("kenari CLI".into(), "https://kenari.id/en/docs/cli".into()),
+            ],
+        }
+    }
+}
+
+/// The alias Vibe selects a model by: the id under a `kenari/` prefix, so Kenari's
+/// models never collide with the user's own.
+fn alias(id: &str) -> String {
+    format!("{PROVIDER}/{id}")
+}
+
+fn provider_name(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::OpenAiChat => "kenari",
+        Protocol::OpenAiResponses => "kenari-responses",
+        Protocol::AnthropicMessages => "kenari-anthropic",
+    }
+}
+
+fn api_style(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::OpenAiChat => "openai",
+        Protocol::OpenAiResponses => "openai-responses",
+        Protocol::AnthropicMessages => "anthropic",
+    }
+}
+
+/// Vibe appends `/chat/completions`, `/responses` or `/v1/messages` to `api_base`.
+fn url_style(protocol: Protocol) -> UrlStyle {
+    match protocol {
+        Protocol::OpenAiChat | Protocol::OpenAiResponses => UrlStyle::V1,
+        Protocol::AnthropicMessages => UrlStyle::Root,
+    }
+}
+
+/// One `[[providers]]` entry. The key is the variable's name, never its value.
+fn render_provider(gateway: &Gateway, protocol: Protocol, headers: &[(String, String)]) -> Value {
+    let mut provider = Map::new();
+    provider.insert("name".into(), json!(provider_name(protocol)));
+    provider.insert(
+        "api_base".into(),
+        json!(gateway.base_url(protocol, url_style(protocol))),
+    );
+    provider.insert("api_key_env_var".into(), json!(KEY_ENV));
+    provider.insert("api_style".into(), json!(api_style(protocol)));
+    provider.insert("backend".into(), json!("generic"));
+    if !headers.is_empty() {
+        let map: Map<String, Value> = headers
+            .iter()
+            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+            .collect();
+        provider.insert("extra_headers".into(), Value::Object(map));
+    }
+    Value::Object(provider)
+}
+
+/// One `ModelSpec` as a Vibe `[[models]]` entry.
+pub(crate) fn render_model(spec: &ModelSpec, protocol: Protocol) -> Value {
+    let mut model = Map::new();
+    model.insert("name".into(), json!(spec.id));
+    model.insert("provider".into(), json!(provider_name(protocol)));
+    model.insert("alias".into(), json!(alias(&spec.id)));
+    if let Some(name) = &spec.name {
+        model.insert("display_name".into(), json!(name));
+    }
+    // Vibe defaults images off, so a gateway that published no modalities and one that
+    // said "text only" read the same. Only a published list is written.
+    if !spec.input.is_empty() {
+        model.insert("supports_images".into(), json!(takes_images(spec)));
+    }
+    if let Some(context) = spec.context.filter(|c| *c > 0) {
+        model.insert("max_context_length".into(), json!(context));
+    }
+    if let Some(levels) = thinking_levels(spec, protocol) {
+        // The level a model lands on when Vibe is not told: `high` if offered, else the
+        // last. The gateway's own default replaces that when Vibe can express it.
+        if let Some(default) = spec
+            .reasoning
+            .default
+            .as_ref()
+            .and_then(|d| vibe_level(d.as_str(), protocol))
+            .filter(|d| levels.contains(d))
+        {
+            model.insert("thinking".into(), json!(default));
+        }
+        model.insert("thinking_levels".into(), json!(levels));
+    }
+    Value::Object(model)
+}
+
+/// Vibe's level for a gateway effort over `protocol`, `None` when Vibe cannot send it.
+///
+/// Vibe sends its level name as the effort verbatim (`reasoning_effort` over Chat,
+/// `output_config.effort` over Messages), with two exceptions on Responses, where it
+/// sends `off` as `none` and `max` as `xhigh` (`_map_reasoning_effort`). So `max` is
+/// the gateway's `max` on two protocols and its `xhigh` on the third, `minimal` and
+/// (off Responses) `xhigh` have no Vibe level, and `none` is `off`.
+fn vibe_level(effort: &str, protocol: Protocol) -> Option<&'static str> {
+    let responses = protocol == Protocol::OpenAiResponses;
+    match effort {
+        "none" => Some("off"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "max" if !responses => Some("max"),
+        "xhigh" if responses => Some("max"),
+        _ => None,
+    }
+}
+
+/// The `thinking_levels` list: the levels the model advertises that Vibe can send over
+/// `protocol` (see [`vibe_level`]), plus `off` unless the gateway says reasoning cannot
+/// be turned off. Vibe sends the level as the effort, and nothing for `off` over Chat
+/// and Messages.
+///
+/// - not a reasoning model: `["off"]`, which is how Vibe says "no thinking control",
+/// - nothing published: `None`, so Vibe's own five levels stay and the gateway clamps,
+/// - a toggle with no levels: `["off", "high"]`,
+/// - levels, none of which Vibe can send (only `minimal`, or `xhigh` off Responses):
+///   `None`, because offering `off` alone would turn a reasoning model's thinking off.
+fn thinking_levels(spec: &ModelSpec, protocol: Protocol) -> Option<Vec<&'static str>> {
+    match reasons(spec)? {
+        false => Some(vec!["off"]),
+        true => {
+            let published = efforts(spec).filter(|list| !list.is_empty());
+            let Some(list) = published else {
+                return (spec.reasoning.toggle == Some(true)).then(|| vec!["off", "high"]);
+            };
+            let mut levels = Vec::new();
+            if can_turn_off(spec) != Some(false) {
+                levels.push("off");
+            }
+            for level in ["low", "medium", "high", "max"] {
+                if list
+                    .iter()
+                    .any(|e| vibe_level(e.as_str(), protocol) == Some(level))
+                {
+                    levels.push(level);
+                }
+            }
+            (levels.iter().any(|l| *l != "off")).then_some(levels)
+        }
+    }
+}
+
+/// Start the chosen model at the pinned effort: Vibe's `thinking` field on its entry.
+/// A level the model's `thinking_levels` lacks would be reset by Vibe, so it is said
+/// instead of written.
+fn pin_effort(
+    shared: &SharedCx<'_>,
+    spec: &ModelSpec,
+    protocol: Protocol,
+    model: &mut Value,
+) -> Vec<kenari_plan::Notice> {
+    let Some(effort) = &shared.choices.effort else {
+        return Vec::new();
+    };
+    let Some(wanted) = vibe_level(effort.as_str(), protocol) else {
+        return vec![notice(
+            NoticeLevel::Warning,
+            format!(
+                "Vibe cannot send the thinking level \"{}\" to {} (it sends {}), so the model starts at its own default",
+                effort.as_str(),
+                spec.id,
+                VIBE_LEVELS.join(", "),
+            ),
+        )];
+    };
+    let offered: Vec<&str> = model
+        .get("thinking_levels")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_else(|| VIBE_LEVELS.to_vec());
+    if !offered.contains(&wanted) {
+        return vec![notice(
+            NoticeLevel::Warning,
+            format!(
+                "{} offers {} in Vibe, not \"{wanted}\", so it starts at Vibe's default for it",
+                spec.id,
+                offered.join(", ")
+            ),
+        )];
+    }
+    model["thinking"] = json!(wanted);
+    effort_notice(spec, effort.as_str()).into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,1208 @@
+---
+source: crates/kenari-harnesses/src/vibe/tests.rs
+expression: plan
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "vibe"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "VIBE_HOME",
+      {
+        "kind": "shadow-home"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadow_home": {
+    "real": "/home/u/.vibe",
+    "files": [
+      {
+        "rel": "config.toml",
+        "content": {
+          "kind": "merge",
+          "format": "toml",
+          "edits": [
+            {
+              "op": "upsert",
+              "pointer": "/providers",
+              "key": "name",
+              "value": {
+                "name": "kenari",
+                "api_base": "https://kenari.id/v1",
+                "api_key_env_var": "KENARI_API_KEY",
+                "api_style": "openai",
+                "backend": "generic",
+                "extra_headers": {
+                  "X-Kenari-Client": "kenari/0.1.0 vibe/2.26.0"
+                }
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/providers",
+              "key": "name",
+              "value": {
+                "name": "kenari-anthropic",
+                "api_base": "https://kenari.id",
+                "api_key_env_var": "KENARI_API_KEY",
+                "api_style": "anthropic",
+                "backend": "generic",
+                "extra_headers": {
+                  "X-Kenari-Client": "kenari/0.1.0 vibe/2.26.0"
+                }
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "agnes-2-0-flash:free",
+                "provider": "kenari",
+                "alias": "kenari/agnes-2-0-flash:free",
+                "supports_images": true,
+                "max_context_length": 256000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "agnes-2-5-flash:free",
+                "provider": "kenari",
+                "alias": "kenari/agnes-2-5-flash:free",
+                "supports_images": true,
+                "max_context_length": 512000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "agnes-3-0-flash:free",
+                "provider": "kenari",
+                "alias": "kenari/agnes-3-0-flash:free",
+                "supports_images": true,
+                "max_context_length": 512000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "claude-fable-5",
+                "provider": "kenari-anthropic",
+                "alias": "kenari/claude-fable-5",
+                "supports_images": true,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "claude-opus-4-7",
+                "provider": "kenari-anthropic",
+                "alias": "kenari/claude-opus-4-7",
+                "supports_images": true,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "claude-opus-4-8",
+                "provider": "kenari-anthropic",
+                "alias": "kenari/claude-opus-4-8",
+                "supports_images": true,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "claude-opus-5",
+                "provider": "kenari-anthropic",
+                "alias": "kenari/claude-opus-5",
+                "supports_images": true,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "claude-opus-5-5",
+                "provider": "kenari-anthropic",
+                "alias": "kenari/claude-opus-5-5",
+                "supports_images": true,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "claude-sonnet-4-6",
+                "provider": "kenari-anthropic",
+                "alias": "kenari/claude-sonnet-4-6",
+                "supports_images": true,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "claude-sonnet-5",
+                "provider": "kenari-anthropic",
+                "alias": "kenari/claude-sonnet-5",
+                "supports_images": true,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "claude-sonnet-5-5",
+                "provider": "kenari-anthropic",
+                "alias": "kenari/claude-sonnet-5-5",
+                "supports_images": true,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "deepseek-v4-1-flash",
+                "provider": "kenari",
+                "alias": "kenari/deepseek-v4-1-flash",
+                "supports_images": true,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "deepseek-v4-flash",
+                "provider": "kenari",
+                "alias": "kenari/deepseek-v4-flash",
+                "supports_images": false,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "deepseek-v4-pro",
+                "provider": "kenari",
+                "alias": "kenari/deepseek-v4-pro",
+                "supports_images": false,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gemini-3-1-flash-lite",
+                "provider": "kenari",
+                "alias": "kenari/gemini-3-1-flash-lite",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gemini-3-1-pro",
+                "provider": "kenari",
+                "alias": "kenari/gemini-3-1-pro",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gemini-3-6-flash",
+                "provider": "kenari",
+                "alias": "kenari/gemini-3-6-flash",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gemini-3-7-flash",
+                "provider": "kenari",
+                "alias": "kenari/gemini-3-7-flash",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gemini-3-8-flash",
+                "provider": "kenari",
+                "alias": "kenari/gemini-3-8-flash",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gemma-4-31b-it",
+                "provider": "kenari",
+                "alias": "kenari/gemma-4-31b-it",
+                "supports_images": true,
+                "max_context_length": 262144,
+                "thinking_levels": [
+                  "off",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "glm-4-7-flash:free",
+                "provider": "kenari",
+                "alias": "kenari/glm-4-7-flash:free",
+                "supports_images": false,
+                "max_context_length": 131072
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "glm-5-2",
+                "provider": "kenari",
+                "alias": "kenari/glm-5-2",
+                "supports_images": false,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "glm-5-3",
+                "provider": "kenari",
+                "alias": "kenari/glm-5-3",
+                "supports_images": false,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "glm-5-3-flash",
+                "provider": "kenari",
+                "alias": "kenari/glm-5-3-flash",
+                "supports_images": true,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "low",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-5-4",
+                "provider": "kenari",
+                "alias": "kenari/gpt-5-4",
+                "supports_images": true,
+                "max_context_length": 1050000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-5-4-mini",
+                "provider": "kenari",
+                "alias": "kenari/gpt-5-4-mini",
+                "supports_images": true,
+                "max_context_length": 272000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-5-5",
+                "provider": "kenari",
+                "alias": "kenari/gpt-5-5",
+                "supports_images": true,
+                "max_context_length": 272000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-5-6-luna",
+                "provider": "kenari",
+                "alias": "kenari/gpt-5-6-luna",
+                "supports_images": true,
+                "max_context_length": 872000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-5-6-sol",
+                "provider": "kenari",
+                "alias": "kenari/gpt-5-6-sol",
+                "supports_images": true,
+                "max_context_length": 872000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-5-6-terra",
+                "provider": "kenari",
+                "alias": "kenari/gpt-5-6-terra",
+                "supports_images": true,
+                "max_context_length": 872000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-6-1-sol",
+                "provider": "kenari",
+                "alias": "kenari/gpt-6-1-sol",
+                "supports_images": true,
+                "max_context_length": 1050000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-6-astra",
+                "provider": "kenari",
+                "alias": "kenari/gpt-6-astra",
+                "supports_images": true,
+                "max_context_length": 1050000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-6-luna",
+                "provider": "kenari",
+                "alias": "kenari/gpt-6-luna",
+                "supports_images": true,
+                "max_context_length": 872000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-6-sol",
+                "provider": "kenari",
+                "alias": "kenari/gpt-6-sol",
+                "supports_images": true,
+                "max_context_length": 1050000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-oss-120b",
+                "provider": "kenari",
+                "alias": "kenari/gpt-oss-120b",
+                "supports_images": false,
+                "max_context_length": 128000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "gpt-oss-20b",
+                "provider": "kenari",
+                "alias": "kenari/gpt-oss-20b",
+                "supports_images": false,
+                "max_context_length": 128000,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "grok-4-5",
+                "provider": "kenari",
+                "alias": "kenari/grok-4-5",
+                "supports_images": true,
+                "max_context_length": 500000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "grok-4-6",
+                "provider": "kenari",
+                "alias": "kenari/grok-4-6",
+                "supports_images": true,
+                "max_context_length": 500000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "grok-4-7",
+                "provider": "kenari",
+                "alias": "kenari/grok-4-7",
+                "supports_images": true,
+                "max_context_length": 500000,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "hy3",
+                "provider": "kenari",
+                "alias": "kenari/hy3",
+                "supports_images": false,
+                "max_context_length": 262144,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "hy3:free",
+                "provider": "kenari",
+                "alias": "kenari/hy3:free",
+                "supports_images": false,
+                "max_context_length": 262144,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "hy4-preview",
+                "provider": "kenari",
+                "alias": "kenari/hy4-preview",
+                "supports_images": false,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "off",
+                  "low",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "kimi-k2-6",
+                "provider": "kenari",
+                "alias": "kenari/kimi-k2-6",
+                "supports_images": true,
+                "max_context_length": 262144
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "kimi-k2-7-code",
+                "provider": "kenari",
+                "alias": "kenari/kimi-k2-7-code",
+                "supports_images": true,
+                "max_context_length": 262144
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "kimi-k3",
+                "provider": "kenari",
+                "alias": "kenari/kimi-k3",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "laguna-s-2-1:free",
+                "provider": "kenari",
+                "alias": "kenari/laguna-s-2-1:free",
+                "supports_images": false,
+                "max_context_length": 262144
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "laguna-xs-2-1:free",
+                "provider": "kenari",
+                "alias": "kenari/laguna-xs-2-1:free",
+                "supports_images": false,
+                "max_context_length": 262144
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "mimo-v2-5",
+                "provider": "kenari",
+                "alias": "kenari/mimo-v2-5",
+                "supports_images": true,
+                "max_context_length": 1050000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "mimo-v2-5-pro",
+                "provider": "kenari",
+                "alias": "kenari/mimo-v2-5-pro",
+                "supports_images": false,
+                "max_context_length": 1050000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "mimo-v2-6-flash",
+                "provider": "kenari",
+                "alias": "kenari/mimo-v2-6-flash",
+                "supports_images": true,
+                "max_context_length": 1050000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "mimo-v2-6-flash:free",
+                "provider": "kenari",
+                "alias": "kenari/mimo-v2-6-flash:free",
+                "supports_images": true,
+                "max_context_length": 1050000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "mimo-v2-6-pro",
+                "provider": "kenari",
+                "alias": "kenari/mimo-v2-6-pro",
+                "supports_images": true,
+                "max_context_length": 1050000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "minimax-m2-7",
+                "provider": "kenari",
+                "alias": "kenari/minimax-m2-7",
+                "supports_images": false,
+                "max_context_length": 204800
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "minimax-m2-7-highspeed",
+                "provider": "kenari",
+                "alias": "kenari/minimax-m2-7-highspeed",
+                "supports_images": false,
+                "max_context_length": 204800
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "minimax-m3",
+                "provider": "kenari",
+                "alias": "kenari/minimax-m3",
+                "supports_images": true,
+                "max_context_length": 1048576
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "muse-spark-1-2",
+                "provider": "kenari",
+                "alias": "kenari/muse-spark-1-2",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "muse-spark-1-2-contributor",
+                "provider": "kenari",
+                "alias": "kenari/muse-spark-1-2-contributor",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "muse-spark-1-3",
+                "provider": "kenari",
+                "alias": "kenari/muse-spark-1-3",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "muse-spark-1-3-contributor",
+                "provider": "kenari",
+                "alias": "kenari/muse-spark-1-3-contributor",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "muse-spark-1-3-contributor:free",
+                "provider": "kenari",
+                "alias": "kenari/muse-spark-1-3-contributor:free",
+                "supports_images": true,
+                "max_context_length": 1048576,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "nemotron-3-super-120b-a12b",
+                "provider": "kenari",
+                "alias": "kenari/nemotron-3-super-120b-a12b",
+                "supports_images": false,
+                "max_context_length": 262144,
+                "thinking_levels": [
+                  "off",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "nemotron-3-super-120b-a12b:free",
+                "provider": "kenari",
+                "alias": "kenari/nemotron-3-super-120b-a12b:free",
+                "supports_images": false,
+                "max_context_length": 262144
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "nemotron-3-ultra-550b-a55b",
+                "provider": "kenari",
+                "alias": "kenari/nemotron-3-ultra-550b-a55b",
+                "supports_images": false,
+                "max_context_length": 1000000,
+                "thinking_levels": [
+                  "off",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "nemotron-3-ultra-550b-a55b:free",
+                "provider": "kenari",
+                "alias": "kenari/nemotron-3-ultra-550b-a55b:free",
+                "supports_images": false,
+                "max_context_length": 1000000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "north-mini-code:free",
+                "provider": "kenari",
+                "alias": "kenari/north-mini-code:free",
+                "supports_images": false,
+                "max_context_length": 256000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "qwen3-7-plus",
+                "provider": "kenari",
+                "alias": "kenari/qwen3-7-plus",
+                "supports_images": true,
+                "max_context_length": 1000000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "qwen3-8-27b:free",
+                "provider": "kenari",
+                "alias": "kenari/qwen3-8-27b:free",
+                "supports_images": true,
+                "max_context_length": 262000,
+                "thinking_levels": [
+                  "low",
+                  "medium"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "qwen3-8-flash",
+                "provider": "kenari",
+                "alias": "kenari/qwen3-8-flash",
+                "supports_images": true,
+                "max_context_length": 1000000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "qwen3-8-max",
+                "provider": "kenari",
+                "alias": "kenari/qwen3-8-max",
+                "supports_images": false
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "space-bunny-alpha:free",
+                "provider": "kenari",
+                "alias": "kenari/space-bunny-alpha:free",
+                "supports_images": true,
+                "max_context_length": 1000000
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "step-3-7-flash",
+                "provider": "kenari",
+                "alias": "kenari/step-3-7-flash",
+                "supports_images": true,
+                "max_context_length": 262144,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            {
+              "op": "upsert",
+              "pointer": "/models",
+              "key": "alias",
+              "value": {
+                "name": "step-3-7-flash:free",
+                "provider": "kenari",
+                "alias": "kenari/step-3-7-flash:free",
+                "supports_images": true,
+                "max_context_length": 262144,
+                "thinking_levels": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "router": null,
+  "notices": [
+    {
+      "level": "info",
+      "text": "no Kenari model chosen, so Mistral Vibe starts on its own default. Pick one inside Mistral Vibe, or choose it with: kenari vibe --model <id>"
+    }
+  ]
+}

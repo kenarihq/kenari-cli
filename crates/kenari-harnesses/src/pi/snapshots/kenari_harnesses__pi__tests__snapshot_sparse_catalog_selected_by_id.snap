@@ -1,0 +1,95 @@
+---
+source: crates/kenari-harnesses/src/pi/tests.rs
+expression: launch(&w)
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "pi"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "--provider"
+    },
+    {
+      "kind": "lit",
+      "value": "kenari"
+    },
+    {
+      "kind": "lit",
+      "value": "--model"
+    },
+    {
+      "kind": "lit",
+      "value": "glm-5-2"
+    }
+  ],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "PI_CODING_AGENT_DIR",
+      {
+        "kind": "shadow-home"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadow_home": {
+    "real": "/home/u/.pi/agent",
+    "files": [
+      {
+        "rel": "models.json",
+        "content": {
+          "kind": "merge",
+          "format": "jsonc",
+          "edits": [
+            {
+              "op": "set",
+              "pointer": "/providers/kenari",
+              "value": {
+                "name": "Kenari",
+                "baseUrl": "https://kenari.id/v1",
+                "api": "openai-completions",
+                "apiKey": "$KENARI_API_KEY",
+                "headers": {
+                  "X-Kenari-Client": "kenari/0.1.0 pi/1.0.4"
+                },
+                "models": [
+                  {
+                    "id": "glm-5-2",
+                    "input": [
+                      "text"
+                    ],
+                    "compat": {
+                      "supportsDeveloperRole": false,
+                      "supportsStore": false
+                    }
+                  },
+                  {
+                    "id": "mystery",
+                    "input": [
+                      "text"
+                    ],
+                    "compat": {
+                      "supportsDeveloperRole": false,
+                      "supportsStore": false
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "router": null,
+  "notices": []
+}

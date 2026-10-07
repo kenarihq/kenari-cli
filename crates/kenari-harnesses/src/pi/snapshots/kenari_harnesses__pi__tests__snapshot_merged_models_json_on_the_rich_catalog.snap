@@ -1,0 +1,66 @@
+---
+source: crates/kenari-harnesses/src/pi/tests.rs
+expression: "merged(&launch(&w), \"models.json\", USER_MODELS)"
+---
+{
+  "providers": {
+    "ollama": {
+      "baseUrl": "http://localhost:11434/v1",
+      "api": "openai-completions",
+      "apiKey": "ollama",
+      "models": [
+        {
+          "id": "qwen2.5-coder:7b"
+        }
+      ]
+    },
+    "kenari": {
+      "name": "Kenari",
+      "baseUrl": "https://kenari.id/v1",
+      "api": "openai-completions",
+      "apiKey": "$KENARI_API_KEY",
+      "headers": {
+        "X-Kenari-Client": "kenari/0.1.0 pi/1.0.4"
+      },
+      "models": [
+        {
+          "id": "claude-fable-5",
+          "name": "Claude Fable 5",
+          "api": "anthropic-messages",
+          "baseUrl": "https://kenari.id",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": null,
+            "minimal": null,
+            "xhigh": "xhigh",
+            "max": "max"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 1000000,
+          "maxTokens": 128000,
+          "compat": {
+            "forceAdaptiveThinking": true
+          }
+        },
+        {
+          "id": "agnes-2-0-flash:free",
+          "name": "Agnes 2.0 Flash (free)",
+          "reasoning": false,
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 256000,
+          "maxTokens": 16384,
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsStore": false
+          }
+        }
+      ]
+    }
+  }
+}

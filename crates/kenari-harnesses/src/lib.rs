@@ -8,9 +8,13 @@ pub mod codex;
 pub mod crush;
 pub mod grok;
 pub mod kilo;
+pub mod kimi;
 pub mod opencode;
+pub mod pi;
+pub mod vibe;
 
 mod common;
+mod gwmodel;
 mod ocfamily;
 mod roles;
 #[cfg(test)]
@@ -25,6 +29,9 @@ pub fn all() -> &'static [&'static dyn Harness] {
         &opencode::OpenCode,
         &kilo::Kilo,
         &crush::Crush,
+        &kimi::Kimi,
+        &pi::Pi,
+        &vibe::Vibe,
     ]
 }
 
@@ -77,13 +84,24 @@ mod tests {
     }
 
     // R43 through the real schemas: F6's example, `role` for `roles`, must be refused
-    // by name instead of launching with native roles.
+    // by name instead of launching with native roles. Harnesses without slots have no
+    // `roles` to misspell, but the same typo is an unknown key there too.
     #[test]
     fn a_misspelled_roles_key_is_refused_by_every_harness() {
         for harness in all() {
             let id = harness.meta().id;
+            let has_slots = harness
+                .options()
+                .specs
+                .iter()
+                .any(|spec| spec.key.starts_with("roles."));
+            let given = if has_slots {
+                json!({"roles": {}, "role": {"sonnet": {}}})
+            } else {
+                json!({"role": {"sonnet": {}}})
+            };
             let err = harness
-                .validate_options(&table(json!({"roles": {}, "role": {"sonnet": {}}})))
+                .validate_options(&table(given))
                 .expect_err(id)
                 .to_string();
             assert!(
