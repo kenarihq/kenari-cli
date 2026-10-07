@@ -68,3 +68,18 @@ The pages put a small shell script named like the harness first on `PATH`
 masked (`kn-****`), then `exec`s the real program. kenari resolves the program on `PATH`, so
 the spy sees exactly the arguments, environment and temp files the real one would; its lines
 are prefixed `-- spy:` in the output. They are test aids only.
+
+## R80 on the real `kenari` binary, harnesses that were stubbed (2026-10-07, branch `m3/fix2-vh`)
+
+`--effort turbo` (a level none of them has) with `--model claude-opus-5`, each harness a stub program printing `STUB <name> STARTED` and a version in its tested range, so only the plan and the refusal are exercised. Base `385fe54` warned, started the program and exited 0 for all six; this branch refuses before the program starts, exit status 1:
+
+```text
+pi     error: Pi cannot express --effort turbo: Pi has no such thinking level (it knows off, minimal, low, medium, high, xhigh, max). Choose one of those, or leave --effort off
+kimi   error: Kimi Code cannot express --effort turbo: Kimi Code takes low, medium, high, xhigh, max for the thinking effort. Choose one of those (or none to turn thinking off), or leave --effort off
+cline  error: Cline CLI cannot express --effort turbo: Cline CLI accepts none, low, medium, high, xhigh (minimal is sent as low, max as xhigh). Choose one of those, or leave --effort off
+droid  error: droid cannot express --effort turbo: droid accepts none, dynamic, off, minimal, low, medium, high, xhigh, max. Choose one of those, or leave --effort off
+goose  error: goose cannot express --effort turbo: goose accepts off, low, medium, high, max. Choose one of those, or leave --effort off
+qwen   error: qwen cannot express --effort turbo: qwen accepts low, medium, high, xhigh, max. Choose one of those, or leave --effort off
+```
+
+The same level saved with `kenari configure droid --model claude-opus-5 --effort turbo` and a plain `kenari run droid`: `warning: ignoring effort "turbo": droid accepts ...` and the program starts. (Mistral Vibe and Hermes Agent were run against the real programs: [vibe.md](vibe.md) section 8, [hermes.md](hermes.md).)

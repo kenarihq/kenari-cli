@@ -67,7 +67,7 @@ POST /v1/responses        200 authorization=kn-**** x-kenari-client="kenari/0.1.
                               model=resp-only-1  reasoning={"effort":"low"}
 ```
 
-So: one provider per protocol (`kenari` with `api_style = "openai"` at `/v1`, `kenari-anthropic` with `anthropic` at the root, `kenari-responses` with `openai-responses` at `/v1`), the model selected by `active_model = "kenari/<id>"` in the merged file (not by an environment variable: Vibe's environment layer sits above the user's file, so by Vibe's source a variable would outvote a `/model` switch made inside Vibe, which is persisted to that file; the TUI was not driven), the key read from `KENARI_API_KEY` through `api_key_env_var`, the attribution header from `extra_headers`, and `--effort` pinned on the chosen model's `thinking` and sent in each protocol's own field.
+So: one provider per protocol (`kenari` with `api_style = "openai"` at `/v1`, `kenari-anthropic` with `anthropic` at the root, `kenari-responses` with `openai-responses` at `/v1`), the model selected by `active_model = "kenari/<id>"` in the merged file and, since R76, by `VIBE_ACTIVE_MODEL` in the environment (section 8: Vibe's environment layer sits above the user's and the project's file, so a `/model` switch made inside Vibe, which is persisted to the file, does not stick; the TUI was not driven), the key read from `KENARI_API_KEY` through `api_key_env_var`, the attribution header from `extra_headers`, and `--effort` pinned on the chosen model's `thinking` and sent in each protocol's own field.
 
 ## 5. Vibe's own validation of the generated file
 
@@ -135,11 +135,63 @@ this branch:   warning: Vibe sends no reasoning setting over Chat Completions wh
 K run vibe --model gpt-5-4-mini --effort high ...  ->  {'model': 'gpt-5-4-mini', 'reasoning_effort': 'high'}
 ```
 
+## 8. The model travels in the environment; `.env` references; explicit levels (R74, R76, R80; 2026-10-07, branch `m3/fix2-vh`)
+
+Vibe 2.26.0 from PyPI (`uv tool install mistral-vibe==2.26.0` into a throwaway prefix, uv 0.12.23), `kenari-fakegw` copied to a unique name, `kenari` of this branch against `kenari` of the base `385fe54`. The spy `spy/vibe` in this directory puts itself first on `PATH`, prints `VIBE_HOME`, the spellings of `VIBE_ACTIVE_MODEL` in the child (values hidden) and, for the shadow home's `.env`, whether each variable holds the injected key under the Vibe install's own python-dotenv (`dotenv_values`, interpolation on, as `load_dotenv_values` calls it), then `exec`s the real `vibe`. `showthink.py` prints the POSTs of the recording. The user's `config.toml` is `vim_keybindings = true` and is byte-identical afterwards in every run.
+
+**Vibe's precedence, without kenari** (a hand-made `VIBE_HOME` with a provider at the fake gateway and two models `a` = `agnes-2-0-flash:free`, `b` = `glm-5-2`; which model the gateway saw):
+
+```text
+user file a                                                   -> agnes
+user file a, env VIBE_ACTIVE_MODEL=b                          -> glm-5-2   (environment over the user file)
+user file a, env vibe_active_model=b                          -> glm-5-2   (names are read without regard to case)
+user file b, project .vibe/config.toml a, cwd = the project   -> agnes     (project over user)
+same, env VIBE_ACTIVE_MODEL=b                                 -> glm-5-2   (environment over the project)
+user file b, cwd elsewhere, vibe --workdir <project>          -> agnes     (--workdir picks the project after the launch directory)
+same, env VIBE_ACTIVE_MODEL=b                                 -> glm-5-2
+$VIBE_HOME/.env with vibe_active_model=b, user file a         -> glm-5-2   (.env fills environ with the lowercase name too)
+```
+
+So the environment is the one layer a plan can reach that beats both files, whichever directory Vibe ends up in, and a lowercase spelling counts. (An agent profile such as `--agent lean` sits above it; kenari cannot reach that.)
+
+**N4, through kenari** (`vibe --model agnes-2-0-flash:free`; a project file with `active_model = "mistral-medium-3.5"`, which Vibe would take to its own Mistral provider and fail on without a `MISTRAL_API_KEY`):
+
+```text
+                                                              base 385fe54                                      this branch
+A  --workdir <project> from a directory without one          Error: Missing MISTRAL_API_KEY (project won)       POST /v1/chat/completions 200 model=agnes-2-0-flash:free
+B  exported vibe_active_model=mistral-medium-3.5             Error: Missing MISTRAL_API_KEY (alias won)         warning: ignoring vibe_active_model from your environment ... ; 200 agnes
+B2 exported VIBE_ACTIVE_MODEL=mistral-medium-3.5             warning: ignoring VIBE_ACTIVE_MODEL ...; 200 agnes  same
+C  ~/.vibe/.env: vibe_active_model=mistral-medium-3.5        Error: Missing MISTRAL_API_KEY (.env alias won)    200 agnes (the shadow's .env lacks the line; spy: only OTHER left); real .env unchanged
+```
+
+The spy on this branch shows `VIBE_ACTIVE_MODEL=kenari/agnes-2-0-flash:free` in every run, and `env has` only that one spelling.
+
+**N2, `~/.vibe/.env` with `KENARI_API_KEY=old-value-...` then `MISTRAL_API_KEY="${KENARI_API_KEY}"`:**
+
+```text
+base 385fe54:   spy: .env MISTRAL_API_KEY: is the injected Kenari key      (the old assignment is removed from the copy, so the reference falls to the process's key;
+                                                                           a Vibe left on its native model would send it to Mistral)
+this branch:    error: <home>/.vibe/.env has a line that would take a different value in this session (line 2: MISTRAL_API_KEY refers to ${KENARI_API_KEY}). ... Remove or rewrite that line, then run the command again. kenari does not modify it
+                (no Vibe started; real .env byte-identical)
+```
+
+**N8, explicit levels over Chat** (`gpt-5-4-mini`):
+
+```text
+--effort none     base: warning ... "none" cannot be expressed on this route; POST 200 {'model': 'gpt-5-4-mini'}   (no reasoning field sent)
+                  this branch: error: Mistral Vibe cannot express --effort none: over Chat Completions Vibe sends no reasoning setting when thinking is off, so gpt-5-4-mini would not be told to stop reasoning. Use --effort low for the least thinking, or leave --effort off
+--effort low      200 {'model': 'gpt-5-4-mini', 'reasoning_effort': 'low'}        (both)
+--effort xhigh    base: warning, 200 {'model': 'gpt-5-4-mini'}; this branch: error: Mistral Vibe cannot express --effort xhigh: Vibe cannot send that thinking level to gpt-5-4-mini (it sends off, low, medium, high, max). ...
+saved effort = none (kenari configure vibe --effort none, no flag): warning as before, run goes on, 200 {'model': 'gpt-5-4-mini'}
+```
+
+What was not exercised: the TUI (only `-p`), so the effect of `/model` under the variable is from Vibe's source (`EnvironmentLayer` sits above the user layer a `/model` switch writes to) and not seen.
+
 ## Verified here
 
 - `VIBE_HOME` moves everything; Vibe reads and writes through the shadow home.
 - Anthropic base URL for Vibe is the root: `api_base` plus `/v1/messages` (research: from the docs; now seen on the wire). Chat is `api_base` plus `/chat/completions`, Responses `api_base` plus `/responses`.
-- `active_model` in the shadow `config.toml` selects a `kenari/<id>` alias (a slash and a colon in the alias are fine). An exported `VIBE_ACTIVE_MODEL=devstral-2` is removed from the child, with `warning: ignoring VIBE_ACTIVE_MODEL from your environment; ...`, and the run still goes to the chosen model. (A `VIBE_ACTIVE_MODEL` set by hand does select a model, which is how the first hand-made trial of this smoke worked; research listed `VIBE_*` overrides as UNVERIFIED.)
+- `active_model` in the shadow `config.toml` selects a `kenari/<id>` alias (a slash and a colon in the alias are fine). An exported `VIBE_ACTIVE_MODEL=devstral-2` (in any spelling, since R76) is replaced in the child by the pin, with `warning: ignoring VIBE_ACTIVE_MODEL from your environment; ...`, and the run goes to the chosen model. (A `VIBE_ACTIVE_MODEL` set by hand does select a model, which is how the first hand-made trial of this smoke worked; research listed `VIBE_*` overrides as UNVERIFIED.)
 - Over Responses Vibe sends `max` as `xhigh` and `off` as `none` (source: `_map_reasoning_effort`); the renderer's `thinking_levels` follow that.
 
 ## Not exercised

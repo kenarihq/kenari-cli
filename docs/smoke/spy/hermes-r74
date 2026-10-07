@@ -1,0 +1,17 @@
+#!/bin/sh
+# R74 smoke: plays Hermes starting up in the session's home. It runs the Hermes install's own
+# `load_hermes_dotenv` (hermes_cli/env_loader.py, python-dotenv 1.2.2 inside) against the
+# shadow home with the environment kenari prepared, and says, for each variable of the real
+# .env that refers to ${KENARI_API_KEY}, whether it ended up holding the injected key.
+# Only names and yes/no are printed, never a value.
+P=${P:-/tmp/m3s}
+case "$1" in --version) exec $P/hermes/venv/bin/hermes "$@";; esac
+$P/hermes/venv/bin/python -I -c '
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/hermes/src")
+from hermes_cli.env_loader import load_hermes_dotenv
+key = os.environ["KENARI_API_KEY"]
+load_hermes_dotenv(hermes_home=os.environ["HERMES_HOME"], load_external_secrets=False)
+for name in sys.argv[2:]:
+    print("-- spy: %s holds the injected Kenari key: %s" % (name, os.environ.get(name) == key))
+' "$P" "$@"
