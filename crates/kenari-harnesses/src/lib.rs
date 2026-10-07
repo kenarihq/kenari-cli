@@ -6,6 +6,7 @@ use kenari_plan::Harness;
 pub mod claude;
 pub mod codex;
 pub mod grok;
+pub mod kimi;
 pub mod pi;
 
 mod common;
@@ -20,6 +21,7 @@ pub fn all() -> &'static [&'static dyn Harness] {
         &claude::Claude,
         &codex::Codex,
         &grok::Grok,
+        &kimi::Kimi,
         &pi::Pi,
     ]
 }

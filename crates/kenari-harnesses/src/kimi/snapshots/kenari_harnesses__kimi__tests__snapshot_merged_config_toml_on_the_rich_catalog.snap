@@ -1,0 +1,54 @@
+---
+source: crates/kenari-harnesses/src/kimi/tests.rs
+expression: "merged(&launch(&w), \"config.toml\", USER_CONFIG)"
+---
+default_model = "kenari/claude-fable-5"
+telemetry = false
+
+[providers."managed:kimi-code"]
+type = "kimi"
+base_url = "https://api.kimi.com/coding/v1"
+api_key = ""
+
+[providers.kenari]
+type = "openai"
+base_url = "https://kenari.id/v1"
+api_key_env = "KENARI_API_KEY"
+
+[providers.kenari.custom_headers]
+X-Kenari-Client = "kenari/0.1.0 kimi/2.1.1"
+
+[providers.kenari-anthropic]
+type = "anthropic"
+base_url = "https://kenari.id"
+api_key_env = "KENARI_API_KEY"
+
+[providers.kenari-anthropic.custom_headers]
+X-Kenari-Client = "kenari/0.1.0 kimi/2.1.1"
+
+[models."kimi-code/k3"]
+provider = "managed:kimi-code"
+model = "k3"
+max_context_size = 1048576
+
+[models."kenari/claude-fable-5"]
+provider = "kenari-anthropic"
+model = "claude-fable-5"
+max_context_size = 1000000
+max_output_size = 128000
+display_name = "Claude Fable 5"
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+
+[models."kenari/agnes-2-0-flash:free"]
+provider = "kenari"
+model = "agnes-2-0-flash:free"
+max_context_size = 256000
+max_output_size = 16384
+display_name = "Agnes 2.0 Flash (free)"
+capabilities = ["image_in", "tool_use"]
+
+[thinking]
+enabled = true
+keep = "all"
