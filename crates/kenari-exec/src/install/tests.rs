@@ -108,6 +108,7 @@ impl Editor for FakeEditor {
                 written: value.clone(),
                 created_parent: false,
                 element: None,
+                parent_raw: None,
             });
         }
         Ok((render_doc(&doc), Applied { changes }))

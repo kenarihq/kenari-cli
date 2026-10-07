@@ -800,6 +800,115 @@ fn toml_case() -> impl Strategy<Value = (String, Value, Vec<Edit>)> {
         )
 }
 
+/// Documents whose containers are empty but spelled in every whitespace layout, with
+/// edits that fill them (R29): revert must give back every byte of the spelling.
+fn empty_container_case() -> impl Strategy<Value = (String, Value, Vec<Edit>)> {
+    let set = |p: &str, value: Value| Edit::Set {
+        pointer: p.into(),
+        value,
+    };
+    let merge = |p: &str, value: Value| Edit::Merge {
+        pointer: p.into(),
+        value,
+    };
+    let upsert = |p: &str, value: Value| Edit::Upsert {
+        pointer: p.into(),
+        key: "id",
+        value,
+    };
+    let ws = || {
+        prop::sample::select(vec![
+            "", " ", "  ", "\n", "\r\n", "\n\n", " \r\n  ", "\t", "\r\n\t", "\n    ", "\r\n\r\n",
+        ])
+    };
+    let leaf = || {
+        prop_oneof![
+            Just(json!(1)),
+            Just(json!("v")),
+            Just(json!(null)),
+            Just(json!([1, 2])),
+            Just(json!({"k": {"z": true}})),
+        ]
+    };
+    (
+        any::<bool>(),
+        (ws(), ws(), ws(), ws()),
+        any::<bool>(),
+        any::<bool>(),
+        prop::collection::vec((0usize..9, leaf()), 1..4),
+    )
+        .prop_map(move |(root_empty, (w0, w1, w2, w3), crlf, final_newline, picks)| {
+            let eol = if crlf { "\r\n" } else { "\n" };
+            let end = if final_newline { eol } else { "" };
+            let (text, doc) = if root_empty {
+                (format!("{{{w0}}}{end}"), json!({}))
+            } else {
+                (
+                    format!(
+                        "{{{eol}  \"o\": {{{w0}}},{eol}  \"m\": [{w1}],{eol}  \"n\": {{\"i\": {{{w2}}}, \"j\": [{w3}]}}{eol}}}{end}"
+                    ),
+                    json!({"o": {}, "m": [], "n": {"i": {}, "j": []}}),
+                )
+            };
+            let edits = picks
+                .into_iter()
+                .map(|(which, v)| {
+                    match (root_empty, which) {
+                        (true, 0..=2) => set("/a", v),
+                        (true, 3..=4) => set("/a/b/c", v),
+                        (true, 5..=6) => merge("", json!({"a": {"b": v}})),
+                        (true, _) => upsert("/m", json!({"id": 1})),
+                        (false, 0) => set("/o/x", v),
+                        (false, 1) => merge("/o", json!({"x": v, "y": {"z": 2}})),
+                        (false, 2) => upsert("/m", json!({"id": 1})),
+                        (false, 3) => set("/n/i/k", v),
+                        (false, 4) => upsert("/n/j", json!({"id": 2, "v": v})),
+                        (false, 5) => set("/o/p/q", v),
+                        (false, 6) => merge("/n", json!({"i": {"w": v}})),
+                        (false, _) => set("/top", v),
+                    }
+                })
+                .collect();
+            (text, doc, edits)
+        })
+}
+
+/// Filling an empty container rewrites the whitespace inside it, so `check`'s "every
+/// input byte is still there" does not apply; what must hold is the meaning of the
+/// result and the byte-identical way back.
+fn empty_container_roundtrip(
+    format: Format,
+    text: &str,
+    doc: &Value,
+    edits: &[Edit],
+) -> Result<(), TestCaseError> {
+    let mut want = doc.clone();
+    let accepted = model(&mut want, edits);
+    let got = apply(format, text, edits);
+    let (out, applied) = match (accepted, got) {
+        (Err(()), Err(_)) => return Ok(()),
+        (Ok(()), Ok(r)) => r,
+        (a, g) => {
+            return Err(TestCaseError::fail(format!(
+                "model {a:?}, editor {:?}\ninput: {text:?}\nedits: {edits:?}",
+                g.map(|r| r.0)
+            )))
+        }
+    };
+    let ctx = || format!("input: {text:?}\nedits: {edits:?}\noutput: {out:?}");
+    prop_assert_eq!(&parse(format, &out).unwrap(), &want, "{}", ctx());
+    let back = revert(format, &out, &applied)
+        .map_err(|e| TestCaseError::fail(format!("revert: {e}\n{}", ctx())))?;
+    prop_assert_eq!(&back, text, "revert not byte-identical\n{}", ctx());
+    let again = revert(format, &back, &applied).unwrap();
+    prop_assert_eq!(&again, &back, "second revert changed the file\n{}", ctx());
+    let (resynced, _) = apply(format, &back, edits).unwrap();
+    prop_assert_eq!(&resynced, &out, "revert then apply differs\n{}", ctx());
+    let d = drifted(format, &out, &applied).unwrap();
+    prop_assert!(d.is_empty(), "false drift {d:?}\n{}", ctx());
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(config())]
 
@@ -807,6 +916,14 @@ proptest! {
     fn jsonc_roundtrip((text, doc, edits) in jsonc_case()) {
         prop_assert_eq!(&parse(Format::Jsonc, &text).unwrap(), &doc, "generator bug: {:?}", text);
         check(Format::Jsonc, &text, &doc, &edits)?;
+    }
+
+    #[test]
+    fn inserting_into_empty_containers_reverts_byte_for_byte((text, doc, edits) in empty_container_case()) {
+        prop_assert_eq!(&parse(Format::Jsonc, &text).unwrap(), &doc, "generator bug: {:?}", text);
+        for format in [Format::Jsonc, Format::Json] {
+            empty_container_roundtrip(format, &text, &doc, &edits)?;
+        }
     }
 
     #[test]

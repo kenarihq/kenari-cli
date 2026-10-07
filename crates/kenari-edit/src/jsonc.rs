@@ -224,6 +224,45 @@ impl Backend for Ed {
         self.splice(splices);
         Ok(())
     }
+
+    fn empty_container_raw(&self, segs: &[String]) -> Result<Option<String>, EditError> {
+        let view = self.view()?;
+        Ok(view
+            .root
+            .as_ref()
+            .and_then(|root| whitespace_container(root, segs, view.text))
+            .map(|n| view.text[n.start..n.end].to_string()))
+    }
+
+    fn restore_empty_container(&mut self, segs: &[String], raw: &str) -> Result<(), EditError> {
+        let view = self.view()?;
+        let Some(node) = view
+            .root
+            .as_ref()
+            .and_then(|root| whitespace_container(root, segs, view.text))
+        else {
+            // Something is in it now (or it is gone): the user's text is not ours to replace.
+            return Ok(());
+        };
+        let same_kind = raw.as_bytes().first() == view.text.as_bytes().get(node.start);
+        if same_kind {
+            let splice = Splice {
+                start: node.start,
+                end: node.end,
+                text: raw.to_string(),
+            };
+            self.splice(vec![splice]);
+        }
+        Ok(())
+    }
+}
+
+/// The container at `segs` when it holds nothing but whitespace.
+fn whitespace_container<'a>(root: &'a Node, segs: &[String], text: &str) -> Option<&'a Node> {
+    let node = node_at(root, &find_path(root, segs)?);
+    let empty = node.items().is_some_and(|items| items.is_empty())
+        && text[node.start + 1..node.end - 1].trim().is_empty();
+    empty.then_some(node)
 }
 
 /// The item indexes leading from the root to the node at `segs`, if it exists.

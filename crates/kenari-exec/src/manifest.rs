@@ -307,6 +307,7 @@ mod tests {
                                 written: json!({"a": 1}),
                                 created_parent: false,
                                 element: None,
+                                parent_raw: None,
                             }],
                         },
                         pre_sha256: None,

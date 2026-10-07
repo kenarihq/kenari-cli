@@ -58,6 +58,17 @@ pub(crate) trait Backend {
     fn is_table(&self, _segs: &[String]) -> bool {
         false
     }
+    /// The source text of the container at `segs` when it holds nothing but whitespace
+    /// (`{\r\n}`), so that the layout filling it destroys can be put back. `None` when
+    /// the container holds anything, or the format has no such layout to keep.
+    fn empty_container_raw(&self, _segs: &[String]) -> Result<Option<String>, EditError> {
+        Ok(None)
+    }
+    /// Put `raw`, as recorded by `empty_container_raw`, back as the text of the container
+    /// at `segs`, if it is still empty.
+    fn restore_empty_container(&mut self, _segs: &[String], _raw: &str) -> Result<(), EditError> {
+        Ok(())
+    }
 }
 
 fn empty_object() -> Value {
@@ -76,6 +87,7 @@ fn created(pointer: String, written: Value) -> Change {
         written,
         created_parent: false,
         element: None,
+        parent_raw: None,
     }
 }
 
@@ -188,6 +200,21 @@ impl<B: Backend> Engine<'_, B> {
         self.b.snapshot()
     }
 
+    /// The original text of the container at `parent` when kenari is about to be the
+    /// first to put something in it (see `Change::parent_raw`). A container kenari made
+    /// itself in this run has no original text to keep.
+    fn empty_parent_raw(&self, parent: &[String]) -> Result<Option<String>, EditError> {
+        let at = pointer::from_segments(parent);
+        if self
+            .changes
+            .iter()
+            .any(|c| c.created_parent && c.pointer == at)
+        {
+            return Ok(None);
+        }
+        self.b.empty_container_raw(parent)
+    }
+
     /// Make sure every strict prefix of `segs` exists as an object, creating the
     /// missing ones as empty objects marked as created parents.
     fn ensure_parents(&mut self, segs: &[String]) -> Result<(), EditError> {
@@ -218,9 +245,12 @@ impl<B: Backend> Engine<'_, B> {
             }
             Res::Missing => {
                 let (last, parent) = split(segs)?;
+                let parent_raw = self.empty_parent_raw(parent)?;
                 self.b.insert_child(parent, last, &empty_object(), None)?;
-                self.changes
-                    .push(created_parent(pointer::from_segments(segs), empty_object()));
+                self.changes.push(Change {
+                    parent_raw,
+                    ..created_parent(pointer::from_segments(segs), empty_object())
+                });
                 Ok(())
             }
             Res::Blocked(depth) => Err(blocked(segs, depth)),
@@ -259,12 +289,16 @@ impl<B: Backend> Engine<'_, B> {
                     written: value.clone(),
                     created_parent: false,
                     element: None,
+                    parent_raw: None,
                 });
             }
             Res::Missing => {
+                let parent_raw = self.empty_parent_raw(parent)?;
                 self.b.insert_child(parent, last, value, None)?;
-                self.changes
-                    .push(created(pointer::from_segments(segs), value.clone()));
+                self.changes.push(Change {
+                    parent_raw,
+                    ..created(pointer::from_segments(segs), value.clone())
+                });
             }
             Res::NoRoot => return Err(missing_root(pointer_str)),
             Res::Blocked(depth) => return Err(blocked(segs, depth)),
@@ -344,7 +378,7 @@ impl<B: Backend> Engine<'_, B> {
             id,
         };
         let at = pointer::from_segments(&segs);
-        let element_change = |previous: Option<(Value, Option<String>)>| {
+        let element_change = |previous: Option<(Value, Option<String>)>, parent_raw| {
             let (previous, previous_raw) = match previous {
                 Some((v, raw)) => (Some(v), raw),
                 None => (None, None),
@@ -356,6 +390,7 @@ impl<B: Backend> Engine<'_, B> {
                 written: value.clone(),
                 created_parent: false,
                 element: Some(el.clone()),
+                parent_raw,
             }
         };
         let doc = self.snap()?;
@@ -380,11 +415,12 @@ impl<B: Backend> Engine<'_, B> {
                         self.b.replace(&elem, value, None)?;
                     }
                     self.changes
-                        .push(element_change(Some((items[i].clone(), raw))));
+                        .push(element_change(Some((items[i].clone(), raw)), None));
                 }
                 None => {
+                    let parent_raw = self.empty_parent_raw(&segs)?;
                     self.b.insert_child(&segs, "-", value, None)?;
-                    self.changes.push(element_change(None));
+                    self.changes.push(element_change(None, parent_raw));
                 }
             },
             Res::Found(other) => {
@@ -401,14 +437,18 @@ impl<B: Backend> Engine<'_, B> {
             Res::NoRoot => {
                 self.b.insert_root(&Value::Array(vec![value.clone()]))?;
                 self.changes.push(created_parent(at.clone(), empty_array()));
-                self.changes.push(element_change(None));
+                self.changes.push(element_change(None, None));
             }
             Res::Missing => {
                 let (last, parent) = split(&segs)?;
+                let parent_raw = self.empty_parent_raw(parent)?;
                 self.b
                     .insert_child(parent, last, &Value::Array(vec![value.clone()]), None)?;
-                self.changes.push(created_parent(at.clone(), empty_array()));
-                self.changes.push(element_change(None));
+                self.changes.push(Change {
+                    parent_raw,
+                    ..created_parent(at.clone(), empty_array())
+                });
+                self.changes.push(element_change(None, None));
             }
             Res::Blocked(depth) => return Err(blocked(&segs, depth)),
         }
@@ -439,8 +479,8 @@ pub(crate) fn revert<B: Backend>(b: &mut B, applied: &Applied) -> Result<(), Edi
     for ch in applied.changes.iter().rev() {
         let segs = pointer::parse(&ch.pointer)?;
         match &ch.element {
-            None => revert_key(b, &segs, ch)?,
-            Some(el) => revert_element(b, &segs, el, ch)?,
+            None => revert_key(b, &segs, ch, applied)?,
+            Some(el) => revert_element(b, &segs, el, ch, applied)?,
         }
     }
     Ok(())
@@ -454,17 +494,42 @@ fn is_empty_container(v: &Value) -> bool {
     }
 }
 
-fn revert_key<B: Backend>(b: &mut B, segs: &[String], ch: &Change) -> Result<(), EditError> {
+/// The text the container at `parent` had before kenari first put something in it, if the
+/// record says it was empty then. Looked up across the whole record, not only on the
+/// change being undone, so that the container comes back the same however the
+/// individual removals are ordered or repeated.
+fn original_spelling<'a>(applied: &'a Applied, parent: &[String]) -> Option<&'a str> {
+    let at = pointer::from_segments(parent);
+    applied
+        .changes
+        .iter()
+        .filter(|c| match &c.element {
+            Some(_) => c.pointer == at,
+            None => c.pointer.rsplit_once('/').is_some_and(|(p, _)| p == at),
+        })
+        .find_map(|c| c.parent_raw.as_deref())
+}
+
+fn revert_key<B: Backend>(
+    b: &mut B,
+    segs: &[String],
+    ch: &Change,
+    applied: &Applied,
+) -> Result<(), EditError> {
     let doc = b.snapshot()?;
     let found = doc.as_ref().and_then(|d| lookup(d, segs));
     match (&ch.previous, found) {
         (None, Some(current)) => {
             // A parent kenari created stays if the user has put things in it.
             if !ch.created_parent || is_empty_container(current) {
-                if segs.is_empty() {
-                    b.remove_root()?;
-                } else {
-                    b.remove(segs)?;
+                match segs.split_last() {
+                    None => b.remove_root()?,
+                    Some((_, parent)) => {
+                        b.remove(segs)?;
+                        if let Some(raw) = original_spelling(applied, parent) {
+                            b.restore_empty_container(parent, raw)?;
+                        }
+                    }
                 }
             }
         }
@@ -494,6 +559,7 @@ fn revert_element<B: Backend>(
     segs: &[String],
     el: &Element,
     ch: &Change,
+    applied: &Applied,
 ) -> Result<(), EditError> {
     let doc = b.snapshot()?;
     let Some(Value::Array(items)) = doc.as_ref().and_then(|d| lookup(d, segs)) else {
@@ -505,6 +571,9 @@ fn revert_element<B: Backend>(
         (None, Some(i)) => {
             elem.push(i.to_string());
             b.remove(&elem)?;
+            if let Some(raw) = original_spelling(applied, segs) {
+                b.restore_empty_container(segs, raw)?;
+            }
         }
         (None, None) => {}
         (Some(prev), Some(i)) => {

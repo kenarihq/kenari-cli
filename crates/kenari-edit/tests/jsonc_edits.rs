@@ -32,11 +32,74 @@ fn empty_object_file_is_filled_and_closed_again() {
 }
 
 #[test]
-fn an_empty_object_spread_over_two_lines_comes_back_as_braces() {
-    // The one place revert is not byte-identical: `{\n}` and `{}` both become the same
-    // text once filled, so reverting cannot tell which one the user had.
+fn an_empty_object_spread_over_two_lines_comes_back_byte_for_byte() {
+    // R29: `{\n}` and `{}` both become the same text once filled, so the container's
+    // original text is recorded and put back by revert.
     let (out, applied) = jc("{\n}\n", &[set("/a", json!(1))]);
-    assert_eq!(revert(Format::Jsonc, &out, &applied).unwrap(), "{}\n");
+    assert_eq!(out, "{\n  \"a\": 1\n}\n");
+    assert_eq!(revert(Format::Jsonc, &out, &applied).unwrap(), "{\n}\n");
+}
+
+#[test]
+fn a_crlf_empty_object_comes_back_byte_for_byte() {
+    let (out, applied) = jc("{\r\n}\r\n", &[set("/a", json!(1))]);
+    assert_eq!(out, "{\r\n  \"a\": 1\r\n}\r\n");
+    assert_eq!(revert(Format::Jsonc, &out, &applied).unwrap(), "{\r\n}\r\n");
+}
+
+#[test]
+fn every_spelling_of_an_empty_container_comes_back_byte_for_byte() {
+    for ws in [
+        "", " ", "\n", "\r\n", "\n\n", " \r\n  ", "\t", "\r\n\t", "  \n    ",
+    ] {
+        for format in [Format::Json, Format::Jsonc] {
+            // The root object, filled by a set, a merge and a created chain.
+            for edits in [
+                vec![set("/a", json!(1))],
+                vec![merge("", json!({"a": {"b": 1}}))],
+                vec![set("/a/b/c", json!([1]))],
+                vec![upsert("/m", "id", json!({"id": 1}))],
+            ] {
+                let text = format!("{{{ws}}}\n");
+                let (out, applied) = applied(format, &text, &edits);
+                assert_eq!(
+                    revert(format, &out, &applied).unwrap(),
+                    text,
+                    "root {ws:?} {format:?} {edits:?}"
+                );
+            }
+            // Nested empty object and empty array.
+            let text = format!("{{\"o\": {{{ws}}}, \"m\": [{ws}], \"n\": {{\"i\": {{{ws}}}}}}}\n");
+            for edits in [
+                vec![set("/o/x", json!(1))],
+                vec![merge("/o", json!({"x": 1, "y": {"z": 2}}))],
+                vec![upsert("/m", "id", json!({"id": 1}))],
+                vec![set("/n/i/k", json!("v")), set("/o/x", json!(null))],
+                vec![
+                    set("/o/p/q", json!(true)),
+                    upsert("/m", "id", json!({"id": 2})),
+                ],
+            ] {
+                let (out, applied) = applied(format, &text, &edits);
+                assert_eq!(
+                    revert(format, &out, &applied).unwrap(),
+                    text,
+                    "nested {ws:?} {format:?} {edits:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_recorded_empty_container_is_not_put_back_over_the_users_additions() {
+    let (out, applied) = jc("{\r\n}\r\n", &[set("/a", json!(1))]);
+    // The user adds a key of their own next to ours, then revert removes only ours.
+    let edited = out.replace("\"a\": 1", "\"a\": 1,\r\n  \"mine\": 2");
+    assert_eq!(
+        revert(Format::Jsonc, &edited, &applied).unwrap(),
+        "{\r\n  \"mine\": 2\r\n}\r\n"
+    );
 }
 
 #[test]
@@ -659,6 +722,7 @@ fn applied_changes_hold_what_was_written() {
             written: json!({"b": 1}),
             created_parent: false,
             element: None,
+            parent_raw: Some("{}".into()),
         }]
     );
 }
@@ -1011,6 +1075,7 @@ fn change(pointer: &str, previous: Option<Value>, written: Value) -> Change {
         written,
         created_parent: false,
         element: None,
+        parent_raw: None,
     }
 }
 
@@ -1158,4 +1223,63 @@ fn a_literal_dash_key_and_numeric_keys_are_plain_object_keys_in_drift_and_revert
         revert(Format::Jsonc, &out, &applied).unwrap(),
         "{\"-\": {}}"
     );
+}
+
+// ---- R28: merging overlapping histories ----------------------------------------------
+
+#[test]
+fn merging_a_rewritten_parent_drops_the_superseded_descendant_records() {
+    let text = "{\"a\":{\"x\":0}}";
+    let (out1, mut applied) = jc(text, &[set("/a", json!({"x": 1})), set("/a/x", json!(2))]);
+    let (out2, second) = jc(&out1, &[set("/a", json!({"x": 3}))]);
+    assert_eq!(parse(Format::Jsonc, &out2).unwrap(), json!({"a": {"x": 3}}));
+    applied.merge(second);
+    assert!(
+        drifted(Format::Jsonc, &out2, &applied).unwrap().is_empty(),
+        "the freshly written value is reported as drift: {:?}",
+        drifted(Format::Jsonc, &out2, &applied).unwrap()
+    );
+    assert_eq!(applied.changes.len(), 1, "{:?}", applied.changes);
+    assert_eq!(applied.changes[0].written, json!({"x": 3}));
+    assert_eq!(applied.changes[0].previous, Some(json!({"x": 0})));
+    assert_eq!(revert(Format::Jsonc, &out2, &applied).unwrap(), text);
+}
+
+#[test]
+fn merging_a_rewritten_parent_keeps_earlier_records_and_unrelated_siblings() {
+    let text = "{\"a\": {\"x\": 0}, \"b\": 1}";
+    let (out1, mut applied) = jc(
+        text,
+        &[
+            set("/b", json!(5)),
+            set("/a/x", json!(1)),
+            set("/a/y", json!(2)),
+            set("/c", json!(true)),
+        ],
+    );
+    let (out2, second) = jc(&out1, &[set("/a", json!({"x": 9}))]);
+    applied.merge(second);
+    // /b and /c are untouched claims; the /a/x and /a/y records came before the rewrite
+    // of /a (which recorded their result as its previous value), so they stay in order.
+    assert!(drifted(Format::Jsonc, &out2, &applied).unwrap().is_empty());
+    assert_eq!(revert(Format::Jsonc, &out2, &applied).unwrap(), text);
+}
+
+#[test]
+fn merge_drops_descendants_after_the_matched_record_only() {
+    let mut first = Applied {
+        changes: vec![
+            change("/a", Some(json!({"x": 0})), json!({"x": 1})),
+            change("/a/x", Some(json!(1)), json!(2)),
+            change("/b", None, json!(1)),
+            change("/ab", None, json!(1)),
+            change("/a/q/r", None, json!(1)),
+        ],
+    };
+    first.merge(Applied {
+        changes: vec![change("/a", Some(json!({"x": 2})), json!({"x": 3}))],
+    });
+    let pointers: Vec<&str> = first.changes.iter().map(|c| c.pointer.as_str()).collect();
+    assert_eq!(pointers, ["/a", "/b", "/ab"]);
+    assert_eq!(first.changes[0].written, json!({"x": 3}));
 }
