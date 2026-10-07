@@ -152,10 +152,7 @@ mod tests {
             !text.contains(KEY_PLACEHOLDER) && !text.contains(KEY),
             "{text}"
         );
-        assert!(
-            text.contains("2. Run: cline auth -k ***"),
-            "{text}"
-        );
+        assert!(text.contains("2. Run: cline auth -k ***"), "{text}");
         assert!(
             text.contains("Your key is stored in plain text at"),
             "{text}"

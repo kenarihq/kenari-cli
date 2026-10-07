@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use super::run::program_name;
 use super::secret::{
-    holds_key, only_the_key_differs, op_has_placeholder, placeholderize, redact, substitute, substitute_edit,
-    KEY_MASK,
+    holds_key, only_the_key_differs, op_has_placeholder, placeholderize, redact, substitute,
+    substitute_edit, KEY_MASK,
 };
 use super::{edit_err, Editor, InstallOpts};
 use crate::manifest::{

@@ -1110,7 +1110,12 @@ fn a_literal_key_or_any_key_shaped_string_is_refused_in_a_command_an_undo_and_a_
             "command line",
         ),
         (
-            sh("true", &[lit(&format!("--api-key={plain_key}"))], vec![], None),
+            sh(
+                "true",
+                &[lit(&format!("--api-key={plain_key}"))],
+                vec![],
+                None,
+            ),
             plain_key,
             "command line",
         ),
@@ -1165,7 +1170,11 @@ fn a_literal_key_or_any_key_shaped_string_is_refused_in_a_command_an_undo_and_a_
         for dry_run in [false, true] {
             let mut o = key_opts();
             o.dry_run = dry_run;
-            let p = plan(vec![owned(&f.file("first.json"), "x"), touch.clone(), bad.clone()]);
+            let p = plan(vec![
+                owned(&f.file("first.json"), "x"),
+                touch.clone(),
+                bad.clone(),
+            ]);
             let err = f
                 .apply("cline", &p, key, &o, false)
                 .unwrap_err()
@@ -1174,7 +1183,10 @@ fn a_literal_key_or_any_key_shaped_string_is_refused_in_a_command_an_undo_and_a_
                 err.contains(what) && err.contains("harness module"),
                 "{what}: {err}"
             );
-            assert!(!err.contains(key) && !err.contains("0123456789zzzz"), "{err}");
+            assert!(
+                !err.contains(key) && !err.contains("0123456789zzzz"),
+                "{err}"
+            );
         }
     }
     assert!(
