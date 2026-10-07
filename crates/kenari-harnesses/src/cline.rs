@@ -89,6 +89,22 @@ pub(crate) const GUARD: Guard = Guard {
     ..Guard::none("")
 };
 
+/// The reasoning levels Cline CLI 3.0.69 sends as they are. Its settings schema accepts
+/// seven (these, `minimal` and `max`) and discards the whole file for any other, but
+/// sends `minimal` and `max` as `medium` (smoked, docs/smoke/cline.md, R66), so those two
+/// are never written: [`sent_level`] maps them.
+const SENT_LEVELS: [&str; 5] = ["none", "low", "medium", "high", "xhigh"];
+
+/// The level Cline is given for the one asked for: itself when Cline sends it as is,
+/// `low` for `minimal`, `xhigh` for `max`, `None` for any other word.
+fn sent_level(asked: &str) -> Option<&'static str> {
+    match asked {
+        "minimal" => Some("low"),
+        "max" => Some("xhigh"),
+        other => SENT_LEVELS.iter().copied().find(|l| *l == other),
+    }
+}
+
 /// Variables that choose a provider or model for the process.
 const OVERRIDES: [&str; 2] = ["CLINE_PROVIDER", "CLINE_MODEL"];
 
@@ -122,14 +138,15 @@ impl Harness for Cline {
         &[Strategy::Env, Strategy::Flags, Strategy::Overlay]
     }
 
-    /// Cline has one model per session and no small one, so `small_model` is not
-    /// accepted under `[harness.cline]`.
+    /// Cline has one model per session and no small one, and a settings file holds one
+    /// provider entry with one model, so neither `small_model` nor `preset` (which model
+    /// list to show) is accepted under `[harness.cline]`.
     fn options(&self) -> OptionSchema {
         OptionSchema {
             specs: OptionSchema::default_models()
                 .specs
                 .into_iter()
-                .filter(|s: &OptionSpec| s.key != "small_model")
+                .filter(|s: &OptionSpec| s.key != "small_model" && s.key != "preset")
                 .collect(),
         }
     }
@@ -146,15 +163,37 @@ impl Harness for Cline {
             &[("model", Some(&main.id))],
         )?;
         let headers = shared.attribution_headers(META.id, cx.detection);
-        let mut warning = None;
-        let effort = match &shared.choices.effort {
-            Some(e) => {
-                let used = effort_use(main, e.as_str());
-                let sent = used.sent();
-                warning = used.notice();
-                sent.then(|| e.as_str())
-            }
+        let mut effort_notes = Vec::new();
+        let effort = match shared.choices.effort.as_ref().map(|e| e.as_str()) {
             None => None,
+            Some(level) => match sent_level(level) {
+                None => {
+                    effort_notes.push(crate::common::notice(
+                        kenari_plan::NoticeLevel::Warning,
+                        format!(
+                            "ignoring effort \"{level}\": Cline CLI accepts {} (minimal is sent as low, max as xhigh)",
+                            SENT_LEVELS.join(", ")
+                        ),
+                    ));
+                    None
+                }
+                Some(sent) => {
+                    // Whether the model takes the level asked for is the model's matter;
+                    // what Cline can be given is the mapping's.
+                    let used = effort_use(main, level);
+                    let go = used.sent();
+                    effort_notes.extend(used.notice());
+                    if go && sent != level {
+                        effort_notes.push(crate::common::notice(
+                            kenari_plan::NoticeLevel::Info,
+                            format!(
+                                "effort {level} is sent to Cline as {sent}: Cline CLI 3.0.69 accepts {level} in its settings but sends it as medium"
+                            ),
+                        ));
+                    }
+                    go.then_some(level)
+                }
+            },
         };
         let settings = render_settings(main, shared.gateway, &headers, effort, shared.now);
 
@@ -172,7 +211,7 @@ impl Harness for Cline {
         plan.args
             .extend(cx.args.iter().map(|a| Arg::Lit(a.clone())));
 
-        plan.notices.extend(warning);
+        plan.notices.extend(effort_notes);
         plan.notices.push(crate::common::notice(
             kenari_plan::NoticeLevel::Info,
             "Cline runs in local session mode with Kenari as its only provider: its background hub and your other providers are not used in this session",
@@ -200,7 +239,9 @@ impl Harness for Cline {
                     "Or edit that file yourself, so the key never appears on a command line: under providers.kenari.settings set provider \"kenari\", apiKey, model \"{model}\" and baseUrl \"{base}\"."
                 ),
                 "Cline starts a background hub on first use and resolves provider settings from the environment the hub was started with. If you point CLINE_PROVIDER_SETTINGS_PATH at another file while a hub is running, it is ignored; set CLINE_SESSION_BACKEND_MODE=local to run without the hub.".into(),
-                "`kenari cline --model <id>` does this per session without touching ~/.cline: it writes a one-provider settings file (with your key, 0600) into a temporary directory, points Cline at it, runs without the hub, and deletes the file when Cline exits.".into(),
+                format!(
+                    "`kenari run cline --model {model}` does this per session without touching ~/.cline: it writes a one-provider settings file (with your key, 0600) into a temporary directory, points Cline at it, runs without the hub, and deletes the file when Cline exits. (`kenari cline ...` hands every word after `cline` to Cline, so the model is chosen with `kenari run` or in the config.)"
+                ),
             ],
             links: vec![
                 (
@@ -223,9 +264,9 @@ impl Harness for Cline {
 /// | gateway | `baseUrl` | yes: the request goes there |
 /// | key | `apiKey` | yes: `Authorization: Bearer` |
 /// | attribution | `headers` | yes: `X-Kenari-Client` is sent |
-/// | effort pin | `reasoning.effort` | yes: `reasoning_effort` in the body |
-/// | `context` | `contextWindow` | no observable effect in a one-shot run |
-/// | `max_output` | `maxTokens` | no: `max_tokens` came from Cline's own catalog or its 32000 default |
+/// | effort pin | `reasoning.effort`, one of `none low medium high xhigh` | yes: `reasoning_effort` in the body (`none` sends none); `minimal` is written `low` and `max` `xhigh`, because Cline sends both as `medium` (R66); any other level is not written, the file would be discarded |
+/// | `context` | `contextWindow` | no observable effect in a one-shot run; a limit of 0 is not written (Cline discards the file) |
+/// | `max_output` | `maxTokens` | no: `max_tokens` came from Cline's own catalog or its 32000 default; 0 likewise |
 /// | `tool_call` | `capabilities: tools` | no |
 /// | `reasoning.supported` | `capabilities: reasoning` | no |
 /// | `input` has Image | `capabilities: vision` | no: images are attached whatever it says |
@@ -256,10 +297,12 @@ pub(crate) fn render_settings(
     if let Some(map) = header_map(headers) {
         settings.insert("headers".into(), Value::Object(map));
     }
-    if let Some(max_output) = spec.max_output {
+    // Cline discards the whole file for a limit that is not a positive integer, and the
+    // catalog keeps a published 0 (it means no limit is known), so 0 is left out.
+    if let Some(max_output) = spec.max_output.filter(|n| *n > 0) {
         settings.insert("maxTokens".into(), json!(max_output));
     }
-    if let Some(context) = spec.context {
+    if let Some(context) = spec.context.filter(|n| *n > 0) {
         settings.insert("contextWindow".into(), json!(context));
     }
     let mut capabilities = Vec::new();
@@ -273,10 +316,11 @@ pub(crate) fn render_settings(
         capabilities.push("vision");
     }
     settings.insert("capabilities".into(), json!(capabilities));
-    if let Some(effort) = effort {
+    // Only a level Cline sends as written reaches the file, whatever the caller passes.
+    if let Some(level) = effort.and_then(sent_level) {
         settings.insert(
             "reasoning".into(),
-            json!({ "enabled": true, "effort": effort }),
+            json!({ "enabled": true, "effort": level }),
         );
     }
     json!({

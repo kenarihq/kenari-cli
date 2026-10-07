@@ -105,7 +105,7 @@ POST /v1/messages 200
 
 ### Responses (`wireApi: responses`)
 
-`docs/smoke/fixture-extra.json` is the `rich` catalog plus `resp-only-1`, a model that publishes only `openai-responses`.
+`docs/smoke/fixture-extra.json` is the `rich` catalog plus `resp-only-1`, a model that publishes only `openai-responses` (and `gpt-5-chat-only`, which publishes only `openai-chat`, used by the Goose and Cline pages).
 
 `FIXTURE=docs/smoke/fixture-extra.json`, `kenari run qwen --model resp-only-1 --effort high -- -p "say hi"`
 

@@ -19,6 +19,10 @@ fn world(name: &str, model: Option<&str>) -> World {
     w
 }
 
+fn specs(values: Vec<Value>) -> Vec<kenari_core::ModelSpec> {
+    kenari_core::catalog::parse_models_response(&json!({ "data": values })).expect("a catalog")
+}
+
 fn launch(w: &World, args: &[&str]) -> LaunchPlan {
     w.launch(&Cline, args).expect("a valid launch")
 }
@@ -102,18 +106,25 @@ fn small_model_is_not_an_option_of_cline() {
         v.as_object().unwrap().clone().into_iter().collect()
     };
     assert!(Cline
-        .validate_options(&table(
-            json!({"model": "x", "preset": "all", "effort": "high"})
-        ))
+        .validate_options(&table(json!({"model": "x", "effort": "high"})))
         .is_ok());
     let err = Cline
         .validate_options(&table(json!({"small_model": "x"})))
         .unwrap_err()
         .to_string();
-    assert!(
-        err.contains("accepted keys: model, preset, effort"),
-        "{err}"
-    );
+    assert!(err.contains("accepted keys: model, effort"), "{err}");
+}
+
+// R43 again: one provider entry holds one model, so there is nothing for a preset to
+// select (it was accepted and ignored).
+#[test]
+fn preset_is_not_an_option_of_cline_either() {
+    let table = json!({"preset": "all"}).as_object().unwrap().clone();
+    let err = Cline
+        .validate_options(&table.into_iter().collect())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("accepted keys: model, effort"), "{err}");
 }
 
 // --- the plan -------------------------------------------------------------------
@@ -293,10 +304,65 @@ fn an_effort_is_written_as_the_providers_reasoning_setting() {
 #[test]
 fn an_effort_the_model_does_not_advertise_is_written_and_the_adjustment_named() {
     let mut w = world("rich", Some("claude-fable-5"));
-    w.choices.effort = Some(Effort("minimal".into()));
+    w.choices.effort = Some(Effort("none".into()));
     let plan = launch(&w, &[]);
-    assert_eq!(provider(&plan)["reasoning"]["effort"], "minimal");
-    assert!(all_notice_text(&plan).contains("does not advertise minimal"));
+    assert_eq!(provider(&plan)["reasoning"]["effort"], "none");
+    assert!(all_notice_text(&plan).contains("does not advertise none"));
+}
+
+// R66, smoked on Cline CLI 3.0.69 (docs/smoke/cline.md): the file is valid for seven
+// levels, but Cline sends `minimal` and `max` as `medium`, so only the five it sends as
+// written are ever written, and the other two are mapped with a notice.
+#[test]
+fn an_effort_is_written_in_the_set_cline_sends_and_the_mapping_is_said() {
+    let models = specs(vec![
+        json!({"id": "r", "endpoints": ["chat"], "reasoning": true}),
+    ]);
+    for (asked, written, mapped) in [
+        ("none", "none", false),
+        ("low", "low", false),
+        ("medium", "medium", false),
+        ("high", "high", false),
+        ("xhigh", "xhigh", false),
+        ("minimal", "low", true),
+        ("max", "xhigh", true),
+    ] {
+        let mut w = World::new(models.clone());
+        w.choices.model = Some("r".into());
+        w.choices.effort = Some(Effort(asked.into()));
+        let plan = launch(&w, &[]);
+        assert_eq!(provider(&plan)["reasoning"]["effort"], written, "{asked}");
+        let notes = all_notice_text(&plan);
+        assert_eq!(
+            notes.contains(&format!("effort {asked} is sent to Cline as {written}")),
+            mapped,
+            "{asked}: {notes}"
+        );
+    }
+}
+
+#[test]
+fn an_effort_cline_has_no_word_for_is_dropped_with_a_warning_and_never_written() {
+    let models = specs(vec![
+        json!({"id": "r", "endpoints": ["chat"], "reasoning": true}),
+    ]);
+    for asked in ["ultra", "turbo", "Max"] {
+        let mut w = World::new(models.clone());
+        w.choices.model = Some("r".into());
+        w.choices.effort = Some(Effort(asked.into()));
+        let plan = launch(&w, &[]);
+        assert!(provider(&plan).get("reasoning").is_none(), "{asked}");
+        let notes = all_notice_text(&plan);
+        assert!(
+            notes.contains(&format!("ignoring effort \"{asked}\"")) && notes.contains("xhigh"),
+            "{notes}"
+        );
+        assert!(!notices_are_info_only(&plan));
+    }
+}
+
+fn notices_are_info_only(plan: &LaunchPlan) -> bool {
+    notice_texts(plan, NoticeLevel::Warning).is_empty()
 }
 
 #[test]
@@ -306,6 +372,111 @@ fn an_effort_on_a_model_without_levels_is_not_written() {
     let plan = launch(&w, &[]);
     assert!(provider(&plan).get("reasoning").is_none());
     assert!(all_notice_text(&plan).contains("advertises no reasoning levels"));
+}
+
+// --- the whole file is one the real Cline accepts ------------------------------------
+
+/// What Cline CLI 3.0.69 does with a `providers.json` (seen on the real binary, docs/smoke/
+/// cline.md, "What each settings field does"): one value it does not accept discards the
+/// whole file and the session falls back to the account login. Accepted: a reasoning
+/// level in `none minimal low medium high xhigh max`; `maxTokens` and `contextWindow` as
+/// positive integers; capability names from its list; `updatedAt`.
+fn cline_rejects(file: &Value) -> Option<String> {
+    const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    const SENT: [&str; 5] = ["none", "low", "medium", "high", "xhigh"];
+    const CAPABILITIES: [&str; 8] = [
+        "reasoning",
+        "prompt-cache",
+        "streaming",
+        "tools",
+        "vision",
+        "computer-use",
+        "oauth",
+        "popular",
+    ];
+    let entry = &file["providers"]["kenari"];
+    let s = &entry["settings"];
+    if entry["updatedAt"].as_str().is_none() {
+        return Some("no updatedAt".into());
+    }
+    if let Some(level) = s.pointer("/reasoning/effort") {
+        let level = level.as_str().unwrap_or("");
+        if !LEVELS.contains(&level) {
+            return Some(format!("reasoning level {level:?}"));
+        }
+        if !SENT.contains(&level) {
+            return Some(format!(
+                "level {level:?} is valid but Cline sends it as medium"
+            ));
+        }
+    }
+    for key in ["maxTokens", "contextWindow"] {
+        if let Some(v) = s.get(key) {
+            if v.as_u64().is_none_or(|n| n == 0) {
+                return Some(format!("{key} {v}"));
+            }
+        }
+    }
+    for cap in s["capabilities"].as_array().into_iter().flatten() {
+        if !CAPABILITIES.contains(&cap.as_str().unwrap_or("")) {
+            return Some(format!("capability {cap}"));
+        }
+    }
+    None
+}
+
+#[test]
+fn every_catalog_and_every_effort_gives_a_file_cline_accepts() {
+    let efforts = [
+        None,
+        Some("none"),
+        Some("minimal"),
+        Some("low"),
+        Some("medium"),
+        Some("high"),
+        Some("xhigh"),
+        Some("max"),
+        Some("ultra"),
+        Some("Max"),
+    ];
+    let mut bad = Vec::new();
+    for name in ["rich", "sparse", "live"] {
+        for spec in catalog(name) {
+            for effort in efforts {
+                let mut w = World::new(catalog(name));
+                w.choices.model = Some(spec.id.clone());
+                w.choices.effort = effort.map(|e| Effort(e.into()));
+                let Ok(plan) = w.launch(&Cline, &[]) else {
+                    continue; // not a chat model Cline can take
+                };
+                if let Some(why) = cline_rejects(&settings(&plan)) {
+                    bad.push(format!("{name}/{} effort {effort:?}: {why}", spec.id));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} files Cline would discard: {bad:#?}",
+        bad.len()
+    );
+}
+
+#[test]
+fn a_zero_limit_is_not_written_because_cline_discards_the_whole_file_for_it() {
+    // The catalog keeps a published 0 (core test), which means "no limit known".
+    let models = specs(vec![json!({
+        "id": "z", "endpoints": ["chat"], "context_length": 0, "max_output_tokens": 0,
+    })]);
+    let mut w = World::new(models);
+    w.choices.model = Some("z".into());
+    let plan = launch(&w, &[]);
+    let s = provider(&plan);
+    assert!(
+        s.get("maxTokens").is_none() && s.get("contextWindow").is_none(),
+        "{s}"
+    );
+    assert_eq!(cline_rejects(&settings(&plan)), None);
 }
 
 // --- the renderer: every cell -------------------------------------------------------
@@ -411,6 +582,13 @@ fn the_guide_warns_about_the_hub_and_the_key_on_the_command_line() {
     );
     assert!(text.contains("baseUrl \"https://kenari.id/v1\""), "{text}");
     assert!(text.contains("CLINE_SESSION_BACKEND_MODE=local"), "{text}");
+    // The model of a kenari session is chosen with `kenari run cline --model`: after the
+    // shorthand `kenari cline`, every word belongs to Cline (gd F5).
+    assert!(
+        text.contains("`kenari run cline --model claude-fable-5`"),
+        "{text}"
+    );
+    assert!(!text.contains("`kenari cline --model"), "{text}");
     assert!(text.contains("on the command line"), "{text}");
 }
 
@@ -435,6 +613,15 @@ fn snapshot_the_live_catalog_with_a_stale_environment() {
         .env("CLINE_PROVIDER", "anthropic")
         .env("CLINE_MODEL", "claude");
     insta::assert_json_snapshot!(readable(&launch(&w, &[])));
+}
+
+#[test]
+fn snapshot_the_empty_catalog_is_an_error_not_a_plan() {
+    let err = world("empty", Some("glm-5-2"))
+        .launch(&Cline, &[])
+        .unwrap_err()
+        .to_string();
+    insta::assert_snapshot!(err);
 }
 
 #[test]
