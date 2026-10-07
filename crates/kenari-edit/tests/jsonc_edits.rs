@@ -760,6 +760,7 @@ fn applied_changes_hold_what_was_written() {
             pointer: "/a".into(),
             previous: None,
             previous_raw: None,
+            removed: false,
             written: json!({"b": 1}),
         }]
     );

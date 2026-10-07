@@ -283,7 +283,7 @@ fn detect_style(text: &str, root: Option<&Node>, strict: bool) -> Style {
     walk(text, root, 0, &mut |node, depth| {
         let Some(items) = node.items() else { return };
         for it in items {
-            if unit.is_none() && syntax::eol_before(text, it.start).is_some() {
+            if unit.is_none() && syntax::leads_line(text, it.start) {
                 let indent = syntax::line_indent(text, it.start);
                 // A container at `depth` holds items nested `depth + 1` levels deep.
                 let levels = depth + 1;

@@ -410,6 +410,14 @@ impl Backend for Ed {
                     Some(v) => Item::Value(v),
                     None => to_item(value)?,
                 };
+                let old_is_value = t
+                    .get(last)
+                    .ok_or_else(|| Self::missing(segs))?
+                    .is_value();
+                let mut new = new;
+                if old_is_value != new.is_value() {
+                    swap_kind(t, last, &mut new);
+                }
                 let slot = t.get_mut(last).ok_or_else(|| Self::missing(segs))?;
                 replace_item(slot, new);
             }
@@ -452,8 +460,17 @@ impl Backend for Ed {
             return self.remove_root();
         };
         let c = self.container(parent).ok_or_else(|| Self::missing(segs))?;
+        let last_of_aot = matches!(&c, Cont::Aot(a) if a.len() == 1);
         let gone = match c {
-            Cont::Table(t) => t.remove(last).is_some(),
+            Cont::Table(t) => {
+                let removed = t.remove(last).is_some();
+                // A table kenari made only to hold this key has no header while it is
+                // empty and implicit, and would vanish: keep it as the empty table it is.
+                if t.is_empty() && t.is_implicit() {
+                    t.set_implicit(false);
+                }
+                removed
+            }
             Cont::Inline(t) => {
                 let was_last = t.iter().last().is_some_and(|(k, _)| k == last.as_str());
                 let removed = t.remove(last);
@@ -475,11 +492,20 @@ impl Backend for Ed {
                 .map(|i| a.remove(i))
                 .is_some(),
         };
-        if gone {
-            Ok(())
-        } else {
-            Err(Self::missing(segs))
+        if !gone {
+            return Err(Self::missing(segs));
         }
+        if last_of_aot {
+            // An empty array of tables has no spelling in TOML; the key stays as `[]`.
+            if let Some((name, grandparent)) = parent.split_last() {
+                if let Some(Cont::Table(t)) = self.container(grandparent) {
+                    if let Some(item) = t.get_mut(name) {
+                        *item = Item::Value(Tv::Array(Array::new()));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -493,9 +519,58 @@ fn replace_item(slot: &mut Item, mut new: Item) {
             n.set_position(old.position());
             n.set_implicit(old.is_implicit() && n.is_implicit());
         }
+        (old, n) if !old.is_value() && !n.is_value() => {
+            // `[t]` <-> `[[t]]`: the header comments stay with the (first) header.
+            if let (Some(d), Some(first)) = (first_table(old).map(|t| (t.decor().clone(), t.position())), first_table_mut(n)) {
+                *first.decor_mut() = d.0;
+                first.set_position(d.1);
+            }
+        }
         _ => {}
     }
     *slot = new;
+}
+
+fn first_table(i: &Item) -> Option<&Table> {
+    match i {
+        Item::Table(t) => Some(t),
+        Item::ArrayOfTables(a) => a.get(0),
+        _ => None,
+    }
+}
+
+fn first_table_mut(i: &mut Item) -> Option<&mut Table> {
+    match i {
+        Item::Table(t) => Some(t),
+        Item::ArrayOfTables(a) => a.get_mut(0),
+        _ => None,
+    }
+}
+
+/// A `key = value` becoming a `[table]`, or the reverse: the comment lines above it
+/// move between the key (where `toml_edit` keeps them for values) and the header (where
+/// it keeps them for tables), and the key forgets the spacing it had around its `=`.
+fn swap_kind(t: &mut Table, key: &str, new: &mut Item) {
+    let old_is_value = t.get(key).is_some_and(Item::is_value);
+    if old_is_value {
+        let prefix = t.key(key).and_then(|k| k.leaf_decor().prefix().cloned());
+        if let (Some(p), Some(first)) = (prefix, first_table_mut(new)) {
+            first.decor_mut().set_prefix(p);
+        }
+    } else {
+        let prefix = t
+            .get(key)
+            .and_then(first_table)
+            .and_then(|f| f.decor().prefix().cloned());
+        if let Some(mut k) = t.key_mut(key) {
+            // Back to `key = value`: the canonical spacing around `=`.
+            *k.leaf_decor_mut() = Decor::new(prefix.unwrap_or_default(), " ");
+        }
+        return;
+    }
+    if let Some(mut k) = t.key_mut(key) {
+        k.leaf_decor_mut().clear();
+    }
 }
 
 fn replace_value(slot: &mut Tv, mut new: Tv) {

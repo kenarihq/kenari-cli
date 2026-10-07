@@ -347,6 +347,19 @@ pub(crate) fn eol_before(text: &str, pos: usize) -> Option<usize> {
     None
 }
 
+/// Whether the item starting at `pos` begins its line, not counting block comments
+/// written in front of it on that line (`/* note */ "key": 1`).
+pub(crate) fn leads_line(text: &str, pos: usize) -> bool {
+    let mut seg = text[line_start(text, pos)..pos].trim_start();
+    while let Some(rest) = seg.strip_prefix("/*") {
+        match rest.find("*/") {
+            Some(i) => seg = rest[i + 2..].trim_start(),
+            None => return false,
+        }
+    }
+    seg.is_empty()
+}
+
 /// Walk back over spaces and tabs.
 pub(crate) fn skip_blanks_back(text: &str, pos: usize) -> usize {
     let b = text.as_bytes();

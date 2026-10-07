@@ -17,7 +17,7 @@
 //! - `previous: None` and `written` an empty object or array: kenari created that
 //!   container only as the parent of something else. Revert removes it once empty, and
 //!   drift ignores it.
-//! - `previous: Some` and `written == null`: kenari removed that key (`Edit::Remove`).
+//! - `removed: true`: kenari removed that key (`Edit::Remove`); `previous` is what it held.
 //! - anything else with `previous: Some`: kenari replaced a value. `previous_raw` holds
 //!   the replaced text exactly as the user wrote it, so revert restores their
 //!   formatting and comments inside it, not just the value.
@@ -66,8 +66,16 @@ pub struct Change {
     /// manifests written before this field existed and for created keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_raw: Option<String>,
+    /// kenari removed this key (`Edit::Remove`); `written` is then `null` and means
+    /// "nothing", not the JSON value.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub removed: bool,
     /// What kenari wrote.
     pub written: Value,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Applied {
