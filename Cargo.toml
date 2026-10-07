@@ -46,6 +46,9 @@ fs4 = "1"
 junction = "2"
 dunce = "1"
 similar = "3"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "macros", "signal", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
