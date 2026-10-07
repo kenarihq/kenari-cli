@@ -161,15 +161,15 @@ fn take_native(real: &Path, convention: &LockConvention) -> Result<Option<PathBu
                     // Gone since we looked: try to make it again at once.
                     Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                     // A holder touches the directory while it works; one that has not for
-                    // `stale` is dead, and proper-lockfile removes it and takes over.
+                    // `stale` is dead, and proper-lockfile removes it and takes over. A
+                    // lock that cannot be removed is waited for like a live one.
                     Ok(mtime)
                         if SystemTime::now()
                             .duration_since(mtime)
-                            .is_ok_and(|age| age > stale) =>
+                            .is_ok_and(|age| age > stale)
+                            && fs::remove_dir(&lock).is_ok() =>
                     {
-                        if fs::remove_dir(&lock).is_ok() {
-                            continue;
-                        }
+                        continue
                     }
                     _ => {}
                 }
