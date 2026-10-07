@@ -396,6 +396,9 @@ fn chat_request(
     }
 }
 
+/// Base URL, model id, key and headers of the one request a family session makes.
+type Target = (String, String, Option<String>, BTreeMap<String, String>);
+
 fn family_session(kind: &str, args: &[String]) {
     let env: BTreeMap<String, String> = std::env::vars().collect();
     let scenario: Value = env
@@ -405,7 +408,7 @@ fn family_session(kind: &str, args: &[String]) {
         .unwrap_or_else(|| json!({}));
     let mut report = json!({ "kind": kind, "args": args, "env": env });
     // (base url, model id, key, headers) the one request is made with.
-    let mut target: Option<(String, String, Option<String>, BTreeMap<String, String>)> = None;
+    let mut target: Option<Target> = None;
 
     match kind {
         "opencode" => {

@@ -1135,10 +1135,7 @@ fn choose_model(
         None => 0,
     };
     let picked = pick_number(prompt, &format!("{id}: {what}"), &items, default_index)?;
-    Ok(match picked.checked_sub(offset) {
-        Some(at) => Some(list[at].clone()),
-        None => None,
-    })
+    Ok(picked.checked_sub(offset).map(|at| list[at].clone()))
 }
 
 /// The level to pin on `picked`, `None` to let the session decide. Not asked for a model
