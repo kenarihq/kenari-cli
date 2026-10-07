@@ -558,7 +558,7 @@ fn member_unproven(path: &Path, applied: &Applied) -> Option<Error> {
         .find(|p| p.contains(KEY_PLACEHOLDER))?;
     Some(file_err(
         path,
-        &format!(
+        format!(
             "no longer has the member kenari wrote at {}, as kenari wrote it, so kenari will not guess which member is its own. Remove or fix that member by hand, then run kenari again",
             pointer.replace(KEY_PLACEHOLDER, KEY_MASK)
         ),
