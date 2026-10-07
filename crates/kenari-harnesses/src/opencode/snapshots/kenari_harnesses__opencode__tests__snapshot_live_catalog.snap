@@ -1,0 +1,343 @@
+---
+source: crates/kenari-harnesses/src/opencode/tests.rs
+expression: "trimmed(view(&launch(&w, &[])))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "opencode"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "OPENCODE_CONFIG_CONTENT",
+      {
+        "kind": "lit",
+        "value": {
+          "provider": {
+            "kenari": {
+              "name": "Kenari",
+              "npm": "@ai-sdk/openai-compatible",
+              "api": "https://kenari.id/v1",
+              "env": [
+                "KENARI_API_KEY"
+              ],
+              "options": {
+                "apiKey": "{env:KENARI_API_KEY}",
+                "headers": {
+                  "X-Kenari-Client": "kenari/0.1.0 opencode/1.18.35"
+                }
+              },
+              "whitelist": [
+                "agnes-2-0-flash:free",
+                "agnes-2-5-flash:free",
+                "agnes-3-0-flash:free",
+                "claude-fable-5",
+                "claude-opus-4-7",
+                "claude-opus-4-8",
+                "claude-opus-5",
+                "claude-opus-5-5",
+                "claude-sonnet-4-6",
+                "claude-sonnet-5",
+                "claude-sonnet-5-5",
+                "deepseek-v4-1-flash",
+                "deepseek-v4-flash",
+                "deepseek-v4-pro",
+                "gemini-3-1-flash-lite",
+                "gemini-3-1-pro",
+                "gemini-3-6-flash",
+                "gemini-3-7-flash",
+                "gemini-3-8-flash",
+                "gemma-4-31b-it",
+                "glm-4-7-flash:free",
+                "glm-5-2",
+                "glm-5-3",
+                "glm-5-3-flash",
+                "gpt-5-4",
+                "gpt-5-4-mini",
+                "gpt-5-5",
+                "gpt-5-6-luna",
+                "gpt-5-6-sol",
+                "gpt-5-6-terra",
+                "gpt-6-1-sol",
+                "gpt-6-astra",
+                "gpt-6-luna",
+                "gpt-6-sol",
+                "gpt-oss-120b",
+                "gpt-oss-20b",
+                "grok-4-5",
+                "grok-4-6",
+                "grok-4-7",
+                "hy3",
+                "hy3:free",
+                "hy4-preview",
+                "kimi-k2-6",
+                "kimi-k2-7-code",
+                "kimi-k3",
+                "laguna-s-2-1:free",
+                "laguna-xs-2-1:free",
+                "mimo-v2-5",
+                "mimo-v2-5-pro",
+                "mimo-v2-6-flash",
+                "mimo-v2-6-flash:free",
+                "mimo-v2-6-pro",
+                "minimax-m2-7",
+                "minimax-m2-7-highspeed",
+                "minimax-m3",
+                "muse-spark-1-2",
+                "muse-spark-1-2-contributor",
+                "muse-spark-1-3",
+                "muse-spark-1-3-contributor",
+                "muse-spark-1-3-contributor:free",
+                "nemotron-3-super-120b-a12b",
+                "nemotron-3-super-120b-a12b:free",
+                "nemotron-3-ultra-550b-a55b",
+                "nemotron-3-ultra-550b-a55b:free",
+                "north-mini-code:free",
+                "qwen3-7-plus",
+                "qwen3-8-27b:free",
+                "qwen3-8-flash",
+                "qwen3-8-max",
+                "space-bunny-alpha:free",
+                "step-3-7-flash",
+                "step-3-7-flash:free"
+              ],
+              "models": {
+                "claude-sonnet-5-5": {
+                  "attachment": true,
+                  "modalities": {
+                    "input": [
+                      "text",
+                      "image",
+                      "pdf"
+                    ],
+                    "output": [
+                      "text"
+                    ]
+                  },
+                  "reasoning": true,
+                  "tool_call": true,
+                  "limit": {
+                    "context": 1000000,
+                    "output": 0
+                  },
+                  "variants": {
+                    "low": {
+                      "thinking": {
+                        "type": "adaptive"
+                      },
+                      "effort": "low"
+                    },
+                    "medium": {
+                      "thinking": {
+                        "type": "adaptive"
+                      },
+                      "effort": "medium"
+                    },
+                    "high": {
+                      "thinking": {
+                        "type": "adaptive"
+                      },
+                      "effort": "high"
+                    },
+                    "xhigh": {
+                      "thinking": {
+                        "type": "adaptive"
+                      },
+                      "effort": "xhigh"
+                    },
+                    "max": {
+                      "thinking": {
+                        "type": "adaptive"
+                      },
+                      "effort": "max"
+                    },
+                    "none": {
+                      "disabled": true
+                    },
+                    "minimal": {
+                      "disabled": true
+                    }
+                  },
+                  "provider": {
+                    "npm": "@ai-sdk/anthropic",
+                    "api": "https://kenari.id/v1"
+                  }
+                },
+                "gemini-3-7-flash": {
+                  "attachment": true,
+                  "modalities": {
+                    "input": [
+                      "text",
+                      "audio",
+                      "image",
+                      "video",
+                      "pdf"
+                    ],
+                    "output": [
+                      "text"
+                    ]
+                  },
+                  "reasoning": true,
+                  "tool_call": true,
+                  "limit": {
+                    "context": 1048576,
+                    "output": 0
+                  },
+                  "variants": {
+                    "low": {
+                      "reasoningEffort": "low"
+                    },
+                    "medium": {
+                      "reasoningEffort": "medium"
+                    },
+                    "high": {
+                      "reasoningEffort": "high"
+                    },
+                    "none": {
+                      "disabled": true
+                    },
+                    "minimal": {
+                      "disabled": true
+                    },
+                    "xhigh": {
+                      "disabled": true
+                    },
+                    "max": {
+                      "disabled": true
+                    }
+                  }
+                },
+                "glm-5-2": {
+                  "attachment": true,
+                  "modalities": {
+                    "input": [
+                      "text",
+                      "pdf"
+                    ],
+                    "output": [
+                      "text"
+                    ]
+                  },
+                  "reasoning": true,
+                  "tool_call": true,
+                  "limit": {
+                    "context": 1048576,
+                    "output": 0
+                  },
+                  "variants": {
+                    "high": {
+                      "reasoningEffort": "high"
+                    },
+                    "xhigh": {
+                      "reasoningEffort": "xhigh"
+                    },
+                    "none": {
+                      "disabled": true
+                    },
+                    "minimal": {
+                      "disabled": true
+                    },
+                    "low": {
+                      "disabled": true
+                    },
+                    "medium": {
+                      "disabled": true
+                    },
+                    "max": {
+                      "disabled": true
+                    }
+                  }
+                },
+                "gpt-6-sol": {
+                  "attachment": true,
+                  "modalities": {
+                    "input": [
+                      "text",
+                      "image",
+                      "pdf"
+                    ],
+                    "output": [
+                      "text"
+                    ]
+                  },
+                  "reasoning": true,
+                  "tool_call": true,
+                  "limit": {
+                    "context": 1050000,
+                    "output": 0
+                  },
+                  "variants": {
+                    "none": {
+                      "reasoningEffort": "none"
+                    },
+                    "low": {
+                      "reasoningEffort": "low"
+                    },
+                    "medium": {
+                      "reasoningEffort": "medium"
+                    },
+                    "high": {
+                      "reasoningEffort": "high"
+                    },
+                    "xhigh": {
+                      "reasoningEffort": "xhigh"
+                    },
+                    "max": {
+                      "reasoningEffort": "max"
+                    },
+                    "minimal": {
+                      "disabled": true
+                    }
+                  }
+                },
+                "kimi-k2-6": {
+                  "attachment": true,
+                  "modalities": {
+                    "input": [
+                      "text",
+                      "image",
+                      "pdf"
+                    ],
+                    "output": [
+                      "text"
+                    ]
+                  },
+                  "reasoning": true,
+                  "tool_call": true,
+                  "limit": {
+                    "context": 262144,
+                    "output": 0
+                  }
+                },
+                "qwen3-8-max": {
+                  "attachment": true,
+                  "modalities": {
+                    "input": [
+                      "text",
+                      "pdf"
+                    ],
+                    "output": [
+                      "text"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadow_home": null,
+  "router": null,
+  "notices": []
+}

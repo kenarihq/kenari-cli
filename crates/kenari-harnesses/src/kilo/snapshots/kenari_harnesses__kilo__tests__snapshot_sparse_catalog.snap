@@ -1,0 +1,56 @@
+---
+source: crates/kenari-harnesses/src/kilo/tests.rs
+expression: "view(&launch(&w, &[]))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "kilo"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "KILO_CONFIG_CONTENT",
+      {
+        "kind": "lit",
+        "value": {
+          "provider": {
+            "kenari": {
+              "name": "Kenari",
+              "npm": "@ai-sdk/openai-compatible",
+              "api": "https://kenari.id/v1",
+              "env": [
+                "KENARI_API_KEY"
+              ],
+              "options": {
+                "apiKey": "{env:KENARI_API_KEY}",
+                "headers": {
+                  "X-Kenari-Client": "kenari/0.1.0 kilo"
+                }
+              },
+              "whitelist": [
+                "glm-5-2",
+                "mystery"
+              ],
+              "models": {
+                "glm-5-2": {},
+                "mystery": {}
+              }
+            }
+          }
+        }
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadow_home": null,
+  "router": null,
+  "notices": []
+}

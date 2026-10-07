@@ -1,0 +1,95 @@
+//! Kilo CLI. DESIGN.md §13: Env `KENARI_API_KEY` plus Overlay `KILO_CONFIG_CONTENT`.
+//!
+//! The Kilo CLI (`@kilocode/cli`, `kilo`) is a fork of OpenCode, so the plan is OpenCode's
+//! with Kilo's names, see [`crate::ocfamily`]. The VS Code and JetBrains extensions read the
+//! same files, but they are persistent targets (M4) and are not this module.
+//!
+//! Facts checked against `Kilo-Org/kilocode` (`packages/opencode`, 7.8.8) and the real 7.8.3
+//! binary (docs/smoke/kilo.md):
+//!
+//! - `KILO_CONFIG_CONTENT` is the inline config, loaded after global and project config
+//!   (`kilocode/config/sources.ts`), and Kilo strips it from the environment of its tools.
+//! - Provider resolution (`api`, `npm`, `options.baseURL`, `whitelist`, per-model
+//!   `provider`) is OpenCode's, line for line.
+//! - Global config is `~/.config/kilo/kilo.jsonc`, credentials `~/.local/share/kilo/auth.json`;
+//!   kenari writes neither.
+
+use semver::{Version, VersionReq};
+
+use kenari_plan::{
+    Depth, Detection, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta, OptionSchema,
+    PlanError, Probe, SharedCx, Strategy, Tier,
+};
+
+use crate::ocfamily::{self, Flavor};
+
+pub struct Kilo;
+
+static META: Meta = Meta {
+    id: "kilo",
+    name: "Kilo CLI",
+    aliases: &["kilocode"],
+    kind: Kind::Cli,
+    lifecycle: Lifecycle::Active,
+    tier: Tier::One,
+    homepage: "https://kilo.ai",
+    provider_docs: "https://kilo.ai/docs/ai-providers/openai-compatible",
+    alternative: None,
+};
+
+pub(crate) const FLAVOR: Flavor = Flavor {
+    id: "kilo",
+    name: "Kilo",
+    config_env: "KILO_CONFIG_CONTENT",
+    binaries: &["kilo", "kilocode"],
+    config_dir: "kilo",
+    config_files: &["kilo.jsonc", "kilo.json", "config.json"],
+};
+
+impl Harness for Kilo {
+    fn meta(&self) -> &'static Meta {
+        &META
+    }
+
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
+        ocfamily::detect(&FLAVOR, probe, depth)
+    }
+
+    /// 7.8.3 is the release the module and its smoke (docs/smoke/kilo.md) ran against.
+    /// Initial range, widened by the canary (DESIGN.md §10).
+    fn tested(&self) -> Option<VersionReq> {
+        Some(VersionReq::parse(">=7.8.3, <7.9.0").expect("a valid range"))
+    }
+
+    fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
+        &[Strategy::Env, Strategy::Overlay]
+    }
+
+    fn options(&self) -> OptionSchema {
+        ocfamily::options()
+    }
+
+    fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
+        ocfamily::launch(&FLAVOR, cx)
+    }
+
+    fn guide(&self, cx: &SharedCx<'_>) -> Guide {
+        let _ = cx;
+        Guide {
+            steps: vec![
+                "Sign in to Kenari: kenari login".into(),
+                "Start Kilo through kenari: kenari kilo. kenari gives it your key as KENARI_API_KEY and a temporary config (KILO_CONFIG_CONTENT) with Kenari's live model list. Nothing is written to ~/.config/kilo or ~/.local/share/kilo, and your own config still applies.".into(),
+                "Choose the model with /models, or set model under [harness.kilo] in the kenari config. Claude models use the Messages API, the others Chat Completions.".into(),
+                "Reasoning levels are variants: cycle them with ctrl+t.".into(),
+                "The Kilo extensions for VS Code and JetBrains share Kilo's config files but are not started by kenari. To use Kenari there, add the provider to ~/.config/kilo/kilo.jsonc (Settings > Providers > Custom provider), with the key in KENARI_API_KEY.".into(),
+            ],
+            links: vec![
+                ("Kilo custom models".into(), "https://kilo.ai/docs/ai-providers/openai-compatible".into()),
+                ("Kenari integrations".into(), "https://kenari.id/en/docs/integrations".into()),
+            ],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

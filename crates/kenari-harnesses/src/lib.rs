@@ -6,15 +6,24 @@ use kenari_plan::Harness;
 pub mod claude;
 pub mod codex;
 pub mod grok;
+pub mod kilo;
+pub mod opencode;
 
 mod common;
+mod ocfamily;
 mod roles;
 #[cfg(test)]
 mod testkit;
 
 /// All harnesses, in the order `kenari harnesses` lists them.
 pub fn all() -> &'static [&'static dyn Harness] {
-    &[&claude::Claude, &codex::Codex, &grok::Grok]
+    &[
+        &claude::Claude,
+        &codex::Codex,
+        &grok::Grok,
+        &opencode::OpenCode,
+        &kilo::Kilo,
+    ]
 }
 
 pub fn find(id_or_alias: &str) -> Option<&'static dyn Harness> {
@@ -79,7 +88,8 @@ mod tests {
                 err.contains(&format!("unknown key \"harness.{id}.role\"")),
                 "{err}"
             );
-            assert!(err.contains("accepted keys: roles.main"), "{err}");
+            let first = harness.options().specs[0].key;
+            assert!(err.contains(&format!("accepted keys: {first}")), "{err}");
         }
     }
 
