@@ -6,23 +6,6 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use predicates_free::{contains, lacks};
-
-/// Tiny assertions so the tests read well without another dependency.
-mod predicates_free {
-    pub fn contains(haystack: &str, needle: &str) {
-        assert!(
-            haystack.contains(needle),
-            "expected to find {needle:?} in:\n{haystack}"
-        );
-    }
-    pub fn lacks(haystack: &str, needle: &str) {
-        assert!(
-            !haystack.contains(needle),
-            "did not expect {needle:?} in:\n{haystack}"
-        );
-    }
-}
 
 // ---- login
 

@@ -146,6 +146,21 @@ pub fn fake_gateway() -> Handle {
     })
 }
 
+/// Tiny assertions so the tests read well without another dependency.
+pub fn contains(haystack: &str, needle: &str) {
+    assert!(
+        haystack.contains(needle),
+        "expected to find {needle:?} in:\n{haystack}"
+    );
+}
+
+pub fn lacks(haystack: &str, needle: &str) {
+    assert!(
+        !haystack.contains(needle),
+        "did not expect {needle:?} in:\n{haystack}"
+    );
+}
+
 pub fn stdout(assert: &assert_cmd::assert::Assert) -> String {
     String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
 }
@@ -196,4 +211,225 @@ pub fn dead_origin() -> String {
     let url = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
     url
+}
+
+// ---- end-to-end: fake harnesses, a native upstream ----
+
+use std::sync::{Arc, Mutex, Once};
+use std::time::Duration;
+
+/// Where the `fake_harness` example was built, building it first when `cargo test` was
+/// asked for one test target only (which does not build examples).
+pub fn fake_harness_binary() -> PathBuf {
+    static BUILD: Once = Once::new();
+    let exe = std::env::current_exe().unwrap();
+    // target/<profile>/deps/<test> -> target/<profile>/examples/fake_harness
+    let profile_dir = exe.parent().and_then(Path::parent).unwrap().to_path_buf();
+    let name = format!("fake_harness{}", std::env::consts::EXE_SUFFIX);
+    let path = profile_dir.join("examples").join(name);
+    BUILD.call_once(|| {
+        if path.exists() {
+            return;
+        }
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let status = std::process::Command::new(cargo)
+            .args([
+                "build",
+                "--example",
+                "fake_harness",
+                "-p",
+                "kenari",
+                "-j",
+                "4",
+            ])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .expect("cannot run cargo to build the fake_harness example");
+        assert!(status.success(), "building the fake_harness example failed");
+    });
+    assert!(
+        path.exists(),
+        "the fake_harness example is not at {}. Run: cargo build --examples -p kenari",
+        path.display()
+    );
+    path
+}
+
+impl Home {
+    /// A PATH directory with one wrapper script per name in `kinds` (`claude`, `codex`),
+    /// each running the `fake_harness` example as that harness.
+    #[cfg(unix)]
+    pub fn bin_with_fakes(&self, kinds: &[&str]) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.path().join("fake-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let harness = fake_harness_binary();
+        for kind in kinds {
+            let file = bin.join(kind);
+            std::fs::write(
+                &file,
+                format!("#!/bin/sh\nexec \"{}\" {kind} \"$@\"\n", harness.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        bin
+    }
+
+    /// A PATH directory with a shell script `name` that runs `body`.
+    #[cfg(unix)]
+    pub fn bin_with_script(&self, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.path().join("script-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let file = bin.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    /// `kenari configure <harness> --yes` with these slot flags, which must succeed.
+    pub fn configure(&self, harness: &str, flags: &[&str]) {
+        let mut args = vec!["configure", harness, "--yes"];
+        args.extend_from_slice(flags);
+        self.kenari(&args).assert().success();
+    }
+
+    pub fn scenario_file(&self, scenario: &serde_json::Value) -> PathBuf {
+        let path = self.path().join("scenario.json");
+        std::fs::write(&path, scenario.to_string()).unwrap();
+        path
+    }
+
+    pub fn report_file(&self) -> PathBuf {
+        self.path().join("report.json")
+    }
+
+    /// What the fake harness saw, as it wrote it.
+    pub fn report(&self) -> serde_json::Value {
+        let text = std::fs::read_to_string(self.report_file())
+            .unwrap_or_else(|e| panic!("the fake harness wrote no report: {e}"));
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Everything the run directory holds: empty or missing once a launch is over.
+    pub fn run_dir_entries(&self) -> Vec<String> {
+        match std::fs::read_dir(self.path().join("run")) {
+            Ok(read) => read
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+/// A gateway serving these `/v1/models` entries (wire format) and answering chat requests.
+pub fn gateway_with_models(models: serde_json::Value) -> Handle {
+    FakeGateway::start(Options {
+        models_fixture: serde_json::json!({ "object": "list", "data": models }),
+        script: Script::Text("ok".into()),
+    })
+}
+
+/// A request the native upstream received. Header values are as sent: this upstream is
+/// a stand-in for Anthropic or OpenAI, so it must see exactly what they would.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    pub method: String,
+    pub path: String,
+    /// Names lowercased, values untouched, in arrival order.
+    pub headers: Vec<(String, String)>,
+    pub body: serde_json::Value,
+}
+
+impl Seen {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// A second upstream standing in for the harness's own provider. Answers every request
+/// `200 {"native": true}` and records it unredacted.
+pub struct NativeUpstream {
+    pub url: String,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl NativeUpstream {
+    pub fn start() -> NativeUpstream {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                if let Some(request) = read_request(&mut stream) {
+                    log.lock().unwrap().push(request);
+                }
+                let reply = r#"{"native":true}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        NativeUpstream { url, seen }
+    }
+
+    pub fn requests(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+fn read_request(stream: &mut std::net::TcpStream) -> Option<Seen> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let split = loop {
+        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at;
+        }
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..split]).into_owned();
+    let mut body = buf[split + 4..].to_vec();
+    let mut lines = head.lines();
+    let mut first = lines.next()?.split_whitespace();
+    let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    let length: usize = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    while body.len() < length {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    Some(Seen {
+        method,
+        path,
+        headers,
+        body: serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+    })
+}
+
+/// Whether nothing accepts connections at `url` any more.
+pub fn nothing_listens_at(url: &str) -> bool {
+    std::net::TcpStream::connect(url.trim_start_matches("http://")).is_err()
 }
