@@ -214,6 +214,10 @@ struct MergeBack {
     format: Format,
     /// The document kenari wrote: what the session's version is compared with.
     base: Value,
+    /// The statements of the document kenari wrote that its format's reader cannot read
+    /// (a dotenv file only), as the bytes they span: a malformed statement the session
+    /// leaves exactly as it was is not the session's doing (R83).
+    base_unparsed: Vec<String>,
     /// The file in the shadow as kenari wrote it, to tell "not touched" without parsing.
     built: Stamp,
     /// The user's real file at launch.
@@ -427,6 +431,9 @@ impl Shadow {
         if session == merge.base {
             return None;
         }
+        if let Some(message) = broken_by_the_session(merge, &text, &session) {
+            return Some(Outcome::Failed(message));
+        }
         // From here to the rename nobody else may change the file (R75). The stamp is
         // looked at again under the lock: it can have changed while this waited.
         let _held = match locks.hold(real, rel) {
@@ -483,6 +490,59 @@ impl Shadow {
             Err(e) => Some(Outcome::Failed(e.to_string())),
         }
     }
+}
+
+/// The statements of `text` the format's reader skips, as bytes. Only a dotenv file has
+/// such statements; every other format fails to parse as a whole instead.
+fn unparsed_statements(format: Format, text: &str) -> Vec<String> {
+    if format == Format::DotEnv {
+        kenari_edit::dotenv::unparsed(text)
+    } else {
+        Vec::new()
+    }
+}
+
+/// R83: the session's dotenv version has a statement python-dotenv cannot read that the
+/// document kenari wrote did not have byte for byte, and a variable of that document is
+/// missing from what is left readable. A statement that stopped parsing (`WORK_KEY="open`)
+/// makes its variable look deleted, and a write-back that took that for a deletion would
+/// remove a saved credential from the real file because of a typo. Nothing is written; the
+/// message names the variables, never a value, and the caller keeps the session's file.
+fn broken_by_the_session(merge: &MergeBack, session_text: &str, session: &Value) -> Option<String> {
+    if merge.format != Format::DotEnv {
+        return None;
+    }
+    let mut known = merge.base_unparsed.clone();
+    let new_unreadable = kenari_edit::dotenv::unparsed(session_text)
+        .into_iter()
+        .filter(
+            |statement| match known.iter().position(|k| k == statement) {
+                Some(at) => {
+                    known.swap_remove(at);
+                    false
+                }
+                None => true,
+            },
+        )
+        .count();
+    if new_unreadable == 0 {
+        return None;
+    }
+    let (Value::Object(base), Value::Object(now)) = (&merge.base, session) else {
+        return None;
+    };
+    let missing: Vec<&str> = base
+        .keys()
+        .filter(|key| !now.contains_key(*key))
+        .map(String::as_str)
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the session's version has {new_unreadable} statement(s) that cannot be read as KEY=value and no longer defines {}. kenari does not delete a saved variable on that evidence, so the real file is untouched; the session's version is kept, fix it there",
+        missing.join(", ")
+    ))
 }
 
 /// The document a shadow file is compared as: an empty file is an empty object, and a
@@ -849,6 +909,7 @@ pub(crate) fn build_with(
                 MergeBack {
                     format: *format,
                     base,
+                    base_unparsed: unparsed_statements(*format, &text),
                     built: stamp(&dest),
                     launch,
                 },

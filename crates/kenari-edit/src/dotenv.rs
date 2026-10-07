@@ -378,6 +378,17 @@ pub fn values(text: &str) -> Value {
     Value::Object(map)
 }
 
+/// The statements python-dotenv cannot parse, each as the bytes it spans in `text` (R83).
+/// A caller compares two documents by these: a statement that is in one and not, byte for
+/// byte, in the other is a statement somebody wrote.
+pub fn unparsed(text: &str) -> Vec<String> {
+    statements(text)
+        .into_iter()
+        .filter(|s| s.error)
+        .map(|s| text[s.span].to_string())
+        .collect()
+}
+
 /// A `${NAME}` or `${NAME:-default}` in a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {

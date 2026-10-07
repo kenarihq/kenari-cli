@@ -1794,6 +1794,108 @@ fn a_dotenv_write_back_changes_only_the_lines_the_session_changed() {
     );
 }
 
+// ---- R83: a malformed session dotenv never authorises a deletion ----
+
+/// The V4 scenario of the second verification round: a valid saved credential that the
+/// session turns into a statement python-dotenv cannot read is not a deletion of it.
+#[cfg(unix)]
+#[test]
+fn a_valid_assignment_the_session_breaks_is_not_deleted_from_the_real_file() {
+    let f = fixture();
+    let real_text = "WORK_KEY=old\nMISTRAL_API_KEY=m\nVIBE_ACTIVE_MODEL=devstral-2\n";
+    fs::write(f.real.join(".env"), real_text).unwrap();
+    let shadow = build(
+        &f,
+        vec![without(".env", Format::DotEnv, &["/VIBE_ACTIVE_MODEL"])],
+    );
+    let session = "WORK_KEY=\"unterminated\nMISTRAL_API_KEY=m\n";
+    fs::write(f.root.join(".env"), session).unwrap();
+    let outcome = write_back(&f, &shadow);
+    let [Writeback::Failed {
+        recovery: Recovery::Copied(saved),
+        message,
+        ..
+    }] = outcome.as_slice()
+    else {
+        panic!("expected one failure with a recovery copy: {outcome:?}");
+    };
+    assert!(message.contains("cannot be read"), "{message}");
+    assert!(
+        !message.contains("unterminated"),
+        "no content in the message: {message}"
+    );
+    assert_eq!(
+        read(&f.real.join(".env")),
+        real_text,
+        "the real file is untouched"
+    );
+    assert_eq!(
+        read(saved),
+        session,
+        "the session's version is kept as it is"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_unreadable_statement_alone_changes_nothing_but_does_not_stop_other_changes() {
+    let f = fixture();
+    fs::write(
+        f.real.join(".env"),
+        "MISTRAL_API_KEY=m\nKENARI_API_KEY=kn-old\n",
+    )
+    .unwrap();
+    let shadow = build(
+        &f,
+        vec![without(".env", Format::DotEnv, &["/KENARI_API_KEY"])],
+    );
+    // An addition and a broken new line, and no removal: the addition is saved.
+    fs::write(
+        f.root.join(".env"),
+        "MISTRAL_API_KEY=m\nOPENAI_API_KEY=sk-new\nBROKEN=\"open\n",
+    )
+    .unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    let doc = kenari_edit::dotenv::values(&read(&f.real.join(".env")));
+    assert_eq!(doc["OPENAI_API_KEY"], "sk-new");
+    assert_eq!(doc["KENARI_API_KEY"], "kn-old");
+    assert_eq!(doc["MISTRAL_API_KEY"], "m");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_line_the_file_already_had_does_not_block_a_real_removal() {
+    let f = fixture();
+    fs::write(f.real.join(".env"), LIVED_IN_ENV).unwrap();
+    let shadow = build(
+        &f,
+        vec![without(
+            ".env",
+            Format::DotEnv,
+            &["/VIBE_ACTIVE_MODEL", "/KENARI_API_KEY"],
+        )],
+    );
+    // The session deletes `'Q K'=5` on purpose; the unreadable line that was there
+    // byte for byte before is no new unreadable statement.
+    let copy = f.root.join(".env");
+    let text = read(&copy).replace("'Q K'=5\r\n", "");
+    assert_ne!(text, read(&copy));
+    fs::write(&copy, text).unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    let saved = read(&f.real.join(".env"));
+    assert!(!saved.contains("'Q K'"), "{saved}");
+    assert!(saved.contains("this line is not an assignment"), "{saved}");
+    assert!(saved.contains("KENARI_API_KEY=kn-old"), "{saved}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_the_session_creates_where_there_was_none_is_saved_with_the_mode_it_was_given() {

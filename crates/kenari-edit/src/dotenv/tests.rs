@@ -746,3 +746,18 @@ fn references_kept_by_detection_filter_to_the_same_hits_later() {
         );
     }
 }
+
+// R83: the statements python-dotenv cannot read, as the bytes they span.
+#[test]
+fn unparsed_lists_the_statements_the_reader_skips_byte_for_byte() {
+    assert!(unparsed("A=1\nB=\"two\"\n").is_empty());
+    let text = "A=1\nthis is not an assignment\nB=\"open\nC=3\n";
+    let bad = unparsed(text);
+    assert_eq!(bad.len(), 2, "{bad:?}");
+    assert!(bad[0].starts_with("this is not an assignment"), "{bad:?}");
+    assert!(bad[1].starts_with("B=\"open"), "{bad:?}");
+    // The broken statement is gone from the parsed values.
+    assert_eq!(values(text)["A"], "1");
+    assert!(values(text).get("B").is_none());
+    assert_eq!(values(text)["C"], "3");
+}
