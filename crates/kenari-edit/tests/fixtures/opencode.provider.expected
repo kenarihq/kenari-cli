@@ -1,0 +1,33 @@
+{
+  // OpenCode configuration, hand edited. Keep the comments.
+  "$schema": "https://opencode.ai/config.json",
+  "theme": "tokyonight", // my favourite
+  "autoupdate": false,
+  /* providers I use daily */
+  "provider": {
+    "anthropic": {
+      "options": { "timeout": 600000 }
+    },
+    "kenari": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Kenari",
+      "options": {
+        "baseURL": "https://kenari.id/v1",
+        "apiKey": "{env:KENARI_API_KEY}"
+      },
+      "models": {
+        "glm-5-2": {
+          "name": "GLM 5.2",
+          "limit": {
+            "context": 200000,
+            "output": 32000
+          }
+        }
+      }
+    }
+  },
+  "mcp": {
+    "context7": { "type": "remote", "url": "https://mcp.context7.com/mcp" }
+  },
+  "model": "kenari/glm-5-2"
+}

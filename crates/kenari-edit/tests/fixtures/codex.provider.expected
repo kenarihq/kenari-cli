@@ -1,0 +1,17 @@
+# my codex config
+model = "glm-5-2"  # keep me fast
+approval_policy = "never"
+model_provider = "kenari"
+
+[profiles.work]
+model = "o5"
+
+[mcp_servers.db]
+command = "npx"
+args = ["-y", "@example/db-mcp"]
+
+[model_providers.kenari]
+name = "Kenari"
+base_url = "https://kenari.id/v1"
+env_key = "KENARI_API_KEY"
+wire_api = "responses"

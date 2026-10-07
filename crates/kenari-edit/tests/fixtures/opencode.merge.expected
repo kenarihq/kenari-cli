@@ -1,0 +1,15 @@
+{
+  // OpenCode configuration, hand edited. Keep the comments.
+  "$schema": "https://opencode.ai/config.json",
+  "theme": "tokyonight", // my favourite
+  "autoupdate": false,
+  /* providers I use daily */
+  "provider": {
+    "anthropic": {
+      "options": { "timeout": 600000, "baseURL": "https://kenari.id" }
+    }
+  },
+  "mcp": {
+    "context7": { "type": "remote", "url": "https://mcp.context7.com/mcp" }
+  }
+}

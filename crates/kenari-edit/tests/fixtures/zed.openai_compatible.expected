@@ -1,0 +1,39 @@
+// Zed settings
+//
+// For information on how to configure Zed, see the Zed
+// documentation: https://zed.dev/docs/configuring-zed
+//
+// To see all of Zed's default settings without changing your
+// custom settings, run `zed: open default settings` from the
+// command palette (cmd-shift-p / ctrl-shift-p)
+{
+  "theme": "One Dark",
+  "buffer_font_size": 15,
+  "vim_mode": true, // modal editing
+  "language_models": {
+    "openai_compatible": {
+      "other": {
+        "api_url": "https://example.test/v1",
+        "available_models": [
+          { "name": "x", "max_tokens": 1000 },
+        ],
+      },
+      "kenari": {
+        "api_url": "https://kenari.id/v1",
+        "available_models": [
+          {
+            "name": "glm-5-2",
+            "max_tokens": 200000,
+            "max_output_tokens": 32000,
+          },
+        ],
+      },
+    },
+  },
+  "agent": {
+    "default_model": {
+      "provider": "kenari",
+      "model": "glm-5-2",
+    },
+  },
+}
