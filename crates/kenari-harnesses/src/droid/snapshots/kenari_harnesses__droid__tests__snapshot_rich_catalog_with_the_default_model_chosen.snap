@@ -1,0 +1,73 @@
+---
+source: crates/kenari-harnesses/src/droid/tests.rs
+expression: "view(&launch(&w, &[\"exec\", \"hi\"]))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "droid"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "--settings"
+    },
+    {
+      "kind": "temp-path",
+      "value": "droid-settings"
+    },
+    {
+      "kind": "lit",
+      "value": "exec"
+    },
+    {
+      "kind": "lit",
+      "value": "hi"
+    }
+  ],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [
+    {
+      "id": "droid-settings",
+      "name": "settings.json",
+      "contents": {
+        "model": "custom:claude-fable-5",
+        "customModels": [
+          {
+            "model": "claude-fable-5",
+            "displayName": "Kenari Claude Fable 5",
+            "baseUrl": "https://kenari.id",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "anthropic",
+            "maxOutputTokens": 128000,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid"
+            }
+          },
+          {
+            "model": "agnes-2-0-flash:free",
+            "displayName": "Kenari Agnes 2.0 Flash (free)",
+            "baseUrl": "https://kenari.id/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "maxOutputTokens": 16384,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "shadow_home": null,
+  "router": null,
+  "notices": []
+}
