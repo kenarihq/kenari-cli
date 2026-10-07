@@ -586,7 +586,7 @@ Items marked "to be verified" are the first canary run's job. They are not open 
 These are factual checks, not design questions, and the canary settles them.
 
 - The Anthropic base URL each harness actually wants against Kenari: Crush (root or `/v1`), Qwen, Goose `engine: anthropic`, Hermes `anthropic_messages`, Aider/litellm.
-- Whether Kenari's `/v1/messages` accepts both `x-api-key` and `Authorization: Bearer` (Droid `authMode`, Copilot defaults).
+- ~~Whether Kenari's `/v1/messages` accepts both `x-api-key` and `Authorization: Bearer`~~ Resolved 2026-10-07: both return 200 against production (temporary key, free model, revoked after).
 - Whether Copilot's Custom Endpoint accepts a provider whose `apiKey` is a placeholder when `requestHeaders.Authorization` is set.
 - How Junie `--model-location` merges, and whether Hermes `--provider <custom>` accepts named custom providers.
 - How the Crush client/server split behaves when a Crush server is already running with different env.
