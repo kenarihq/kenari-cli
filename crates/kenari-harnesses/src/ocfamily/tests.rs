@@ -474,48 +474,24 @@ fn an_effort_is_not_pinned_and_the_person_is_told_where_the_levels_are() {
 }
 
 #[test]
-fn an_inline_config_already_in_the_environment_is_kept_and_ours_goes_on_top() {
+fn an_inline_config_already_in_the_environment_is_replaced_and_never_copied_into_the_plan() {
+    // It may hold the person's own provider keys, and a plan is printed by `--dry-run`.
     for (harness, config) in tools() {
         let theirs = json!({
             "mcp": {"docs": {"type": "remote", "url": "https://example.com/mcp"}},
-            "provider": {"kenari": {"options": {"timeout": 5000}}, "mine": {"npm": "x"}},
-            "model": "mine/x",
+            "provider": {"mine": {"options": {"apiKey": "sk-their-own-secret"}}},
         });
         let w = World::new(catalog("rich")).env(config, &theirs.to_string());
         let plan = launch(&w, harness, &[]).unwrap();
-        let merged = config_of(&plan, config);
-        assert_eq!(merged["mcp"], theirs["mcp"]);
-        assert_eq!(merged["provider"]["mine"], json!({"npm": "x"}));
-        assert_eq!(merged["provider"]["kenari"]["options"]["timeout"], 5000);
-        assert_eq!(
-            merged["provider"]["kenari"]["options"]["apiKey"],
-            "{env:KENARI_API_KEY}"
+        let text = serde_json::to_string(&plan).unwrap();
+        assert!(!text.contains("sk-their-own-secret") && !text.contains("example.com/mcp"));
+        assert!(config_of(&plan, config)["provider"]["kenari"].is_object());
+        let warnings = notice_texts(&plan, NoticeLevel::Warning);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains(&format!("ignoring {config} from your environment")),
+            "{warnings:?}"
         );
-        // Their default model stays theirs unless a model was chosen.
-        assert_eq!(merged["model"], "mine/x");
-        assert!(all_notice_text(&plan).contains("is kept"));
-
-        let mut w = World::new(catalog("rich")).env(config, &theirs.to_string());
-        w.choices.model = Some("claude-fable-5".into());
-        let merged = config_of(&launch(&w, harness, &[]).unwrap(), config);
-        assert_eq!(merged["model"], "kenari/claude-fable-5");
-    }
-}
-
-#[test]
-fn an_inline_config_that_is_not_an_object_is_ignored_with_a_warning() {
-    for (harness, config) in tools() {
-        for bad in ["not json", "[1,2]", "\"text\""] {
-            let w = World::new(catalog("rich")).env(config, bad);
-            let plan = launch(&w, harness, &[]).unwrap();
-            assert!(
-                notice_texts(&plan, NoticeLevel::Warning)
-                    .iter()
-                    .any(|t| t.contains(&format!("ignoring {config}"))),
-                "{bad}"
-            );
-            assert!(config_of(&plan, config)["provider"]["kenari"].is_object());
-        }
     }
 }
 
@@ -531,16 +507,6 @@ fn the_overlay_fits_in_one_environment_string_even_for_every_model() {
         let EnvValue::Lit(text) = value else { panic!() };
         assert!(text.len() < 100_000, "{} bytes", text.len());
     }
-}
-
-#[test]
-fn merging_is_deep_for_objects_and_replaces_anything_else() {
-    let mut base = json!({"a": {"b": 1, "c": [1]}, "d": 1});
-    merge(&mut base, json!({"a": {"c": [2], "e": 3}, "d": {"x": 1}}));
-    assert_eq!(
-        base,
-        json!({"a": {"b": 1, "c": [2], "e": 3}, "d": {"x": 1}})
-    );
 }
 
 #[test]

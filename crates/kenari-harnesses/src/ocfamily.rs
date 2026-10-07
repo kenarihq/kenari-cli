@@ -63,7 +63,7 @@ use kenari_plan::{
 };
 use serde_json::{json, Map, Value};
 
-use crate::common::{notice, parse_version, program, put};
+use crate::common::{notice, override_notice, parse_version, program, put};
 
 /// The provider id both tools show: `kenari/<model>`.
 pub(crate) const PROVIDER: &str = "kenari";
@@ -323,23 +323,6 @@ pub(crate) fn selection<'a>(
     Ok(list)
 }
 
-/// Deep merge, `over` winning, objects only: what two inline configs mean when stacked.
-fn merge(base: &mut Value, over: Value) {
-    match (base, over) {
-        (Value::Object(base), Value::Object(over)) => {
-            for (key, value) in over {
-                match base.get_mut(&key) {
-                    Some(slot) => merge(slot, value),
-                    None => {
-                        base.insert(key, value);
-                    }
-                }
-            }
-        }
-        (slot, over) => *slot = over,
-    }
-}
-
 /// The inline config for this launch.
 pub(crate) fn overlay(
     flavor: &Flavor,
@@ -417,32 +400,20 @@ pub(crate) fn overlay(
 /// untouched.
 pub(crate) fn launch(flavor: &Flavor, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
     let models = selection(&cx.shared, flavor)?;
-    let (mut config, mut notices) = overlay(flavor, cx, &models);
+    let (config, mut notices) = overlay(flavor, cx, &models);
 
-    // A config the person (or a tool that starts this one) put in the variable stays:
-    // ours goes on top of it.
-    if let Some(existing) = cx.shared.env(flavor.config_env) {
-        match serde_json::from_str::<Value>(existing) {
-            Ok(mut theirs @ Value::Object(_)) => {
-                merge(&mut theirs, config);
-                config = theirs;
-                notices.push(notice(
-                    NoticeLevel::Info,
-                    format!(
-                        "{} from your environment is kept, with Kenari's provider merged on top of it.",
-                        flavor.config_env
-                    ),
-                ));
-            }
-            _ => notices.push(notice(
-                NoticeLevel::Warning,
-                format!(
-                    "ignoring {} from your environment (it is not a JSON object); this session uses Kenari's provider only.",
-                    flavor.config_env
-                ),
-            )),
-        }
-    }
+    // The session's config is this one. An inline config the person (or a tool that starts
+    // this one) already exported is not folded in: it can hold their own provider keys, and
+    // it would then be printed with the rest of the plan by `--dry-run`. It is named, so the
+    // person knows to move it into a file, which still applies underneath.
+    notices.extend(override_notice(
+        &[flavor.config_env]
+            .into_iter()
+            .filter(|name| cx.shared.env(name).is_some())
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+        "your environment",
+    ));
 
     let mut plan =
         LaunchPlan::new(program(cx.detection, flavor.binaries[0])).args(cx.args.iter().cloned());
