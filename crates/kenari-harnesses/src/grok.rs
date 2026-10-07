@@ -120,10 +120,11 @@ impl Harness for Grok {
         detection
     }
 
-    /// The Node CLI records no tested Grok version anywhere (README, commits, tests),
-    /// so every version counts as tested until the canary has run.
+    /// `None`: the Node CLI records no tested Grok version anywhere (README, commits,
+    /// tests), so nothing was verified. Launch says "not yet verified by the canary"
+    /// (DESIGN.md §10) until the canary has run and set an initial range.
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::STAR)
+        None
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {

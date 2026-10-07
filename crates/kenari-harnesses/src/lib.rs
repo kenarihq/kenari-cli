@@ -40,6 +40,31 @@ mod tests {
         }
     }
 
+    // R44: a tested range has an upper bound below the next minor, so a release nobody
+    // ran the module against is reported as outside it. `None` is "not verified yet".
+    #[test]
+    fn tested_ranges_are_bounded_or_absent() {
+        for harness in all() {
+            let id = harness.meta().id;
+            if let Some(range) = harness.tested() {
+                for far in ["99.0.0", "0.999.0", "2.99.0"] {
+                    assert!(
+                        !range.matches(&far.parse().unwrap()),
+                        "{id}: {range} claims {far} was tested"
+                    );
+                }
+            }
+        }
+        assert!(find("grok").unwrap().tested().is_none());
+        let codex = find("codex").unwrap().tested().unwrap();
+        assert!(codex.matches(&"0.144.1".parse().unwrap()));
+        assert!(codex.matches(&"0.144.9".parse().unwrap()));
+        assert!(!codex.matches(&"0.145.0".parse().unwrap()));
+        let claude = find("claude").unwrap().tested().unwrap();
+        assert!(claude.matches(&"2.1.290".parse().unwrap()));
+        assert!(!claude.matches(&"2.2.0".parse().unwrap()));
+    }
+
     // R43 through the real schemas: F6's example, `role` for `roles`, must be refused
     // by name instead of launching with native roles.
     #[test]

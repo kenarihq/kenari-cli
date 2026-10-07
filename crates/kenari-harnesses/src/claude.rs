@@ -145,7 +145,8 @@ impl Harness for Claude {
 
     /// The README's minimum tested version is 2.1.206; 2.1.282 is the release the Node
     /// CLI's last Claude fix targeted (background requests carry built-in ids,
-    /// `--bare` reads only `ANTHROPIC_API_KEY`).
+    /// `--bare` reads only `ANTHROPIC_API_KEY`). Bounded below the next minor: an
+    /// initial range, widened by the canary (DESIGN.md §10).
     fn tested(&self) -> Option<VersionReq> {
         Some(VersionReq::parse(">=2.1.206, <2.2.0").expect("a valid range"))
     }

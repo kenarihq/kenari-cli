@@ -341,7 +341,8 @@ fn the_program_is_the_detected_binary_when_there_is_one() {
 fn meta_options_and_guide_describe_grok_build() {
     let keys: Vec<_> = Grok.options().specs.iter().map(|s| s.key).collect();
     assert_eq!(keys, ["roles.main", "roles.subagents"]);
-    assert!(Grok.tested().unwrap().matches(&"0.1.0".parse().unwrap()));
+    // R44: nothing has been verified, and the module says so instead of claiming it.
+    assert_eq!(Grok.tested(), None);
     let w = world(&[], json!({}), None);
     let text = Grok.guide(&w.shared()).steps.join("\n");
     assert!(text.contains("kenari grok"));
