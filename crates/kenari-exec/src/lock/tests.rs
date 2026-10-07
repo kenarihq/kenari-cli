@@ -443,3 +443,37 @@ fn releasing_a_lock_somebody_else_now_holds_leaves_it_alone() {
         "kenari removed a lock that was no longer its own"
     );
 }
+
+// ---- smoke (docs/smoke/platform.md): kenari holds the lock while the real Pi library tries
+// to take it. Run by hand with `--ignored`; the environment says where. ----
+
+/// KENARI_SMOKE_AUTH: the file to lock (`auth.json`, or `.env` with KENARI_SMOKE_KIND=hermes). KENARI_SMOKE_HOLD_MS: how long to hold.
+/// KENARI_SMOKE_UPDATE_MS: the heartbeat interval; unset is the library's own (5 s), a very
+/// large one is the control that never touches the lock. KENARI_SMOKE_READY: a file to
+/// create once the lock is held.
+#[cfg(unix)]
+#[test]
+#[ignore = "a manual smoke against the installed Pi; see docs/smoke/platform.md"]
+fn smoke_hold_a_pi_lock() {
+    let auth = PathBuf::from(std::env::var("KENARI_SMOKE_AUTH").expect("KENARI_SMOKE_AUTH"));
+    let hold: u64 = std::env::var("KENARI_SMOKE_HOLD_MS")
+        .expect("KENARI_SMOKE_HOLD_MS")
+        .parse()
+        .unwrap();
+    let name = auth.file_name().unwrap().to_owned();
+    let convention = match std::env::var("KENARI_SMOKE_KIND").as_deref() {
+        Ok("hermes") => hermes(15_000),
+        _ => pi(30_000, 1_000),
+    };
+    let mut locks =
+        Locks::new(auth.parent().unwrap().join("kenari-locks")).with_native(&name, convention);
+    if let Ok(ms) = std::env::var("KENARI_SMOKE_UPDATE_MS") {
+        locks = locks.updating_every(Duration::from_millis(ms.parse().unwrap()));
+    }
+    let held = locks.hold(&auth, Path::new(&name)).unwrap();
+    if let Ok(ready) = std::env::var("KENARI_SMOKE_READY") {
+        fs::write(ready, "").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(hold));
+    println!("owned at the end: {:?}", held.check_owned());
+}
