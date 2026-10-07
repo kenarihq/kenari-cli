@@ -125,8 +125,9 @@ fn secret_copy_paths(ctx: &Ctx) -> Option<String> {
 pub fn logout(ctx: &Ctx) -> Result<i32> {
     // Every store, not just the one login writes to: resolution reads the keychain and
     // then the file, so clearing one could let the other's key become the active one.
-    // With the file store forced the keychain is left alone: tests and CI use that
-    // switch precisely so they never touch a real keychain.
+    // That includes the keychain when the file store is forced (R16): the variable picks
+    // where login writes, and unsetting it must not revive an old keychain key. Tests
+    // isolate the keychain with KENARI_KEYCHAIN_SERVICE instead.
     let report = credentials::clear_all(&RealEnv, &ctx.paths);
     let mut removed: Vec<String> = Vec::new();
     if report.keychain == Cleared::Removed {

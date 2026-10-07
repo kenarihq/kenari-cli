@@ -18,6 +18,7 @@ pub const KEY_MASKED: &str = "kn-test…WXYZ";
 pub struct Home {
     dir: TempDir,
     base_url: Option<String>,
+    keychain_service: String,
 }
 
 impl Home {
@@ -25,6 +26,7 @@ impl Home {
         Home {
             dir: TempDir::new().unwrap(),
             base_url: None,
+            keychain_service: unique_keychain_service(),
         }
     }
 
@@ -64,6 +66,9 @@ impl Home {
             .env("HOME", self.path())
             .env("KENARI_HOME", self.path())
             .env("KENARI_CREDENTIAL_STORE", "file")
+            // Logout clears the keychain too, so every run gets its own service name and
+            // can never read or delete a developer's real `kenari` entry.
+            .env("KENARI_KEYCHAIN_SERVICE", &self.keychain_service)
             .env("KENARI_ALLOW_HTTP", "1")
             .current_dir(self.path())
             .args(args);
@@ -79,6 +84,21 @@ impl Home {
             .assert()
             .success();
     }
+}
+
+/// A keychain service name no other run shares (`kenari-test-<pid>-<n>-<nanos>`).
+fn unique_keychain_service() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "kenari-test-{}-{}-{nanos}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 pub fn live_fixture() -> serde_json::Value {
