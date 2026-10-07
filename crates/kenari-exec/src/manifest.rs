@@ -1,21 +1,28 @@
 //! The ownership manifest at `Paths::manifest_file()`: for every harness, what kenari
 //! changed and what it needs to undo exactly that, and nothing else. DESIGN.md §5.6.
 //!
-//! The file is versioned JSON, written atomically (mode 0600: patch records hold the
-//! values kenari wrote, which can include a key copy) and only while holding the
-//! manifest lock, so two kenari processes cannot lose each other's records.
+//! The file is versioned JSON, written atomically through `fsx` (mode 0600) and only
+//! while holding the manifest lock, so two kenari processes cannot lose each other's
+//! records.
+//!
+//! The key is never in it (review decision R2). Values kenari wrote carry
+//! [`kenari_plan::KEY_PLACEHOLDER`] where the key went, and drift and revert put the
+//! current key (or, when it has been rotated since, any key-shaped text) back in at
+//! compare time. Values the user had before are their own bytes and are kept as they
+//! were: that is what makes a revert exact.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use kenari_core::fsx::{self, Mode};
 use kenari_core::paths::Paths;
 use kenari_core::{Error, Result};
 use kenari_edit::Applied;
 use kenari_plan::Format;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{self, FileLock, PRIVATE_FILE_MODE};
+use crate::store::{self, file_err, FileLock};
 
 pub const MANIFEST_VERSION: u32 = 1;
 
@@ -61,46 +68,30 @@ impl HarnessRecord {
     }
 }
 
+/// What a place holding the key is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SecretKind {
+    /// A file the harness reads the key from, declared by the plan.
+    #[default]
+    File,
+    /// A backup kenari took of such a file while it held the key. `kenari remove` and
+    /// `kenari logout` delete these.
+    Backup,
+}
+
+impl SecretKind {
+    fn is_file(&self) -> bool {
+        *self == SecretKind::File
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretCopyRecord {
     pub path: PathBuf,
     pub description: String,
-}
-
-/// `kenari_plan::Format` only derives `Serialize`, and the plan crate's API is not ours
-/// to change, so the manifest keeps its own mirror.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum FormatRecord {
-    Json,
-    Jsonc,
-    Toml,
-    Yaml,
-    DotEnv,
-}
-
-impl From<Format> for FormatRecord {
-    fn from(format: Format) -> Self {
-        match format {
-            Format::Json => FormatRecord::Json,
-            Format::Jsonc => FormatRecord::Jsonc,
-            Format::Toml => FormatRecord::Toml,
-            Format::Yaml => FormatRecord::Yaml,
-            Format::DotEnv => FormatRecord::DotEnv,
-        }
-    }
-}
-
-impl From<FormatRecord> for Format {
-    fn from(format: FormatRecord) -> Self {
-        match format {
-            FormatRecord::Json => Format::Json,
-            FormatRecord::Jsonc => Format::Jsonc,
-            FormatRecord::Toml => Format::Toml,
-            FormatRecord::Yaml => Format::Yaml,
-            FormatRecord::DotEnv => Format::DotEnv,
-        }
-    }
+    #[serde(default, skip_serializing_if = "SecretKind::is_file")]
+    pub kind: SecretKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,7 +107,7 @@ pub enum OpRecord {
     /// Keys kenari set inside a shared file.
     Patch {
         path: PathBuf,
-        format: FormatRecord,
+        format: Format,
         applied: Applied,
         /// Hash of the file before kenari touched it (`None`: it did not exist).
         pre_sha256: Option<String>,
@@ -157,14 +148,6 @@ pub enum ProgramRecord {
 }
 
 impl OpRecord {
-    /// The file this record owns or edits.
-    pub fn path(&self) -> Option<&Path> {
-        match self {
-            OpRecord::OwnedFile { path, .. } | OpRecord::Patch { path, .. } => Some(path),
-            _ => None,
-        }
-    }
-
     /// The same kind of op on the same target, for matching a fresh plan against what
     /// the previous install recorded.
     pub fn same_target(&self, other: &OpRecord) -> bool {
@@ -228,12 +211,33 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// Whether a save would be refused, found out before anything is changed: a
+    /// transaction that fails at its last step leaves the machine half done. The same
+    /// two refusals `fsx::write_atomic` makes.
+    fn check_destination(paths: &Paths) -> Result<()> {
+        let file = paths.manifest_file();
+        match std::fs::symlink_metadata(&file) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(file_err(
+                &file,
+                "is a symlink, so kenari cannot save its record of what it changed. Replace it with a regular file (or delete it if it is empty), then run the command again",
+            )),
+            Ok(meta) if meta.is_dir() => Err(file_err(
+                &file,
+                "is a directory, so kenari cannot save its record of what it changed. Move it away, then run the command again",
+            )),
+            Ok(_) => fsx::ensure_private_dir(&paths.state),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fsx::ensure_private_dir(&paths.state)
+            }
+            Err(e) => Err(store::io_err(&file, "inspect it", &e)),
+        }
+    }
+
     fn write(&self, paths: &Paths) -> Result<()> {
-        store::ensure_dir(&paths.state, true)?;
         let mut json = serde_json::to_string_pretty(self)
             .map_err(|e| Error::msg(format!("cannot encode the manifest: {e}")))?;
         json.push('\n');
-        store::write_atomic(&paths.manifest_file(), json.as_bytes(), PRIVATE_FILE_MODE)
+        fsx::write_atomic(&paths.manifest_file(), json.as_bytes(), Mode::Private)
     }
 }
 
@@ -249,6 +253,8 @@ pub struct LockedManifest {
 impl LockedManifest {
     pub fn open(paths: &Paths, timeout: Duration) -> Result<LockedManifest> {
         let lock = store::lock(paths, &paths.manifest_file(), timeout)?;
+        // Before the first change, not at the last one.
+        Manifest::check_destination(paths)?;
         // Read after locking, or another process's write between the two is lost.
         let manifest = Manifest::read(paths)?;
         Ok(LockedManifest {
@@ -292,14 +298,15 @@ mod tests {
                     },
                     OpRecord::Patch {
                         path: "/h/.config/zed/settings.json".into(),
-                        format: FormatRecord::Jsonc,
+                        format: Format::Jsonc,
                         applied: Applied {
                             changes: vec![Change {
                                 pointer: "/x".into(),
                                 previous: None,
                                 previous_raw: None,
                                 written: json!({"a": 1}),
-                                removed: false,
+                                created_parent: false,
+                                element: None,
                             }],
                         },
                         pre_sha256: None,
@@ -321,10 +328,18 @@ mod tests {
                         steps: vec!["Paste the key".into()],
                     },
                 ],
-                secret_copies: vec![SecretCopyRecord {
-                    path: "/h/.config/a.json".into(),
-                    description: "key".into(),
-                }],
+                secret_copies: vec![
+                    SecretCopyRecord {
+                        path: "/h/.config/a.json".into(),
+                        description: "key".into(),
+                        kind: SecretKind::File,
+                    },
+                    SecretCopyRecord {
+                        path: "/s/backups/a.json-1234abcd/0000000000000001.bak".into(),
+                        description: "backup of a.json".into(),
+                        kind: SecretKind::Backup,
+                    },
+                ],
             },
         );
         m
@@ -442,5 +457,45 @@ mod tests {
             "no undo: identified by its text"
         );
         assert!(!no_undo.same_target(&ops[2]));
+    }
+
+    #[test]
+    fn a_record_without_a_kind_is_a_plain_file_copy() {
+        let old: SecretCopyRecord =
+            serde_json::from_str(r#"{"path":"/a","description":"d"}"#).unwrap();
+        assert_eq!(old.kind, SecretKind::File);
+        let text = serde_json::to_string(&old).unwrap();
+        assert!(!text.contains("kind"), "files stay as they were: {text}");
+        let backup = SecretCopyRecord {
+            kind: SecretKind::Backup,
+            ..old
+        };
+        assert!(serde_json::to_string(&backup)
+            .unwrap()
+            .contains(r#""kind":"backup""#));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_that_cannot_be_saved_stops_the_run_before_it_starts() {
+        // Astra exec 10: a manifest that is a symlink reads fine and refuses to save, so
+        // the refusal used to come after the changes. Now it comes from `open`.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        std::fs::create_dir_all(&paths.state).unwrap();
+        let real = dir.path().join("real.json");
+        std::fs::write(&real, r#"{"version":1,"harnesses":{}}"#).unwrap();
+        std::os::unix::fs::symlink(&real, paths.manifest_file()).unwrap();
+        let err = LockedManifest::open(&paths, Duration::from_millis(200)).unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("symlink") && text.contains("run the command again"),
+            "{text}"
+        );
+
+        std::fs::remove_file(paths.manifest_file()).unwrap();
+        std::fs::create_dir(paths.manifest_file()).unwrap();
+        let err = LockedManifest::open(&paths, Duration::from_millis(200)).unwrap_err();
+        assert!(err.to_string().contains("directory"), "{err}");
     }
 }
