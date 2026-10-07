@@ -139,8 +139,9 @@ fn the_plan_points_pi_at_a_shadow_of_its_agent_dir_and_passes_the_key_by_name() 
     );
     let shadow = plan.shadows.first().unwrap();
     assert_eq!(shadow.real, PathBuf::from("/home/u/.pi/agent"));
-    assert_eq!(shadow.files.len(), 1);
+    assert_eq!(shadow.files.len(), 2);
     assert_eq!(shadow.files[0].rel, PathBuf::from("models.json"));
+    assert_eq!(shadow.files[1].rel, PathBuf::from("auth.json"));
     assert!(plan.temp_files.is_empty());
     assert!(plan.router.is_none());
     assert_eq!(
@@ -378,16 +379,33 @@ fn a_published_no_is_written_as_a_no() {
 }
 
 #[test]
-fn levels_the_model_lacks_are_nulled_and_none_keeps_off_available() {
+fn levels_the_model_lacks_are_nulled_and_an_advertised_none_is_pis_off() {
     let m = render(
         json!({"id": "m", "reasoning": {"supported": true, "efforts": ["none", "low", "high"]}}),
         Protocol::OpenAiChat,
     );
+    // Over Chat Pi sends a reasoning-off value only when `off` maps to a string (R71,
+    // the review's F5), so the gateway's `none` is written out.
     assert_eq!(
         m["thinkingLevelMap"],
-        json!({"minimal": null, "medium": null})
+        json!({"off": "none", "minimal": null, "medium": null})
     );
     assert_eq!(m["reasoning"], true);
+    // The same on the other two routes, where Pi reads it as "off is available".
+    for protocol in [Protocol::OpenAiResponses, Protocol::AnthropicMessages] {
+        let m = render(
+            json!({"id": "m", "reasoning": {"supported": true, "efforts": ["none", "low", "high"]}}),
+            protocol,
+        );
+        assert_eq!(m["thinkingLevelMap"]["off"], "none", "{protocol:?}");
+    }
+    // No `none` among the levels: nothing to send, so no entry (a toggle alone says Pi may
+    // switch thinking off, but not with which word).
+    let m = render(
+        json!({"id": "m", "reasoning": {"toggle": true, "efforts": ["low", "high"]}}),
+        Protocol::OpenAiChat,
+    );
+    assert!(m["thinkingLevelMap"].get("off").is_none(), "{m}");
 }
 
 #[test]
@@ -627,4 +645,87 @@ fn the_guide_uses_the_gateways_urls_and_names_the_variable_never_a_key() {
     );
     assert!(text.contains("\"api\": \"anthropic-messages\""), "{text}");
     assert!(!guide.links.is_empty());
+}
+
+// ---- inherited state that would beat the plan (R71, R64) ----
+
+const USER_AUTH: &str = r#"{
+  "anthropic": { "type": "oauth", "refresh": "r-1", "access": "a-1", "expires": 1 },
+  "kenari": { "type": "api_key", "key": "kn-staleXXXXXXXXXXXXXXXXXXXX" },
+  "openrouter": { "type": "api_key", "key": "sk-or-1" }
+}"#;
+
+#[test]
+fn the_shadow_owns_auth_json_and_drops_a_stored_kenari_credential_only() {
+    let w = with_model(world("rich"), "claude-fable-5");
+    let plan = launch(&w);
+    assert_key_discipline(&plan);
+    // models.json stays first: it is the file the rest of the module reads back.
+    let rels: Vec<_> = plan.shadows[0]
+        .files
+        .iter()
+        .map(|f| f.rel.clone())
+        .collect();
+    assert_eq!(
+        rels,
+        [PathBuf::from("models.json"), PathBuf::from("auth.json")]
+    );
+    let file = &plan.shadows[0].files[1];
+    let ShadowContent::Merge { format, edits } = &file.content else {
+        panic!("auth.json is merged");
+    };
+    assert_eq!(*format, Format::Json);
+    assert_eq!(
+        edits,
+        &[Edit::Remove {
+            pointer: "/kenari".into()
+        }]
+    );
+    let text = merged(&plan, "auth.json", USER_AUTH);
+    assert!(!text.contains("kn-stale"), "{text}");
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    assert!(doc.get("kenari").is_none());
+    assert_eq!(doc["anthropic"]["refresh"], "r-1");
+    assert_eq!(doc["openrouter"]["key"], "sk-or-1");
+    // No real file: the merge starts from nothing.
+    let fresh: Value = serde_json::from_str(&merged(&plan, "auth.json", "")).unwrap();
+    assert_eq!(fresh, json!({}));
+}
+
+#[test]
+fn a_model_id_pi_would_split_at_its_last_colon_is_refused_by_name() {
+    // Pi reads `--model id:high` as the model `id` at thinking level `high`.
+    for level in PI_LEVELS {
+        let mut w = World::new(vec![crate::testkit::model(
+            &format!("some-model:{level}"),
+            None,
+        )]);
+        w.choices.model = Some(format!("some-model:{level}"));
+        let err = launch_err(&w);
+        assert!(
+            err.contains(&format!("some-model:{level}"))
+                && err.contains("Pi would read")
+                && err.contains(&format!("thinking level \"{level}\"")),
+            "{err}"
+        );
+    }
+    // A colon that is not followed by one of Pi's levels is part of the id, as in the live
+    // catalog's `agnes-2-0-flash:free`, and so is a level that is not the last segment.
+    for id in ["agnes-2-0-flash:free", "m:high:free", "m-high", "m:HIGH"] {
+        let mut w = World::new(vec![crate::testkit::model(id, None)]);
+        w.choices.model = Some(id.to_string());
+        assert!(launch_with(&w, &Pi, true, &[]).is_ok(), "{id}");
+    }
+}
+
+#[test]
+fn a_listed_model_with_such_an_id_is_not_a_reason_to_refuse_a_launch_that_does_not_pick_it() {
+    let mut w = World::new(vec![
+        crate::testkit::model("fine", None),
+        crate::testkit::model("odd:high", None),
+    ]);
+    w.choices.model = Some("fine".into());
+    assert!(launch_with(&w, &Pi, true, &[]).is_ok());
+    w.choices.model = None;
+    assert!(launch_with(&w, &Pi, true, &[]).is_ok());
 }

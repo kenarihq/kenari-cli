@@ -107,6 +107,19 @@ expression: "launch(&with_model(world(\"rich\"), \"claude-fable-5\"))"
               }
             ]
           }
+        },
+        {
+          "rel": "auth.json",
+          "content": {
+            "kind": "merge",
+            "format": "json",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/kenari"
+              }
+            ]
+          }
         }
       ]
     }

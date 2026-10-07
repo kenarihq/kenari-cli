@@ -10,6 +10,13 @@
 //! one provider, `kenari`, set. The key is never written: the provider says
 //! `"apiKey": "$KENARI_API_KEY"` and the child gets that variable.
 //!
+//! `auth.json` is owned too (R64, R71): Pi resolves a stored credential for a provider
+//! before the `apiKey` of `models.json`, so a `kenari` entry saved by an earlier
+//! `/login` (or a key since rotated) would silently beat the session's key. The shadow's
+//! copy lacks `/kenari` and keeps every other login. It also gives each session its own
+//! credential file and lock, where a link would have shared the real file under a lock
+//! named after the shadow path, which two sessions do not share.
+//!
 //! The renderer ([`render_model`]) maps one `ModelSpec` to Pi's model schema:
 //!
 //! | `ModelSpec` | Pi `models.json` model |
@@ -158,21 +165,38 @@ impl Harness for Pi {
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
             real: real_home(shared, HOME_VAR, HOME_DEFAULT),
-            files: vec![ShadowFile {
-                rel: "models.json".into(),
-                content: ShadowContent::Merge {
-                    // Pi strips comments from models.json, so a user file may have them.
-                    format: Format::Jsonc,
-                    edits: vec![Edit::Set {
-                        pointer: format!("/providers/{PROVIDER}"),
-                        value: provider,
-                    }],
+            files: vec![
+                ShadowFile {
+                    rel: "models.json".into(),
+                    content: ShadowContent::Merge {
+                        // Pi strips comments from models.json, so a user file may have them.
+                        format: Format::Jsonc,
+                        edits: vec![Edit::Set {
+                            pointer: format!("/providers/{PROVIDER}"),
+                            value: provider,
+                        }],
+                    },
                 },
-            }],
+                ShadowFile {
+                    rel: "auth.json".into(),
+                    content: ShadowContent::Merge {
+                        format: Format::Json,
+                        edits: vec![Edit::Remove {
+                            pointer: format!("/{PROVIDER}"),
+                        }],
+                    },
+                },
+            ],
         });
 
         match shared.chosen_model() {
             Some(model) => {
+                if let Some((_, level)) = thinking_suffix(&model.id) {
+                    return Err(PlanError::Invalid(format!(
+                        "Pi would read the model id `{}` as a model at thinking level \"{level}\" (it splits --model at the last colon), so it never starts on it. Choose another model; kenari models lists them",
+                        model.id
+                    )));
+                }
                 plan = plan.args(["--provider", PROVIDER, "--model", &model.id]);
                 plan.notices.extend(tool_notice("Pi", model));
                 if let Some(effort) = &shared.choices.effort {
@@ -244,6 +268,18 @@ impl Harness for Pi {
             ],
         }
     }
+}
+
+/// The model and the thinking level Pi reads out of `--model <id>`: it splits at the last
+/// colon when what follows is one of its levels (`parseModelPattern`), whatever the
+/// provider's own ids say. Lowercase only, as Pi compares.
+fn thinking_suffix(id: &str) -> Option<(&str, &'static str)> {
+    let (model, suffix) = id.rsplit_once(':')?;
+    PI_LEVELS
+        .iter()
+        .copied()
+        .find(|level| *level == suffix)
+        .map(|level| (model, level))
 }
 
 /// Pi's level name for a gateway effort: the same word, except that the gateway's
@@ -341,15 +377,19 @@ pub(crate) fn render_model(gateway: &Gateway, spec: &ModelSpec, protocol: Protoc
 /// - `xhigh` and `max` the model advertises are mapped to themselves, which is what
 ///   makes Pi offer them,
 /// - `off` becomes `null` when the gateway says reasoning cannot be switched off,
-///   because Pi would otherwise offer "off" and send a request the model cannot honour.
+///   because Pi would otherwise offer "off" and send a request the model cannot honour,
+/// - `off` becomes `"none"` when `none` is among the levels: over Chat Completions Pi
+///   sends a reasoning-off value only when `off` maps to a string (R71), and without it
+///   a model that reasons by default keeps reasoning under `--thinking off`.
 ///
 /// Nothing when the gateway published no levels: Pi's defaults apply and the gateway
-/// clamps what a model cannot do. `none` among the levels is Pi's `off`, which Pi sends
-/// as `none` already, so it needs no entry.
+/// clamps what a model cannot do.
 fn thinking_level_map(spec: &ModelSpec) -> Option<Map<String, Value>> {
     let list = efforts(spec).filter(|list| !list.is_empty())?;
     let mut map = Map::new();
-    if can_turn_off(spec) == Some(false) {
+    if has_effort(spec, "none") {
+        map.insert("off".into(), json!("none"));
+    } else if can_turn_off(spec) == Some(false) {
         map.insert("off".into(), Value::Null);
     }
     for level in ["minimal", "low", "medium", "high"] {
