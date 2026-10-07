@@ -74,3 +74,18 @@ Runs after FX-core and FX-edit land.
 | R28 | `Applied::merge` replaces a matching record in place **and drops superseded descendant records** under a re-written parent (A4). |
 | R29 | **JSONC inserts into an empty container record the container's original raw text**, and revert restores it byte for byte (`{\r\n}` stays `{\r\n}`). The test that pinned the normalization is changed to assert identity (A5). |
 | R30 | The Windows batch test asserts a successful launch and exact argument readback, including an empty argument, `&`, `>`, `%` and spaces in the path. It is still `cfg(windows)`, and CI runs it once the workflows are enabled (A7). |
+
+## Round 3 (open, blocks the 1.0 release)
+
+Astra's round-2 verification (`.review/verify2.astra.md`): A3, A5, A6, A7, A9, A11, N1, N2 and N3 are verified fixed, and A8 is accepted by R19. Still open, each a release blocker for 1.0 (nothing is released yet, so M1 merges to `main` with these tracked here):
+
+1. A10: a failed preservation can still end with a sweep deleting the only session copy.
+2. G1: writing the preservation marker can truncate a symlink target.
+3. A12, G2: the current key can remain in manifest member names, or in a backup left untracked after a checkpoint failure.
+4. N4: a resumed `remove` can repeat a non-idempotent undo or reject an already-completed patch.
+5. G4: key rotation rewrites the user's historical before-image.
+6. G3: key-only `Upsert` identities block normal removal.
+7. G5: the new directory warnings print unredacted text on stderr.
+8. A4: overlapping child-after-parent histories in `Applied::merge` still give false drift.
+9. A2 (test only): the forced-file logout regression must go through `clear_all` with `KENARI_CREDENTIAL_STORE=file` set.
+10. A1 (test only): the MSRV CI job must read `rust-version` from `Cargo.toml` and fail on a mismatch.
