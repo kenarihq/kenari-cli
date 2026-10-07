@@ -14,9 +14,10 @@
 //! ```json
 //! { "roles": { "main": {"mode": "native"},
 //!              "sonnet": {"mode": "fixed", "model": "kenari/glm-5-2", "effort": "max"},
-//!              "opus": ..., "haiku": ..., "fable": ..., "subagents": ... },
-//!   "effort_pins": { "glm-5-2": "max" } }
+//!              "opus": ..., "haiku": ..., "fable": ..., "subagents": ... } }
 //! ```
+//!
+//! Effort pins are on the roles only; the router derives its per-model pins from them.
 
 use kenari_core::config::Role;
 use kenari_core::{Protocol, UrlStyle};
@@ -24,8 +25,8 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Value};
 
 use kenari_plan::{
-    Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta, OptionSchema,
-    Part, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier,
+    Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
+    OptionSchema, Part, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
 };
 
 use crate::common::{
@@ -114,7 +115,7 @@ impl Harness for Claude {
         &META
     }
 
-    fn detect(&self, probe: &dyn Probe) -> Detection {
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let dir = state_dir(probe, "CLAUDE_CONFIG_DIR", ".claude");
         let settings = dir.join("settings.json");
         let mut detection = Detection {
@@ -124,11 +125,17 @@ impl Harness for Claude {
         let Some(binary) = probe.which("claude") else {
             return detection;
         };
-        if let Some(output) = probe.output(&binary, &["--version"]) {
+        if let Some(output) = probe
+            .output(&binary, &["--version"], SMALL_OUTPUT)
+            .map(|o| o.text)
+        {
             (detection.version, detection.version_raw) = parse_version(&output);
         }
         detection.installed = true;
         detection.binary = Some(binary);
+        if depth == Depth::Quick {
+            return detection;
+        }
         // Settings that name the variables kenari takes over are reported at launch,
         // so they are read here, where reading is allowed. Never written.
         let conflicts = probe
@@ -141,9 +148,10 @@ impl Harness for Claude {
 
     /// The README's minimum tested version is 2.1.206; 2.1.282 is the release the Node
     /// CLI's last Claude fix targeted (background requests carry built-in ids,
-    /// `--bare` reads only `ANTHROPIC_API_KEY`).
-    fn tested(&self) -> VersionReq {
-        VersionReq::parse(">=2.1.206, <2.2.0").expect("a valid range")
+    /// `--bare` reads only `ANTHROPIC_API_KEY`). Bounded below the next minor: an
+    /// initial range, widened by the canary (DESIGN.md §10).
+    fn tested(&self) -> Option<VersionReq> {
+        Some(VersionReq::parse(">=2.1.206, <2.2.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
@@ -341,7 +349,7 @@ impl Harness for Claude {
                     "Claude Code needs a chat model that supports tool calling. List them with:\n  curl -s {} | jq -r '.data[] | select(.tool_call == true) | .id'",
                     cx.gateway.models_url()
                 ),
-                "ANTHROPIC_API_KEY also works in place of ANTHROPIC_AUTH_TOKEN. To keep the variables between sessions, add the export lines to your shell profile together with the KENARI_API_KEY line, or put them in the env block of Claude Code's settings.json. That file stores the key in plain text, so keep it out of version control.".into(),
+                "ANTHROPIC_API_KEY also works in place of ANTHROPIC_AUTH_TOKEN. To keep the variables between sessions, add the export lines to your shell profile together with the KENARI_API_KEY line, or put them in the env block of Claude Code's settings.json. That file stores the key in plain text, so keep it out of version control. Use these variables only for sessions that skip `kenari claude`: with a native slot, Claude Code would send that Kenari key to Anthropic, and the router refuses it. Under `kenari claude`, native slots use Claude Code's own login (not a Kenari key); to send a slot to Kenari, run: kenari configure claude".into(),
                 "Start claude and send any message. A reply means the connection works.".into(),
                 "Claude Code also sends background requests to a small default model that Kenari may not carry. If you see model_not_found for a model you did not choose, set ANTHROPIC_DEFAULT_HAIKU_MODEL to a catalog model id.".into(),
                 "The variables send every Claude Code session to one model. `kenari claude` routes only the sessions you start with it, and lets you put a different model behind each role (opus, sonnet, haiku, fable, subagents). Pick one of the two: if you leave the variables set, `kenari claude` overrides them for its own session.".into(),

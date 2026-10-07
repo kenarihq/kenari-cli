@@ -67,8 +67,7 @@ expression: "launch(&w, &[])"
           "mode": "fixed",
           "model": "kenari/claude-fable-5"
         }
-      },
-      "effort_pins": {}
+      }
     },
     "capability_token": false,
     "trace": false

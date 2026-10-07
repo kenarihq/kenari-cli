@@ -215,8 +215,7 @@ expression: "launch(&w, &[\"--bare\", \"-p\", \"hi\"])"
           "mode": "fixed",
           "model": "kenari/glm-5-2"
         }
-      },
-      "effort_pins": {}
+      }
     },
     "capability_token": true,
     "trace": false

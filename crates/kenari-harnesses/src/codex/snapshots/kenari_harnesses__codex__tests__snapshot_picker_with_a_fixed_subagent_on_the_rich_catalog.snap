@@ -144,9 +144,6 @@ expression: "launch(&w, &[])"
           "model": "kenari/agnes-2-0-flash:free",
           "effort": "low"
         }
-      },
-      "effort_pins": {
-        "agnes-2-0-flash:free": "low"
       }
     },
     "capability_token": false,

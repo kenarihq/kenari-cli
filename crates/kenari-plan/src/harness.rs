@@ -137,6 +137,18 @@ pub enum PlanError {
     },
 }
 
+/// How much `Harness::detect` is asked to find out. Each probe command costs a process
+/// spawn (Codex's catalog is several of them), so the commands that only list or
+/// configure harnesses ask for less than a launch does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Depth {
+    /// The binary and its version. Enough for `status`, `harnesses` and the
+    /// `configure` picker. `Detection::extra` stays `Null`.
+    Quick,
+    /// Everything, including `Detection::extra`. What `launch` needs.
+    Full,
+}
+
 /// One supported coding tool. See DESIGN.md §6.3 and `crates/kenari-harnesses` for
 /// implementations. Every method is pure: no filesystem, no network, no processes.
 /// Anything a harness needs to know about the machine comes through [`Probe`]
@@ -144,12 +156,15 @@ pub enum PlanError {
 pub trait Harness: Sync {
     fn meta(&self) -> &'static Meta;
 
-    /// Read-only detection through the probe the executor provides.
-    fn detect(&self, probe: &dyn Probe) -> Detection;
+    /// Read-only detection through the probe the executor provides. `Depth::Quick`
+    /// finds the binary and version only; `Depth::Full` also fills `Detection::extra`.
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection;
 
-    /// The versions this module was tested against. Outside the range: launch warns
-    /// and continues, persistent edits refuse below the minimum. The canary widens it.
-    fn tested(&self) -> VersionReq;
+    /// The versions this module was tested against, with an upper bound: the initial
+    /// range, widened by the canary (DESIGN.md §10). Outside the range: launch warns
+    /// and continues, persistent edits refuse below the minimum. `None` means no
+    /// version has been verified yet, and launch says so.
+    fn tested(&self) -> Option<VersionReq>;
 
     /// Supported strategies for the detected version, in preference order.
     fn strategies(&self, version: Option<&Version>) -> &'static [Strategy];
@@ -157,6 +172,20 @@ pub trait Harness: Sync {
     /// Per-harness options for `kenari configure <id>` and `[harness.<id>]` in config.
     fn options(&self) -> OptionSchema {
         OptionSchema::default_models()
+    }
+
+    /// Check a `[harness.<id>]` table against [`Harness::options`]: unknown keys are
+    /// errors that name `harness.<id>.<key>` and list the accepted ones. The CLI calls
+    /// this before any plan is built (R43).
+    fn validate_options(
+        &self,
+        table: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), PlanError> {
+        crate::options::check_options(
+            &self.options(),
+            table,
+            &format!("harness.{}", self.meta().id),
+        )
     }
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {

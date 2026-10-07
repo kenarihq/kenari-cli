@@ -43,8 +43,7 @@ expression: "launch(&w, &[])"
         "subagents": {
           "mode": "native"
         }
-      },
-      "effort_pins": {}
+      }
     },
     "capability_token": false,
     "trace": false

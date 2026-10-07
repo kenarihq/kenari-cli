@@ -3,7 +3,7 @@
 use kenari_core::paths::{EnvSource, RealEnv};
 use kenari_core::Result;
 use kenari_exec::probe::RealProbe;
-use kenari_plan::{Detection, Lifecycle, Meta, Tier};
+use kenari_plan::{Depth, Detection, Lifecycle, Meta, Tier};
 use serde::Serialize;
 
 use crate::ctx::{say, Ctx};
@@ -36,8 +36,11 @@ pub fn detect_all(ctx: &Ctx) -> Vec<Row> {
     kenari_harnesses::all()
         .iter()
         .map(|h| {
-            let detection = h.detect(&probe);
-            let tested = detection.version.as_ref().map(|v| h.tested().matches(v));
+            let detection = h.detect(&probe, Depth::Quick);
+            let tested = detection
+                .version
+                .as_ref()
+                .and_then(|v| h.tested().map(|range| range.matches(v)));
             Row {
                 meta: h.meta(),
                 detection,

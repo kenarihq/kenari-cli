@@ -1083,3 +1083,33 @@ mod loopback {
         assert!(!home.credentials_file().exists());
     }
 }
+
+// R44: a harness whose module has no verified range says so at launch instead of
+// claiming the version was tested, and a release past the initial range is outside it.
+#[cfg(unix)]
+#[test]
+fn a_launch_warns_when_the_version_is_outside_the_range_or_not_yet_verified() {
+    let home = Home::new();
+    let bin = home.bin_with_tool("grok", "grok v0.9.2");
+    let out = home
+        .kenari_with_path(&bin, &["run", "grok", "--dry-run"])
+        .env("XAI_API_KEY", "xai-test")
+        .assert()
+        .success();
+    contains(
+        &stderr(&out),
+        "Grok Build 0.9.2 is not yet verified by the canary; continuing",
+    );
+
+    let home = Home::new();
+    let bin = home.bin_with_tool("codex", "codex-cli 0.145.0");
+    let out = home
+        .kenari_with_path(&bin, &["run", "codex", "--dry-run"])
+        .env("OPENAI_API_KEY", "sk-test")
+        .assert()
+        .success();
+    contains(
+        &stderr(&out),
+        "Codex CLI 0.145.0 is outside the tested range (>=0.144.1, <0.145.0); continuing",
+    );
+}

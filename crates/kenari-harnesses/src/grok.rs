@@ -13,7 +13,7 @@
 //!   "native_base": "https://cli-chat-proxy.grok.com" | "https://api.x.ai" | ... | null }
 //! ```
 //!
-//! Router hooks `"grok"` get `{ "roles": ..., "effort_pins": ... }`, see [`crate::claude`].
+//! Router hooks `"grok"` get `{ "roles": ... }`, see [`crate::claude`].
 //! They derive the rest: Kenari web search (`kenari:web_search`) is added to Kenari
 //! requests, and when every slot is fixed the router serves the model list itself.
 
@@ -23,12 +23,13 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Value};
 
 use kenari_plan::{
-    Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta, OptionSchema,
-    PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier,
+    Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
+    NoticeLevel, OptionSchema, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier,
+    SMALL_OUTPUT,
 };
 
 use crate::common::{
-    capability_notices, override_notice, parse_version, program, put, state_dir, tidy_env,
+    capability_notices, notice, override_notice, parse_version, program, put, state_dir, tidy_env,
 };
 use crate::roles::{Roles, SlotDef};
 
@@ -65,7 +66,7 @@ fn slot_defs() -> Vec<SlotDef> {
             name: "subagents",
             extras: &[],
             default: Role::Native,
-            help: "always follows roles.main, because Grok's subagents inherit the parent model; accepted only when equal to it, so configs migrated from the Node CLI load",
+            help: "always follows roles.main, because Grok's subagents inherit the parent model; accepted when it has the same mode and model (an effort pin on it is ignored in favour of main's), so configs migrated from the Node CLI load",
         },
     ]
 }
@@ -75,7 +76,7 @@ impl Harness for Grok {
         &META
     }
 
-    fn detect(&self, probe: &dyn Probe) -> Detection {
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let home = state_dir(probe, "GROK_HOME", ".grok");
         let auth = home.join("auth.json");
         let mut detection = Detection {
@@ -85,11 +86,17 @@ impl Harness for Grok {
         let Some(binary) = probe.which("grok") else {
             return detection;
         };
-        if let Some(output) = probe.output(&binary, &["--version"]) {
+        if let Some(output) = probe
+            .output(&binary, &["--version"], SMALL_OUTPUT)
+            .map(|o| o.text)
+        {
             (detection.version, detection.version_raw) = parse_version(&output);
         }
         detection.installed = true;
         detection.binary = Some(binary);
+        if depth == Depth::Quick {
+            return detection;
+        }
 
         let override_url = probe
             .env("KENARI_GROK_NATIVE_BASE_URL")
@@ -115,10 +122,11 @@ impl Harness for Grok {
         detection
     }
 
-    /// The Node CLI records no tested Grok version anywhere (README, commits, tests),
-    /// so every version counts as tested until the canary has run.
-    fn tested(&self) -> VersionReq {
-        VersionReq::STAR
+    /// `None`: the Node CLI records no tested Grok version anywhere (README, commits,
+    /// tests), so nothing was verified. Launch says "not yet verified by the canary"
+    /// (DESIGN.md §10) until the canary has run and set an initial range.
+    fn tested(&self) -> Option<VersionReq> {
+        None
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
@@ -140,18 +148,42 @@ impl Harness for Grok {
         let shared = &cx.shared;
         let mut roles = Roles::resolve("grok", &shared.choices.options, &slot_defs())?;
         // Grok's subagents inherit the parent session's model, so a separate slot was
-        // a false choice: it always follows main. A migrated config that holds an
-        // equal copy is fine, a different one is a mistake worth naming.
+        // a false choice: it always follows main. A migrated config that holds the same
+        // mode and model is fine (only those are compared, as core's `same_grok_slot`
+        // and the Node validator do, so the two efforts may differ), a different model
+        // is a mistake worth naming.
         let given = shared
             .choices
             .options
             .get("roles")
             .and_then(|r| r.get("subagents"));
-        if given.is_some() && roles.get("subagents") != roles.get("main") {
+        if given.is_some() && !same_slot(roles.get("subagents"), roles.get("main")) {
             return Err(PlanError::Invalid(
                 "grok.subagents must match grok.main; Grok subagents inherit the parent model. Set roles.main only".into(),
             ));
         }
+        // Main's effort is the pin. A subagents effort that differs is dropped, and the
+        // person hears which one.
+        let dropped = match (given, roles.get("subagents"), roles.get("main")) {
+            (
+                Some(_),
+                Role::Model {
+                    effort: Some(sub), ..
+                },
+                Role::Model { effort: main, .. },
+            ) if main.as_ref() != Some(sub) => Some(notice(
+                NoticeLevel::Warning,
+                match main {
+                    Some(main) => format!(
+                        "roles.subagents effort \"{sub}\" is ignored: Grok subagents run on the main model, so main's effort (\"{main}\") applies"
+                    ),
+                    None => format!(
+                        "roles.subagents effort \"{sub}\" is ignored: Grok subagents run on the main model, and main pins no effort. Set an effort on roles.main to pin one"
+                    ),
+                },
+            )),
+            _ => None,
+        };
         let main = roles.get("main").clone();
         roles.set("subagents", main);
         roles.check_catalog(shared)?;
@@ -173,7 +205,9 @@ impl Harness for Grok {
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .ok_or_else(|| {
-                    PlanError::Invalid("cannot determine Grok login method. Run: grok login".into())
+                    PlanError::Invalid(
+                        "cannot determine Grok login method. Run: grok login (or set XAI_API_KEY to an xAI key, not a Kenari key)".into(),
+                    )
                 })?
         };
 
@@ -215,6 +249,7 @@ impl Harness for Grok {
             .collect();
         plan.notices
             .extend(override_notice(&conflicts, "your environment"));
+        plan.notices.extend(dropped);
         // The subagents slot is Grok's own implementation detail, not a choice.
         let mut visible = roles.clone();
         visible.hide("subagents");
@@ -247,6 +282,15 @@ impl Harness for Grok {
             ],
             links: vec![("kenari CLI".into(), "https://kenari.id/en/docs/cli".into())],
         }
+    }
+}
+
+/// Two slots send a session to the same place: both native, or both on the same Kenari
+/// model. Effort is a pin on top of that, not part of where the request goes.
+fn same_slot(a: &Role, b: &Role) -> bool {
+    match (a, b) {
+        (Role::Model { model: a, .. }, Role::Model { model: b, .. }) => a == b,
+        _ => a == b,
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use kenari_plan::SMALL_OUTPUT;
 
 fn env(pairs: &[(&str, &str)]) -> Env {
     pairs
@@ -216,7 +217,10 @@ fn probe_output_returns_stdout_then_stderr_whatever_the_exit_status() {
     write_exec(&tool, "#!/bin/sh\necho out-$1\necho err >&2\nexit 3\n");
     let probe = probe_with_path(dir.path());
     assert_eq!(
-        probe.output(&tool, &["--version"]).as_deref(),
+        probe
+            .output(&tool, &["--version"], SMALL_OUTPUT)
+            .map(|o| o.text)
+            .as_deref(),
         Some("out---version\nerr\n")
     );
 }
@@ -232,7 +236,7 @@ fn probe_output_has_no_stdin_and_only_the_snapshot_environment() {
         "#!/bin/sh\nread line; echo \"stdin=[$line]\"; echo \"var=$KENARI_TEST_VAR home=$HOME\"\n",
     );
     let probe = probe_with_path(dir.path());
-    let out = probe.output(&tool, &[]).unwrap();
+    let out = probe.output(&tool, &[], SMALL_OUTPUT).unwrap().text;
     // HOME is whatever the snapshot says, not the test runner's.
     assert_eq!(out, "stdin=[]\nvar=yes home=/home/test\n");
 }
@@ -241,7 +245,10 @@ fn probe_output_has_no_stdin_and_only_the_snapshot_environment() {
 #[test]
 fn probe_output_is_none_when_the_program_cannot_start() {
     let probe = RealProbe::new("/".into(), BTreeMap::new(), Os::Linux);
-    assert_eq!(probe.output(Path::new("/definitely/not/here"), &[]), None);
+    assert_eq!(
+        probe.output(Path::new("/definitely/not/here"), &[], SMALL_OUTPUT),
+        None
+    );
 }
 
 // A hung `--version` must not hang `kenari doctor`.
@@ -253,7 +260,7 @@ fn probe_output_gives_up_after_five_seconds() {
     write_exec(&tool, "#!/bin/sh\nexec /bin/sleep 30\n");
     let probe = probe_with_path(dir.path());
     let started = Instant::now();
-    assert_eq!(probe.output(&tool, &[]), None);
+    assert_eq!(probe.output(&tool, &[], SMALL_OUTPUT), None);
     let took = started.elapsed();
     assert!(
         took >= Duration::from_secs(5) && took < Duration::from_secs(10),
@@ -490,4 +497,31 @@ fn a_cmd_shim_in_a_spaced_directory_gets_metacharacters_as_plain_text() {
         !std::path::Path::new("redirected.txt").exists(),
         "`>` was text, not a redirection"
     );
+}
+
+// R45 / F5: the probe keeps what the caller's limit allows, not a fixed 256 KiB, and
+// says when it cut the output short, so a caller reading a large JSON document can tell
+// "the tool printed nothing useful" from "the tool printed more than I kept".
+#[cfg(unix)]
+#[test]
+fn probe_output_keeps_up_to_the_callers_limit_and_reports_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("tool");
+    write_exec(
+        &tool,
+        "#!/bin/sh\nPATH=/usr/bin:/bin\nhead -c 300000 /dev/zero | tr '\\0' 'x'\n",
+    );
+    let probe = probe_with_path(dir.path());
+
+    let whole = probe.output(&tool, &[], 1024 * 1024).unwrap();
+    assert_eq!(whole.text.len(), 300_000);
+    assert!(!whole.truncated);
+
+    let small = probe.output(&tool, &[], SMALL_OUTPUT).unwrap();
+    assert_eq!(small.text.len(), SMALL_OUTPUT);
+    assert!(small.truncated);
+
+    let tiny = probe.output(&tool, &[], 1000).unwrap();
+    assert_eq!(tiny.text.len(), 1000);
+    assert!(tiny.truncated);
 }

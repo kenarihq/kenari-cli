@@ -15,10 +15,11 @@
 //! ```json
 //! { "native_base": "https://chatgpt.com/backend-api/codex" | null,
 //!   "login": "override" | "chatgpt" | "api-key" | "env-api-key" | null,
-//!   "models": [ ...entries of `codex debug models`... ] }
+//!   "models": [ ...entries of `codex debug models`... ],
+//!   "models_error": null | "<why the catalog could not be read whole>" }
 //! ```
 //!
-//! Router hooks `"codex"` get `{ "roles": ..., "effort_pins": ... }`, see [`crate::claude`].
+//! Router hooks `"codex"` get `{ "roles": ... }`, see [`crate::claude`].
 
 use kenari_core::config::Role;
 use kenari_core::{ModelSpec, Protocol, UrlStyle};
@@ -26,9 +27,9 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
-    Arg, Detection, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta, OptionSchema,
-    OptionSpec, OptionValueKind, Part, PlanError, Probe, RouterSpec, SharedCx, Strategy, TempId,
-    Tier,
+    Arg, Depth, Detection, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
+    OptionSchema, OptionSpec, OptionValueKind, Part, PlanError, Probe, RouterSpec, SharedCx,
+    Strategy, TempId, Tier, SMALL_OUTPUT,
 };
 
 use crate::common::{
@@ -83,7 +84,7 @@ impl Harness for Codex {
         &META
     }
 
-    fn detect(&self, probe: &dyn Probe) -> Detection {
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let home = state_dir(probe, "CODEX_HOME", ".codex");
         let mut detection = Detection {
             config_paths: vec![home.join("config.toml")],
@@ -92,26 +93,38 @@ impl Harness for Codex {
         let Some(binary) = probe.which("codex") else {
             return detection;
         };
-        if let Some(output) = probe.output(&binary, &["--version"]) {
+        if let Some(output) = probe
+            .output(&binary, &["--version"], SMALL_OUTPUT)
+            .map(|o| o.text)
+        {
             (detection.version, detection.version_raw) = parse_version(&output);
         }
         detection.installed = true;
+        if depth == Depth::Quick {
+            detection.binary = Some(binary);
+            return detection;
+        }
 
         let (native_base, login) = native_base(probe, &binary);
-        let models = native_models(probe, &binary);
+        let (models, models_error) = match native_models(probe, &binary) {
+            Ok(models) => (models, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
         detection.extra = json!({
             "native_base": native_base,
             "login": login,
             "models": models,
+            "models_error": models_error,
         });
         detection.binary = Some(binary);
         detection
     }
 
-    /// The README's minimum tested version. The Node CLI documents no ceiling, so
-    /// there is none here either: the canary widens or narrows it.
-    fn tested(&self) -> VersionReq {
-        VersionReq::parse(">=0.144.1").expect("a valid range")
+    /// The README's minimum tested version, bounded below the next minor: an initial
+    /// range, widened by the canary (DESIGN.md §10). A release past it launches with a
+    /// warning instead of claiming it was tested.
+    fn tested(&self) -> Option<VersionReq> {
+        Some(VersionReq::parse(">=0.144.1, <0.145.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
@@ -147,7 +160,9 @@ impl Harness for Codex {
             .get("native_base")
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                PlanError::Invalid("cannot determine Codex login method. Run: codex login".into())
+                PlanError::Invalid(
+                    "cannot determine Codex login method. Run: codex login (a ChatGPT account or an OpenAI API key, not a Kenari key)".into(),
+                )
             })?;
 
         let mut plan = LaunchPlan::new(program(cx.detection, "codex"));
@@ -181,6 +196,14 @@ impl Harness for Codex {
         // model cache happened to exist, even for an all-native setup.
         if roles.routes_to_kenari() {
             let models = kenari_models(&roles, shared.models(), shared);
+            if let Some(reason) = cx
+                .detection
+                .extra
+                .get("models_error")
+                .and_then(Value::as_str)
+            {
+                return Err(PlanError::Invalid(reason.to_string()));
+            }
             let native_models = cx
                 .detection
                 .extra
@@ -247,9 +270,9 @@ impl Harness for Codex {
                 ),
                 "base_url must be exactly the address above: unlike Claude Code, Codex needs the /v1, and a doubled or missing /v1 is a 405. wire_api must be responses, Codex no longer accepts chat. env_key is the name of the environment variable that holds your key.".into(),
                 "Create an API key under API Keys in the Kenari dashboard and export it in the shell that runs Codex: export KENARI_API_KEY=kn-...".into(),
-                "To keep the key in ~/.codex/auth.json instead, set requires_openai_auth = true, remove the env_key line, and store the key with: printenv KENARI_API_KEY | codex login --with-api-key. The file then holds { \"OPENAI_API_KEY\": \"kn-...\" }, the field is named that way because Codex uses the name for any API key.".into(),
+                "Keep the key in the environment, not in Codex's own login. `kenari codex` forwards Codex's login to OpenAI for every slot that stays native, and the router refuses a Kenari key on that route, so a Kenari key stored in ~/.codex/auth.json would break those slots and replace your ChatGPT or OpenAI login.".into(),
                 "Start codex and send a short prompt. A reply means the connection works.".into(),
-                "`kenari codex` does this per session without editing config.toml, and can keep native models in the same picker as Kenari ones.".into(),
+                "`kenari codex` does this per session without editing config.toml, and can keep native models in the same picker as Kenari ones. Under `kenari codex`, Codex keeps its own login (a ChatGPT account or an OpenAI API key, not a Kenari key) for the native slots. To send a slot to Kenari instead, run: kenari configure codex".into(),
             ],
             links: vec![
                 (
@@ -288,7 +311,8 @@ fn native_base(
         }
     }
     let output = probe
-        .output(binary, &["login", "status"])
+        .output(binary, &["login", "status"], SMALL_OUTPUT)
+        .map(|o| o.text)
         .unwrap_or_default()
         .to_ascii_lowercase();
     if output.contains("logged in using chatgpt") {
@@ -306,23 +330,42 @@ fn native_base(
     (None, None)
 }
 
-/// Codex's own model catalog: `codex debug models`, else the one bundled in the
-/// binary. Empty when neither can be read.
-fn native_models(probe: &dyn Probe, binary: &std::path::Path) -> Vec<Value> {
+/// The most bytes of `codex debug models` kept. The catalog carries every model's base
+/// instructions, which is far more than a version banner: the live one is a few hundred
+/// KiB, and this leaves room to grow.
+const CATALOG_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Codex's own model catalog: `codex debug models`, else the one bundled in the binary.
+/// Empty when neither prints one. An error when a catalog was there but too large to
+/// read whole, which is a different fact from there being none, and the message says
+/// what to do about it.
+fn native_models(probe: &dyn Probe, binary: &std::path::Path) -> Result<Vec<Value>, String> {
+    let mut truncated = false;
     for args in [
         &["debug", "models"][..],
         &["debug", "models", "--bundled"][..],
     ] {
-        let Some(output) = probe.output(binary, args) else {
+        let Some(output) = probe.output(binary, args, CATALOG_LIMIT) else {
             continue;
         };
-        if let Some(Value::Object(mut parsed)) = json_with_array(&output, "models") {
+        if output.truncated {
+            // Half a document parses as nothing, so reporting "no catalog" would send
+            // the person to rerun a command that already worked.
+            truncated = true;
+            continue;
+        }
+        if let Some(Value::Object(mut parsed)) = json_with_array(&output.text, "models") {
             if let Some(Value::Array(models)) = parsed.remove("models") {
-                return models;
+                return Ok(models);
             }
         }
     }
-    Vec::new()
+    if truncated {
+        return Err(
+            "the Codex native model catalog (codex debug models) is larger than 16 MiB or did not finish printing, so kenari could not read it whole. Run `codex debug models` yourself to see its size".into(),
+        );
+    }
+    Ok(Vec::new())
 }
 
 /// Flags that would let a session leave the router, or switch off what the router
@@ -347,12 +390,15 @@ fn reject_unsafe_overrides(args: &[String]) -> Result<(), PlanError> {
         if arg == "--oss" || arg == "--local-provider" || arg.starts_with("--local-provider=") {
             return Err(unsafe_override(arg));
         }
-        // `--config=k=v` and `-ck=v` carry the override in the argument itself; `-c k=v`
-        // and `--config k=v` carry it in the next one. clap accepts the attached short
-        // form, which the Node CLI did not look for.
+        // `--config=k=v`, `-ck=v` and `-c=k=v` carry the override in the argument itself;
+        // `-c k=v` and `--config k=v` carry it in the next one. clap accepts the attached
+        // short form, which the Node CLI did not look for, and drops the optional `=`
+        // after a short option, so `-c=k=v` is the override `k=v` and not one with an
+        // empty key.
         let inline = arg.strip_prefix("--config=").or_else(|| {
             arg.strip_prefix("-c")
                 .filter(|rest| !rest.is_empty() && !arg.starts_with("--"))
+                .map(|rest| rest.strip_prefix('=').unwrap_or(rest))
         });
         let value = match inline {
             Some(value) => value,
@@ -364,7 +410,15 @@ fn reject_unsafe_overrides(args: &[String]) -> Result<(), PlanError> {
                 continue;
             }
         };
-        let key = value.split('=').next().unwrap_or("").trim();
+        // A TOML key may be quoted or spaced (`"model_provider" = ...`) and is the same key.
+        let key: String = value
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
+            .collect();
+        let key = key.as_str();
         if matches!(
             key,
             "model_provider"
@@ -422,10 +476,9 @@ pub(crate) fn kenari_entries(
     models: &[&ModelSpec],
     native: &[Value],
 ) -> Result<Vec<Value>, PlanError> {
+    // No native entry to copy means no catalog to write, with Kenari models to add or
+    // not: `{"models":[]}` would tell Codex it has no models at all (R42).
     let Some(fallback) = native.first() else {
-        if models.is_empty() {
-            return Ok(Vec::new());
-        }
         return Err(PlanError::Invalid(
             "cannot read the Codex native model catalog. Run: codex debug models".into(),
         ));

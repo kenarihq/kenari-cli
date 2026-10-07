@@ -17,7 +17,9 @@ pub struct Choices {
     pub small_model: Option<String>,
     pub preset: Preset,
     pub effort: Option<Effort>,
-    /// The raw `[harness.<id>]` table after the harness's `OptionSchema` validated it.
+    /// The raw `[harness.<id>]` table. The CLI validates it against the harness's
+    /// `OptionSchema` (`Harness::validate_options`) before any plan is built, so a
+    /// harness sees only keys it declared.
     pub options: BTreeMap<String, serde_json::Value>,
 }
 

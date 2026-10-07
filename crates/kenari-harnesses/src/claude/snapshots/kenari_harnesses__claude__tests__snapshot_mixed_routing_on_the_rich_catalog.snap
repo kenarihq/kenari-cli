@@ -117,9 +117,6 @@ expression: "launch(&w, &[])"
           "mode": "fixed",
           "model": "kenari/agnes-2-0-flash:free"
         }
-      },
-      "effort_pins": {
-        "claude-fable-5": "max"
       }
     },
     "capability_token": true,

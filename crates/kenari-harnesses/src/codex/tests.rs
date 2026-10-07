@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use kenari_core::{ModelSpec, Preset};
-use kenari_plan::{Harness, NoticeLevel};
+use kenari_plan::{Depth, Harness, NoticeLevel};
 use serde_json::{json, Value};
 
 use super::*;
@@ -73,7 +73,7 @@ fn codex_adapter_only_detects_installation_and_never_edits_config() {
     // is checked to be what it was.
     let config = "/home/u/codex/config.toml";
     let bare = FakeProbe::new().with_env("CODEX_HOME", "/home/u/codex");
-    let detection = Codex.detect(&bare);
+    let detection = Codex.detect(&bare, Depth::Full);
     assert!(!detection.installed);
     assert!(
         detection.extra.is_null(),
@@ -85,7 +85,7 @@ fn codex_adapter_only_detects_installation_and_never_edits_config() {
         .with_binary("codex")
         .with_file(config, "approval_policy = \"never\"\n")
         .with_output("codex", "--version", "codex-cli 0.144.1\n");
-    let detection = Codex.detect(&found);
+    let detection = Codex.detect(&found, Depth::Full);
     assert!(detection.installed);
     assert_eq!(detection.config_paths, vec![PathBuf::from(config)]);
     assert_eq!(detection.version.unwrap().to_string(), "0.144.1");
@@ -98,7 +98,7 @@ fn codex_adapter_only_detects_installation_and_never_edits_config() {
 #[test]
 fn detection_without_codex_home_looks_in_the_home_directory() {
     assert_eq!(
-        Codex.detect(&FakeProbe::new()).config_paths,
+        Codex.detect(&FakeProbe::new(), Depth::Full).config_paths,
         vec![PathBuf::from("/home/u/.codex/config.toml")]
     );
 }
@@ -326,7 +326,8 @@ fn a_catalog_with_kenari_models_needs_a_native_model_to_copy() {
         err.contains("cannot read the Codex native model catalog"),
         "{err}"
     );
-    assert!(kenari_entries(&[], &[]).unwrap().is_empty());
+    // Nothing to add changes nothing: without a native entry there is no catalog (R42).
+    assert!(kenari_entries(&[], &[]).is_err());
     // Through a launch: the picker needs the catalog, so no native models is an error.
     let w = World::new(vec![model("glm-5-2", None)])
         .roles(json!({"main": "picker"}))
@@ -359,7 +360,7 @@ fn codex_native_upstream_follows_the_active_login_method() {
         ("API key", "Logged in using an API key\n", API_BASE_URL),
     ] {
         let p = probe().with_output("codex", "login status", output);
-        let detection = Codex.detect(&p);
+        let detection = Codex.detect(&p, Depth::Full);
         assert_eq!(detection.extra["native_base"], expected, "{name}");
         assert!(
             p.asked
@@ -373,7 +374,7 @@ fn codex_native_upstream_follows_the_active_login_method() {
 #[test]
 fn codex_native_upstream_override_and_api_key_fallback_are_deterministic() {
     let p = probe().with_env("KENARI_CODEX_NATIVE_BASE_URL", "https://proxy.example/v1");
-    let detection = Codex.detect(&p);
+    let detection = Codex.detect(&p, Depth::Full);
     assert_eq!(detection.extra["native_base"], "https://proxy.example/v1");
     assert_eq!(detection.extra["login"], "override");
     assert!(
@@ -386,13 +387,16 @@ fn codex_native_upstream_override_and_api_key_fallback_are_deterministic() {
         "login status",
         "Not logged in",
     );
-    assert_eq!(Codex.detect(&p).extra["native_base"], API_BASE_URL);
+    assert_eq!(
+        Codex.detect(&p, Depth::Full).extra["native_base"],
+        API_BASE_URL
+    );
 }
 
 #[test]
 fn codex_native_upstream_fails_closed_when_login_method_is_unknown() {
     let p = probe().with_output("codex", "login status", "Not logged in");
-    let detection = Codex.detect(&p);
+    let detection = Codex.detect(&p, Depth::Full);
     assert!(detection.extra["native_base"].is_null());
     let w = World::new(vec![]).detection(detection);
     let err = w.launch(&Codex, &[]).unwrap_err().to_string();
@@ -406,7 +410,7 @@ fn the_native_catalog_is_read_from_debug_models_then_the_bundled_one() {
     let wrapped = format!("{{\"models\":{}}}", native_models());
     let live = probe().with_output("codex", "debug models", &format!("WARNING: x\n{wrapped}\n"));
     assert_eq!(
-        Codex.detect(&live).extra["models"]
+        Codex.detect(&live, Depth::Full).extra["models"]
             .as_array()
             .unwrap()
             .len(),
@@ -422,7 +426,7 @@ fn the_native_catalog_is_read_from_debug_models_then_the_bundled_one() {
             "{\"models\":[{\"slug\":\"x\"}]}",
         );
     assert_eq!(
-        Codex.detect(&both).extra["models"]
+        Codex.detect(&both, Depth::Full).extra["models"]
             .as_array()
             .unwrap()
             .len(),
@@ -442,7 +446,10 @@ fn the_native_catalog_is_read_from_debug_models_then_the_bundled_one() {
             p = p.with_output("codex", "debug models", text);
         }
         assert_eq!(
-            Codex.detect(&p).extra["models"].as_array().unwrap().len(),
+            Codex.detect(&p, Depth::Full).extra["models"]
+                .as_array()
+                .unwrap()
+                .len(),
             2,
             "{failing:?}"
         );
@@ -450,7 +457,10 @@ fn the_native_catalog_is_read_from_debug_models_then_the_bundled_one() {
     }
 
     // Neither: no models, which only matters once a catalog is needed.
-    assert_eq!(Codex.detect(&probe()).extra["models"], json!([]));
+    assert_eq!(
+        Codex.detect(&probe(), Depth::Full).extra["models"],
+        json!([])
+    );
 }
 
 #[test]
@@ -550,8 +560,8 @@ fn meta_options_and_guide_describe_codex() {
         keys,
         ["roles.main", "roles.review", "roles.subagents", "preset"]
     );
-    assert!(Codex.tested().matches(&"0.144.1".parse().unwrap()));
-    assert!(!Codex.tested().matches(&"0.143.0".parse().unwrap()));
+    assert!(Codex.tested().unwrap().matches(&"0.144.1".parse().unwrap()));
+    assert!(!Codex.tested().unwrap().matches(&"0.143.0".parse().unwrap()));
     let w = world(vec![], json!({}));
     let text = Codex.guide(&w.shared()).steps.join("\n");
     assert!(
@@ -599,4 +609,173 @@ fn snapshot_an_explicit_preset_on_the_live_catalog_with_the_api_key_upstream() {
     w.choices.preset = Preset::Ids(vec!["glm-5-2".into(), "gpt-6-sol".into()]);
     w.trace = true;
     insta::assert_json_snapshot!(launch(&w, &[]));
+}
+
+// R34 (harness side): while a slot stays native the router refuses a Kenari key on a
+// native route, so nothing a guide or an error says may point a person at logging Codex
+// in with one. Logging in with a Kenari key was the only advice the guide gave for
+// keeping the key in auth.json.
+#[test]
+fn guide_and_errors_never_suggest_logging_codex_in_with_a_kenari_key() {
+    let w = world(vec![], json!({}));
+    let guide = Codex.guide(&w.shared());
+    for step in &guide.steps {
+        assert!(
+            !(step.contains("codex login") && step.contains("KENARI_API_KEY")),
+            "a step logs Codex in with a Kenari key: {step}"
+        );
+    }
+    let text = guide.steps.join("\n");
+    assert!(
+        text.contains("kenari configure codex"),
+        "the guide must name how to route a slot to Kenari: {text}"
+    );
+    assert!(
+        text.contains("its own") && text.contains("not a Kenari key"),
+        "the guide must say Codex keeps its own login under `kenari codex`: {text}"
+    );
+
+    let no_login = World::new(vec![]).roles(json!({})).extra(extra(None));
+    let error = no_login.launch(&Codex, &[]).unwrap_err().to_string();
+    assert!(error.contains("codex login"), "{error}");
+    assert!(error.contains("not a Kenari key"), "{error}");
+}
+
+// R42: clap strips the optional `=` after a short option, so `-c=key=value` is the
+// override `key=value`. The guard kept the leading `=` and read an empty key.
+#[test]
+fn the_equals_spellings_of_the_short_and_long_config_flags_are_refused_too() {
+    let w = world(vec![], json!({}));
+    for args in [
+        &["-c=model_providers.kenari_router.base_url=\"https://other.example/v1\""][..],
+        &["-c=features.enable_request_compression=true"],
+        &["-c=model_provider=\"openai\""],
+        &["-c=openai_base_url=\"https://x\""],
+        &["-c=model_catalog_json=\"/x\""],
+        &["-c= model_provider =\"openai\""],
+        &["exec", "-c=model_provider=\"openai\""],
+        &["--config=model_providers.kenari_router.base_url=\"u\""],
+        &["--config= features.enable_request_compression=true"],
+        // A quoted TOML key is the same key.
+        &["-c", "\"model_provider\"=\"openai\""],
+        &["--config=model_providers.\"kenari_router\".base_url=\"u\""],
+    ] {
+        let err = match w.launch(&Codex, args) {
+            Ok(_) => panic!("{args:?} was accepted"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.contains("unsafe Codex routing override"),
+            "{args:?}: {err}"
+        );
+    }
+    // Ordinary settings still pass in the same spellings.
+    for args in [
+        &["-c=sandbox_mode=\"read-only\""][..],
+        &["--config=sandbox_mode=\"read-only\""],
+        &["-c=model_reasoning_effort=\"high\""],
+    ] {
+        w.launch(&Codex, args)
+            .unwrap_or_else(|e| panic!("{args:?}: {e}"));
+    }
+}
+
+// R42: a picker or fixed slot needs the native catalog to clone entries from. With no
+// Kenari model to add and no native entry, the generated file was `{"models":[]}`,
+// which Codex then reads as "no models at all". The Node CLI refused.
+#[test]
+fn a_picker_with_no_native_catalog_fails_closed_even_when_there_is_nothing_to_add() {
+    let w = World::new(vec![])
+        .roles(json!({"main": "picker"}))
+        .extra(json!({"native_base": CHATGPT_BASE_URL, "login": "chatgpt", "models": []}));
+    let err = w
+        .launch(&Codex, &[])
+        .expect_err("an empty catalog must not launch")
+        .to_string();
+    assert!(
+        err.contains("cannot read the Codex native model catalog. Run: codex debug models"),
+        "{err}"
+    );
+}
+
+// R45: the catalog is far bigger than a version banner. The probe keeps only what the
+// limit allows, so asking for it with the small limit cut a valid document in half and
+// reported "no catalog".
+#[test]
+fn a_catalog_bigger_than_the_small_probe_limit_is_read_whole() {
+    let big = "x".repeat(300_000);
+    let models = json!([{
+        "slug": "gpt-5.5",
+        "base_instructions": big,
+        "default_reasoning_level": "low",
+        "supported_reasoning_levels": [{"effort": "low", "description": "Low"}],
+        "priority": 5
+    }]);
+    let text = format!("{{\"models\":{models}}}");
+    assert!(text.len() > 256 * 1024);
+    let p = probe().with_output("codex", "debug models", &text);
+    let detection = Codex.detect(&p, Depth::Full);
+    assert_eq!(detection.extra["models"].as_array().unwrap().len(), 1);
+    assert!(detection.extra["models_error"].is_null());
+}
+
+#[test]
+fn a_catalog_past_the_catalog_limit_is_an_error_that_says_so() {
+    let text = format!(
+        "{{\"models\":[{{\"slug\":\"a\",\"pad\":\"{}\"}}]}}",
+        "x".repeat(17 * 1024 * 1024)
+    );
+    let p = probe()
+        .with_env("OPENAI_API_KEY", "sk-test")
+        .with_output("codex", "debug models", &text)
+        .with_output("codex", "debug models --bundled", &text);
+    let detection = Codex.detect(&p, Depth::Full);
+    assert_eq!(detection.extra["models"], json!([]));
+    let reason = detection.extra["models_error"].as_str().expect("an error");
+    assert!(reason.contains("16 MiB"), "{reason}");
+
+    // The launch that needs the catalog repeats it instead of "no catalog".
+    let w = World::new(vec![model("glm-5-2", None)])
+        .roles(json!({"main": "picker"}))
+        .detection(detection);
+    let err = w.launch(&Codex, &[]).unwrap_err().to_string();
+    assert!(err.contains("16 MiB"), "{err}");
+    assert!(!err.contains("Run: codex debug models"), "{err}");
+}
+
+// R45: Quick is the binary and the version, with nothing else asked of the machine.
+#[test]
+fn quick_detection_runs_only_the_version_command() {
+    let p = probe()
+        .with_output("codex", "--version", "codex-cli 0.144.1\n")
+        .with_output("codex", "login status", "Logged in using ChatGPT")
+        .with_output(
+            "codex",
+            "debug models",
+            &format!("{{\"models\":{}}}", native_models()),
+        );
+    let detection = Codex.detect(&p, Depth::Quick);
+    assert!(detection.installed);
+    assert_eq!(detection.version.unwrap().to_string(), "0.144.1");
+    assert!(detection.binary.is_some());
+    assert!(detection.extra.is_null());
+    assert_eq!(
+        *p.asked.borrow(),
+        ["which codex", "run codex --version"],
+        "quick detection must not ask for the login or the catalog"
+    );
+    // Full still fills it.
+    assert!(!Codex.detect(&p, Depth::Full).extra.is_null());
+}
+
+// R46: see the Claude test of the same name.
+#[test]
+fn hooks_config_carries_pins_in_roles_and_has_no_effort_pins() {
+    let w = world(
+        catalog("rich"),
+        json!({"main": {"model": "agnes-2-0-flash:free", "effort": "low"}}),
+    );
+    let config = launch(&w, &[]).router.unwrap().hooks_config;
+    assert_eq!(config["roles"]["main"]["effort"], "low");
+    assert!(config.get("effort_pins").is_none(), "{config}");
 }
