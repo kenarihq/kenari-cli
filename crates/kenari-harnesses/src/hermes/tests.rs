@@ -1,0 +1,604 @@
+//! Hermes Agent: detection, the shadow-home plan, the per-model renderer, the merge into
+//! a real user `config.yaml` (through the same editor the executor uses), and snapshots.
+
+use std::path::PathBuf;
+
+use kenari_core::endpoint::Gateway;
+use kenari_core::paths::Os;
+use kenari_core::{Effort, Preset};
+use kenari_plan::{Arg, Depth, Format, Harness};
+use serde_json::{json, Value};
+
+use super::*;
+use crate::testkit::{all_notice_text, catalog, model, notice_texts, FakeProbe, World};
+
+fn world(name: &str, model: Option<&str>) -> World {
+    let mut w = World::new(catalog(name));
+    w.choices.model = model.map(str::to_string);
+    w
+}
+
+fn launch(w: &World, args: &[&str]) -> LaunchPlan {
+    w.launch(&Hermes, args).expect("a valid launch")
+}
+
+fn edits(plan: &LaunchPlan) -> &[Edit] {
+    match &plan.shadow_home.as_ref().expect("a shadow home").files[0].content {
+        ShadowContent::Merge { format, edits } => {
+            assert_eq!(*format, Format::Yaml);
+            edits
+        }
+        other => panic!("not a merge: {other:?}"),
+    }
+}
+
+/// The user's `config.yaml` after the plan's merge, as the executor writes it.
+fn merged(plan: &LaunchPlan, user: &str) -> Value {
+    let mut doc = kenari_edit::parse(Format::Yaml, user).expect("the user's file parses");
+    kenari_edit::apply_value(&mut doc, edits(plan)).expect("the merge applies");
+    // Through the text, so a value YAML cannot hold would show.
+    let text = kenari_edit::render(Format::Yaml, &doc).expect("it renders");
+    kenari_edit::parse(Format::Yaml, &text).expect("and parses back")
+}
+
+fn keys(plan: &LaunchPlan) -> Vec<&str> {
+    plan.env_set
+        .iter()
+        .filter(|(_, v)| *v == EnvValue::Key)
+        .map(|(n, _)| n.as_str())
+        .collect()
+}
+
+// --- detection ------------------------------------------------------------------
+
+#[test]
+fn detection_reads_the_calendar_version_out_of_the_banner() {
+    let banner = "Hermes Agent vgit.3569fba (2026.9.24) · upstream 3569fba6\nInstall directory: /x\nPython: 3.14.8\nUp to date\n";
+    let p = FakeProbe::new()
+        .with_binary("hermes")
+        .with_output("hermes", "--version", banner);
+    let detection = Hermes.detect(&p, Depth::Full);
+    assert!(detection.installed);
+    assert_eq!(detection.version.unwrap().to_string(), "2026.9.24");
+    assert_eq!(
+        detection.config_paths,
+        vec![
+            PathBuf::from("/home/u/.hermes/config.yaml"),
+            PathBuf::from("/home/u/.hermes/.env")
+        ]
+    );
+    let release = FakeProbe::new().with_binary("hermes").with_output(
+        "hermes",
+        "--version",
+        "Hermes Agent v2026.9.30\n",
+    );
+    assert_eq!(
+        Hermes
+            .detect(&release, Depth::Quick)
+            .version
+            .unwrap()
+            .to_string(),
+        "2026.9.30"
+    );
+    assert!(!Hermes.detect(&FakeProbe::new(), Depth::Full).installed);
+}
+
+// R45: nothing beyond the binary and the version decides a launch, so Quick asks no more
+// than Full does.
+#[test]
+fn quick_and_full_detection_ask_the_same_two_questions() {
+    for depth in [Depth::Quick, Depth::Full] {
+        let p = FakeProbe::new().with_binary("hermes").with_output(
+            "hermes",
+            "--version",
+            "Hermes Agent v2026.9.24\n",
+        );
+        Hermes.detect(&p, depth);
+        assert_eq!(*p.asked.borrow(), ["which hermes", "run hermes --version"]);
+    }
+}
+
+#[test]
+fn the_home_follows_hermes_home_the_suffix_and_the_platform() {
+    let home = PathBuf::from("/home/u");
+    let none = |_: &str| None;
+    assert_eq!(
+        hermes_home(&none, &home, Os::Linux),
+        PathBuf::from("/home/u/.hermes")
+    );
+    assert_eq!(
+        hermes_home(&none, &home, Os::MacOs),
+        PathBuf::from("/home/u/.hermes")
+    );
+    let with = |pairs: &'static [(&str, &str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+        }
+    };
+    assert_eq!(
+        hermes_home(&with(&[("HERMES_HOME", "/data/h")]), &home, Os::Linux),
+        PathBuf::from("/data/h")
+    );
+    assert_eq!(
+        hermes_home(&with(&[("HERMES_HOME", "~/work/h")]), &home, Os::Linux),
+        PathBuf::from("/home/u/work/h")
+    );
+    assert_eq!(
+        hermes_home(&with(&[("HERMES_HOME", "~")]), &home, Os::Linux),
+        PathBuf::from("/home/u")
+    );
+    assert_eq!(
+        hermes_home(&with(&[("HERMES_HOME", "  ")]), &home, Os::Linux),
+        PathBuf::from("/home/u/.hermes")
+    );
+    assert_eq!(
+        hermes_home(
+            &with(&[("HERMES_DATA_DIR_SUFFIX", "-dev")]),
+            &home,
+            Os::Linux
+        ),
+        PathBuf::from("/home/u/.hermes-dev")
+    );
+    assert_eq!(
+        hermes_home(
+            &with(&[("LOCALAPPDATA", "C:\\Users\\u\\AppData\\Local")]),
+            &home,
+            Os::Windows
+        ),
+        PathBuf::from("C:\\Users\\u\\AppData\\Local").join("hermes")
+    );
+    assert_eq!(
+        hermes_home(&none, &home, Os::Windows),
+        home.join("AppData").join("Local").join("hermes")
+    );
+}
+
+// R44
+#[test]
+fn the_tested_range_is_one_calendar_month_from_the_smoked_release() {
+    let range = Hermes.tested().unwrap();
+    assert!(range.matches(&"2026.9.24".parse().unwrap()));
+    assert!(range.matches(&"2026.9.30".parse().unwrap()));
+    assert!(!range.matches(&"2026.10.0".parse().unwrap()));
+    assert!(!range.matches(&"2026.9.23".parse().unwrap()));
+}
+
+#[test]
+fn meta_says_active_tier_one_and_strategies_are_env_and_shadow_home() {
+    assert_eq!(META.lifecycle, Lifecycle::Active);
+    assert_eq!(META.tier, Tier::One);
+    assert_eq!(
+        Hermes.strategies(None),
+        [Strategy::Env, Strategy::ShadowHome].as_slice()
+    );
+}
+
+// R43: Hermes takes no small model, so `small_model` under [harness.hermes] is an error
+// that names the keys it does take.
+#[test]
+fn small_model_is_not_an_option_of_hermes() {
+    let table = |v: Value| -> std::collections::BTreeMap<String, Value> {
+        v.as_object().unwrap().clone().into_iter().collect()
+    };
+    assert!(Hermes
+        .validate_options(&table(
+            json!({"model": "x", "preset": "all", "effort": "high"})
+        ))
+        .is_ok());
+    let err = Hermes
+        .validate_options(&table(json!({"small_model": "x"})))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("unknown key \"harness.hermes.small_model\""),
+        "{err}"
+    );
+    assert!(
+        err.contains("accepted keys: model, preset, effort"),
+        "{err}"
+    );
+}
+
+// --- the plan -------------------------------------------------------------------
+
+#[test]
+fn a_launch_without_a_model_says_how_to_choose_one() {
+    let err = world("rich", None)
+        .launch(&Hermes, &[])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Hermes Agent needs a Kenari model"), "{err}");
+    assert!(err.contains("[harness.hermes]"), "{err}");
+}
+
+#[test]
+fn a_model_outside_the_catalog_or_without_a_protocol_is_refused() {
+    let err = world("rich", Some("nope"))
+        .launch(&Hermes, &[])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`nope` is not in Kenari's catalog"), "{err}");
+    let err = world("rich", Some("gpt-image-2"))
+        .launch(&Hermes, &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("not served over a protocol Hermes speaks"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_plan_shadows_the_home_and_hands_hermes_the_key_by_variable() {
+    let w = world("rich", Some("claude-fable-5")).env("PATH", "/bin");
+    let plan = launch(&w, &["-z", "hi"]);
+    assert_eq!(plan.args, [Arg::Lit("-z".into()), Arg::Lit("hi".into())]);
+    let env = w.resolved_env(&plan);
+    assert_eq!(env["HERMES_HOME"], "<shadow>");
+    assert_eq!(env["KENARI_API_KEY"], "<key>");
+    let shadow = plan.shadow_home.as_ref().unwrap();
+    assert_eq!(shadow.real, PathBuf::from("/home/u/.hermes"));
+    assert_eq!(shadow.files.len(), 1);
+    assert_eq!(shadow.files[0].rel, PathBuf::from("config.yaml"));
+    assert!(plan.temp_files.is_empty());
+    assert!(plan.router.is_none());
+}
+
+// The one EnvValue::Key is KENARI_API_KEY, the variable the provider's key_env names, and
+// the key is in no file and no argument.
+#[test]
+fn the_key_is_in_kenari_api_key_only_and_not_in_the_config() {
+    let plan = launch(&world("live", Some("glm-5-2")), &[]);
+    assert_eq!(keys(&plan), ["KENARI_API_KEY"]);
+    let text = serde_json::to_string(&plan).unwrap();
+    assert!(!text.contains("kn-"), "{text}");
+    assert!(!text.contains(KEY_PLACEHOLDER), "{text}");
+    let doc = merged(&plan, "");
+    assert_eq!(doc["providers"]["kenari"]["key_env"], "KENARI_API_KEY");
+    assert!(doc["providers"]["kenari"].get("api_key").is_none());
+}
+
+const KEY_PLACEHOLDER: &str = kenari_plan::KEY_PLACEHOLDER;
+
+#[test]
+fn the_shadow_home_follows_hermes_home_in_the_environment() {
+    let w = world("rich", Some("claude-fable-5")).env("HERMES_HOME", "/data/hermes");
+    let plan = launch(&w, &[]);
+    assert_eq!(
+        plan.shadow_home.unwrap().real,
+        PathBuf::from("/data/hermes")
+    );
+}
+
+#[test]
+fn the_chat_provider_carries_the_gateway_the_key_variable_and_the_chosen_model() {
+    let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
+    let doc = merged(&plan, "");
+    assert_eq!(
+        doc["model"],
+        json!({"provider": "kenari", "default": "claude-fable-5"})
+    );
+    let p = &doc["providers"]["kenari"];
+    assert_eq!(p["name"], "Kenari");
+    assert_eq!(p["api"], "https://kenari.id/v1");
+    assert_eq!(p["transport"], "chat_completions");
+    assert_eq!(p["default_model"], "claude-fable-5");
+    assert_eq!(
+        p["extra_headers"],
+        json!({"X-Kenari-Client": "kenari/0.1.0 hermes"})
+    );
+    // Claude over Chat, not Messages: Chat is Hermes's default and every model speaks it.
+    assert!(doc["providers"].get("kenari-messages").is_none());
+}
+
+#[test]
+fn the_base_url_follows_the_gateway() {
+    let mut w = world("rich", Some("claude-fable-5"));
+    w.gateway = Gateway::parse("http://127.0.0.1:9", true).unwrap();
+    let doc = merged(&launch(&w, &[]), "");
+    assert_eq!(doc["providers"]["kenari"]["api"], "http://127.0.0.1:9/v1");
+}
+
+#[test]
+fn no_attribution_means_no_extra_headers() {
+    let w = world("rich", Some("claude-fable-5"));
+    let mut shared = w.shared();
+    shared.attribution = false;
+    let plan = Hermes
+        .launch(&LaunchCx {
+            shared,
+            detection: &w.detection,
+            args: &[],
+            trace: false,
+        })
+        .unwrap();
+    assert!(merged(&plan, "")["providers"]["kenari"]
+        .get("extra_headers")
+        .is_none());
+}
+
+// --- protocols -------------------------------------------------------------------
+
+fn only(id: &str, protocols: &[Protocol]) -> kenari_core::ModelSpec {
+    let mut spec = model(id, None);
+    spec.protocols = protocols.iter().copied().collect();
+    spec
+}
+
+#[test]
+fn a_model_without_chat_gets_its_own_provider_with_the_right_transport_and_base() {
+    let mut w = World::new(vec![
+        only(
+            "chatty",
+            &[Protocol::OpenAiChat, Protocol::AnthropicMessages],
+        ),
+        only("claude-only", &[Protocol::AnthropicMessages]),
+        only("resp-only", &[Protocol::OpenAiResponses]),
+    ]);
+    w.choices.model = Some("claude-only".into());
+    let plan = launch(&w, &[]);
+    let doc = merged(&plan, "");
+    let providers = &doc["providers"];
+    assert_eq!(providers["kenari"]["transport"], "chat_completions");
+    assert_eq!(providers["kenari"]["api"], "https://kenari.id/v1");
+    assert!(providers["kenari"]["models"].get("chatty").is_some());
+    // Messages is the gateway root: the Anthropic client adds /v1 itself.
+    assert_eq!(
+        providers["kenari-messages"]["transport"],
+        "anthropic_messages"
+    );
+    assert_eq!(providers["kenari-messages"]["api"], "https://kenari.id");
+    assert_eq!(providers["kenari-messages"]["name"], "Kenari (Messages)");
+    assert_eq!(providers["kenari-messages"]["key_env"], "KENARI_API_KEY");
+    assert!(providers["kenari-messages"]["models"]
+        .get("claude-only")
+        .is_some());
+    assert_eq!(
+        providers["kenari-responses"]["transport"],
+        "codex_responses"
+    );
+    assert_eq!(providers["kenari-responses"]["api"], "https://kenari.id/v1");
+    // The chosen model decides the session's provider, and only that provider has the
+    // default.
+    assert_eq!(
+        doc["model"],
+        json!({"provider": "kenari-messages", "default": "claude-only"})
+    );
+    assert!(providers["kenari"].get("default_model").is_none());
+    assert_eq!(providers["kenari-messages"]["default_model"], "claude-only");
+}
+
+#[test]
+fn a_chat_model_is_not_listed_under_messages_even_when_it_speaks_both() {
+    let mut w = World::new(vec![only(
+        "both",
+        &[Protocol::AnthropicMessages, Protocol::OpenAiChat],
+    )]);
+    w.choices.model = Some("both".into());
+    let doc = merged(&launch(&w, &[]), "");
+    assert!(doc["providers"].get("kenari-messages").is_none());
+    assert!(doc["providers"]["kenari"]["models"].get("both").is_some());
+}
+
+// --- the merge into the user's file --------------------------------------------------
+
+#[test]
+fn the_users_other_settings_and_providers_survive_and_a_stale_model_block_does_not() {
+    let user = r#"
+# my hermes
+display:
+  skin: dark
+providers:
+  work:
+    api: https://llm.example.com/v1
+    key_env: WORK_KEY
+  kenari:
+    api: https://old.example.com
+    models:
+      stale-model:
+        context_length: 1
+model:
+  provider: custom
+  default: llama3
+  base_url: http://localhost:11434/v1
+  api_key: sk-old
+  supports_vision: false
+agent:
+  max_turns: 50
+"#;
+    let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
+    let doc = merged(&plan, user);
+    assert_eq!(doc["display"]["skin"], "dark");
+    assert_eq!(doc["agent"]["max_turns"], 50);
+    assert_eq!(doc["providers"]["work"]["key_env"], "WORK_KEY");
+    // Our entry replaces the user's `kenari` whole: nothing of the old endpoint or
+    // model list is left to be merged into it.
+    assert_eq!(doc["providers"]["kenari"]["api"], "https://kenari.id/v1");
+    assert!(doc["providers"]["kenari"]["models"]
+        .get("stale-model")
+        .is_none());
+    // Hermes reads model.base_url, model.api_key and model.supports_vision ahead of the
+    // provider's own, so the block is replaced, not merged.
+    assert_eq!(
+        doc["model"],
+        json!({"provider": "kenari", "default": "claude-fable-5"})
+    );
+}
+
+#[test]
+fn a_missing_or_empty_config_gets_a_complete_one() {
+    let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
+    for user in ["", "{}\n", "# only a comment\n"] {
+        let doc = merged(&plan, user);
+        assert_eq!(doc["model"]["provider"], "kenari", "{user:?}");
+        assert!(doc["providers"]["kenari"]["models"]["claude-fable-5"].is_object());
+    }
+}
+
+// --- reasoning effort -----------------------------------------------------------------
+
+#[test]
+fn an_effort_goes_to_agent_reasoning_effort_without_touching_the_rest_of_agent() {
+    let mut w = world("rich", Some("claude-fable-5"));
+    w.choices.effort = Some(Effort("high".into()));
+    let plan = launch(&w, &[]);
+    let doc = merged(&plan, "agent:\n  max_turns: 9\n");
+    assert_eq!(
+        doc["agent"],
+        json!({"max_turns": 9, "reasoning_effort": "high"})
+    );
+    assert!(plan.notices.is_empty());
+}
+
+#[test]
+fn an_effort_the_model_does_not_advertise_is_set_and_the_adjustment_named() {
+    let mut w = world("rich", Some("claude-fable-5"));
+    w.choices.effort = Some(Effort("minimal".into()));
+    let plan = launch(&w, &[]);
+    assert_eq!(merged(&plan, "")["agent"]["reasoning_effort"], "minimal");
+    assert!(all_notice_text(&plan).contains("does not advertise minimal"));
+}
+
+#[test]
+fn an_effort_on_a_model_without_levels_is_not_set() {
+    let mut w = world("rich", Some("agnes-2-0-flash:free"));
+    w.choices.effort = Some(Effort("high".into()));
+    let plan = launch(&w, &[]);
+    assert!(merged(&plan, "").get("agent").is_none());
+    assert!(all_notice_text(&plan).contains("advertises no reasoning levels"));
+}
+
+// --- the environment ----------------------------------------------------------------------
+
+#[test]
+fn variables_that_would_pick_another_provider_or_model_are_removed_and_reported() {
+    let w = world("rich", Some("claude-fable-5"))
+        .env("HERMES_INFERENCE_PROVIDER", "openrouter")
+        .env("HERMES_INFERENCE_MODEL", "x/y");
+    let plan = launch(&w, &[]);
+    let env = w.resolved_env(&plan);
+    assert!(!env.contains_key("HERMES_INFERENCE_PROVIDER"));
+    assert!(!env.contains_key("HERMES_INFERENCE_MODEL"));
+    assert_eq!(
+        notice_texts(&plan, NoticeLevel::Warning),
+        ["ignoring HERMES_INFERENCE_PROVIDER and HERMES_INFERENCE_MODEL from your environment; this session routes through kenari. Run kenari status to see the active routing."]
+    );
+    assert!(launch(&world("rich", Some("claude-fable-5")), &[])
+        .notices
+        .is_empty());
+}
+
+// --- the per-model renderer: every cell ------------------------------------------------------
+
+#[test]
+fn the_rich_model_renders_every_field() {
+    let rich = catalog("rich");
+    let fable = rich.iter().find(|m| m.id == "claude-fable-5").unwrap();
+    assert_eq!(
+        render_model(fable),
+        json!({
+            "context_length": 1_000_000,
+            "supports_vision": true,
+            "supports_reasoning": true,
+            "supports_tools": true,
+        })
+    );
+}
+
+#[test]
+fn a_model_that_published_nothing_gets_an_empty_entry() {
+    let sparse = catalog("sparse");
+    assert_eq!(render_model(&sparse[0]), json!({}));
+}
+
+#[test]
+fn false_is_written_when_the_gateway_said_no() {
+    let rich = catalog("rich");
+    let legacy = rich.iter().find(|m| m.id == "legacy-chat-1").unwrap();
+    assert_eq!(
+        render_model(legacy),
+        json!({"context_length": 32_000, "supports_vision": false, "supports_tools": false})
+    );
+    let agnes = rich
+        .iter()
+        .find(|m| m.id == "agnes-2-0-flash:free")
+        .unwrap();
+    let entry = render_model(agnes);
+    assert_eq!(entry["supports_vision"], true);
+    assert_eq!(entry["supports_reasoning"], false);
+}
+
+#[test]
+fn every_listed_model_has_an_entry_under_its_provider() {
+    let w = world("live", Some("glm-5-2"));
+    let doc = merged(&launch(&w, &[]), "");
+    let models = doc["providers"]["kenari"]["models"].as_object().unwrap();
+    let preset = w.shared().models();
+    assert!(preset.len() > 50);
+    assert_eq!(models.len(), preset.len());
+    for m in preset {
+        assert!(models.contains_key(&m.id), "{}", m.id);
+    }
+    // An explicit preset still lists the chosen model.
+    let mut w = world("live", Some("glm-5-2"));
+    w.choices.preset = Preset::Ids(vec!["gpt-6-sol".into()]);
+    let doc = merged(&launch(&w, &[]), "");
+    let models = doc["providers"]["kenari"]["models"].as_object().unwrap();
+    let mut ids: Vec<&String> = models.keys().collect();
+    ids.sort();
+    assert_eq!(ids, ["glm-5-2", "gpt-6-sol"]);
+}
+
+// --- guide ----------------------------------------------------------------------------------
+
+#[test]
+fn the_guide_shows_the_provider_block_with_the_gateways_url() {
+    let w = world("rich", Some("claude-fable-5"));
+    let text = Hermes.guide(&w.shared()).steps.join("\n");
+    assert!(text.contains("api: https://kenari.id/v1"), "{text}");
+    assert!(text.contains("key_env: KENARI_API_KEY"), "{text}");
+    assert!(text.contains("supports_vision: true"), "{text}");
+}
+
+// --- snapshots --------------------------------------------------------------------------------
+
+#[test]
+fn snapshot_the_rich_catalog_with_an_effort() {
+    let mut w = world("rich", Some("claude-fable-5"));
+    w.choices.effort = Some(Effort("xhigh".into()));
+    w.detection.version = Some("2026.9.24".parse().unwrap());
+    insta::assert_json_snapshot!(launch(&w, &["-z", "hi"]));
+}
+
+#[test]
+fn snapshot_the_sparse_catalog() {
+    insta::assert_json_snapshot!(launch(&world("sparse", Some("glm-5-2")), &[]));
+}
+
+#[test]
+fn snapshot_the_live_catalog_with_a_short_preset_and_a_stale_environment() {
+    let mut w = world("live", Some("gpt-6-sol"))
+        .env("HERMES_HOME", "/srv/hermes")
+        .env("HERMES_INFERENCE_MODEL", "x/y");
+    w.choices.preset = Preset::Ids(vec![
+        "gpt-6-sol".into(),
+        "glm-5-2".into(),
+        "kimi-k2-6".into(),
+        "agnes-2-0-flash:free".into(),
+        "deepseek-v4-flash".into(),
+    ]);
+    insta::assert_json_snapshot!(launch(&w, &[]));
+}
+
+#[test]
+fn snapshot_a_model_that_needs_messages() {
+    let mut w = World::new(vec![
+        only("chatty", &[Protocol::OpenAiChat]),
+        only("claude-only", &[Protocol::AnthropicMessages]),
+    ]);
+    w.choices.model = Some("claude-only".into());
+    insta::assert_json_snapshot!(launch(&w, &[]));
+}

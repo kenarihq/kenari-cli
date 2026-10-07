@@ -1,0 +1,67 @@
+# Real-binary smokes
+
+Manual evidence that a harness module produces a launch the real program accepts, taken on
+2026-10-07 against the release named in each page. They are **not** part of `cargo test`
+(they install software from the network); they stand in for the nightly canary
+(DESIGN.md §10) until it exists, and the canary replaces them.
+
+Each page records the install into a throwaway prefix, the exact commands, and what the fake
+gateway (`kenari-fakegw`) recorded: path, model id, auth header, `X-Kenari-Client`, and the
+request fields the module claims to set. The fake gateway masks credentials in its record
+(`kn-****` means "a `kn-` key was presented and accepted"; the status column says whether
+the gateway accepted it).
+
+| Harness | Page | Release smoked |
+|---|---|---|
+| Aider | [aider.md](aider.md) | `aider-chat` 0.86.2 |
+| Hermes Agent | [hermes.md](hermes.md) | 2026.9.24 (`3569fba6`) |
+| Cline CLI | [cline.md](cline.md) | npm `cline` 3.0.69 |
+
+## Rules the installs follow
+
+Nothing is installed globally and nothing is written outside a prefix. `P` is that prefix
+below (`/tmp/m3d` when these were taken). Every build, install and run is under
+`nice -n 19 ionice -c3` (the host is production), cargo with `-j 4`.
+
+```sh
+P=/tmp/m3d                      # the throwaway prefix
+REPO=/root/wt/m3d               # this branch, built with: cargo build -p kenari -p kenari-fakegw
+# uv, from its release tarball (the host has no uv and Python 3.13 only)
+curl -sSL -o $P/uv.tgz https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz
+tar xzf $P/uv.tgz -C $P/uv      # uv 0.12.23
+export UV=$P/uv/uv-x86_64-unknown-linux-gnu/uv UV_PYTHON_INSTALL_DIR=$P/pyinst UV_CACHE_DIR=$P/uvcache \
+       UV_NO_MODIFY_PATH=1 UV_PYTHON_PREFERENCE=only-managed
+```
+
+## The common preamble
+
+Every run below starts with this (`env.sh` in this directory; `source` it with `P` set). A fresh `HOME` and `KENARI_HOME`, a fake key, the
+fake gateway on a random port serving the live catalog fixture, and kenari logged in with
+the file credential store so no keychain is involved.
+
+```sh
+REPO=/root/wt/m3d
+T=$(mktemp -d $P/smoke/run.XXXXXX); mkdir -p $T/home $T/kenari $T/work
+KEY=kn-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')          # a fake key, 48 hex chars
+setsid $REPO/target/debug/kenari-fakegw \
+  --fixture ${FIXTURE:-$REPO/crates/kenari-core/fixtures/catalog/live-2026-10-07.json} \
+  --port 0 --record $T/rec.jsonl --script text:pong > $T/gw.out 2>&1 &
+until grep -q listening $T/gw.out; do sleep 0.1; done
+PORT=$(sed -n 's/.*127.0.0.1:\([0-9]*\).*/\1/p' $T/gw.out)
+export HOME=$T/home KENARI_HOME=$T/kenari KENARI_BASE_URL=http://127.0.0.1:$PORT \
+  KENARI_ALLOW_HTTP=1 KENARI_CREDENTIAL_STORE=file
+unset KENARI_API_KEY OPENAI_API_KEY OPENAI_API_BASE
+K=$REPO/target/debug/kenari
+printf '%s\n' "$KEY" | $K login --api-key
+```
+
+`showbody.py` (this directory) prints the POSTs of `rec.jsonl`: the path, the status, the auth and
+`x-kenari-client` headers, and the body without `messages`, `tools` and `stream`.
+
+## The "spy" wrappers
+
+The pages put a small shell script named like the harness first on `PATH`
+(`spy/<harness>` in this directory, copied to `$P/smoke/spy/`). It prints what kenari prepared for the session, with any key
+masked (`kn-****`), then `exec`s the real program. kenari resolves the program on `PATH`, so
+the spy sees exactly the arguments, environment and temp files the real one would; its lines
+are prefixed `-- spy:` in the output. They are test aids only.

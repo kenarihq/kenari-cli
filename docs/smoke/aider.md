@@ -1,0 +1,145 @@
+# Aider smoke
+
+`crates/kenari-harnesses/src/aider.rs`, taken 2026-10-07 against **aider-chat 0.86.2**
+(PyPI latest, uploaded 2026-02-12), through the `kenari` binary built from branch
+`m3/aider-hermes-cline` and `kenari-fakegw`. Preamble, prefix and conventions:
+[README.md](README.md).
+
+## Install (throwaway prefix, no root, nothing global)
+
+aider-chat needs Python below 3.13 and the host has 3.13, so uv fetches its own 3.12 into the
+prefix:
+
+```sh
+export UV_TOOL_DIR=$P/aider/tools UV_TOOL_BIN_DIR=$P/aider/bin      # plus the UV_* of README.md
+nice -n 19 ionice -c3 $UV python install 3.12                         # cpython 3.12.15
+nice -n 19 ionice -c3 $UV tool install --python 3.12 aider-chat       # aider 0.86.2
+$P/aider/bin/aider --version                                          # aider 0.86.2
+```
+
+## Run 1: the plan, the files, the request
+
+```sh
+source env.sh                                  # the preamble of README.md
+export PATH=$P/smoke/spy:$P/aider/bin:$PATH    # spy first (README.md)
+cd $T/work
+$K run aider --model agnes-2-0-flash:free --small-model glm-5-2 --effort high --dry-run | head -n 22
+nice -n 19 ionice -c3 $K run aider --model agnes-2-0-flash:free --small-model glm-5-2 --effort high -- \
+  --message "say hi" --yes-always --no-git --no-check-update --no-analytics --exit > $T/out.txt 2>&1
+grep '^-- spy' $T/out.txt; grep -v '^-- spy' $T/out.txt | grep -i "model:\|pong\|warning\|tokens"
+python3 showbody.py $T/rec.jsonl
+echo "temp dirs left: $(ls $KENARI_HOME/run 2>/dev/null | wc -l)"
+```
+
+Result (paths shortened to `$T`, the metadata entries of the dry run left out):
+
+```text
+arguments:
+  --model openai/agnes-2-0-flash:free
+  --model-metadata-file <temp file aider-metadata>
+  --env-file <temp file aider-env>
+  --openai-api-base http://127.0.0.1:35627/v1
+  --weak-model openai/glm-5-2
+  --model-settings-file <temp file aider-settings>
+  --reasoning-effort high
+  --no-check-model-accepts-settings
+environment set:
+  OPENAI_API_BASE=http://127.0.0.1:35627/v1
+  OPENAI_API_KEY=<your Kenari key>
+  AIDER_OPENAI_API_KEY=<your Kenari key>
+  AIDER_OPENAI_API_BASE=http://127.0.0.1:35627/v1
+-- spy: mode 600 .../run/315607-a4799904031eb9ad/aider.env
+-- spy: mode 600 .../run/315607-a4799904031eb9ad/model-metadata.json
+-- spy: mode 700 .../run/315607-a4799904031eb9ad
+-- spy: env-file | OPENAI_API_BASE=http://127.0.0.1:35627/v1
+-- spy: env-file | OPENAI_API_KEY=kn-****
+-- spy: env-file | AIDER_OPENAI_API_BASE=http://127.0.0.1:35627/v1
+-- spy: env-file | AIDER_OPENAI_API_KEY=kn-****
+-- spy: OPENAI_API_KEY=kn-**** OPENAI_API_BASE=http://127.0.0.1:35627/v1 KENARI_API_KEY set:
+-- spy: key on argv: 0
+Main model: openai/agnes-2-0-flash:free with whole edit format, reasoning high
+Weak model: openai/glm-5-2
+pong
+Tokens: 593 sent, 1 received.
+POST /v1/chat/completions status 200 {'authorization': 'kn-****', 'x-kenari-client': 'kenari/0.1.0 aider/0.86.2'} {'model': 'agnes-2-0-flash:free', 'temperature': 0, 'reasoning_effort': 'high'}
+temp dirs left: 0
+```
+
+What it shows, against what the fake gateway recorded:
+
+- Path `POST /v1/chat/completions`, `model` is `agnes-2-0-flash:free` (the `openai/` prefix
+  is stripped by Aider), the key was accepted (status 200, `Authorization` present), and
+  `X-Kenari-Client: kenari/0.1.0 aider/0.86.2` arrived (through the `aider/extra_params`
+  settings entry, `extra_headers`).
+- `reasoning_effort: high` is in the body (`--reasoning-effort` with
+  `--no-check-model-accepts-settings`; without that flag Aider drops it for a model it does
+  not know accepts it).
+- Aider printed no "Unknown context window size and costs" warning: the metadata file
+  supplied the model's entry. `Weak model: openai/glm-5-2` is `--weak-model`.
+- The key was in the environment (`OPENAI_API_KEY`, and `AIDER_OPENAI_API_KEY`) and in a
+  0600 file in a 0700 directory, never on `argv` (`key on argv: 0`), and `KENARI_API_KEY`
+  was not set. The run dir is gone afterwards.
+
+## Run 2: a project `.env` and a config file, against the manual setup
+
+Aider loads `.env` files after the environment and lets them override it, and applies
+config-file options after the environment too. The documented manual setup
+(`export OPENAI_API_BASE ...; export OPENAI_API_KEY=...`) therefore loses to both:
+
+```sh
+cd $T/work
+printf 'OPENAI_API_KEY=sk-user-openai-key-0000\nOPENAI_API_BASE=http://127.0.0.1:9/v1\n' > .env
+FLAGS="--message hi --yes-always --no-git --no-check-update --no-analytics --exit"
+# control: the manual setup
+OPENAI_API_BASE=$KENARI_BASE_URL/v1 OPENAI_API_KEY=$KEY aider --model openai/agnes-2-0-flash:free $FLAGS
+grep -c POST $T/rec.jsonl                     # 0: the request went to port 9 with the .env key
+$K run aider --model agnes-2-0-flash:free -- $FLAGS
+python3 showbody.py $T/rec.jsonl
+grep -c 'sk-user' $T/rec.jsonl                # 0
+```
+
+```text
+## control: the documented manual setup, with that .env in the directory
+litellm.InternalServerError: InternalServerError: OpenAIException - Connection error.
+requests that reached the gateway: 0
+## kenari run aider, same directory
+pong
+POST /v1/chat/completions status 200 {'authorization': 'kn-****', 'x-kenari-client': 'kenari/0.1.0 aider/0.86.2'} {'model': 'agnes-2-0-flash:free', 'temperature': 0}
+requests carrying the .env key: 0
+```
+
+The same with `~/.aider.conf.yml` holding `openai-api-key: sk-conf-key-0000` and
+`openai-api-base: http://127.0.0.1:9/v1` (the manual setup: connection error and 0 requests;
+`kenari run aider`: status 200, key accepted). Before `AIDER_OPENAI_API_KEY` was added to
+the plan, the same config file made the gateway answer **401 invalid key**: the user's own
+key was sent to Kenari. That is why the plan sets both variables, repeats them in the
+`--env-file`, and passes `--openai-api-base`.
+
+## Verified, and what is not
+
+Verified by running 0.86.2: the endpoint and key variables, `--model openai/<id>`,
+`--model-metadata-file` (no unknown-model warning), `--weak-model`, `--model-settings-file`
+with `aider/extra_params` carrying `extra_headers` (header on the wire),
+`--reasoning-effort` plus `--no-check-model-accepts-settings`, `--env-file` precedence over a
+project `.env`, `AIDER_OPENAI_API_KEY` and `--openai-api-base` precedence over a config file,
+and that the metadata keys are the ones Aider reads (source: `models.py`
+`register_litellm_models`, `base_coder.py` `get_images_message`: `supports_vision`,
+`supports_pdf_input`, `max_input_tokens`, `max_output_tokens`).
+
+Read in the source, not exercised: that an image attached with `/add` is sent as an
+`image_url` part when `supports_vision` is true (`base_coder.get_images_message`); that
+`supports_pdf_input` sends a PDF as a `data:application/pdf` URL in an `image_url` part, a
+shape whose handling by Kenari's document conversion is **not verified**, which is why only
+models that read PDFs themselves (`Pdf`, not `File`) are marked.
+
+Still unverified: Anthropic Messages or Responses through litellm (`anthropic/<id>` with
+`ANTHROPIC_API_BASE`, `openai/responses/<id>`): the module uses OpenAI Chat only, which is
+what DESIGN.md §13 lists for Aider.
+
+## Notes
+
+- The model-settings entry is named `aider/extra_params`, so it replaces a user's own entry
+  of that name from `~/.aider.model.settings.yml` for the session (Aider keeps one entry per
+  name, the last file wins). Only the attribution header is in it.
+- `kenari run aider` needs `--model` (or `[harness.aider] model`, or `[defaults] model`):
+  Aider's own default would send a model name Kenari does not serve.

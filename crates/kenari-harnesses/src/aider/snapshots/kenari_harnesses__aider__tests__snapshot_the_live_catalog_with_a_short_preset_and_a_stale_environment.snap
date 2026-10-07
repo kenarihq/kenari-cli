@@ -1,0 +1,170 @@
+---
+source: crates/kenari-harnesses/src/aider/tests.rs
+expression: "readable(&launch(&w, &[]))"
+---
+{
+  "plan": {
+    "program": {
+      "kind": "name",
+      "value": "aider"
+    },
+    "args": [
+      {
+        "kind": "lit",
+        "value": "--model"
+      },
+      {
+        "kind": "lit",
+        "value": "openai/gpt-6-sol"
+      },
+      {
+        "kind": "lit",
+        "value": "--model-metadata-file"
+      },
+      {
+        "kind": "temp-path",
+        "value": "aider-metadata"
+      },
+      {
+        "kind": "lit",
+        "value": "--env-file"
+      },
+      {
+        "kind": "temp-path",
+        "value": "aider-env"
+      },
+      {
+        "kind": "lit",
+        "value": "--openai-api-base"
+      },
+      {
+        "kind": "lit",
+        "value": "https://kenari.id/v1"
+      },
+      {
+        "kind": "lit",
+        "value": "--model-settings-file"
+      },
+      {
+        "kind": "temp-path",
+        "value": "aider-settings"
+      }
+    ],
+    "env_set": [
+      [
+        "OPENAI_API_BASE",
+        {
+          "kind": "lit",
+          "value": "https://kenari.id/v1"
+        }
+      ],
+      [
+        "OPENAI_API_KEY",
+        {
+          "kind": "key"
+        }
+      ],
+      [
+        "AIDER_OPENAI_API_KEY",
+        {
+          "kind": "key"
+        }
+      ],
+      [
+        "AIDER_OPENAI_API_BASE",
+        {
+          "kind": "lit",
+          "value": "https://kenari.id/v1"
+        }
+      ]
+    ],
+    "env_remove": [
+      "OPENAI_ORGANIZATION",
+      "OPENAI_ORG_ID"
+    ],
+    "temp_files": [
+      {
+        "id": "aider-metadata",
+        "name": "model-metadata.json",
+        "contents": "{\n  \"openai/agnes-2-0-flash:free\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 256000,\n    \"supports_vision\": true,\n    \"supports_pdf_input\": false,\n    \"supports_function_calling\": true\n  },\n  \"openai/deepseek-v4-flash\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 1000000,\n    \"supports_vision\": false,\n    \"supports_pdf_input\": false,\n    \"supports_function_calling\": true,\n    \"supports_reasoning\": true\n  },\n  \"openai/glm-5-2\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 1048576,\n    \"supports_vision\": false,\n    \"supports_pdf_input\": false,\n    \"supports_function_calling\": true,\n    \"supports_reasoning\": true\n  },\n  \"openai/gpt-6-sol\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 1050000,\n    \"supports_vision\": true,\n    \"supports_pdf_input\": true,\n    \"supports_function_calling\": true,\n    \"supports_reasoning\": true\n  },\n  \"openai/kimi-k2-6\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 262144,\n    \"supports_vision\": true,\n    \"supports_pdf_input\": false,\n    \"supports_function_calling\": true,\n    \"supports_reasoning\": true\n  }\n}\n"
+      },
+      {
+        "id": "aider-env",
+        "name": "aider.env",
+        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\n"
+      },
+      {
+        "id": "aider-settings",
+        "name": "model-settings.yml",
+        "contents": "[\n  {\n    \"name\": \"aider/extra_params\",\n    \"extra_params\": {\n      \"extra_headers\": {\n        \"X-Kenari-Client\": \"kenari/0.1.0 aider\"\n      }\n    }\n  }\n]\n"
+      }
+    ],
+    "shadow_home": null,
+    "router": null,
+    "notices": [
+      {
+        "level": "warning",
+        "text": "ignoring OPENAI_API_KEY and OPENAI_API_BASE from your environment; this session routes through kenari. Run kenari status to see the active routing."
+      }
+    ]
+  },
+  "files": {
+    "model-metadata.json": {
+      "openai/agnes-2-0-flash:free": {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "max_input_tokens": 256000,
+        "supports_vision": true,
+        "supports_pdf_input": false,
+        "supports_function_calling": true
+      },
+      "openai/deepseek-v4-flash": {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "max_input_tokens": 1000000,
+        "supports_vision": false,
+        "supports_pdf_input": false,
+        "supports_function_calling": true,
+        "supports_reasoning": true
+      },
+      "openai/glm-5-2": {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "max_input_tokens": 1048576,
+        "supports_vision": false,
+        "supports_pdf_input": false,
+        "supports_function_calling": true,
+        "supports_reasoning": true
+      },
+      "openai/gpt-6-sol": {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "max_input_tokens": 1050000,
+        "supports_vision": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_reasoning": true
+      },
+      "openai/kimi-k2-6": {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "max_input_tokens": 262144,
+        "supports_vision": true,
+        "supports_pdf_input": false,
+        "supports_function_calling": true,
+        "supports_reasoning": true
+      }
+    },
+    "aider.env": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\n",
+    "model-settings.yml": [
+      {
+        "name": "aider/extra_params",
+        "extra_params": {
+          "extra_headers": {
+            "X-Kenari-Client": "kenari/0.1.0 aider"
+          }
+        }
+      }
+    ]
+  }
+}

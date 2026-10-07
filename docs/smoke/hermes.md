@@ -1,0 +1,173 @@
+# Hermes Agent smoke
+
+`crates/kenari-harnesses/src/hermes.rs`, taken 2026-10-07 against **Hermes Agent 2026.9.24**
+(`hermes --version`: `Hermes Agent vgit.3569fba (2026.9.24)`, commit
+`3569fba6a686e17f9208da7500de8bd20b4c82f9` of `NousResearch/hermes-agent`, Python 3.14.8,
+OpenAI SDK 2.24.0), through the `kenari` binary built from branch `m3/aider-hermes-cline`
+and `kenari-fakegw`. Preamble, prefix and conventions: [README.md](README.md).
+
+## Install (throwaway prefix, no root, nothing global)
+
+The documented install is `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`,
+which writes `~/.hermes` and edits shell profiles, so it was not run. A wheel install is
+refused by the project's `setup.py` ("distributed via the shell installer, Docker image, or
+Nix"); the supported developer path is an editable install, which is what was smoked: the same
+commit, run from a checkout. The shell installer's own layout was not exercised.
+
+```sh
+nice -n 19 git clone --depth 1 https://github.com/NousResearch/hermes-agent.git $P/hermes/src
+nice -n 19 ionice -c3 $UV venv --python 3.14 $P/hermes/venv                       # CPython 3.14.8
+nice -n 19 ionice -c3 $UV pip install --python $P/hermes/venv/bin/python -e $P/hermes/src
+nice -n 19 ionice -c3 $UV pip install --python $P/hermes/venv/bin/python anthropic==0.87.0   # the Messages SDK is an extra
+```
+
+## Run 1: a real user home, the shadow, the request
+
+The "user" has a `config.yaml` with another provider and a `model:` block pointing at a local
+server, a `.env` with a secret, and a skill. `hermes --version` (the probe) creates the rest
+of the home skeleton in the real `~/.hermes` before the launch, as Hermes does for any run.
+
+```sh
+source env.sh
+export PATH=$P/smoke/spy:$P/hermes/venv/bin:$PATH      # spy first (README.md)
+cd $T/work
+mkdir -p $HOME/.hermes/skills
+cat > $HOME/.hermes/config.yaml <<'Y'
+# my config
+display:
+  skin: dark
+providers:
+  work:
+    api: https://llm.example.com/v1
+    key_env: WORK_KEY
+model:
+  provider: custom
+  default: llama3
+  base_url: http://localhost:11434/v1
+Y
+echo "WORK_KEY=work-secret" > $HOME/.hermes/.env;  echo skill > $HOME/.hermes/skills/mine.md
+sha256sum $HOME/.hermes/config.yaml $HOME/.hermes/.env > $T/before.sha
+nice -n 19 ionice -c3 $K run hermes --model agnes-2-0-flash:free --effort high -- -z "say hi" > $T/out.txt 2>&1
+grep '^-- spy' $T/out.txt; grep -v '^-- spy' $T/out.txt
+python3 showbody.py $T/rec.jsonl
+sha256sum -c $T/before.sha
+```
+
+```text
+-- spy: argv: -z say hi
+-- spy: HERMES_HOME=$T/kenari/run/246255-4692762576876747/home (real home: $T/home/.hermes)
+-- spy: KENARI_API_KEY=kn-****
+-- spy: config.yaml mode 600, symlink: regular file
+-- spy: .env -> $T/home/.hermes/.env
+-- spy: skills -> $T/home/.hermes/skills
+-- spy: config.yaml | display:
+-- spy: config.yaml |   skin: dark
+-- spy: config.yaml | providers:
+-- spy: config.yaml |   work:
+-- spy: config.yaml |     api: https://llm.example.com/v1
+-- spy: config.yaml |     key_env: WORK_KEY
+-- spy: config.yaml |   kenari:
+-- spy: config.yaml |     name: Kenari
+-- spy: config.yaml |     api: http://127.0.0.1:39217/v1
+-- spy: config.yaml |     key_env: KENARI_API_KEY
+-- spy: config.yaml |     transport: chat_completions
+-- spy: config.yaml |     default_model: agnes-2-0-flash:free
+-- spy: config.yaml |     extra_headers:
+-- spy: config.yaml |       X-Kenari-Client: kenari/0.1.0 hermes/2026.9.24
+-- spy: config.yaml |     models:
+-- spy: config.yaml |       agnes-2-0-flash:free:
+-- spy: config.yaml | ... (372 lines)
+-- spy: config.yaml | model:
+-- spy: config.yaml |   provider: kenari
+-- spy: config.yaml |   default: agnes-2-0-flash:free
+-- spy: config.yaml | agent:
+-- spy: config.yaml |   reasoning_effort: high
+pong
+POST /v1/chat/completions status 200 {'authorization': 'kn-****', 'x-kenari-client': 'kenari/0.1.0 hermes/2026.9.24'} {'model': 'agnes-2-0-flash:free', 'reasoning_effort': 'high'}
+POST /v1/chat/completions status 200 {'authorization': 'kn-****'} {'model': 'agnes-2-0-flash:free', 'reasoning_effort': 'none', 'response_format': {'type': 'json_schema', ... 'name': 'session_title' ...}}
+$T/home/.hermes/config.yaml: OK
+$T/home/.hermes/.env: OK
+```
+
+- The user's `providers.work` and `display` survived into the session's `config.yaml`; their
+  `model:` block (`provider: custom`, a `base_url`) was replaced, so the session ran on
+  Kenari. The user's real `config.yaml` and `.env` are byte-identical afterwards.
+- The shadow home links every other entry to the real home (`.env`, `skills`, ...), and the
+  session was written through into the real `state.db` (a `sessions` row for
+  `agnes-2-0-flash:free`, source `oneshot`; the `-wal` and `-shm` files sit beside the real
+  file). Hermes tolerates symlinked entries and SQLite state is shared with the real home.
+- The first request is the answer: `POST /v1/chat/completions`, `model`, key accepted
+  (200), `X-Kenari-Client: kenari/0.1.0 hermes/2026.9.24`, `reasoning_effort: high` (from
+  `agent.reasoning_effort`). The key is in `KENARI_API_KEY` only, which `key_env` names.
+- The second POST is Hermes's auxiliary session-title call. It goes through a client that does
+  **not** apply the provider's `extra_headers`, so that request has no attribution header.
+  Main-conversation requests do.
+
+## Run 2 and 3: the other transports
+
+A model the gateway serves only over Messages (or only over Responses) gets its own provider.
+The fake gateway was started with a fixture whose `protocols` were edited for one model
+(`FIXTURE=... source env.sh`): `claude-sonnet-5` Messages only, then `gpt-5-5` Responses only.
+
+```sh
+$K run hermes --model claude-sonnet-5 -- -z "say hi"       # provider kenari-messages
+$K run hermes --model gpt-5-5 -- -z "say hi"               # provider kenari-responses
+```
+
+```text
+POST /v1/messages   200 {'user-agent': 'Anthropic/Python 0.87.0', 'x-api-key': 'kn-****', 'x-kenari-client': 'kenari/0.1.0 hermes/2026.9.24'} {"max_tokens": 128000, ...}
+POST /v1/responses  200 {'authorization': 'kn-****', 'x-kenari-client': 'kenari/0.1.0 hermes/2026.9.24'} {'include': ['reasoning.encrypted_content'], ...}
+```
+
+This answers the DESIGN.md §16 questions for Hermes: `transport: anthropic_messages` takes the
+**gateway root** (`https://kenari.id`, `UrlStyle::Root`): the Anthropic SDK appends `/v1/messages`
+itself, and a `/v1` base would double it. It sends `x-api-key`, so Kenari's `/v1/messages` must
+accept that header (the open server-side question of §16). `codex_responses` takes the `/v1`
+base and posts to `/v1/responses` with a Bearer key. Hermes also probes a custom endpoint
+(`/api/v1/models`, `/api/tags`, `/v1/props`, `/props`, `/version`, `/models`, all 404 on the fake
+gateway) when it resolves a Messages model: harmless noise against kenari.id.
+
+## Run 4: what Hermes reads
+
+`providers.<id>.models.<model>.context_length` and `.supports_vision` are consumed, checked with
+Hermes's own functions on a config with `context_length: 12345` / `23456` (values no catalog
+holds), `supports_vision: true` / `false`:
+
+```text
+agnes-2-0-flash:free context 12345 vision override True
+glm-5-2 context 23456 vision override False
+```
+(`agent.model_metadata.get_model_context_length(model, base_url, provider="kenari",
+custom_providers=get_compatible_custom_providers(load_config()))` and
+`agent.image_routing._supports_vision_override`.)
+
+`hermes --provider kenari -m agnes-2-0-flash:free -z "say hi"` with the provider only in
+`config.yaml` also works: a named custom provider is accepted by `--provider` (the §16
+question). The module does not use the flag; the `model:` block selects the provider.
+
+## Verified, and what is not
+
+Verified by running 2026.9.24: `HERMES_HOME` redirection and the YAML merge through the real
+executor; `providers.<id>` with `api`, `key_env`, `transport`, `default_model`, `extra_headers`
+and per-model `context_length` and `supports_vision`; the three transports and their base
+URLs; `agent.reasoning_effort`; `HERMES_INFERENCE_PROVIDER`, `HERMES_INFERENCE_MODEL` and
+`HERMES_MODEL` as the process-level overrides the plan removes (read in
+`hermes_cli/oneshot.py` and `agent`); that `model.base_url`, `model.api_key` and
+`model.supports_vision` rank ahead of the provider's (read in `agent/image_routing.py`,
+`hermes_cli/runtime_provider*.py`), which is why the `model:` block is replaced whole.
+
+Written from the source, not exercised: `supports_reasoning` and `supports_tools` per model
+(Hermes copies any boolean under `models.<id>` into its capabilities; only
+`supports_reasoning` has a consumer I found, `agent/reasoning_params.py`). Hermes sends
+`reasoning_effort: medium` by default even for a model that publishes no reasoning flag.
+
+Not covered: a `KENARI_API_KEY` in the user's own `~/.hermes/.env` (Hermes loads that file
+with override, so a stale key there would win over the one kenari passes; the shadow home links
+the user's `.env`); Windows (`%LOCALAPPDATA%\hermes`); `catalog_provider: kenari` and
+`discover_models` (not used); the shell installer's layout; tool calling.
+
+## Notes
+
+- `small_model` is not an option of Hermes (its auxiliary models are chosen in the app);
+  `output` limits have no Hermes key (it sends the server default).
+- `kenari run hermes` needs `--model` (or `[harness.hermes] model`, or `[defaults] model`).
