@@ -208,6 +208,7 @@ In Rust it runs in-process on a tokio task. The forked Node child goes away alon
 - **PatchedFile is a last resort.** Each edit is a JSON pointer or TOML key path with a value. The manifest records the file's hash before and after. `remove` restores only our keys. If the user has since edited inside our keys, `remove` and `sync` stop and show a three-way diff instead of overwriting.
 - Edits are atomic (temp file plus rename, keeping the file mode). Symlinked targets are refused, as the current `writeFileAtomic` does. A per-file lock is taken, and a timestamped backup is written under `state/backups/` (the latest 10 per file are kept).
 - Only JSONC/JSON and TOML are edited surgically. YAML targets are either owned files or read-only.
+- **The persistent editor's contract is deliberately narrow.** Ownership is per object key. Arrays are addressed only by `Upsert` keyed on an identity field. There are no index pointers and no `Remove` edits in persistent patches (`Remove` exists only for temporary ShadowHome merges). A `Set` over an existing TOML table kenari did not create is refused. Each restriction removes a class of revert ambiguity rather than handling it.
 
 ---
 
@@ -263,7 +264,7 @@ pub struct ModelSpec {
   - `all`
   - `free`
   - an explicit list
-- **Catalog sources**, in order: the live `/v1/models`, then a fresh cache (24 h), then a stale cache with a warning, then a snapshot embedded at build time (for the first offline run only, clearly labelled).
+- **Catalog sources**, in order: the live `/v1/models`, then a fresh cache (24 h), then a stale cache with a warning, then a snapshot embedded at build time (whenever no usable cache exists, clearly labelled).
 
 ### 6.3 Harness
 
@@ -368,6 +369,8 @@ kenari completions <shell>
 | Login | Loopback OAuth with PKCE (the current flow, ported), plus `--api-key` that reads from a masked prompt or stdin. A key on argv is still rejected. |
 | Children | The key reaches harnesses only as the env var `KENARI_API_KEY`. Every env-reference syntax points at it: `{env:…}`, `${…}`, `$…`, `api_key_env`, `key_env`, `envKey`. |
 | Literal copies | Some persistent targets can only hold a literal key: Cline `providers.json`, the Zoo import file, Copilot `requestHeaders`. Each copy is recorded in the manifest as a `SecretCopy` and needs explicit consent ("this stores your key in plain text at …"). `kenari login` (rotation) and `logout` update or remove every copy. |
+| Never argv or URLs | The key is never passed as a command-line argument or inside a URL, including to a harness's own setup command (`Op::Run`) or its undo, or to a deep link. Where a harness's CLI only accepts the key as a flag, kenari uses PatchedFile instead. |
+| Manifest and backups | The manifest records `KEY_PLACEHOLDER`, never the key. Backups of key-bearing files are tracked as secret copies and purged by `remove` and `logout`. |
 | Per-harness keys (needs server work) | `setup` asks Kenari to mint a key labelled `kenari-cli · <harness> · <host>`. That gives per-harness usage and revocation, and a leaked plain-text copy only exposes one key. This needs an endpoint scoped to the CLI's OAuth grant. |
 | Router stand-ins | Kept as they are: random stand-in credentials for tools that insist on their own key, swapped by the router, never equal to the Kenari key. |
 
@@ -515,9 +518,9 @@ Tier 1 means launch support plus a full canary run. Tier 2 means persistent supp
 | Goose | CLI+desktop · active | ShadowHome `GOOSE_PATH_ROOT` with an owned `custom_providers/kenari.json`; Env-only fallback | OwnedFile `custom_providers/kenari.json` (desktop app) | Chat, Messages | 1 |
 | Aider | CLI · maintenance | Env + Flags `--model-metadata-file` (+ `--model-settings-file`) | none | Chat | 1 |
 | Hermes Agent | CLI · active | ShadowHome `HERMES_HOME` (merged `config.yaml`) | none | Chat, Messages, Responses | 1 |
-| Cline CLI | CLI · active | Env `CLINE_PROVIDER_SETTINGS_PATH` → temp `providers.json` | ToolCommand `cline auth kenari -k … -m …` (shared with the extension) | Chat | 1 |
+| Cline CLI | CLI · active | Env `CLINE_PROVIDER_SETTINGS_PATH` → temp `providers.json` | PatchedFile `~/.cline/data/settings/providers.json` (shared with the extension; `cline auth -k` would put the key on argv) | Chat | 1 |
 | Kilo Code (VS Code, JetBrains) | IDE · active | none | shared Kilo files (above) | as Kilo CLI | 2 |
-| Cline (VS Code) | IDE · active | none | ToolCommand if `cline` is installed, else PatchedFile `providers.json` | Chat | 2 |
+| Cline (VS Code) | IDE · active | none | PatchedFile `providers.json` | Chat | 2 |
 | Zoo Code | IDE · active | none | OwnedFile import JSON + PatchedFile VS Code `settings.json` key `zoo-code.autoImportSettingsPath` | first-class `kenari` provider | 2 |
 | Zed | editor · active | none | PatchedFile `settings.json` `language_models.openai_compatible.kenari` (+ `anthropic_compatible`); key read from `KENARI_API_KEY` | Chat/Responses, Messages (root) | 2 |
 | Copilot in VS Code | IDE · active | none | PatchedFile `chatLanguageModels.json` (vendor `customendpoint`); key: one paste in the UI (default), or a literal header copy with consent | Chat, Responses, Messages (full URL) | 2 |

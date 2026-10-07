@@ -3,3 +3,4 @@ target/
 *.snap.new
 .claude/
 /.dist-tool/
+.review/
