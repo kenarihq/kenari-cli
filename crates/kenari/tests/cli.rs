@@ -1353,6 +1353,56 @@ mod status_check {
         assert_eq!(v["checks"]["router"]["ok"], true, "{v}");
     }
 
+    /// A server that records the request line target of everything it is asked.
+    fn recording_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = seen.clone();
+        let url = canned_server(move |path| {
+            record.lock().unwrap().push(path.to_string());
+            (404, "{}".into())
+        });
+        (url, seen)
+    }
+
+    // R53 / N3: only the origin is probed. A path is not sent, and a URL that carries a
+    // query or userinfo is never requested at all (it may hold a credential).
+    #[test]
+    fn the_native_check_asks_the_origin_only_and_never_requests_a_credential_bearing_url() {
+        let (origin, seen) = recording_server();
+        let (home, _gateway) = configured_home();
+
+        let with_path = format!("{origin}/v1/some/path");
+        check(&home, &with_path, false).success();
+        assert_eq!(*seen.lock().unwrap(), ["/"], "no path is sent");
+        seen.lock().unwrap().clear();
+
+        let key = "kn-testkey1234abcdWXYZ";
+        let host = origin.trim_start_matches("http://");
+        for url in [
+            format!("{origin}/v1?api_key={key}"),
+            format!("http://user:{key}@{host}/v1"),
+            format!("http://{key}@{host}"),
+        ] {
+            let out = check(&home, &url, false).success();
+            let text = stdout(&out);
+            contains(&text, "skipped: the URL carries credentials");
+            lacks(&text, "testkey1234");
+            lacks(&stderr(&out), "testkey1234");
+            let out = check(&home, &url, true).success();
+            let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+            assert_eq!(
+                v["checks"]["native_anthropic"]["skipped"], "the URL carries credentials",
+                "{v}"
+            );
+            assert!(!stdout(&out).contains("testkey1234"));
+        }
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "nothing was requested: {:?}",
+            seen.lock().unwrap()
+        );
+    }
+
     #[test]
     fn a_home_with_no_native_slot_has_no_provider_to_probe() {
         let gateway = fake_gateway();

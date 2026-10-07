@@ -93,6 +93,8 @@ struct Named {
     ok: bool,
     status: Option<u16>,
     error: Option<String>,
+    /// Why nothing was tried. A skipped check did not fail.
+    skipped: Option<&'static str>,
 }
 
 impl Named {
@@ -104,12 +106,17 @@ impl Named {
         if let Some(error) = &self.error {
             value["error"] = json!(error);
         }
+        if let Some(why) = self.skipped {
+            value["skipped"] = json!(why);
+        }
         value
     }
 
     /// `check native_anthropic  ok`, as the Node CLI printed it.
     fn line(&self) -> String {
-        let outcome = if self.ok {
+        let outcome = if let Some(why) = self.skipped {
+            format!("skipped: {why}")
+        } else if self.ok {
             "ok".to_string()
         } else {
             let why = self
@@ -170,12 +177,14 @@ fn extra_checks(ctx: &Ctx, routes: &[Routing]) -> Vec<Named> {
             ok: true,
             status: None,
             error: None,
+            skipped: None,
         },
         Err(error) => Named {
             name: "router",
             ok: false,
             status: None,
             error: Some(error),
+            skipped: None,
         },
     }];
     std::thread::scope(|scope| {
@@ -192,9 +201,35 @@ fn extra_checks(ctx: &Ctx, routes: &[Routing]) -> Vec<Named> {
     checks
 }
 
-/// `HEAD url`, answered within [`CHECK_TIMEOUT`]: anything below 500 means the provider
-/// is there.
+/// What a native check may request: the scheme, host and port of `url` and nothing else
+/// (R53). `Err` says why nothing is requested: a query or userinfo may hold a credential,
+/// and the router refuses such a base URL too.
+fn origin_only(url: &str) -> Result<String, &'static str> {
+    let uri: ureq::http::Uri = url.parse().map_err(|_| "the URL is not valid")?;
+    let (Some(scheme), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
+        return Err("the URL is not valid");
+    };
+    if uri.query().is_some() || authority.as_str().contains('@') {
+        return Err("the URL carries credentials");
+    }
+    Ok(format!("{scheme}://{}/", authority.as_str()))
+}
+
+/// `HEAD` the origin of `url`, answered within [`CHECK_TIMEOUT`]: anything below 500
+/// means the provider is there.
 fn reachable(name: &'static str, url: &str) -> Named {
+    let url = match origin_only(url) {
+        Ok(origin) => origin,
+        Err(why) => {
+            return Named {
+                name,
+                ok: true,
+                status: None,
+                error: None,
+                skipped: Some(why),
+            }
+        }
+    };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(CHECK_TIMEOUT))
         .http_status_as_error(false)
@@ -203,7 +238,7 @@ fn reachable(name: &'static str, url: &str) -> Named {
         .user_agent(kenari_core::gateway::user_agent())
         .build()
         .into();
-    match agent.head(url).call() {
+    match agent.head(&url).call() {
         Ok(response) => {
             let code = response.status().as_u16();
             Named {
@@ -211,6 +246,7 @@ fn reachable(name: &'static str, url: &str) -> Named {
                 ok: code < 500,
                 status: Some(code),
                 error: None,
+                skipped: None,
             }
         }
         Err(e) => Named {
@@ -221,6 +257,7 @@ fn reachable(name: &'static str, url: &str) -> Named {
                 ureq::Error::Timeout(_) => "timeout".to_string(),
                 other => other.to_string(),
             }),
+            skipped: None,
         },
     }
 }
