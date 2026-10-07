@@ -2,3 +2,177 @@
 //! `GET /v1/models` from a fixture, answers `/v1/chat/completions`, `/v1/responses`
 //! and `/v1/messages` (streaming and not) with scripted replies, including a tool
 //! call and an image round trip, and records every request for assertions.
+//!
+//! The server runs on its own thread with its own tokio runtime, so callers (plain
+//! `#[test]` functions, the canary driver) need no async runtime of their own.
+//!
+//! What it mimics from the real gateway (docs: errors, streaming, authentication):
+//! - `GET /v1/models` is public; every other route needs `Authorization: Bearer kn-...`
+//!   or `x-api-key: kn-...`. Failures are plain-text 401 (`missing authorization` /
+//!   `invalid key`), not JSON, exactly as the real gateway answers.
+//! - A model id absent from the fixture is a 400 `model_not_found`, in the OpenAI error
+//!   shape on Chat and Responses and the Anthropic shape on Messages.
+//! - Streams use the real event sets, so a client that needs an event the gateway never
+//!   sends fails here first.
+
+mod inspect;
+mod record;
+mod server;
+pub mod wire;
+
+use std::io;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use serde_json::Value;
+use tokio::sync::oneshot;
+
+pub use record::Recorded;
+pub use wire::Wire;
+
+/// How the gateway answers chat requests.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Script {
+    /// Always answer with this text.
+    Text(String),
+    /// Answer the first request with a call to `name`, then answer the follow-up
+    /// request (the one whose last turn is the tool result) with
+    /// `tool result received: <result text>`. A request that declares no tools cannot
+    /// be answered with a tool call, so it gets plain text instead; that keeps a
+    /// harness's tool-less side requests (titles, summaries) from breaking.
+    ToolCall { name: String, arguments: Value },
+    /// Describe the request: `model=<id> image=<true|false> tools=<n>`.
+    Echo,
+}
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Body of `GET /v1/models`, served verbatim. Its `data[].id` values are the
+    /// models the chat routes accept.
+    pub models_fixture: Value,
+    pub script: Script,
+}
+
+/// Fluent start-up for callers that need a fixed port or a JSONL record file.
+#[derive(Debug, Clone)]
+pub struct FakeGateway {
+    options: Options,
+    port: u16,
+    record_to: Option<PathBuf>,
+}
+
+impl FakeGateway {
+    /// Bind `127.0.0.1:0` and serve. Panics when loopback cannot be bound, which only
+    /// happens when the machine is out of ports; use [`FakeGateway::builder`] to handle it.
+    pub fn start(options: Options) -> Handle {
+        Self::builder(options)
+            .spawn()
+            .expect("kenari-fakegw: cannot bind 127.0.0.1:0")
+    }
+
+    pub fn builder(options: Options) -> Self {
+        Self {
+            options,
+            port: 0,
+            record_to: None,
+        }
+    }
+
+    /// Listen on this port instead of an ephemeral one (0 means ephemeral).
+    pub fn port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// Append every request to this file as one JSON object per line, flushed per
+    /// request so a killed process loses nothing. The file is truncated at start.
+    pub fn record_to(mut self, path: impl Into<PathBuf>) -> Self {
+        self.record_to = Some(path.into());
+        self
+    }
+
+    pub fn spawn(self) -> io::Result<Handle> {
+        let listener = std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], self.port)))?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
+        let state = Arc::new(server::Shared::new(self.options, self.record_to)?);
+
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let served = state.clone();
+        let thread = std::thread::Builder::new()
+            .name("kenari-fakegw".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("kenari-fakegw: tokio runtime");
+                rt.block_on(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener)
+                        .expect("kenari-fakegw: adopt listener");
+                    // Not a graceful shutdown: a client holding an idle keep-alive
+                    // connection (or a half-read stream) must not make shutdown hang.
+                    tokio::select! {
+                        _ = server::serve(listener, served) => {}
+                        _ = stop_rx => {}
+                    }
+                });
+            })?;
+
+        Ok(Handle {
+            addr,
+            state,
+            stop: Some(stop_tx),
+            thread: Some(thread),
+        })
+    }
+}
+
+/// A running fake gateway. Dropping it shuts the server down.
+pub struct Handle {
+    addr: SocketAddr,
+    state: Arc<server::Shared>,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Handle {
+    /// Origin without a trailing slash and without `/v1`, e.g. `http://127.0.0.1:41233`.
+    /// OpenAI-style clients append `/v1` themselves; Anthropic SDKs use the origin.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
+    /// Every request received so far, oldest first, including rejected ones.
+    pub fn requests(&self) -> Vec<Recorded> {
+        self.state.requests()
+    }
+
+    pub fn shutdown(mut self) {
+        self.stop_and_join();
+    }
+
+    fn stop_and_join(&mut self) {
+        if let Some(tx) = self.stop.take() {
+            // The receiver is gone only if the server thread already exited.
+            let _ = tx.send(());
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
+#[cfg(test)]
+mod tests;

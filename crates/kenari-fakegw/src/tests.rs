@@ -1,0 +1,951 @@
+//! Drives every route with raw HTTP over a plain `TcpStream` and parses the SSE by
+//! hand, so the tests see exactly the bytes a real client would, with no HTTP client
+//! library smoothing anything over.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+use serde_json::{json, Value};
+
+use crate::{FakeGateway, Handle, Options, Script};
+
+const KEY: &str = "kn-test-key";
+
+fn fixture() -> Value {
+    json!({"object": "list", "data": [
+        {"id": "glm-5", "object": "model"},
+        {"id": "claude-sonnet-x", "object": "model"},
+    ]})
+}
+
+fn gateway(script: Script) -> Handle {
+    FakeGateway::start(Options {
+        models_fixture: fixture(),
+        script,
+    })
+}
+
+struct Resp {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Resp {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("not JSON ({e}): {}", self.body))
+    }
+
+    /// `(event name, data)` per frame.
+    fn sse(&self) -> Vec<(Option<String>, String)> {
+        self.body
+            .split("\n\n")
+            .filter(|f| !f.trim().is_empty())
+            .map(|frame| {
+                let mut event = None;
+                let mut data = Vec::new();
+                for line in frame.lines() {
+                    if let Some(e) = line.strip_prefix("event: ") {
+                        event = Some(e.to_owned());
+                    } else if let Some(d) = line.strip_prefix("data: ") {
+                        data.push(d.to_owned());
+                    }
+                }
+                (event, data.join("\n"))
+            })
+            .collect()
+    }
+
+    fn sse_json(&self) -> Vec<(String, Value)> {
+        self.sse()
+            .into_iter()
+            .map(|(e, d)| (e.unwrap_or_default(), serde_json::from_str(&d).unwrap()))
+            .collect()
+    }
+}
+
+fn dechunk(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    loop {
+        let Some((size_line, after)) = rest.split_once("\r\n") else {
+            return out;
+        };
+        let size = usize::from_str_radix(size_line.trim(), 16).expect("chunk size");
+        if size == 0 {
+            return out;
+        }
+        out.push_str(&after[..size]);
+        rest = &after[size + 2..];
+    }
+}
+
+fn request(
+    gw: &Handle,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Resp {
+    let mut s = TcpStream::connect(("127.0.0.1", gw.port())).unwrap();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if let Some(b) = body {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            b.len()
+        ));
+    }
+    req.push_str("\r\n");
+    req.push_str(body.unwrap_or(""));
+    s.write_all(req.as_bytes()).unwrap();
+
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let raw = String::from_utf8(raw).unwrap();
+    let (head, body) = raw.split_once("\r\n\r\n").expect("http head");
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .unwrap()
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        .collect();
+    let chunked = headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v.contains("chunked"));
+    Resp {
+        status,
+        headers,
+        body: if chunked {
+            dechunk(body)
+        } else {
+            body.to_owned()
+        },
+    }
+}
+
+fn post(gw: &Handle, path: &str, body: &Value) -> Resp {
+    let auth = format!("Bearer {KEY}");
+    request(
+        gw,
+        "POST",
+        path,
+        &[("Authorization", &auth)],
+        Some(&body.to_string()),
+    )
+}
+
+fn post_messages(gw: &Handle, body: &Value) -> Resp {
+    request(
+        gw,
+        "POST",
+        "/v1/messages",
+        &[("x-api-key", KEY)],
+        Some(&body.to_string()),
+    )
+}
+
+fn tool_script() -> Script {
+    Script::ToolCall {
+        name: "read_file".into(),
+        arguments: json!({"path": "src/main.rs", "note": "héllo ☺️"}),
+    }
+}
+
+fn tools() -> Value {
+    json!([{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}])
+}
+
+// ---------------------------------------------------------------- models and auth
+
+#[test]
+fn models_is_public_and_served_verbatim() {
+    let gw = gateway(Script::Echo);
+    let r = request(&gw, "GET", "/v1/models", &[], None);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("content-type"), Some("application/json"));
+    assert_eq!(r.json(), fixture());
+}
+
+#[test]
+fn url_has_no_trailing_slash_and_no_v1() {
+    let gw = gateway(Script::Echo);
+    assert_eq!(gw.url(), format!("http://127.0.0.1:{}", gw.port()));
+}
+
+#[test]
+fn missing_key_is_a_plain_text_401_on_every_chat_route() {
+    // The real gateway answers 401 with plain text, not JSON (docs/errors.md).
+    let gw = gateway(Script::Echo);
+    for path in ["/v1/chat/completions", "/v1/responses", "/v1/messages"] {
+        let r = request(&gw, "POST", path, &[], Some(r#"{"model":"glm-5"}"#));
+        assert_eq!(r.status, 401, "{path}");
+        assert_eq!(r.body, "missing authorization", "{path}");
+        assert!(r.header("content-type").unwrap().starts_with("text/plain"));
+    }
+}
+
+#[test]
+fn keys_without_the_kn_prefix_are_rejected() {
+    let gw = gateway(Script::Echo);
+    let body = r#"{"model":"glm-5"}"#;
+    let bad = [
+        ("Authorization", "Bearer sk-abc"),
+        ("Authorization", "Bearer kn-"),
+        ("Authorization", "Bearer "),
+        ("x-api-key", "sk-abc"),
+        ("Authorization", "Basic a24tYWJj"),
+    ];
+    for (k, v) in bad {
+        let r = request(&gw, "POST", "/v1/chat/completions", &[(k, v)], Some(body));
+        assert_eq!(
+            (r.status, r.body.as_str()),
+            (401, "invalid key"),
+            "{k}: {v}"
+        );
+    }
+}
+
+#[test]
+fn a_bad_bearer_is_not_rescued_by_a_good_x_api_key() {
+    let gw = gateway(Script::Echo);
+    let r = request(
+        &gw,
+        "POST",
+        "/v1/chat/completions",
+        &[("Authorization", "Bearer nope"), ("x-api-key", KEY)],
+        Some(r#"{"model":"glm-5"}"#),
+    );
+    assert_eq!(r.status, 401);
+}
+
+#[test]
+fn both_auth_styles_work_on_every_chat_route() {
+    let gw = gateway(Script::Echo);
+    for path in ["/v1/chat/completions", "/v1/responses", "/v1/messages"] {
+        for (k, v) in [
+            ("Authorization", "Bearer kn-abc"),
+            ("authorization", "bearer kn-abc"),
+            ("x-api-key", "kn-abc"),
+        ] {
+            let r = request(&gw, "POST", path, &[(k, v)], Some(r#"{"model":"glm-5"}"#));
+            assert_eq!(r.status, 200, "{path} {k}");
+        }
+    }
+}
+
+// ------------------------------------------------------------------------- errors
+
+#[test]
+fn unknown_model_is_400_model_not_found_in_openai_shape() {
+    let gw = gateway(Script::Echo);
+    for path in ["/v1/chat/completions", "/v1/responses"] {
+        let r = post(&gw, path, &json!({"model": "gpt-nope", "stream": true}));
+        assert_eq!(r.status, 400, "{path}");
+        let e = &r.json()["error"];
+        assert_eq!(e["code"], "model_not_found");
+        assert_eq!(e["type"], "model_not_found");
+        assert_eq!(e["param"], Value::Null);
+        assert!(e["message"].as_str().unwrap().contains("gpt-nope"));
+        assert!(e["message"].as_str().unwrap().contains("GET /v1/models"));
+    }
+}
+
+#[test]
+fn unknown_model_on_messages_uses_the_anthropic_shape() {
+    let gw = gateway(Script::Echo);
+    let r = post_messages(
+        &gw,
+        &json!({"model": "gpt-nope", "max_tokens": 8, "messages": []}),
+    );
+    assert_eq!(r.status, 400);
+    let v = r.json();
+    assert_eq!(v["type"], "error");
+    assert_eq!(v["error"]["type"], "not_found_error");
+    assert!(
+        v["error"].get("code").is_none(),
+        "Messages errors have no `code`"
+    );
+}
+
+#[test]
+fn missing_model_and_bad_json_are_400_bad_request() {
+    let gw = gateway(Script::Echo);
+    let r = post(&gw, "/v1/chat/completions", &json!({"messages": []}));
+    assert_eq!(r.status, 400);
+    assert_eq!(r.json()["error"]["code"], "bad_request");
+
+    let auth = format!("Bearer {KEY}");
+    let r = request(
+        &gw,
+        "POST",
+        "/v1/messages",
+        &[("Authorization", &auth)],
+        Some("{not json"),
+    );
+    assert_eq!(r.status, 400);
+    assert_eq!(r.json()["error"]["type"], "invalid_request_error");
+}
+
+#[test]
+fn unknown_route_is_404_json() {
+    let gw = gateway(Script::Echo);
+    let r = request(&gw, "POST", "/v1/nope", &[], None);
+    assert_eq!(r.status, 404);
+    assert_eq!(r.json()["error"]["code"], "not_found");
+}
+
+// -------------------------------------------------------------------- Chat format
+
+#[test]
+fn chat_text_non_streaming() {
+    let gw = gateway(Script::Text("pong".into()));
+    let r = post(
+        &gw,
+        "/v1/chat/completions",
+        &json!({"model": "glm-5", "messages": [{"role": "user", "content": "ping"}]}),
+    );
+    assert_eq!(r.status, 200);
+    assert!(r.header("request-id").is_some());
+    let v = r.json();
+    assert_eq!(v["object"], "chat.completion");
+    assert_eq!(v["model"], "glm-5");
+    assert_eq!(
+        v["choices"][0]["message"],
+        json!({"role": "assistant", "content": "pong"})
+    );
+    assert_eq!(v["choices"][0]["finish_reason"], "stop");
+    let u = &v["usage"];
+    assert_eq!(
+        u["total_tokens"].as_u64().unwrap(),
+        u["prompt_tokens"].as_u64().unwrap() + u["completion_tokens"].as_u64().unwrap()
+    );
+}
+
+#[test]
+fn chat_text_stream_matches_documented_shape() {
+    let gw = gateway(Script::Text("1, 2, 3 and then some more words".into()));
+    let r = post(
+        &gw,
+        "/v1/chat/completions",
+        &json!({"model": "glm-5", "stream": true, "messages": []}),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("content-type"), Some("text/event-stream"));
+    assert_eq!(r.header("cache-control"), Some("no-cache, no-transform"));
+    assert_eq!(r.header("x-accel-buffering"), Some("no"));
+
+    let frames = r.sse();
+    assert!(
+        frames.iter().all(|(event, _)| event.is_none()),
+        "Chat frames are data-only"
+    );
+    assert_eq!(frames.last().unwrap().1, "[DONE]");
+
+    let chunks: Vec<Value> = frames[..frames.len() - 1]
+        .iter()
+        .map(|(_, d)| serde_json::from_str(d).unwrap())
+        .collect();
+    assert_eq!(chunks[0]["choices"][0]["delta"]["role"], "assistant");
+    assert!(chunks
+        .iter()
+        .all(|c| c["object"] == "chat.completion.chunk" && c["id"] == chunks[0]["id"]));
+    let text: String = chunks
+        .iter()
+        .filter_map(|c| c["choices"][0]["delta"]["content"].as_str())
+        .collect();
+    assert_eq!(text, "1, 2, 3 and then some more words");
+    assert!(chunks.len() > 3, "text is delivered in several deltas");
+
+    let last = chunks.last().unwrap();
+    assert_eq!(last["choices"][0]["delta"], json!({}));
+    assert_eq!(last["choices"][0]["finish_reason"], "stop");
+    assert!(last["usage"]["completion_tokens"].as_u64().unwrap() > 0);
+    // usage rides only on the last chunk, never on its own chunk with empty `choices`
+    assert!(chunks[..chunks.len() - 1]
+        .iter()
+        .all(|c| c.get("usage").is_none()));
+}
+
+#[test]
+fn chat_tool_call_then_follow_up_text() {
+    let gw = gateway(tool_script());
+    let first = json!({"model": "glm-5", "stream": true, "tools": tools(),
+                       "messages": [{"role": "user", "content": "read it"}]});
+    let r = post(&gw, "/v1/chat/completions", &first);
+    let chunks: Vec<Value> = r
+        .sse()
+        .iter()
+        .filter(|(_, d)| d != "[DONE]")
+        .map(|(_, d)| serde_json::from_str(d).unwrap())
+        .collect();
+
+    let opening = &chunks[1]["choices"][0]["delta"]["tool_calls"][0];
+    assert_eq!(opening["index"], 0);
+    assert_eq!(opening["type"], "function");
+    assert_eq!(opening["function"]["name"], "read_file");
+    assert_eq!(opening["function"]["arguments"], "");
+    let call_id = opening["id"].as_str().unwrap().to_owned();
+
+    let args: String = chunks[2..]
+        .iter()
+        .filter_map(|c| c["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"].as_str())
+        .collect();
+    let args: Value = serde_json::from_str(&args).unwrap();
+    assert_eq!(args, json!({"path": "src/main.rs", "note": "héllo ☺️"}));
+    assert_eq!(
+        chunks.last().unwrap()["choices"][0]["finish_reason"],
+        "tool_calls"
+    );
+
+    // The follow-up carries the tool result as its last turn.
+    let second = json!({"model": "glm-5", "tools": tools(), "messages": [
+        {"role": "user", "content": "read it"},
+        {"role": "assistant", "content": null, "tool_calls": [{"id": call_id, "type": "function",
+            "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": call_id, "content": "fn main() {}"}]});
+    let v = post(&gw, "/v1/chat/completions", &second).json();
+    assert_eq!(v["choices"][0]["finish_reason"], "stop");
+    assert_eq!(
+        v["choices"][0]["message"]["content"],
+        "tool result received: fn main() {}"
+    );
+}
+
+#[test]
+fn chat_tool_call_non_streaming() {
+    let gw = gateway(tool_script());
+    let v = post(
+        &gw,
+        "/v1/chat/completions",
+        &json!({"model": "glm-5", "tools": tools(), "messages": []}),
+    )
+    .json();
+    let c = &v["choices"][0];
+    assert_eq!(c["finish_reason"], "tool_calls");
+    assert_eq!(c["message"]["content"], Value::Null);
+    let call = &c["message"]["tool_calls"][0];
+    assert_eq!(call["function"]["name"], "read_file");
+    // OpenAI carries arguments as a JSON *string*.
+    let args: Value =
+        serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(args["path"], "src/main.rs");
+}
+
+#[test]
+fn tool_script_without_declared_tools_answers_text() {
+    // Harnesses send tool-less side requests (titles, summaries); a tool call there
+    // would break them.
+    let gw = gateway(tool_script());
+    let v = post(
+        &gw,
+        "/v1/chat/completions",
+        &json!({"model": "glm-5", "messages": []}),
+    )
+    .json();
+    assert_eq!(v["choices"][0]["finish_reason"], "stop");
+}
+
+#[test]
+fn a_new_user_turn_after_an_old_tool_result_gets_a_fresh_tool_call() {
+    let gw = gateway(tool_script());
+    let body = json!({"model": "glm-5", "tools": tools(), "messages": [
+        {"role": "tool", "tool_call_id": "c", "content": "old"},
+        {"role": "user", "content": "again"}]});
+    let v = post(&gw, "/v1/chat/completions", &body).json();
+    assert_eq!(v["choices"][0]["finish_reason"], "tool_calls");
+}
+
+// --------------------------------------------------------------- Responses format
+
+#[test]
+fn responses_text_non_streaming_has_the_fields_sdks_require() {
+    let gw = gateway(Script::Text("pong".into()));
+    let v = post(
+        &gw,
+        "/v1/responses",
+        &json!({"model": "glm-5", "input": "ping"}),
+    )
+    .json();
+    assert_eq!(v["object"], "response");
+    assert_eq!(v["status"], "completed");
+    for required in [
+        "id",
+        "created_at",
+        "model",
+        "output",
+        "parallel_tool_calls",
+        "tool_choice",
+        "tools",
+        "usage",
+    ] {
+        assert!(v.get(required).is_some(), "missing {required}");
+    }
+    let item = &v["output"][0];
+    assert_eq!(item["type"], "message");
+    assert_eq!(
+        item["content"][0],
+        json!({"type": "output_text", "text": "pong", "annotations": []})
+    );
+    assert_eq!(v["usage"]["input_tokens_details"]["cached_tokens"], 0);
+}
+
+#[test]
+fn responses_text_stream_event_names_and_sequence() {
+    let gw = gateway(Script::Text("hello there, friend".into()));
+    let r = post(
+        &gw,
+        "/v1/responses",
+        &json!({"model": "glm-5", "stream": true, "input": "hi"}),
+    );
+    assert_eq!(r.header("content-type"), Some("text/event-stream"));
+    let events = r.sse_json();
+
+    let names: Vec<&str> = events.iter().map(|(e, _)| e.as_str()).collect();
+    assert_eq!(names.first(), Some(&"response.created"));
+    assert_eq!(names[1], "response.output_item.added");
+    assert_eq!(names[names.len() - 2], "response.output_item.done");
+    assert_eq!(names.last(), Some(&"response.completed"));
+    // the gateway never sends these (docs/streaming.md)
+    for absent in [
+        "response.in_progress",
+        "response.content_part.added",
+        "response.output_text.done",
+    ] {
+        assert!(!names.contains(&absent), "{absent} must not be sent");
+    }
+
+    for (i, (event, data)) in events.iter().enumerate() {
+        assert_eq!(data["type"], event.as_str());
+        assert_eq!(data["sequence_number"], i);
+    }
+    let text: String = events
+        .iter()
+        .filter(|(e, _)| e == "response.output_text.delta")
+        .map(|(_, d)| d["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(text, "hello there, friend");
+
+    assert_eq!(events[0].1["response"]["status"], "in_progress");
+    let done = &events.last().unwrap().1["response"];
+    assert_eq!(done["status"], "completed");
+    assert_eq!(
+        done["output"][0]["content"][0]["text"],
+        "hello there, friend"
+    );
+    assert!(done["usage"]["output_tokens"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn responses_tool_call_stream_then_follow_up() {
+    let gw = gateway(tool_script());
+    let tools =
+        json!([{"type": "function", "name": "read_file", "parameters": {"type": "object"}}]);
+    let r = post(
+        &gw,
+        "/v1/responses",
+        &json!({"model": "glm-5", "stream": true, "tools": tools, "input": "go"}),
+    );
+    let events = r.sse_json();
+
+    assert_eq!(events[1].1["item"]["type"], "function_call");
+    assert_eq!(events[1].1["item"]["name"], "read_file");
+    let args: String = events
+        .iter()
+        .filter(|(e, _)| e == "response.function_call_arguments.delta")
+        .map(|(_, d)| d["delta"].as_str().unwrap())
+        .collect();
+    let done = events
+        .iter()
+        .find(|(e, _)| e == "response.function_call_arguments.done")
+        .unwrap();
+    assert_eq!(done.1["arguments"], args.as_str());
+    assert_eq!(
+        serde_json::from_str::<Value>(&args).unwrap()["path"],
+        "src/main.rs"
+    );
+    let item_done = events
+        .iter()
+        .find(|(e, _)| e == "response.output_item.done")
+        .unwrap();
+    let call_id = item_done.1["item"]["call_id"].as_str().unwrap();
+
+    let follow = json!({"model": "glm-5", "tools": tools, "input": [
+        {"role": "user", "content": "go"},
+        {"type": "function_call", "call_id": call_id, "name": "read_file", "arguments": args},
+        {"type": "function_call_output", "call_id": call_id, "output": "contents"}]});
+    let v = post(&gw, "/v1/responses", &follow).json();
+    assert_eq!(
+        v["output"][0]["content"][0]["text"],
+        "tool result received: contents"
+    );
+}
+
+// ---------------------------------------------------------------- Messages format
+
+#[test]
+fn messages_text_non_streaming() {
+    let gw = gateway(Script::Text("pong".into()));
+    let v = post_messages(
+        &gw,
+        &json!({"model": "claude-sonnet-x", "max_tokens": 16,
+        "messages": [{"role": "user", "content": "ping"}]}),
+    )
+    .json();
+    assert_eq!(v["type"], "message");
+    assert_eq!(v["role"], "assistant");
+    assert_eq!(v["content"], json!([{"type": "text", "text": "pong"}]));
+    assert_eq!(v["stop_reason"], "end_turn");
+    assert_eq!(v["stop_sequence"], Value::Null);
+    assert!(v["usage"]["input_tokens"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn messages_text_stream_event_order() {
+    let gw = gateway(Script::Text("one two three four".into()));
+    let r = post_messages(
+        &gw,
+        &json!({"model": "claude-sonnet-x", "max_tokens": 16, "stream": true, "messages": []}),
+    );
+    let events = r.sse_json();
+    let names: Vec<&str> = events.iter().map(|(e, _)| e.as_str()).collect();
+
+    assert_eq!(
+        &names[..4],
+        [
+            "message_start",
+            "ping",
+            "content_block_start",
+            "content_block_delta"
+        ]
+    );
+    assert_eq!(
+        &names[names.len() - 3..],
+        ["content_block_stop", "message_delta", "message_stop"]
+    );
+    for (event, data) in &events {
+        assert_eq!(
+            data["type"],
+            event.as_str(),
+            "data.type mirrors the event name"
+        );
+    }
+    assert_eq!(events[0].1["message"]["usage"]["output_tokens"], 0);
+    assert_eq!(events[0].1["message"]["stop_reason"], Value::Null);
+    let text: String = events
+        .iter()
+        .filter(|(e, _)| e == "content_block_delta")
+        .map(|(_, d)| d["delta"]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(text, "one two three four");
+    let delta = &events[events.len() - 2].1;
+    assert_eq!(delta["delta"]["stop_reason"], "end_turn");
+    assert!(delta["usage"]["output_tokens"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn messages_tool_use_stream_then_follow_up() {
+    let gw = gateway(tool_script());
+    let tools = json!([{"name": "read_file", "input_schema": {"type": "object"}}]);
+    let r = post_messages(
+        &gw,
+        &json!({"model": "claude-sonnet-x", "max_tokens": 16, "stream": true,
+        "tools": tools, "messages": [{"role": "user", "content": "go"}]}),
+    );
+    let events = r.sse_json();
+
+    let start = &events
+        .iter()
+        .find(|(e, _)| e == "content_block_start")
+        .unwrap()
+        .1["content_block"];
+    assert_eq!(start["type"], "tool_use");
+    assert_eq!(start["name"], "read_file");
+    assert_eq!(
+        start["input"],
+        json!({}),
+        "input starts empty; the deltas carry the real one"
+    );
+    let tool_use_id = start["id"].as_str().unwrap();
+    let json_text: String = events
+        .iter()
+        .filter(|(e, _)| e == "content_block_delta")
+        .map(|(_, d)| {
+            assert_eq!(d["delta"]["type"], "input_json_delta");
+            d["delta"]["partial_json"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(
+        serde_json::from_str::<Value>(&json_text).unwrap()["path"],
+        "src/main.rs"
+    );
+    assert_eq!(
+        events[events.len() - 2].1["delta"]["stop_reason"],
+        "tool_use"
+    );
+
+    let follow = json!({"model": "claude-sonnet-x", "max_tokens": 16, "tools": tools, "messages": [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": tool_use_id, "name": "read_file", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_use_id, "content": "contents"}]}]});
+    let v = post_messages(&gw, &follow).json();
+    assert_eq!(v["stop_reason"], "end_turn");
+    assert_eq!(v["content"][0]["text"], "tool result received: contents");
+}
+
+#[test]
+fn messages_tool_use_non_streaming_input_is_an_object() {
+    let gw = gateway(tool_script());
+    let v = post_messages(
+        &gw,
+        &json!({"model": "claude-sonnet-x", "max_tokens": 16,
+        "tools": [{"name": "read_file"}], "messages": []}),
+    )
+    .json();
+    assert_eq!(v["stop_reason"], "tool_use");
+    assert_eq!(v["content"][0]["type"], "tool_use");
+    assert_eq!(v["content"][0]["input"]["path"], "src/main.rs");
+}
+
+// ----------------------------------------------------------------------- Echo
+
+#[test]
+fn echo_reports_model_image_and_tool_count_on_every_wire() {
+    let gw = gateway(Script::Echo);
+    let png = "data:image/png;base64,iVBORw0KGgo=";
+
+    let chat = |image: bool| {
+        let mut content = vec![json!({"type": "text", "text": "what is this"})];
+        if image {
+            content.push(json!({"type": "image_url", "image_url": {"url": png}}));
+        }
+        let v = post(
+            &gw,
+            "/v1/chat/completions",
+            &json!({"model": "glm-5", "tools": [{}, {}],
+            "messages": [{"role": "user", "content": content}]}),
+        )
+        .json();
+        v["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(chat(true), "model=glm-5 image=true tools=2");
+    assert_eq!(chat(false), "model=glm-5 image=false tools=2");
+
+    let v = post(
+        &gw,
+        "/v1/responses",
+        &json!({"model": "glm-5", "input": [
+        {"role": "user", "content": [{"type": "input_image", "image_url": png}]}]}),
+    )
+    .json();
+    assert_eq!(
+        v["output"][0]["content"][0]["text"],
+        "model=glm-5 image=true tools=0"
+    );
+
+    let v = post_messages(
+        &gw,
+        &json!({"model": "claude-sonnet-x", "max_tokens": 8, "tools": [{}],
+        "messages": [{"role": "user", "content": [{"type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}]}]}),
+    )
+    .json();
+    assert_eq!(
+        v["content"][0]["text"],
+        "model=claude-sonnet-x image=true tools=1"
+    );
+}
+
+#[test]
+fn echo_streams_too() {
+    let gw = gateway(Script::Echo);
+    let r = post(
+        &gw,
+        "/v1/chat/completions",
+        &json!({"model": "glm-5", "stream": true, "messages": []}),
+    );
+    let text: String = r
+        .sse()
+        .iter()
+        .filter(|(_, d)| d != "[DONE]")
+        .filter_map(|(_, d)| {
+            serde_json::from_str::<Value>(d).unwrap()["choices"][0]["delta"]["content"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(text, "model=glm-5 image=false tools=0");
+}
+
+// ------------------------------------------------------------------- recording
+
+#[test]
+fn requests_records_method_path_headers_body_and_status_in_order() {
+    let gw = gateway(Script::Text("x".into()));
+    request(
+        &gw,
+        "GET",
+        "/v1/models?probe=1",
+        &[("User-Agent", "canary/1")],
+        None,
+    );
+    post(
+        &gw,
+        "/v1/chat/completions",
+        &json!({"model": "glm-5", "messages": []}),
+    );
+    request(
+        &gw,
+        "POST",
+        "/v1/messages",
+        &[],
+        Some(r#"{"model":"glm-5"}"#),
+    );
+    post(&gw, "/v1/responses", &json!({"model": "nope"}));
+
+    let rec = gw.requests();
+    assert_eq!(rec.len(), 4);
+    assert_eq!(
+        (rec[0].method.as_str(), rec[0].path.as_str(), rec[0].status),
+        ("GET", "/v1/models", 200)
+    );
+    assert_eq!(rec[0].header("USER-AGENT"), Some("canary/1"));
+    assert_eq!(rec[0].body_json, Value::Null);
+
+    assert_eq!(rec[1].path, "/v1/chat/completions");
+    assert_eq!(rec[1].header("authorization"), Some("Bearer kn-test-key"));
+    assert_eq!(rec[1].body_json["model"], "glm-5");
+    assert_eq!(rec[1].status, 200);
+
+    // rejected requests are recorded too: the canary asserts on what a harness sent
+    assert_eq!((rec[2].path.as_str(), rec[2].status), ("/v1/messages", 401));
+    assert_eq!(rec[2].body_json["model"], "glm-5");
+    assert_eq!(rec[3].status, 400);
+}
+
+#[test]
+fn a_request_is_visible_as_soon_as_its_reply_has_been_read() {
+    let gw = gateway(Script::Text("x".into()));
+    for i in 1..=5 {
+        post(
+            &gw,
+            "/v1/chat/completions",
+            &json!({"model": "glm-5", "stream": true, "messages": []}),
+        );
+        assert_eq!(gw.requests().len(), i);
+    }
+}
+
+#[test]
+fn record_file_gets_one_json_line_per_request_and_is_truncated_at_start() {
+    let dir = std::env::temp_dir().join(format!("kenari-fakegw-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.jsonl");
+    std::fs::write(&path, "stale line\n").unwrap();
+
+    let gw = FakeGateway::builder(Options {
+        models_fixture: fixture(),
+        script: Script::Echo,
+    })
+    .record_to(&path)
+    .spawn()
+    .unwrap();
+    request(&gw, "GET", "/v1/models", &[], None);
+    post(
+        &gw,
+        "/v1/chat/completions",
+        &json!({"model": "glm-5", "messages": []}),
+    );
+
+    // flushed per request: readable while the gateway is still running
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<crate::Recorded> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines, gw.requests());
+    assert_eq!(lines.len(), 2);
+    gw.shutdown();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn record_file_in_a_missing_directory_fails_with_the_path_in_the_message() {
+    let err = FakeGateway::builder(Options {
+        models_fixture: fixture(),
+        script: Script::Echo,
+    })
+    .record_to("/nonexistent-kenari-dir/out.jsonl")
+    .spawn()
+    .err()
+    .expect("must fail");
+    assert!(
+        err.to_string()
+            .contains("/nonexistent-kenari-dir/out.jsonl"),
+        "{err}"
+    );
+}
+
+// ------------------------------------------------------------------- lifecycle
+
+#[test]
+fn shutdown_stops_listening_and_instances_are_independent() {
+    let a = gateway(Script::Text("a".into()));
+    let b = gateway(Script::Text("b".into()));
+    assert_ne!(a.port(), b.port());
+    post(
+        &a,
+        "/v1/chat/completions",
+        &json!({"model": "glm-5", "messages": []}),
+    );
+    assert_eq!((a.requests().len(), b.requests().len()), (1, 0));
+
+    let port = a.port();
+    a.shutdown();
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    assert_eq!(request(&b, "GET", "/v1/models", &[], None).status, 200);
+}
+
+#[test]
+fn shutdown_does_not_hang_on_an_idle_keep_alive_connection() {
+    let gw = gateway(Script::Echo);
+    let mut idle = TcpStream::connect(("127.0.0.1", gw.port())).unwrap();
+    idle.write_all(b"GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let mut buf = [0u8; 64];
+    let _ = idle.read(&mut buf).unwrap();
+    gw.shutdown();
+}
+
+#[test]
+fn explicit_port_is_honoured_and_a_taken_port_is_an_error() {
+    let a = gateway(Script::Echo);
+    let err = FakeGateway::builder(Options {
+        models_fixture: fixture(),
+        script: Script::Echo,
+    })
+    .port(a.port())
+    .spawn()
+    .err()
+    .expect("port is taken");
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+}

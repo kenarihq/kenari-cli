@@ -24,6 +24,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 url = { version = "2", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "macros", "signal", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
