@@ -148,11 +148,10 @@ pub fn ensure_private_dir_reporting(dir: &Path) -> Result<Option<String>> {
         )
     })?;
     #[cfg(unix)]
-    {
-        return tighten(dir);
-    }
+    let warning = tighten(dir)?;
     #[cfg(not(unix))]
-    Ok(None)
+    let warning = None;
+    Ok(warning)
 }
 
 #[cfg(unix)]
