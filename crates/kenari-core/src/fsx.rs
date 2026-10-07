@@ -12,7 +12,8 @@
 //!   for a moment (PermissionDenied, and raw errors 32 and 33).
 //!
 //! Directories kenari owns are made private with [`ensure_private_dir`]: mode 0700,
-//! tightened when they already exist. Arbitrary ancestors are never touched.
+//! tightened when they already exist. Arbitrary ancestors are never touched, and a
+//! directory that is a symlink is checked and warned about, never chmodded (R18).
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -120,7 +121,19 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: Mode) -> Result<()> {
 /// Create `dir` (and missing parents, all 0700 on Unix) and make sure `dir` itself is
 /// 0700. For directories kenari owns: its config, cache and state directories and the
 /// run directories under them. Never call it on a directory that belongs to the user.
+///
+/// A `dir` that is a symlink is never chmodded (R18): the target may be a directory
+/// somebody else owns and shares. kenari checks the target's mode instead and prints a
+/// warning to stderr, once per path per process, when it is not 0700.
 pub fn ensure_private_dir(dir: &Path) -> Result<()> {
+    if let Some(warning) = ensure_private_dir_reporting(dir)? {
+        warn_once(dir, &warning);
+    }
+    Ok(())
+}
+
+/// [`ensure_private_dir`], returning the warning instead of printing it.
+pub fn ensure_private_dir_reporting(dir: &Path) -> Result<Option<String>> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -135,19 +148,55 @@ pub fn ensure_private_dir(dir: &Path) -> Result<()> {
         )
     })?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // `mode` above applies only to directories we just created. One that was already
-        // there (an older version, `mkdir` by hand) may be 0755 or worse, and then a
-        // 0600 file inside it can still be replaced by anyone with write access to it.
-        let meta = fs::metadata(dir).map_err(|e| {
-            file_err(
-                dir,
-                format!("cannot inspect the directory ({e}). Check its permissions"),
+    let warning = tighten(dir)?;
+    #[cfg(not(unix))]
+    let warning = None;
+    Ok(warning)
+}
+
+#[cfg(unix)]
+fn tighten(dir: &Path) -> Result<Option<String>> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let inspect = |e: io::Error| {
+        file_err(
+            dir,
+            format!("cannot inspect the directory ({e}). Check its permissions"),
+        )
+    };
+    let link = fs::symlink_metadata(dir).map_err(inspect)?;
+    if link.file_type().is_symlink() {
+        // Look at the target, never change it.
+        let target = fs::metadata(dir).map_err(inspect)?;
+        let bits = target.permissions().mode() & 0o777;
+        return Ok((bits != 0o700).then(|| {
+            format!(
+                "{} is a symlink to a directory with mode {bits:03o}. kenari does not change \
+                 permissions through a symlink, so files kenari keeps there may be readable by \
+                 others. Run: chmod 700 {}",
+                dir.display(),
+                fs::canonicalize(dir)
+                    .unwrap_or_else(|_| dir.to_path_buf())
+                    .display()
             )
-        })?;
-        if meta.permissions().mode() & 0o777 != 0o700 {
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+        }));
+    }
+    // `mode` in the builder applies only to directories we just created. One that was
+    // already there (an older version, `mkdir` by hand) may be 0755 or worse, and then a
+    // 0600 file inside it can still be replaced by anyone with write access to it.
+    if link.permissions().mode() & 0o777 != 0o700 {
+        // chmod the directory we inspected, not whatever the name points at by now: open
+        // it, and refuse if it is not the same inode (swapped for a symlink meanwhile).
+        let handle = fs::File::open(dir).map_err(inspect)?;
+        let opened = handle.metadata().map_err(inspect)?;
+        if (opened.dev(), opened.ino()) != (link.dev(), link.ino()) {
+            return Err(file_err(
+                dir,
+                "changed while kenari was checking it. Retry the command",
+            ));
+        }
+        handle
+            .set_permissions(fs::Permissions::from_mode(0o700))
+            .map_err(|e| {
                 file_err(
                     dir,
                     format!(
@@ -156,9 +205,23 @@ pub fn ensure_private_dir(dir: &Path) -> Result<()> {
                     ),
                 )
             })?;
-        }
     }
-    Ok(())
+    Ok(None)
+}
+
+fn warn_once(dir: &Path, warning: &str) {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
+    let first = seen
+        .lock()
+        .map(|mut s| s.insert(dir.to_path_buf()))
+        .unwrap_or(true);
+    if first {
+        eprintln!("kenari: warning: {warning}");
+    }
 }
 
 /// A uniquely named sibling of the target, created exclusively so it can neither be

@@ -723,6 +723,96 @@ fn migration_can_be_turned_off() {
     assert!(!home.config_file().exists());
 }
 
+/// A dangling symlink where kenari wants to write: the safe writer refuses to replace
+/// it, so the write fails without any other setup.
+#[cfg(unix)]
+fn block(path: &std::path::Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(path.with_extension("nowhere"), path).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_config_save_never_archives_config_json() {
+    // Astra core A3, R17: archival must never precede persistence. The save fails
+    // (config.toml is a dangling symlink), so config.json has to stay where it is.
+    let home = Home::new();
+    plant_v2(&home);
+    block(&home.config_file());
+
+    let out = home.kenari(&["status"]).assert().success();
+    contains(
+        &stderr(&out),
+        "warning: could not migrate config.json (left in place)",
+    );
+    assert!(
+        home.path().join("config.json").exists(),
+        "config.json was archived although the save failed"
+    );
+    for archive in archive_dirs(&home) {
+        assert!(
+            !archive.join("config.json").exists(),
+            "config.json was archived although the save failed"
+        );
+    }
+    // The key import is independent and still happened.
+    assert!(!home.path().join("credentials.json").exists());
+    contains(
+        &std::fs::read_to_string(home.credentials_file()).unwrap(),
+        V2_KEY,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_key_import_is_retried_on_the_next_run_even_though_config_toml_exists() {
+    // Astra core A3, R17: config imported, key import failed. The next launch used to
+    // return early because config.toml existed, so the key was never retried.
+    let home = Home::new();
+    plant_v2(&home);
+    block(&home.credentials_file());
+
+    let first = home.kenari(&["status"]).assert().success();
+    contains(
+        &stderr(&first),
+        "warning: could not migrate credentials.json (left in place)",
+    );
+    assert!(home.config_file().exists(), "the config import succeeded");
+    assert!(
+        home.path().join("credentials.json").exists(),
+        "the key source stays until it is stored"
+    );
+
+    std::fs::remove_file(home.credentials_file()).unwrap();
+    let second = home.kenari(&["status"]).assert().success();
+    contains(&stderr(&second), "credentials.json to");
+    contains(&stdout(&second), "logged in, kn-lega…7890");
+    assert!(!home.path().join("credentials.json").exists());
+    let archives = archive_dirs(&home);
+    assert!(
+        archives.iter().any(|a| a.join("credentials.json").exists()),
+        "{archives:?}"
+    );
+
+    let third = home.kenari(&["status"]).assert().success();
+    lacks(&stderr(&third), "migrated");
+}
+
+#[test]
+fn a_leftover_credentials_json_is_imported_when_config_toml_already_exists() {
+    let home = Home::new();
+    std::fs::create_dir_all(home.config_file().parent().unwrap()).unwrap();
+    std::fs::write(home.config_file(), "version = 3\n").unwrap();
+    std::fs::write(
+        home.path().join("credentials.json"),
+        format!("{{\"api_key\":\"{V2_KEY}\"}}\n"),
+    )
+    .unwrap();
+    let out = home.kenari(&["status"]).assert().success();
+    contains(&stdout(&out), "logged in, kn-lega…7890");
+    assert!(!home.path().join("credentials.json").exists());
+}
+
 #[test]
 fn a_broken_v2_config_warns_but_does_not_block_the_command() {
     let home = Home::new();

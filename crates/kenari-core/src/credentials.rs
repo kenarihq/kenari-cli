@@ -22,6 +22,8 @@ pub const KEYS_URL: &str = "https://kenari.id/keys";
 /// Forces the file store when set to `file`.
 pub const STORE_ENV: &str = "KENARI_CREDENTIAL_STORE";
 
+/// Test-only override of the keychain service name.
+pub const KEYCHAIN_SERVICE_ENV: &str = "KENARI_KEYCHAIN_SERVICE";
 const KEYCHAIN_SERVICE: &str = "kenari";
 const KEYCHAIN_ACCOUNT: &str = "default";
 /// Keys at least this long show their first and last four characters when masked.
@@ -136,7 +138,16 @@ pub struct KeychainStore {
 
 impl KeychainStore {
     pub fn new() -> KeychainStore {
-        let vault = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+        KeychainStore::with_service(KEYCHAIN_SERVICE)
+    }
+
+    /// The keychain entry named by `env` (see [`KEYCHAIN_SERVICE_ENV`]).
+    pub fn from_env(env: &dyn EnvSource) -> KeychainStore {
+        KeychainStore::with_service(&keychain_service(env))
+    }
+
+    fn with_service(service: &str) -> KeychainStore {
+        let vault = keyring::Entry::new(service, KEYCHAIN_ACCOUNT)
             .map(|entry| Box::new(KeyringVault(entry)) as Box<dyn Vault>)
             .map_err(|e| e.to_string());
         KeychainStore { vault }
@@ -293,6 +304,17 @@ impl CredentialStore for FileStore {
 // Resolution
 // ---------------------------------------------------------------------------
 
+/// The keychain service name: `kenari`, unless `KENARI_KEYCHAIN_SERVICE` names another.
+/// The override exists for tests (the CLI end-to-end tests give every run a unique name,
+/// so a developer's real `kenari` entry is never read or deleted). It is not documented
+/// for people and nothing in kenari sets it.
+fn keychain_service(env: &dyn EnvSource) -> String {
+    env.var(KEYCHAIN_SERVICE_ENV)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| KEYCHAIN_SERVICE.to_string())
+}
+
 fn file_store_forced(env: &dyn EnvSource) -> bool {
     env.var(STORE_ENV)
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("file"))
@@ -307,7 +329,7 @@ fn file_store_forced(env: &dyn EnvSource) -> bool {
 /// store's key active. Logout is [`clear_all`].
 pub fn default_store(env: &dyn EnvSource, paths: &Paths) -> Box<dyn CredentialStore> {
     if !file_store_forced(env) {
-        let keychain = KeychainStore::new();
+        let keychain = KeychainStore::from_env(env);
         if keychain.is_available() {
             return Box::new(keychain);
         }
@@ -324,8 +346,6 @@ pub enum Cleared {
     Absent,
     /// There is no keychain on this machine, so there was nothing to clear.
     Unavailable,
-    /// Not touched, because `KENARI_CREDENTIAL_STORE=file` keeps the keychain off limits.
-    Skipped,
     /// The store could not be cleared; the message says why and what to do.
     Failed(String),
 }
@@ -362,18 +382,15 @@ impl ClearReport {
 /// attempted, even when the first fails, and the report says what happened in each, so
 /// a half-finished logout is never presented as done: resolution reads the keychain and
 /// then the file (see [`resolve_key`]), and clearing only one would let the other's key
-/// become the active one (Astra core D1). The keychain is left alone when
-/// `KENARI_CREDENTIAL_STORE=file`.
+/// become the active one (Astra core D1). `KENARI_CREDENTIAL_STORE=file` changes where
+/// login writes and where resolution starts, never what logout clears (R16): the
+/// keychain is cleared too, or unsetting the variable would revive its old key.
 pub fn clear_all(env: &dyn EnvSource, paths: &Paths) -> ClearReport {
-    if file_store_forced(env) {
-        clear_all_with(paths, None)
-    } else {
-        clear_all_with(paths, Some(&KeychainStore::new()))
-    }
+    clear_all_with(paths, &KeychainStore::from_env(env))
 }
 
 /// [`clear_all`] with the keychain injected (`None`: not to be touched).
-pub(crate) fn clear_all_with(paths: &Paths, keychain: Option<&dyn CredentialStore>) -> ClearReport {
+pub(crate) fn clear_all_with(paths: &Paths, keychain: &dyn CredentialStore) -> ClearReport {
     let outcome = |result: Result<bool>| match result {
         Ok(true) => Cleared::Removed,
         Ok(false) => Cleared::Absent,
@@ -381,10 +398,7 @@ pub(crate) fn clear_all_with(paths: &Paths, keychain: Option<&dyn CredentialStor
         Err(e) => Cleared::Failed(e.to_string()),
     };
     ClearReport {
-        keychain: match keychain {
-            Some(keychain) => outcome(keychain.delete()),
-            None => Cleared::Skipped,
-        },
+        keychain: outcome(keychain.delete()),
         file: outcome(FileStore::new(paths).delete()),
     }
 }
@@ -395,7 +409,7 @@ pub(crate) fn clear_all_with(paths: &Paths, keychain: Option<&dyn CredentialStor
 /// still reads its credentials file. A `KENARI_API_KEY` that is set but malformed is an
 /// error: silently falling through to a stored key would send requests as the wrong account.
 pub fn resolve_key(env: &dyn EnvSource, paths: &Paths) -> Result<Option<(ApiKey, KeySource)>> {
-    resolve_key_with(env, paths, &KeychainStore::new())
+    resolve_key_with(env, paths, &KeychainStore::from_env(env))
 }
 
 /// [`resolve_key`] with the keychain injected, so tests never touch a real one.
@@ -1060,7 +1074,7 @@ mod tests {
             .set(&ApiKey::parse(KEY).unwrap())
             .unwrap();
         let keychain = FakeKeychain::with(None);
-        let report = clear_all_with(&paths, Some(&keychain));
+        let report = clear_all_with(&paths, &keychain);
         assert_eq!(
             report,
             ClearReport {
@@ -1082,7 +1096,7 @@ mod tests {
             .set(&ApiKey::parse("kn-oldfilekey12345678").unwrap())
             .unwrap();
         let keychain = FakeKeychain::with(Some(KEY));
-        let report = clear_all_with(&paths, Some(&keychain));
+        let report = clear_all_with(&paths, &keychain);
         assert_eq!(
             report,
             ClearReport {
@@ -1102,7 +1116,7 @@ mod tests {
         FileStore::new(&paths)
             .set(&ApiKey::parse(KEY).unwrap())
             .unwrap();
-        let report = clear_all_with(&paths, Some(&StuckKeychain));
+        let report = clear_all_with(&paths, &StuckKeychain);
         assert!(
             matches!(&report.keychain, Cleared::Failed(m) if m.contains("locked")),
             "{report:?}"
@@ -1115,7 +1129,7 @@ mod tests {
         assert_eq!(report.failures().len(), 1);
         assert_eq!(report.failures()[0].0, "the OS keychain");
 
-        let none = clear_all_with(&paths, Some(&FakeKeychain::broken()));
+        let none = clear_all_with(&paths, &FakeKeychain::broken());
         assert_eq!(
             none,
             ClearReport {
@@ -1127,20 +1141,44 @@ mod tests {
     }
 
     #[test]
-    fn forcing_the_file_store_keeps_logout_away_from_the_keychain() {
+    fn logout_with_the_file_store_forced_still_clears_the_keychain() {
+        // Astra core D1/A2, R16: both stores hold a key, logout runs with
+        // KENARI_CREDENTIAL_STORE=file, then the variable is unset. The keychain key
+        // used to become the active one again.
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
         FileStore::new(&paths)
             .set(&ApiKey::parse(KEY).unwrap())
             .unwrap();
-        let forced = FakeEnv::new(&[("KENARI_CREDENTIAL_STORE", "file")]);
-        let report = clear_all(&forced, &paths);
+        let keychain = FakeKeychain::with(Some("kn-oldkeychainkey12345678"));
+        let report = clear_all_with(&paths, &keychain);
         assert_eq!(
             report,
             ClearReport {
-                keychain: Cleared::Skipped,
+                keychain: Cleared::Removed,
                 file: Cleared::Removed
             }
+        );
+        let unforced = FakeEnv::new(&[]);
+        assert!(resolve_key_with(&unforced, &paths, &keychain)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn the_keychain_service_name_can_be_overridden_for_tests() {
+        assert_eq!(keychain_service(&FakeEnv::new(&[])), "kenari");
+        assert_eq!(
+            keychain_service(&FakeEnv::new(&[(
+                "KENARI_KEYCHAIN_SERVICE",
+                "kenari-test-7"
+            )])),
+            "kenari-test-7"
+        );
+        assert_eq!(
+            keychain_service(&FakeEnv::new(&[("KENARI_KEYCHAIN_SERVICE", "  ")])),
+            "kenari",
+            "a blank override is ignored"
         );
     }
 

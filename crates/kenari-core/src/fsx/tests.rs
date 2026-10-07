@@ -63,6 +63,55 @@ mod unix {
     }
 
     #[test]
+    fn a_symlinked_private_dir_is_never_chmodded_through_the_link() {
+        // Astra core N1, R18: the config directory is a symlink to a shared directory.
+        // Saving config used to chmod that directory to 0700.
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.path().join("config");
+        std::os::unix::fs::symlink(&shared, &link).unwrap();
+
+        write_atomic(&link.join("config.toml"), b"x", Mode::Private).unwrap();
+        ensure_private_dir(&link).unwrap();
+
+        assert_eq!(mode(&shared), 0o755, "the link target keeps its mode");
+        assert_eq!(fs::read(shared.join("config.toml")).unwrap(), b"x");
+        assert_eq!(mode(&shared.join("config.toml")), 0o600);
+    }
+
+    #[test]
+    fn a_symlinked_private_dir_with_a_loose_target_warns_and_a_private_one_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        let link = dir.path().join("config");
+        std::os::unix::fs::symlink(&shared, &link).unwrap();
+
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        let warning = ensure_private_dir_reporting(&link).unwrap().unwrap();
+        assert!(
+            warning.contains("symlink") && warning.contains("755") && warning.contains("chmod 700"),
+            "{warning}"
+        );
+        assert_eq!(mode(&shared), 0o755);
+
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(ensure_private_dir_reporting(&link).unwrap(), None);
+    }
+
+    #[test]
+    fn a_real_loose_dir_is_tightened_and_reports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let owned = dir.path().join("kenari");
+        fs::create_dir(&owned).unwrap();
+        fs::set_permissions(&owned, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(ensure_private_dir_reporting(&owned).unwrap(), None);
+        assert_eq!(mode(&owned), 0o700);
+    }
+
+    #[test]
     fn a_loosened_private_file_is_reset_to_0600() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("credentials");

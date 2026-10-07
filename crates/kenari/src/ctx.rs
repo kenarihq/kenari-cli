@@ -139,7 +139,8 @@ impl Ctx {
         credentials::default_store(&RealEnv, &self.paths)
     }
 
-    /// `KENARI_CREDENTIAL_STORE=file`: the keychain is never touched.
+    /// `KENARI_CREDENTIAL_STORE=file`: login writes the file and resolution skips the
+    /// keychain. Logout still clears both stores.
     pub fn file_store_forced(&self) -> bool {
         self.var(STORE_ENV)
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("file"))
