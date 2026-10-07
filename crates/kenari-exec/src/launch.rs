@@ -179,10 +179,13 @@ pub(crate) fn launch_with(
                     kept.display()
                 );
             }
-            Err(e) => {
+            // Nothing was deleted: the directory is still at its own path.
+            Err(failed) => {
                 let _ = writeln!(
                     diag,
-                    "warning: could not keep the session's temporary home: {e}"
+                    "warning: could not rename the session's temporary home ({}), so it stays where it is: {}",
+                    failed.error,
+                    failed.path.display()
                 );
             }
         }

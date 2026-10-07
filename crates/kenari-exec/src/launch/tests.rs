@@ -944,6 +944,56 @@ fn when_even_the_recovery_copy_fails_the_temporary_home_is_kept() {
     assert!(sb.runtime.join(kept[0]).exists());
 }
 
+// R24 (A10): when write-back fails, the recovery copy fails, and the rename that would
+// keep the home fails too, the directory is never deleted: it stays where it is and
+// its path is printed. The shell makes `kept-<name>` a non-empty directory first, so the
+// rename cannot succeed even for root.
+#[cfg(unix)]
+#[test]
+fn when_keeping_the_home_fails_too_it_stays_in_place_and_its_path_is_printed() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    let blocker = sb.path("blocker3");
+    fs::write(&blocker, "x").unwrap();
+    sb.recovery = blocker.join("recovery");
+    let mut plan = sh(
+        "d=$(dirname \"$H\"); mkdir -p \"$(dirname \"$d\")/kept-$(basename \"$d\")/x\"; echo only-copy > \"$H/session.log\"",
+    )
+    .env("H", EnvValue::ShadowHome);
+    plan.shadow_home = Some(ShadowSpec {
+        real: unwritable_home(&sb),
+        files: vec![],
+    });
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    let left = sb.leftovers();
+    let runs: Vec<&String> = left
+        .iter()
+        .filter(|n| parse_run_dir_name(n).is_some())
+        .collect();
+    assert_eq!(
+        runs.len(),
+        1,
+        "the run directory was deleted: {left:?}\n{diag}"
+    );
+    let home = sb.runtime.join(runs[0]).join("home");
+    assert_eq!(
+        fs::read_to_string(home.join("session.log")).unwrap(),
+        "only-copy\n",
+        "the only copy of the session's file survives"
+    );
+    assert!(
+        diag.contains(&sb.runtime.join(runs[0]).display().to_string()),
+        "the path is printed: {diag}"
+    );
+    // And the sweep leaves it alone, though nothing holds its lock any more.
+    sweep_stale(&sb.runtime);
+    assert!(
+        home.join("session.log").exists(),
+        "a later sweep deleted it"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_session_that_writes_back_cleanly_leaves_no_recovery_directory() {

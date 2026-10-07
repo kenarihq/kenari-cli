@@ -824,6 +824,151 @@ fn an_existing_conflict_directory_is_never_replaced_either() {
     assert_eq!(read(&the_conflict(&f.real, "sessions").join("new")), "new");
 }
 
+// R25 (A11): two sessions that end together choose the same conflict name. The name is
+// reserved exclusively, so each keeps its own copy and neither replaces or merges into the
+// other's.
+#[cfg(unix)]
+#[test]
+fn two_writers_racing_for_the_same_conflict_name_each_keep_their_own_copy() {
+    use std::sync::{Arc, Barrier};
+    for round in 0..200 {
+        let f = fixture();
+        fs::write(f.real.join("a"), "real").unwrap();
+        fs::create_dir(f.real.join("d")).unwrap();
+        let (one, two) = (
+            f.real.parent().unwrap().join("one"),
+            f.real.parent().unwrap().join("two"),
+        );
+        fs::write(&one, "session one").unwrap();
+        fs::write(&two, "session two").unwrap();
+        let (dir_one, dir_two) = (
+            f.real.parent().unwrap().join("dir-one"),
+            f.real.parent().unwrap().join("dir-two"),
+        );
+        for (dir, text) in [(&dir_one, "one"), (&dir_two, "two")] {
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join(text), text).unwrap();
+        }
+        let barrier = Arc::new(Barrier::new(4));
+        let spawn = |from: PathBuf, real: PathBuf| {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                conflict(&from, &real, Path::new("x"))
+            })
+        };
+        let handles = [
+            spawn(one.clone(), f.real.join("a")),
+            spawn(two.clone(), f.real.join("a")),
+            spawn(dir_one.clone(), f.real.join("d")),
+            spawn(dir_two.clone(), f.real.join("d")),
+        ];
+        let saved: Vec<PathBuf> = handles
+            .into_iter()
+            .map(|h| match h.join().unwrap() {
+                Outcome::Done(Writeback::Conflict { saved, .. }) => saved,
+                _ => panic!("round {round}: a conflict was not saved"),
+            })
+            .collect();
+        assert_ne!(
+            saved[0], saved[1],
+            "round {round}: both chose {:?}",
+            saved[0]
+        );
+        assert_ne!(
+            saved[2], saved[3],
+            "round {round}: both chose {:?}",
+            saved[2]
+        );
+        assert_eq!(read(&saved[0]), "session one", "round {round}");
+        assert_eq!(read(&saved[1]), "session two", "round {round}");
+        assert_eq!(read(&saved[2].join("one")), "one", "round {round}");
+        assert_eq!(read(&saved[3].join("two")), "two", "round {round}");
+        assert!(
+            !saved[2].join("two").exists() && !saved[3].join("one").exists(),
+            "round {round}: the directory copies were merged"
+        );
+        assert_eq!(read(&f.real.join("a")), "real");
+    }
+}
+
+// R25: a name somebody else holds, a dangling symlink included, is skipped and never
+// written through.
+#[cfg(unix)]
+#[test]
+fn a_conflict_name_held_by_a_dangling_symlink_is_skipped_not_written_through() {
+    let f = fixture();
+    fs::write(f.real.join("a"), "real").unwrap();
+    let outside = f.real.parent().unwrap().join("outside");
+    let from = f.real.parent().unwrap().join("from");
+    fs::write(&from, "session").unwrap();
+    // Every candidate of this second and the next is a link to a file that is not there.
+    let now = time::OffsetDateTime::now_utc();
+    for offset in 0..3 {
+        let stamp = (now + time::Duration::seconds(offset))
+            .format(time::macros::format_description!(
+                "[year][month][day]T[hour][minute][second]Z"
+            ))
+            .unwrap();
+        std::os::unix::fs::symlink(&outside, f.real.join(format!("a.kenari-conflict-{stamp}")))
+            .unwrap();
+    }
+    let Outcome::Done(Writeback::Conflict { saved, .. }) =
+        conflict(&from, &f.real.join("a"), Path::new("a"))
+    else {
+        panic!("not saved")
+    };
+    assert!(!outside.exists(), "wrote through a link");
+    assert_eq!(read(&saved), "session");
+    assert!(!fs::symlink_metadata(&saved)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+// R24 (A10): a directory that cannot be listed is not "nothing to save". It is reported,
+// and the temporary home is kept unless a copy was made.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_listed_is_reported_and_keeps_the_home() {
+    let f = fixture();
+    let shadow = build(&f, vec![]);
+    // The session's home is gone and a file sits where it was: listing it fails.
+    fs::remove_dir_all(&f.root).unwrap();
+    fs::write(&f.root, "not a directory").unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert_eq!(outcome.len(), 1, "{outcome:?}");
+    assert!(
+        matches!(outcome[0], Writeback::Failed { .. }),
+        "{outcome:?}"
+    );
+    assert!(
+        outcome[0].needs_the_home_kept()
+            || matches!(
+                &outcome[0],
+                Writeback::Failed {
+                    recovery: Recovery::Copied(_),
+                    ..
+                }
+            ),
+        "{outcome:?}"
+    );
+    assert!(
+        outcome[0].warning().unwrap().contains("list"),
+        "{:?}",
+        outcome[0]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_that_vanished_has_nothing_to_save_and_is_not_a_failure() {
+    let f = fixture();
+    let shadow = build(&f, vec![]);
+    fs::remove_dir_all(&f.root).unwrap();
+    assert!(write_back(&f, &shadow).is_empty());
+}
+
 // ---- R10: what cannot be written back is recovered ----
 
 /// A real home that cannot be created: below a regular file.
