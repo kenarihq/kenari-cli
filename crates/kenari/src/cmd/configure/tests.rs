@@ -437,3 +437,46 @@ fn the_model_list_shows_price_and_context_and_never_a_secret() {
     let bare: ModelSpec = serde_json::from_value(json!({"id": "x"})).unwrap();
     assert_eq!(model_line(&bare), "kenari/x  - in  - out  - context");
 }
+
+// R49 / F8: the picker offers the models of the preset the harness runs with (its own
+// `[harness.<id>] preset`, else `[defaults] preset`), not always the agentic one.
+struct Resolved(Fixed, Preset);
+
+impl ModelList for Resolved {
+    fn models(&mut self) -> Result<&[ModelSpec]> {
+        self.0.models()
+    }
+    fn preset(&self, _harness: &str) -> Preset {
+        self.1.clone()
+    }
+}
+
+#[test]
+fn the_picker_offers_the_models_of_the_resolved_preset() {
+    let list = || {
+        Fixed(vec![
+            model("paid-one", None),
+            serde_json::from_value(json!({
+                "id": "free-one", "endpoints": ["chat"], "tool_call": true,
+                "price": {"free": true}
+            }))
+            .unwrap(),
+        ])
+    };
+    // The free preset leaves out the paid model: after "route through Kenari? 2", the
+    // first model listed is the free one.
+    let mut free = Resolved(list(), Preset::Named(kenari_core::model::PresetName::Free));
+    let mut prompt = Scripted::new(&["2", "1", ""]);
+    let roles =
+        configure_interactively(harness("grok"), &Roles::new(), &mut prompt, &mut free).unwrap();
+    assert_eq!(roles["main"], fixed("free-one", None));
+    let shown = prompt.transcript.join("\n");
+    assert!(!shown.contains("kenari/paid-one"), "{shown}");
+
+    // The default preset (agentic) offers both, paid first.
+    let mut prompt = Scripted::new(&["2", "1", ""]);
+    let mut plain = Fixed(list().0);
+    let roles =
+        configure_interactively(harness("grok"), &Roles::new(), &mut prompt, &mut plain).unwrap();
+    assert_eq!(roles["main"], fixed("paid-one", None));
+}

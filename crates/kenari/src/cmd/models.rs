@@ -25,6 +25,28 @@ pub fn load_catalog(ctx: &Ctx, refresh: bool) -> Result<Catalog> {
     catalog::load(&ctx.paths, &client, true, now())
 }
 
+/// What to tell the person when the list in hand is not a fresh one (R49): a stale cache
+/// says why the refresh failed, and the embedded snapshot, which is only ever a fallback,
+/// is labelled as one. `None` for a list that came from the gateway or a fresh cache.
+pub fn fallback_notice(source: &CatalogSource) -> Option<String> {
+    match source {
+        CatalogSource::Live | CatalogSource::Cache { .. } => None,
+        CatalogSource::StaleCache { error, .. } => Some(format!(
+            "using a stale model list (refresh failed: {error})"
+        )),
+        CatalogSource::Embedded { built_at } => Some(format!(
+            "using the model list built into kenari ({built_at}); it may be out of date. Check your connection, then run: kenari models --refresh"
+        )),
+    }
+}
+
+/// [`fallback_notice`] as a warning, once per command.
+pub fn warn_on_fallback(ctx: &Ctx, catalog: &Catalog) {
+    if let Some(notice) = catalog.source.as_ref().and_then(fallback_notice) {
+        ctx.warn_once(&notice);
+    }
+}
+
 pub fn models(ctx: &Ctx, json: bool, preset: Option<PresetArg>, refresh: bool) -> Result<i32> {
     let catalog = load_catalog(ctx, refresh)?;
     let preset = match preset {
@@ -203,5 +225,34 @@ mod tests {
             serde_json::from_value(json!({"id": "a", "input": ["text", "image", "file", "pdf"]}))
                 .unwrap();
         assert_eq!(input_modalities(&m), "text,image,pdf");
+    }
+
+    // R49: a list that is not fresh says so, whoever uses it (`run`, `configure`).
+    #[test]
+    fn a_stale_or_built_in_list_is_labelled_and_a_fresh_one_is_not() {
+        assert_eq!(fallback_notice(&CatalogSource::Live), None);
+        assert_eq!(
+            fallback_notice(&CatalogSource::Cache { age_secs: 60 }),
+            None
+        );
+        let stale = fallback_notice(&CatalogSource::StaleCache {
+            age_secs: 90_000,
+            error: "timed out".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            stale,
+            "using a stale model list (refresh failed: timed out)"
+        );
+        let embedded = fallback_notice(&CatalogSource::Embedded {
+            built_at: "2026-10-07".into(),
+        })
+        .unwrap();
+        assert!(
+            embedded.contains("built into kenari (2026-10-07)"),
+            "{embedded}"
+        );
+        assert!(embedded.contains("may be out of date"), "{embedded}");
+        assert!(embedded.contains("kenari models --refresh"), "{embedded}");
     }
 }

@@ -420,6 +420,27 @@ fn grok_subagents_effort_that_disagrees_with_main_is_refused_and_nothing_is_writ
     assert!(!home.config_file().exists());
 }
 
+// R49 / F7: `configure` chooses a model from the list it loaded. When that list is a stale
+// cache (the refresh failed), it says so before the choice is saved, as `run` does.
+#[test]
+fn configure_says_when_the_model_list_is_a_stale_cache() {
+    let (home, gateway) = setup(json!([glm()]));
+    home.kenari(&["models"]).assert().success();
+    let cache = home.path().join("cache").join("catalog.json");
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+    doc["fetched_at"] = json!(1);
+    std::fs::write(&cache, doc.to_string()).unwrap();
+    drop(gateway);
+
+    let out = home
+        .kenari(&["configure", "grok", "--main", "kenari/glm-5-2", "--yes"])
+        .assert()
+        .success();
+    let err = stderr(&out);
+    contains(&err, "warning: using a stale model list (refresh failed:");
+    assert_eq!(err.matches("stale model list").count(), 1, "{err}");
+}
+
 // ---- status ----
 
 #[test]

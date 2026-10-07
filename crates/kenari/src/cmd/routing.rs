@@ -49,6 +49,18 @@ pub fn harness_options(config: &Config, id: &str) -> BTreeMap<String, serde_json
     }
 }
 
+/// The preset a harness runs with: its own `[harness.<id>] preset`, else
+/// `[defaults] preset`, else agentic. Shared by `run` and the `configure` picker.
+pub fn resolve_preset(config: &Config, id: &str) -> Result<kenari_core::Preset> {
+    match config.harness.get(id).and_then(|t| t.get("preset")) {
+        Some(value) => value
+            .clone()
+            .try_into::<kenari_core::Preset>()
+            .map_err(|e| kenari_core::Error::Config(format!("harness.{id}.preset: {e}"))),
+        None => Ok(config.defaults.preset.clone().unwrap_or_default()),
+    }
+}
+
 /// Unknown keys in `[harness.<id>]` are errors (DESIGN §9, R43), checked against what the
 /// harness declares before any plan is built or any file is written. Without it a
 /// misspelled `role` for `roles` ran a different route without a word.

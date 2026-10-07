@@ -9,7 +9,7 @@ use std::ffi::OsString;
 
 use kenari_core::config::{Config, Role};
 use kenari_core::paths::{EnvSource, RealEnv};
-use kenari_core::{Effort, Error, ModelSpec, Preset, Result};
+use kenari_core::{Effort, Error, ModelSpec, Result};
 use kenari_exec::describe::describe_launch;
 use kenari_exec::launch::{launch, RouterInputs};
 use kenari_plan::{Choices, Depth, Harness, LaunchCx, SharedCx};
@@ -17,7 +17,7 @@ use kenari_plan::{Choices, Depth, Harness, LaunchCx, SharedCx};
 use crate::cli::RunArgs;
 use crate::cmd::configure::configure_interactively_and_save;
 use crate::cmd::harnesses::real_probe;
-use crate::cmd::models::load_catalog;
+use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::routing;
 use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 
@@ -148,12 +148,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     }
     let models: Vec<ModelSpec> = if needs_kenari {
         let catalog = load_catalog(ctx, false)?;
-        if let Some(kenari_core::catalog::CatalogSource::StaleCache { error, .. }) = &catalog.source
-        {
-            ctx.out.warn(&format!(
-                "using a stale model list (refresh failed: {error})"
-            ));
-        }
+        warn_on_fallback(ctx, &catalog);
         catalog.models
     } else {
         Vec::new()
@@ -258,13 +253,7 @@ fn resolve_choices(config: &Config, id: &str, opts: &Options) -> Result<Choices>
             .and_then(|v| v.as_str())
             .map(str::to_string)
     };
-    let preset = match table.and_then(|t| t.get("preset")) {
-        Some(value) => value
-            .clone()
-            .try_into::<Preset>()
-            .map_err(|e| Error::Config(format!("harness.{id}.preset: {e}")))?,
-        None => config.defaults.preset.clone().unwrap_or_default(),
-    };
+    let preset = routing::resolve_preset(config, id)?;
     let options = routing::harness_options(config, id);
     Ok(Choices {
         model: opts

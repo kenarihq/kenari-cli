@@ -22,7 +22,7 @@ use kenari_plan::Harness;
 
 use crate::cli::ConfigureArgs;
 use crate::cmd::harnesses::detect_all;
-use crate::cmd::models::load_catalog;
+use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::routing::{self, Slot};
 use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 use crate::fmt;
@@ -36,6 +36,13 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 /// model must be picked, so a native-only choice needs no login and no catalog.
 pub trait ModelList {
     fn models(&mut self) -> Result<&[ModelSpec]>;
+
+    /// The preset the picker follows for `harness`: its own `[harness.<id>] preset`, else
+    /// `[defaults] preset`, else agentic (R49).
+    fn preset(&self, harness: &str) -> Preset {
+        let _ = harness;
+        Preset::default()
+    }
 }
 
 /// The harnesses `configure` and `reset` know: the ones with slots.
@@ -112,7 +119,7 @@ pub fn configure(ctx: &Ctx, args: &ConfigureArgs) -> Result<i32> {
     }
 
     let config = ctx.load_config()?;
-    let mut lazy = LazyModels::new(ctx);
+    let mut lazy = LazyModels::new(ctx, config.clone());
     let mut summaries: Vec<(&'static dyn Harness, Roles)> = Vec::new();
     for harness in chosen {
         routing::validate_harness_table(&config, harness)?;
@@ -136,7 +143,7 @@ pub fn configure(ctx: &Ctx, args: &ConfigureArgs) -> Result<i32> {
 /// What `kenari run <harness>` does on a terminal when the harness has no routing yet:
 /// ask, save, and go on with what was chosen.
 pub fn configure_interactively_and_save(ctx: &Ctx, harness: &'static dyn Harness) -> Result<Roles> {
-    let mut lazy = LazyModels::new(ctx);
+    let mut lazy = LazyModels::new(ctx, ctx.load_config()?);
     let roles = configure_interactively(harness, &Roles::new(), &mut Stdio, &mut lazy)?;
     check_models(harness, &roles, &mut lazy, ctx)?;
     print_summary(harness, &roles);
@@ -238,12 +245,17 @@ fn check_catalog(harness: &dyn Harness, roles: &Roles, list: &[ModelSpec]) -> Re
 
 struct LazyModels<'a> {
     ctx: &'a Ctx,
+    config: Config,
     loaded: Option<Vec<ModelSpec>>,
 }
 
 impl<'a> LazyModels<'a> {
-    fn new(ctx: &'a Ctx) -> Self {
-        LazyModels { ctx, loaded: None }
+    fn new(ctx: &'a Ctx, config: Config) -> Self {
+        LazyModels {
+            ctx,
+            config,
+            loaded: None,
+        }
     }
 }
 
@@ -254,9 +266,17 @@ impl ModelList for LazyModels<'_> {
                 return Err(Error::LoginRequired);
             }
             let catalog = load_catalog(self.ctx, false)?;
+            // A stale cache or the built-in snapshot is something to say before a choice
+            // is made from it (R49).
+            warn_on_fallback(self.ctx, &catalog);
             self.loaded = Some(catalog.models);
         }
         Ok(self.loaded.as_deref().unwrap_or_default())
+    }
+
+    fn preset(&self, harness: &str) -> Preset {
+        // A preset the file spells wrongly is reported by `run`; the picker falls back.
+        routing::resolve_preset(&self.config, harness).unwrap_or_default()
     }
 }
 
@@ -681,6 +701,7 @@ fn pick_fixed_model(
     models: &mut dyn ModelList,
 ) -> Result<Role> {
     let id = harness.meta().id;
+    let preset = models.preset(id);
     let all = models.models()?;
     if all.is_empty() {
         return Err(Error::msg("the Kenari catalog returned no models"));
@@ -691,7 +712,7 @@ fn pick_fixed_model(
     };
     // The models the harness is meant to be given, plus the one already chosen, so a
     // working choice is never offered away just because a preset changed.
-    let mut list: Vec<&ModelSpec> = catalog::select(all, &Preset::default(), now());
+    let mut list: Vec<&ModelSpec> = catalog::select(all, &preset, now());
     if let Some(chosen) = current_model.and_then(|m| all.iter().find(|spec| spec.id == m)) {
         if !list.iter().any(|spec| spec.id == chosen.id) {
             list.push(chosen);
