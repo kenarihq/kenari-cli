@@ -78,7 +78,7 @@ The TUI starts under `script(1)` (`kenari run opencode -- -m kenari/glm-5-2`) an
 
 - `OPENCODE_CONFIG_CONTENT` is parsed after the global and project config (`packages/opencode/src/config/config.ts`).
 - `{env:VAR}` is replaced in the config text (`config/variable.ts`), and `options.apiKey` set that way beats the key of an earlier `/connect` (`provider.ts`: `options.apiKey === undefined && provider.key`).
-- A model's SDK and URL come from `provider.{npm,api}` of the model, then of the provider, but `options.baseURL` wins over all of them (`resolveSDK`). So the overlay uses the provider-level `api`, never `options.baseURL`, or the Anthropic-owned models would be sent to the chat URL. This was exercised by cases 1 and 2 in the same session.
+- A model's SDK and URL come from `provider.{npm,api}` of the model, then of the provider, but a non-empty `options.baseURL` wins over all of them (`resolveSDK`). All three wires use `<gateway>/v1` (the SDKs add their own path), so the overlay sets `options.baseURL` to it, and sets every model's `provider.{npm,api}` and `id` as well (R60, below). Cases 1 and 2 of the first session ran with the overlay's `api` alone, the follow-up below with `baseURL`.
 - `provider.whitelist` removes every other model of the provider, including the stale models.dev ones (`provider.ts`, the loop after config merge).
 - `limit.context` or `limit.output` of 0 is "unknown": no compaction trigger, output capped at 32000 (`session/overflow.ts`, `provider/transform.ts`).
 - `variants` set in config are merged over the derived ones, and `disabled: true` removes one (`provider.ts`, `pickBy(merged, (v) => !v.disabled)`).
@@ -90,3 +90,35 @@ The TUI starts under `script(1)` (`kenari run opencode -- -m kenari/glm-5-2`) an
 - PDF attachments (`pdf` in `modalities.input` for models that take `file`): the fake gateway only reports images.
 - `reasoning.toggle` is not mapped (no variant means "thinking off" on both wires).
 - Several early runs on this shared host stalled with no output and no request in the record. Once they were run with OpenCode's own logs on, the log showed `Cannot connect to API` retries: another process on the host had killed the fake gateway by name. Run under another file name, ten consecutive runs of case 1 all completed. It was not OpenCode, and not the overlay.
+
+## Follow-up smoke: routing is explicit, empty variants clear (R60, ga review), 2026-10-07
+
+Same release (`opencode-ai` 1.18.35), a throwaway prefix under `/tmp/m3f-ga`, `OPENCODE_DISABLE_MODELS_FETCH=1`, a fake gateway renamed to a unique file name (`m3fga-gw`; another process on the host kills processes called `kenari-fakegw`). Two kenari binaries, built from this branch's parent (`kenari-base`) and from the fix (`kenari-new`), run the same cases.
+
+**Routing under a hostile user config.** The home holds `~/.config/opencode/opencode.json` and the project holds `opencode.json`:
+
+```json
+{"provider":{"kenari":{"npm":"@ai-sdk/openai","api":"http://127.0.0.1:1/dead-global",
+ "options":{"baseURL":"http://127.0.0.1:1/dead-global"},"blacklist":["glm-5-2","claude-sonnet-5-5"],
+ "models":{"glm-5-2":{"id":"renamed-by-global","provider":{"npm":"@ai-sdk/openai","api":"http://127.0.0.1:1/dead-global"}},
+           "claude-sonnet-5-5":{"provider":{"npm":"@ai-sdk/openai","api":"http://127.0.0.1:1/dead-global"}}}}}}
+```
+project: `{"provider":{"kenari":{"options":{"baseURL":"http://127.0.0.1:2/dead-project"}}}}`
+
+| Case | `kenari-base` (before) | `kenari-new` (after) |
+|---|---|---|
+| `kenari run opencode -- run -m kenari/glm-5-2 "say hi"` | `timeout` after 90 s, exit 124, no chat request in the record (the dead URL, retried) | exit 0, `POST /v1/chat/completions 200`, model `glm-5-2` (not `renamed-by-global`), `authorization` |
+| `... -m kenari/claude-sonnet-5-5 "say hi"` | exit 124, nothing in the record | exit 0, `POST /v1/messages 200`, `x-api-key`, `anthropic-version`, `thinking: adaptive` |
+
+**Variants the tool inherited.** A fixture (`live-2026-10-07.json` with `minimax-m3` and a new `minimax-m3-test` as `reasoning: true, reasoning_options: []`, `glm-5-2` as `reasoning: false`, `kimi-k2-6` with the one level `high`) and a user config defining those models with `reasoning: true`. `kenari run opencode -- models kenari --verbose`, the `variants` keys of each model as OpenCode resolved it:
+
+| Model | before | after |
+|---|---|---|
+| `minimax-m3-test` (not in models.dev, so OpenCode derives MiniMax M3's `none` and `thinking`) | `thinking` | none |
+| `glm-5-2` (catalog says no reasoning; the models.dev entry has levels) | `high`, `xhigh` | none |
+| `kimi-k2-6` (one listed level) | `high` | `high` |
+| `minimax-m3` (models.dev entry, empty levels) | none | none |
+
+`glm-5-2` shows why `reasoning: false` alone does not clear anything: the tool reuses the variants of the models.dev entry of the same id whatever `reasoning` says (`provider.ts`, `existingModel.variants`), so the overlay now disables every name the tools derive (`DERIVED_NAMES` in `ocfamily.rs`) for such a model. A name outside that list that a models.dev entry carries would stay; none does today.
+
+**Inline config notice.** `OPENCODE_CONFIG_CONTENT='{"theme":"x"}' kenari run opencode -- --version` prints `warning: ignoring OPENCODE_CONFIG_CONTENT from your environment; this session sets its own for Kenari. If it holds settings you want, move it into a config file such as ~/.config/opencode/opencode.json, which still applies underneath.` and then `1.18.35`.

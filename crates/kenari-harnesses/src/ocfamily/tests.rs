@@ -32,7 +32,7 @@ fn gw() -> Gateway {
 }
 
 fn render(value: Value) -> Value {
-    render_model(&spec(value), &gw(), Wire::Chat)
+    render_model(&spec(value), &gw())
 }
 
 fn config_of(plan: &LaunchPlan, name: &str) -> Value {
@@ -160,10 +160,10 @@ fn an_explicit_empty_list_turns_every_level_off_and_unknown_leaves_them_alone() 
 }
 
 #[test]
-fn a_model_without_reasoning_gets_no_variants() {
+fn a_model_without_reasoning_is_offered_no_variants() {
     let m = render(json!({"id": "a", "reasoning": {"supported": false, "efforts": ["low"]}}));
     assert_eq!(m["reasoning"], false);
-    assert!(m.get("variants").is_none());
+    assert_eq!(derived_then_config(&json!({}), &m), json!({}));
     // Levels without a flag imply reasoning.
     let m = render(json!({"id": "a", "reasoning": {"efforts": ["low"]}}));
     assert_eq!(m["reasoning"], true);
@@ -210,7 +210,10 @@ fn anthropic_models_use_messages_and_carry_their_own_url() {
     let m = render(json!({
         "id": "claude-x", "owned_by": "anthropic", "protocols": ["open-ai-chat"]
     }));
-    assert!(m.get("provider").is_none());
+    assert_eq!(
+        m["provider"],
+        json!({"npm": "@ai-sdk/openai-compatible", "api": "https://kenari.id/v1"})
+    );
 }
 
 #[test]
@@ -229,7 +232,7 @@ fn a_model_with_one_other_protocol_uses_it() {
     assert_eq!(wire_for(&only_messages), Wire::Messages);
     let only_responses = spec(json!({"id": "r", "protocols": ["open-ai-responses"]}));
     assert_eq!(wire_for(&only_responses), Wire::Responses);
-    let m = render_model(&only_responses, &gw(), Wire::Chat);
+    let m = render_model(&only_responses, &gw());
     assert_eq!(m["provider"]["npm"], "@ai-sdk/openai");
     assert_eq!(m["provider"]["api"], "https://kenari.id/v1");
     // Nothing published: Chat, the wire both tools support best.
@@ -244,7 +247,6 @@ fn every_url_comes_from_the_gateway_and_never_doubles_the_version() {
     let m = render_model(
         &spec(json!({"id": "c", "owned_by": "anthropic", "protocols": ["anthropic-messages"]})),
         &local,
-        Wire::Chat,
     );
     assert_eq!(m["provider"]["api"], "http://127.0.0.1:4010/v1");
     for (harness, name) in tools() {
@@ -435,14 +437,15 @@ fn attribution_goes_in_the_provider_headers_and_off_means_off() {
 }
 
 #[test]
-fn no_provider_level_base_url_is_set_because_it_would_beat_every_models_own() {
-    // `options.baseURL` wins over a model's `provider.api` in both tools, which would send
-    // the Anthropic-owned models to the chat path (docs/smoke/opencode.md).
+fn the_provider_sets_its_base_url_to_the_gateway_and_every_model_agrees() {
+    // `options.baseURL` beats every `api` in both tools, so it has to be the one URL all
+    // three wires share: the SDKs add `/chat/completions`, `/messages` and `/responses` to
+    // `<gateway>/v1` themselves (docs/smoke/opencode.md).
     for (harness, config) in tools() {
         let w = World::new(catalog("rich"));
         let provider =
             config_of(&launch(&w, harness, &[]).unwrap(), config)["provider"]["kenari"].clone();
-        assert!(provider["options"].get("baseURL").is_none());
+        assert_eq!(provider["options"]["baseURL"], "https://kenari.id/v1");
         assert_eq!(provider["api"], "https://kenari.id/v1");
         assert_eq!(provider["npm"], "@ai-sdk/openai-compatible");
     }
@@ -458,18 +461,6 @@ fn an_empty_catalog_launches_with_the_provider_and_no_whitelist_and_says_so() {
         assert!(provider.get("whitelist").is_none());
         assert!(provider.get("models").is_none());
         assert!(all_notice_text(&plan).contains("model list is empty"));
-    }
-}
-
-#[test]
-fn an_effort_is_not_pinned_and_the_person_is_told_where_the_levels_are() {
-    for (harness, _) in tools() {
-        let mut w = World::new(catalog("rich"));
-        w.choices.effort = Some(kenari_core::Effort("high".into()));
-        let plan = launch(&w, harness, &[]).unwrap();
-        let warnings = notice_texts(&plan, NoticeLevel::Warning);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("ctrl+t"), "{warnings:?}");
     }
 }
 
@@ -490,6 +481,15 @@ fn an_inline_config_already_in_the_environment_is_replaced_and_never_copied_into
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
             warnings[0].contains(&format!("ignoring {config} from your environment")),
+            "{warnings:?}"
+        );
+        // And it says what to do about it: a config file still applies underneath.
+        let file = match harness.meta().id {
+            "kilo" => "~/.config/kilo/kilo.jsonc",
+            _ => "~/.config/opencode/opencode.json",
+        };
+        assert!(
+            warnings[0].contains("move it into") && warnings[0].contains(file),
             "{warnings:?}"
         );
     }
@@ -526,5 +526,259 @@ fn options_are_model_small_model_and_preset_and_an_effort_key_is_refused() {
             err.contains("accepted keys: model, small_model, preset"),
             "{err}"
         );
+    }
+}
+
+// --- R60: routing is explicit, whatever the user's own config says ------------------------
+
+/// remeda's `mergeDeep`, which both tools use to layer their config files: objects merge
+/// key by key, and anything else (an array included) is replaced by the later value.
+fn merge_deep(base: &Value, over: &Value) -> Value {
+    match (base, over) {
+        (Value::Object(a), Value::Object(b)) => {
+            let mut out = a.clone();
+            for (key, value) in b {
+                let merged = match a.get(key) {
+                    Some(existing) => merge_deep(existing, value),
+                    None => value.clone(),
+                };
+                out.insert(key.clone(), merged);
+            }
+            Value::Object(out)
+        }
+        (_, later) => later.clone(),
+    }
+}
+
+/// Where one model of provider `kenari` ends up, resolved the way both tools do it
+/// (`provider.ts`: the models loop of the config pass and `resolveSDK`).
+#[derive(Debug, PartialEq, Eq)]
+struct Resolved {
+    npm: String,
+    url: String,
+    api_id: String,
+    listed: bool,
+}
+
+fn resolve(config: &Value, id: &str) -> Resolved {
+    let provider = &config["provider"]["kenari"];
+    let model = &provider["models"][id];
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let listed_in = |key: &str| {
+        provider[key]
+            .as_array()
+            .map(|list| list.iter().any(|v| v.as_str() == Some(id)))
+    };
+    Resolved {
+        npm: text(&model["provider"]["npm"])
+            .or_else(|| text(&provider["npm"]))
+            .unwrap_or_default(),
+        // `options.baseURL` beats every `api`, a non-empty one at least.
+        url: text(&provider["options"]["baseURL"])
+            .filter(|u| !u.is_empty())
+            .or_else(|| text(&model["provider"]["api"]))
+            .or_else(|| text(&provider["api"]))
+            .unwrap_or_default(),
+        api_id: text(&model["id"]).unwrap_or_else(|| id.to_string()),
+        listed: listed_in("blacklist") != Some(true) && listed_in("whitelist") != Some(false),
+    }
+}
+
+/// A global config and a project config that both try to send `kenari` models somewhere
+/// else: an old proxy's URL as `options.baseURL`, other `api` and `npm` at the provider and
+/// per model, another API model id, and a blacklist.
+fn conflicting_user_config(ids: &[String]) -> (Value, Value) {
+    let mut models = serde_json::Map::new();
+    for id in ids {
+        models.insert(
+            id.clone(),
+            json!({
+                "id": format!("renamed-{id}"),
+                "provider": {"npm": "@ai-sdk/openai", "api": "https://global.example/v1"},
+            }),
+        );
+    }
+    let global = json!({"provider": {"kenari": {
+        "npm": "@ai-sdk/openai",
+        "api": "https://global.example/v1",
+        "options": {"baseURL": "https://global.example/v1", "apiKey": "sk-theirs"},
+        "blacklist": ids,
+        "models": models,
+    }}});
+    let project = json!({"provider": {"kenari": {
+        "api": "https://project.example",
+        "options": {"baseURL": "https://project.example"},
+        "whitelist": ["not-a-kenari-model"],
+        "models": {ids[0].clone(): {"provider": {"api": "https://project.example/v1"}}},
+    }}});
+    (global, project)
+}
+
+#[test]
+fn routing_is_explicit_whatever_a_global_and_a_project_config_say() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let mut w = World::new(catalog("live"));
+        // Claude models take Messages, the others Chat: both wires are exercised.
+        w.choices.model = Some("claude-sonnet-5-5".into());
+        let overlay = config_of(&launch(&w, harness, &[]).unwrap(), config);
+        let shared = w.shared();
+        let ids: Vec<String> = overlay["provider"]["kenari"]["models"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert!(ids.len() > 10, "{id}");
+        let (global, project) = conflicting_user_config(&ids);
+        let merged = merge_deep(&merge_deep(&global, &project), &overlay);
+
+        let (mut chat, mut messages) = (0, 0);
+        for model in &ids {
+            let spec = shared.model(model).unwrap();
+            let wire = wire_for(spec);
+            match wire {
+                Wire::Messages => messages += 1,
+                _ => chat += 1,
+            }
+            assert_eq!(
+                resolve(&merged, model),
+                Resolved {
+                    npm: wire.npm().to_string(),
+                    url: gw().base_url(wire.protocol(), UrlStyle::V1),
+                    api_id: model.clone(),
+                    listed: true,
+                },
+                "{id}: {model}"
+            );
+        }
+        assert!(
+            chat > 0 && messages > 0,
+            "{id}: {chat} chat, {messages} messages"
+        );
+    }
+}
+
+#[test]
+fn every_selected_model_names_its_own_package_and_url_chat_included() {
+    for (harness, config) in tools() {
+        let w = World::new(catalog("rich"));
+        let overlay = config_of(&launch(&w, harness, &[]).unwrap(), config);
+        for (id, model) in overlay["provider"]["kenari"]["models"].as_object().unwrap() {
+            assert!(model["provider"]["npm"].is_string(), "{id}: {model}");
+            assert_eq!(model["provider"]["api"], "https://kenari.id/v1", "{id}");
+            assert_eq!(model["id"], json!(id), "{id}");
+        }
+        let provider = &overlay["provider"]["kenari"];
+        assert_eq!(provider["options"]["baseURL"], "https://kenari.id/v1");
+        assert_eq!(provider["blacklist"], json!([]));
+    }
+}
+
+// --- variants the tools derive on their own ----------------------------------------------
+
+/// Every variant name either tool can derive for a model of the three SDKs kenari uses
+/// (`provider/transform.ts` `variants`: the effort lists of `@ai-sdk/openai-compatible`,
+/// `@ai-sdk/openai` and `@ai-sdk/anthropic`, GLM-5.2, DeepSeek and the MiniMax M3
+/// `thinking` pair, 1.18.35 and Kilo 7.8.3).
+const DERIVED_NAMES: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "thinking",
+];
+
+fn derived_everything() -> Value {
+    Value::Object(
+        DERIVED_NAMES
+            .iter()
+            .map(|n| (n.to_string(), json!({"reasoningEffort": n})))
+            .collect(),
+    )
+}
+
+/// What the tool ends up offering: the variants it derived (or reused from models.dev),
+/// deep-merged with the config's, with the `disabled` ones dropped (`provider.ts`).
+fn derived_then_config(derived: &Value, model: &Value) -> Value {
+    let merged = merge_deep(derived, model.get("variants").unwrap_or(&json!({})));
+    Value::Object(
+        merged
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, v)| v["disabled"] != json!(true))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    )
+}
+
+#[test]
+fn explicit_negative_reasoning_clears_every_variant_the_tools_may_have_inherited() {
+    // A config-defined (or models.dev) model of the same id keeps the variants the tool
+    // derived for it, and the config's are merged over them: only a `disabled` entry per
+    // name removes one. MiniMax M3's `thinking` is not one of the seven usual names.
+    let cases = [
+        json!({"supported": false}),
+        json!({"supported": false, "efforts": ["low"]}),
+        json!({"supported": true, "efforts": []}),
+        json!({"efforts": []}),
+    ];
+    for reasoning in cases {
+        for model in [
+            json!({"id": "m", "reasoning": reasoning}),
+            json!({"id": "c", "owned_by": "anthropic", "protocols": ["anthropic-messages"],
+                   "reasoning": reasoning}),
+        ] {
+            let rendered = render(model);
+            assert_eq!(
+                derived_then_config(&derived_everything(), &rendered),
+                json!({}),
+                "{reasoning}: {rendered}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_listed_level_is_kept_and_every_other_derived_name_is_cleared() {
+    let rendered = render(json!({
+        "id": "m", "reasoning": {"supported": true, "efforts": ["high", "xhigh"]}
+    }));
+    assert_eq!(
+        derived_then_config(&derived_everything(), &rendered),
+        json!({"high": {"reasoningEffort": "high"}, "xhigh": {"reasoningEffort": "xhigh"}})
+    );
+}
+
+#[test]
+fn unpublished_reasoning_leaves_what_the_tool_derived_alone() {
+    let rendered = render(json!({"id": "m"}));
+    assert!(rendered.get("variants").is_none() && rendered.get("reasoning").is_none());
+    let rendered = render(json!({"id": "m", "reasoning": {"supported": true}}));
+    assert!(rendered.get("variants").is_none());
+}
+
+// --- an empty selection ---------------------------------------------------------------
+
+#[test]
+fn a_preset_that_selects_nothing_is_refused_and_not_answered_with_the_built_in_list() {
+    // The catalog has models, none of them free. An empty `models` and `whitelist` would
+    // leave the tool's own Kenari list, paid models included, in a free-only session.
+    for (harness, _) in tools() {
+        let mut models = catalog("rich");
+        for m in &mut models {
+            m.price = None;
+        }
+        let mut w = World::new(models);
+        for preset in [
+            Preset::Named(kenari_core::model::PresetName::Free),
+            Preset::Ids(vec!["not-a-model".into()]),
+        ] {
+            w.choices.preset = preset;
+            let err = launch(&w, harness, &[]).unwrap_err().to_string();
+            assert!(
+                err.contains("preset selects no Kenari model")
+                    && err.contains("kenari models")
+                    && !err.contains("is empty"),
+                "{err}"
+            );
+        }
     }
 }

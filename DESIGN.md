@@ -314,7 +314,7 @@ fn launch(&self, cx: &LaunchCx) -> Result<LaunchPlan> {
     // OpenCode already knows "kenari" from models.dev, so the key alone works.
     // We still overlay the live model list, because models.dev lags.
     let overlay = json!({ "provider": { "kenari": {
-        "options": { "headers": cx.attribution_headers() },
+        "options": { "baseURL": cx.base_url_v1(), "headers": cx.attribution_headers() },
         "models": cx.models(Preset::Agentic).map(render_opencode_model).collect::<Map<_,_>>()
     }}});
     Ok(LaunchPlan::new("opencode")
@@ -512,8 +512,8 @@ Tier 1 means launch support plus a full canary run. Tier 2 means persistent supp
 | Claude Code | CLI · active | Env + Router (mixed slots), as today | none | Messages | 1 |
 | Codex | CLI · active | Flags `-c` + Overlay `model_catalog_json` + Router, as today | none | Responses | 1 |
 | Grok Build | CLI · active | Env + Router, as today | none | Chat | 1 |
-| OpenCode | CLI · active | Env `KENARI_API_KEY` + Overlay `OPENCODE_CONFIG_CONTENT` | PatchedFile `opencode.json(c)` (opt-in) | Chat (Messages per model via `provider.npm`) | 1 |
-| Kilo CLI | CLI · active | Env + Overlay `KILO_CONFIG_CONTENT` | PatchedFile `~/.config/kilo/kilo.jsonc` + `auth.json` | Chat, Messages (`/v1` style) | 1 |
+| OpenCode | CLI · active | Env `KENARI_API_KEY` + Overlay `OPENCODE_CONFIG_CONTENT` | PatchedFile `opencode.json(c)` (opt-in) | Chat, Messages and Responses, each model naming its own `provider.{npm,api}`; `options.baseURL` is the gateway `/v1` (R60) | 1 |
+| Kilo CLI | CLI · active | Env + Overlay `KILO_CONFIG_CONTENT` | PatchedFile `~/.config/kilo/kilo.jsonc` + `auth.json` | Chat, Messages, Responses (`/v1` style, as OpenCode) | 1 |
 | Pi | CLI · active | ShadowHome `PI_CODING_AGENT_DIR` (`models.json`) + Flags | none | Chat, Responses, Messages (root) | 1 |
 | Crush | CLI · active | ShadowHome `CRUSH_GLOBAL_CONFIG` (a `crushrc` that `source`s the user's, then `provider add kenari …`) | none | Chat, Messages (root, to be verified) | 1 |
 | Factory Droid | CLI · active | Overlay `--settings` (`customModels`) | none | Chat, Responses, Messages | 1 |

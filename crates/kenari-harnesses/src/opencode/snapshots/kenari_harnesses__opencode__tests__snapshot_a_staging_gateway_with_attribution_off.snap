@@ -29,14 +29,21 @@ expression: view(&plan)
                 "KENARI_API_KEY"
               ],
               "options": {
-                "apiKey": "{env:KENARI_API_KEY}"
+                "apiKey": "{env:KENARI_API_KEY}",
+                "baseURL": "http://127.0.0.1:4010/v1"
               },
+              "blacklist": [],
               "whitelist": [
                 "claude-fable-5",
                 "agnes-2-0-flash:free"
               ],
               "models": {
                 "claude-fable-5": {
+                  "id": "claude-fable-5",
+                  "provider": {
+                    "npm": "@ai-sdk/anthropic",
+                    "api": "http://127.0.0.1:4010/v1"
+                  },
                   "name": "Claude Fable 5",
                   "attachment": true,
                   "modalities": {
@@ -91,14 +98,18 @@ expression: view(&plan)
                     },
                     "minimal": {
                       "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
                     }
-                  },
-                  "provider": {
-                    "npm": "@ai-sdk/anthropic",
-                    "api": "http://127.0.0.1:4010/v1"
                   }
                 },
                 "agnes-2-0-flash:free": {
+                  "id": "agnes-2-0-flash:free",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "http://127.0.0.1:4010/v1"
+                  },
                   "name": "Agnes 2.0 Flash (free)",
                   "attachment": true,
                   "modalities": {
@@ -116,6 +127,32 @@ expression: view(&plan)
                   "limit": {
                     "context": 256000,
                     "output": 16384
+                  },
+                  "variants": {
+                    "none": {
+                      "disabled": true
+                    },
+                    "minimal": {
+                      "disabled": true
+                    },
+                    "low": {
+                      "disabled": true
+                    },
+                    "medium": {
+                      "disabled": true
+                    },
+                    "high": {
+                      "disabled": true
+                    },
+                    "xhigh": {
+                      "disabled": true
+                    },
+                    "max": {
+                      "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
+                    }
                   }
                 }
               }

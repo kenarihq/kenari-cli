@@ -12,8 +12,9 @@
 //! - `{env:VAR}` is substituted in the config text (`config/variable.ts`), and a provider's
 //!   `env` list makes the key from that variable the provider's key (`provider.ts`).
 //! - A provider's `api` and `npm`, and a model's `provider.{npm,api}`, decide each model's SDK
-//!   and URL, but `options.baseURL` beats every one of them (`resolveSDK`), so the overlay
-//!   never sets it.
+//!   and URL, but a non-empty `options.baseURL` beats every URL of them (`resolveSDK`). The
+//!   overlay therefore sets it to `<gateway>/v1`, the one URL all three wires share, and sets
+//!   every model's own `provider.{npm,api}` and `id` too (R60).
 //! - `limit.context` and `limit.output` of 0 mean "unknown" (`session/overflow.ts`,
 //!   `transform.ts maxOutputTokens`).
 //! - `variant_cycle` is `ctrl+t`.
@@ -105,7 +106,7 @@ impl Harness for OpenCode {
             steps: vec![
                 "Sign in to Kenari: kenari login".into(),
                 "Start OpenCode through kenari: kenari opencode. kenari gives it your key as KENARI_API_KEY and a temporary config (OPENCODE_CONFIG_CONTENT) with Kenari's live model list. Nothing is written to ~/.config/opencode, and your own config, MCP servers and themes still apply.".into(),
-                "Choose the model with /models, or set model under [harness.opencode] in the kenari config. Claude models use the Messages API, the others Chat Completions.".into(),
+                "Choose the model with /models, or set model under [harness.opencode] in the kenari config. Claude models use the Messages API, the others Chat Completions. The list shows the models of the preset (agentic by default), not every model Kenari has: set preset = \"all\" under [harness.opencode] to see them all.".into(),
                 "Reasoning levels are variants: cycle them with ctrl+t.".into(),
                 "By hand, without kenari: export KENARI_API_KEY=<your key>, then run opencode and pick a Kenari model. OpenCode already knows Kenari from models.dev, but that list can lag the live one.".into(),
             ],

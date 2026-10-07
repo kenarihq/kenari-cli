@@ -69,6 +69,17 @@ fn detection_without_the_binary_names_kilos_config_files() {
 }
 
 #[test]
+fn the_legacy_opencode_names_are_config_files_too() {
+    // `kilo` loads `opencode.json(c)` from its own config directory after `kilo.json(c)`
+    // (config/config.ts, `loadGlobal`), so a person's old file still applies underneath.
+    let detection = Kilo.detect(&FakeProbe::new(), Depth::Quick);
+    for name in ["opencode.jsonc", "opencode.json", "config.json"] {
+        let path = PathBuf::from("/home/u/.config/kilo").join(name);
+        assert!(detection.config_paths.contains(&path), "{name}");
+    }
+}
+
+#[test]
 fn the_tested_range_has_an_upper_bound_below_the_next_minor() {
     let range = Kilo.tested().unwrap();
     for ok in ["7.8.3", "7.8.7"] {

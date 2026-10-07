@@ -30,15 +30,23 @@ expression: "view(&launch(&w, &[]))"
               ],
               "options": {
                 "apiKey": "{env:KENARI_API_KEY}",
+                "baseURL": "https://kenari.id/v1",
                 "headers": {
                   "X-Kenari-Client": "kenari/0.1.0 kilo"
                 }
               },
+              "blacklist": [],
               "whitelist": [
                 "glm-5-2"
               ],
               "models": {
-                "glm-5-2": {}
+                "glm-5-2": {
+                  "id": "glm-5-2",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://kenari.id/v1"
+                  }
+                }
               }
             }
           }
