@@ -14,6 +14,8 @@ use kenari_core::paths::Os;
 use kenari_plan::{NoticeLevel, ShadowContent, ShadowFile, ShadowSpec};
 use std::sync::{Mutex, MutexGuard};
 
+mod router;
+
 /// A launch registers process-wide signal handlers, and the signal tests send
 /// signals to the test process. Run launch tests one at a time so one test's
 /// signal is never forwarded into another test's harness.
@@ -27,6 +29,7 @@ struct Sandbox {
     dir: tempfile::TempDir,
     runtime: PathBuf,
     recovery: PathBuf,
+    state: PathBuf,
     env: Env,
     exclude: Vec<PathBuf>,
 }
@@ -35,7 +38,8 @@ impl Sandbox {
     fn new() -> Sandbox {
         let dir = tempfile::tempdir().unwrap();
         let runtime = dir.path().join("run");
-        let recovery = dir.path().join("state").join("recovery");
+        let state = dir.path().join("state");
+        let recovery = state.join("recovery");
         let mut env = Env::new();
         env.insert("PATH".into(), "/usr/bin:/bin".into());
         env.insert("KEEP".into(), "kept".into());
@@ -44,6 +48,7 @@ impl Sandbox {
             dir,
             runtime,
             recovery,
+            state,
             env,
             exclude: Vec::new(),
         }
@@ -55,6 +60,8 @@ impl Sandbox {
             os: host_os(),
             runtime: &self.runtime,
             recovery: &self.recovery,
+            state: &self.state,
+            router: RouterInputs::default(),
             exclude: &self.exclude,
         }
     }
@@ -66,6 +73,20 @@ impl Sandbox {
     fn run(&self, plan: LaunchPlan, key: Option<&str>) -> (Result<i32>, String) {
         let mut diag = Vec::new();
         let result = launch_with(&plan, key, &self.host(), &mut diag);
+        (result, String::from_utf8(diag).unwrap())
+    }
+
+    /// [`Sandbox::run`] for a plan with a router, which needs the caller's inputs.
+    fn run_routed(
+        &self,
+        plan: LaunchPlan,
+        key: Option<&str>,
+        router: RouterInputs<'_>,
+    ) -> (Result<i32>, String) {
+        let mut host = self.host();
+        host.router = router;
+        let mut diag = Vec::new();
+        let result = launch_with(&plan, key, &host, &mut diag);
         (result, String::from_utf8(diag).unwrap())
     }
 
@@ -493,18 +514,8 @@ fn notices_are_printed_to_the_diagnostic_stream_before_the_harness_runs() {
 // ---- refusals ----
 
 #[test]
-fn a_plan_that_needs_the_router_is_refused_before_anything_is_created() {
+fn a_plan_that_uses_the_router_without_declaring_one_is_refused_before_anything_is_created() {
     let sb = Sandbox::new();
-    let router = kenari_plan::RouterSpec {
-        native_base: None,
-        kenari_base: "https://kenari.id".into(),
-        hooks: "passthrough",
-        hooks_config: serde_json::Value::Null,
-        capability_token: false,
-        trace: false,
-    };
-    let mut with_spec = sh("exit 0");
-    with_spec.router = Some(router);
     let with_url = sh("exit 0").env("U", EnvValue::RouterUrl { suffix: "/v1" });
     let with_token = sh("exit 0").env("T", EnvValue::RouterToken);
     // Inside a composite value, in an argument or in the environment.
@@ -517,10 +528,10 @@ fn a_plan_that_needs_the_router_is_refused_before_anything_is_created() {
         Part::Lit("base_url=".into()),
         Part::RouterUrl { suffix: "" },
     ]));
-    for plan in [with_spec, with_url, with_token, in_env, in_arg] {
+    for plan in [with_url, with_token, in_env, in_arg] {
         let (result, diag) = sb.run(plan, Some("kn-x"));
         let err = result.unwrap_err().to_string();
-        assert!(err.contains("the router arrives in M2"), "{err}");
+        assert!(err.contains("does not declare a router"), "{err}");
         assert!(diag.is_empty());
     }
     assert!(!sb.runtime.exists());
@@ -571,6 +582,7 @@ fn composite_values_join_their_pieces_and_escape_a_toml_path() {
 #[test]
 fn a_toml_path_escapes_backslashes_and_quotes() {
     let resolver = Resolver {
+        router: None,
         temp_paths: &BTreeMap::from([("p", PathBuf::from("C:\\Users\\a \"b\"\\m.json"))]),
         shadow: None,
     };
@@ -845,12 +857,15 @@ fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
     let runtime = sb.runtime.clone();
     let env = sb.env.clone();
     let recovery = sb.recovery.clone();
+    let state = sb.state.clone();
     let handle = std::thread::spawn(move || {
         let host = Host {
             env: &env,
             os: host_os(),
             runtime: &runtime,
             recovery: &recovery,
+            state: &state,
+            router: RouterInputs::default(),
             exclude: &[],
         };
         launch_with(&first, None, &host, &mut io::sink())
@@ -909,7 +924,10 @@ fn launch_runs_under_paths_runtime_with_the_process_environment() {
     ))
     .env("F", EnvValue::TempPath(TempId("f")))
     .temp(TempId("f"), "f", "");
-    assert_eq!(launch(&plan, None, &paths).unwrap(), 4);
+    assert_eq!(
+        launch(&plan, None, &paths, &RouterInputs::default()).unwrap(),
+        4
+    );
     let used = fs::read_to_string(&out).unwrap();
     assert!(Path::new(used.trim()).starts_with(&paths.runtime), "{used}");
     assert_eq!(fs::read_dir(&paths.runtime).unwrap().count(), 0);

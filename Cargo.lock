@@ -1336,6 +1336,7 @@ dependencies = [
  "kenari-core",
  "kenari-edit",
  "kenari-plan",
+ "kenari-router",
  "rustix",
  "serde",
  "serde_json",

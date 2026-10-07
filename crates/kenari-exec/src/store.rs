@@ -149,17 +149,19 @@ impl Drop for FileLock {
 /// Lock files live under `<state>/locks/`, named by a hash of the target path, so
 /// nothing is ever dropped next to the user's own config files. They are never
 /// deleted: removing a lock file another process has open would split the lock.
-fn lock_path(paths: &Paths, target: &Path) -> PathBuf {
+fn lock_path(state: &Path, target: &Path) -> PathBuf {
     let hash = hash_bytes(target.to_string_lossy().as_bytes());
-    paths
-        .state
-        .join("locks")
-        .join(format!("{}.lock", &hash[..24]))
+    state.join("locks").join(format!("{}.lock", &hash[..24]))
 }
 
 /// Take an exclusive lock for `target`, polling until `timeout`.
 pub fn lock(paths: &Paths, target: &Path, timeout: Duration) -> Result<FileLock> {
-    let lock_file = lock_path(paths, target);
+    lock_in(&paths.state, target, timeout)
+}
+
+/// [`lock`] for a caller that has the state directory but not the whole [`Paths`].
+pub fn lock_in(state: &Path, target: &Path, timeout: Duration) -> Result<FileLock> {
+    let lock_file = lock_path(state, target);
     if let Some(dir) = lock_file.parent() {
         fsx::ensure_private_dir(dir)?;
     }

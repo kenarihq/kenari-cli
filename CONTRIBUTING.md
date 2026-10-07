@@ -9,7 +9,7 @@ Read [DESIGN.md](DESIGN.md) first, at least §0, §4, §5 and §6. It is the con
 | `kenari-core` | paths, errors, credentials, config v3 plus migration from `~/.kenari` v2, gateway client, catalog → `ModelSpec`, `Endpoint`/`UrlStyle` | none |
 | `kenari-edit` | format-preserving editors (JSONC, JSON, TOML, env files, YAML read/write), ownership markers, three-way drift detection | core |
 | `kenari-plan` | `LaunchPlan`/`InstallPlan`/`Op` types, the `Harness` trait, `Context`. No I/O. | core |
-| `kenari-exec` | executor: dry-run, diffs, temp and shadow homes, backups, manifest, rollback, spawning, signal forwarding, Windows shims | plan, edit |
+| `kenari-exec` | executor: dry-run, diffs, temp and shadow homes, backups, manifest, rollback, spawning (starting and stopping the router of a launch), signal forwarding, Windows shims | plan, edit, router |
 | `kenari-router` | local proxy (hyper), a `RouterHooks` trait, effort pins, catalog rewriting, attribution header, local trace | core |
 | `kenari-harnesses` | one module per harness, plus the registry | plan, router (hooks only) |
 | `kenari` (bin) | clap commands, prompts, `--json` output, update | all |

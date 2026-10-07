@@ -1,6 +1,9 @@
 //! Launching a harness from a [`LaunchPlan`] (strategies Env, Flags, Overlay,
-//! ShadowHome; DESIGN.md §5). Ported from `supervisor.js` of the v2 Node CLI, minus
-//! the router, which arrives in M2.
+//! ShadowHome and Router; DESIGN.md §5). Ported from `supervisor.js` of the v2 Node CLI.
+//!
+//! When the plan has a router (`LaunchPlan::router`), it is started in this process
+//! before the harness, `RouterUrl` and `RouterToken` values are resolved from it, and it
+//! is shut down again once the harness has exited, on every path (see `router`).
 //!
 //! Everything a launch creates lives in one per-process directory,
 //! `<runtime>/<pid>-<random>` (mode 0700, see `rundir`), and is removed again on every
@@ -26,10 +29,13 @@ use crate::shadow::Shadow;
 use crate::store::file_err;
 
 mod forward;
+mod router;
 mod rundir;
 
 use forward::{exit_code, Forwarding};
 pub use forward::{forwarded_signals, ForwardedSignal};
+pub use router::RouterInputs;
+use router::RouterSession;
 pub use rundir::sweep_stale;
 use rundir::RunDir;
 
@@ -38,7 +44,14 @@ const SHADOW_DIR: &str = "home";
 /// Run the plan's harness to completion and return its exit code. `key` is required
 /// when the plan uses the Kenari key (`EnvValue::Key` or the key placeholder in a
 /// file). Notices and warnings go to stderr, before the harness takes the terminal.
-pub fn launch(plan: &LaunchPlan, key: Option<&ApiKey>, paths: &Paths) -> Result<i32> {
+/// `router` is what a plan with a router needs from the caller (see [`RouterInputs`]);
+/// pass the default for a plan without one.
+pub fn launch(
+    plan: &LaunchPlan,
+    key: Option<&ApiKey>,
+    paths: &Paths,
+    router: &RouterInputs<'_>,
+) -> Result<i32> {
     let env = process_env();
     let exclude = own_exclusions(&[paths.legacy_home.join("bin")]);
     let recovery = paths.state.join("recovery");
@@ -47,6 +60,8 @@ pub fn launch(plan: &LaunchPlan, key: Option<&ApiKey>, paths: &Paths) -> Result<
         os: host_os(),
         runtime: &paths.runtime,
         recovery: &recovery,
+        state: &paths.state,
+        router: *router,
         exclude: &exclude,
     };
     launch_with(plan, key.map(ApiKey::expose), &host, &mut io::stderr())
@@ -60,6 +75,9 @@ pub(crate) struct Host<'a> {
     pub runtime: &'a Path,
     /// Where session files that could not be written back are kept.
     pub recovery: &'a Path,
+    /// `Paths::state`: effort records and trace files.
+    pub state: &'a Path,
+    pub router: RouterInputs<'a>,
     pub exclude: &'a [PathBuf],
 }
 
@@ -69,7 +87,7 @@ pub(crate) fn launch_with(
     host: &Host<'_>,
     diag: &mut dyn Write,
 ) -> Result<i32> {
-    reject_router(plan)?;
+    check_router_use(plan)?;
     if key.is_none() && plan.env_set.iter().any(|(_, v)| *v == EnvValue::Key) {
         return Err(Error::LoginRequired);
     }
@@ -94,9 +112,16 @@ pub(crate) fn launch_with(
         )?),
         None => None,
     };
+    // Declared after the run directory and the shadow home so that it is dropped
+    // first: whatever happens from here on, the port is closed before they go.
+    let mut router = match &plan.router {
+        Some(spec) => Some(RouterSession::start(spec, key, &host.router, host.state)?),
+        None => None,
+    };
     let resolver = Resolver {
         temp_paths: &temp_paths,
         shadow: shadow.as_ref().map(Shadow::path),
+        router: router.as_ref().map(|r| (r.url(), r.token())),
     };
 
     let mut args: Vec<OsString> = Vec::with_capacity(plan.args.len());
@@ -122,9 +147,8 @@ pub(crate) fn launch_with(
                 None => stand_in.insert(new_stand_in()?).clone(),
             },
             EnvValue::Concat(parts) => resolver.concat(parts)?,
-            EnvValue::RouterUrl { .. } | EnvValue::RouterToken => {
-                unreachable!("rejected by reject_router")
-            }
+            EnvValue::RouterUrl { suffix } => resolver.router_url(suffix)?,
+            EnvValue::RouterToken => resolver.router_token()?.to_string(),
         };
         env_set.push((name.clone(), text));
     }
@@ -147,13 +171,26 @@ pub(crate) fn launch_with(
         };
         let _ = writeln!(diag, "{label}: {}", notice.text);
     }
+    if let Some(trace) = router.as_ref().and_then(|r| r.trace_file()) {
+        let _ = writeln!(
+            diag,
+            "note: tracing requests (redacted) to {}",
+            trace.display()
+        );
+    }
     let _ = diag.flush();
 
     // Handlers go in before the spawn: a signal in the gap would otherwise kill kenari
     // and leave the harness running without its parent.
     let forwarding = Forwarding::register()?;
     let mut child = command.spawn().map_err(|e| spawn_error(&program, &e))?;
-    let status = forwarding.run(&mut child).map_err(|e| {
+    let waited = forwarding.run(&mut child);
+    // The harness is gone: close the port first, so nothing outlives it, whatever
+    // happens next.
+    if let Some(router) = router.as_mut() {
+        router.finish();
+    }
+    let status = waited.map_err(|e| {
         Error::msg(format!(
             "waiting for {} failed: {e}. Check whether it is still running (ps), then run the command again",
             program.display()
@@ -218,8 +255,11 @@ fn spawn_error(program: &Path, e: &io::Error) -> Error {
     }
 }
 
-fn reject_router(plan: &LaunchPlan) -> Result<()> {
-    let uses_url = plan.env_set.iter().any(|(_, v)| match v {
+/// A plan that reads the router's URL or token must also declare the router: nothing
+/// else could supply them, and a plan like that is a harness module's bug, not
+/// something to launch half configured.
+fn check_router_use(plan: &LaunchPlan) -> Result<()> {
+    let uses_router = plan.env_set.iter().any(|(_, v)| match v {
         EnvValue::RouterUrl { .. } | EnvValue::RouterToken => true,
         EnvValue::Concat(parts) => parts.iter().any(is_router_part),
         _ => false,
@@ -227,9 +267,9 @@ fn reject_router(plan: &LaunchPlan) -> Result<()> {
         Arg::Concat(parts) => parts.iter().any(is_router_part),
         _ => false,
     });
-    if plan.router.is_some() || uses_url {
+    if uses_router && plan.router.is_none() {
         return Err(Error::msg(
-            "the router arrives in M2: this launch needs it (mixed routing, catalog rewriting or --trace), so it cannot run yet",
+            "the plan refers to the router's address or token but does not declare a router. This is a bug in the harness module: please report it",
         ));
     }
     Ok(())
@@ -270,6 +310,8 @@ fn temp_names(plan: &LaunchPlan) -> Result<BTreeMap<&'static str, String>> {
 struct Resolver<'a> {
     temp_paths: &'a BTreeMap<&'static str, PathBuf>,
     shadow: Option<&'a Path>,
+    /// The running router's URL and capability token, when the plan has one.
+    router: Option<(&'a str, Option<&'a str>)>,
 }
 
 impl Resolver<'_> {
@@ -283,8 +325,24 @@ impl Resolver<'_> {
         utf8(path)
     }
 
-    /// Join the pieces of a composite value. Router pieces never get here: a plan that
-    /// has any is refused up front by `reject_router`.
+    fn router_url(&self, suffix: &str) -> Result<String> {
+        match self.router {
+            Some((url, _)) => Ok(format!("{url}{suffix}")),
+            None => Err(no_router()),
+        }
+    }
+
+    fn router_token(&self) -> Result<&str> {
+        match self.router {
+            Some((_, Some(token))) => Ok(token),
+            Some((_, None)) => Err(Error::msg(
+                "the plan refers to the router's capability token but its router does not issue one (capability_token is false). This is a bug in the harness module: please report it",
+            )),
+            None => Err(no_router()),
+        }
+    }
+
+    /// Join the pieces of a composite value.
     fn concat(&self, parts: &[Part]) -> Result<String> {
         let mut text = String::new();
         for part in parts {
@@ -294,9 +352,8 @@ impl Resolver<'_> {
                 Part::TempPathToml(id) => {
                     text.push_str(&self.temp(*id)?.replace('\\', "\\\\").replace('"', "\\\""))
                 }
-                Part::RouterUrl { .. } | Part::RouterToken => {
-                    unreachable!("rejected by reject_router")
-                }
+                Part::RouterUrl { suffix } => text.push_str(&self.router_url(suffix)?),
+                Part::RouterToken => text.push_str(self.router_token()?),
             }
         }
         Ok(text)
@@ -310,6 +367,12 @@ impl Resolver<'_> {
             )),
         }
     }
+}
+
+fn no_router() -> Error {
+    Error::msg(
+        "the plan refers to the router but does not declare one. This is a bug in the harness module: please report it",
+    )
 }
 
 fn utf8(path: &Path) -> Result<String> {
