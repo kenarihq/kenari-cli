@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use kenari_core::config::{Config, Role};
 use kenari_core::paths::{EnvSource, RealEnv};
@@ -188,6 +189,8 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     // harness module's view of the environment is text; the harness itself inherits the
     // whole environment untouched from the executor.
     let env = text_env(std::env::vars_os());
+    // The harness inherits kenari's working directory, so that is its project directory.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let client = format!("kenari/{}", env!("CARGO_PKG_VERSION"));
     let attribution_on = config.defaults.attribution.unwrap_or(true);
     let build = |choices: &Choices| -> Result<(kenari_plan::LaunchPlan, Vec<(String, String)>)> {
@@ -197,6 +200,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
             now: now(),
             os: RealEnv.os(),
             home: &home,
+            cwd: &cwd,
             env: &env,
             choices,
             client: &client,

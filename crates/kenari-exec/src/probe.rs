@@ -401,6 +401,8 @@ pub struct RealProbe {
     exclude: Vec<PathBuf>,
     /// The current Kenari key, when the caller has it: no child inherits it (R35).
     key: Option<String>,
+    /// The directory the harness will be launched in.
+    cwd: Option<PathBuf>,
 }
 
 impl RealProbe {
@@ -411,6 +413,7 @@ impl RealProbe {
             os,
             exclude: Vec::new(),
             key: None,
+            cwd: None,
         }
     }
 
@@ -423,6 +426,8 @@ impl RealProbe {
             os: host_os(),
             exclude: own_exclusions(shim_dirs),
             key: None,
+            // A launch inherits kenari's own working directory.
+            cwd: std::env::current_dir().ok(),
         }
     }
 
@@ -430,6 +435,12 @@ impl RealProbe {
     /// the commands it runs either. `KENARI_API_KEY` is never passed, key or not.
     pub fn without_key(mut self, key: &str) -> RealProbe {
         self.key = Some(key.to_string());
+        self
+    }
+
+    /// The directory the harness will be launched in, for [`Probe::read_project_file`].
+    pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> RealProbe {
+        self.cwd = Some(cwd.into());
         self
     }
 
@@ -465,6 +476,11 @@ impl Probe for RealProbe {
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {
+        // Regular files only, decided before opening: a project file is the repository's,
+        // and opening a named pipe there would block this process for good.
+        if !std::fs::metadata(path).ok()?.is_file() {
+            return None;
+        }
         let file = std::fs::File::open(path).ok()?;
         let mut text = String::new();
         file.take(READ_LIMIT + 1).read_to_string(&mut text).ok()?;
@@ -483,6 +499,10 @@ impl Probe for RealProbe {
 
     fn os(&self) -> Os {
         self.os
+    }
+
+    fn cwd(&self) -> Option<PathBuf> {
+        self.cwd.clone()
     }
 }
 

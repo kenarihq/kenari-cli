@@ -51,6 +51,8 @@ pub struct FakeProbe {
     pub env: BTreeMap<String, String>,
     pub binaries: BTreeMap<String, PathBuf>,
     pub files: BTreeMap<PathBuf, String>,
+    /// The launch directory `Probe::cwd` reports (and `read_project_file` resolves against).
+    pub cwd: Option<PathBuf>,
     /// `(program file name, args joined by a space)` to its output.
     pub outputs: BTreeMap<(String, String), String>,
     /// Every question asked, so a test can see what detection ran.
@@ -61,6 +63,7 @@ impl FakeProbe {
     pub fn new() -> FakeProbe {
         FakeProbe {
             home: PathBuf::from("/home/u"),
+            cwd: Some(PathBuf::from("/work/proj")),
             ..FakeProbe::default()
         }
     }
@@ -78,6 +81,20 @@ impl FakeProbe {
 
     pub fn with_file(mut self, path: &str, text: &str) -> FakeProbe {
         self.files.insert(PathBuf::from(path), text.to_string());
+        self
+    }
+
+    /// A file inside the launch directory (`cwd` is `/work/proj` unless changed).
+    #[allow(dead_code)] // for the harness modules that read project config
+    pub fn with_project_file(mut self, rel: &str, text: &str) -> FakeProbe {
+        let cwd = self.cwd.clone().expect("a launch directory");
+        self.files.insert(cwd.join(rel), text.to_string());
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn with_cwd(mut self, cwd: &str) -> FakeProbe {
+        self.cwd = Some(PathBuf::from(cwd));
         self
     }
 
@@ -138,6 +155,10 @@ impl Probe for FakeProbe {
     fn os(&self) -> Os {
         Os::Linux
     }
+
+    fn cwd(&self) -> Option<PathBuf> {
+        self.cwd.clone()
+    }
 }
 
 /// Everything a launch context borrows from, owned in one place.
@@ -145,6 +166,8 @@ pub struct World {
     pub gateway: Gateway,
     pub catalog: Vec<ModelSpec>,
     pub home: PathBuf,
+    /// The launch directory (`SharedCx::cwd`).
+    pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
     pub choices: Choices,
     pub detection: Detection,
@@ -157,6 +180,7 @@ impl World {
             gateway: Gateway::default_gateway(),
             catalog,
             home: PathBuf::from("/home/u"),
+            cwd: PathBuf::from("/work/proj"),
             env: BTreeMap::new(),
             choices: Choices::default(),
             detection: Detection {
@@ -196,6 +220,7 @@ impl World {
             now: NOW,
             os: Os::Linux,
             home: &self.home,
+            cwd: &self.cwd,
             env: &self.env,
             choices: &self.choices,
             client: "kenari/0.1.0",

@@ -25,4 +25,4 @@ pub use launch::{
     ShadowFile, ShadowId, ShadowSpec, TempFile, TempId,
 };
 pub use options::{OptionSchema, OptionSpec, OptionValueKind};
-pub use probe::{Probe, ProbeOutput, SMALL_OUTPUT};
+pub use probe::{is_plain_relative, Probe, ProbeOutput, SMALL_OUTPUT};

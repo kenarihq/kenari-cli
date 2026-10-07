@@ -294,6 +294,62 @@ fn probe_reads_small_files_only_and_reports_the_snapshot() {
     assert_eq!(probe.os(), Os::MacOs);
 }
 
+// R71: detection may read project-level config, relative to the launch directory.
+#[test]
+fn probe_reads_a_project_file_relative_to_the_launch_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".vibe")).unwrap();
+    std::fs::write(
+        dir.path().join(".vibe/config.toml"),
+        "active_model = \"x\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().parent().unwrap().join("outside.toml"), "a = 1\n").ok();
+    let probe = RealProbe::new("/h".into(), BTreeMap::new(), Os::Linux).with_cwd(dir.path());
+    assert_eq!(probe.cwd().as_deref(), Some(dir.path()));
+    assert_eq!(
+        probe
+            .read_project_file(Path::new(".vibe/config.toml"))
+            .as_deref(),
+        Some("active_model = \"x\"\n")
+    );
+    assert_eq!(probe.read_project_file(Path::new(".vibe/none.toml")), None);
+    // Nothing outside the directory, by `..` or by an absolute path.
+    let outside = dir.path().parent().unwrap().join("outside.toml");
+    assert_eq!(probe.read_project_file(Path::new("../outside.toml")), None);
+    assert_eq!(probe.read_project_file(&outside), None);
+    // No launch directory, no project file.
+    let bare = RealProbe::new("/h".into(), BTreeMap::new(), Os::Linux);
+    assert_eq!(bare.cwd(), None);
+    assert_eq!(bare.read_project_file(Path::new(".vibe/config.toml")), None);
+}
+
+#[test]
+fn from_process_launches_where_kenari_runs() {
+    let probe = RealProbe::from_process("/h".into(), &[]);
+    assert_eq!(probe.cwd(), std::env::current_dir().ok());
+}
+
+// A project file belongs to whoever made the repository. Reading it must never block on
+// a named pipe or follow a name to a device.
+#[cfg(unix)]
+#[test]
+fn probe_never_opens_anything_but_a_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("pipe.toml");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let probe = RealProbe::new("/h".into(), BTreeMap::new(), Os::Linux).with_cwd(dir.path());
+    // Returns at once instead of waiting for a writer.
+    assert_eq!(probe.read_project_file(Path::new("pipe.toml")), None);
+    assert_eq!(probe.read_to_string(&fifo), None);
+    assert_eq!(probe.read_to_string(Path::new("/dev/zero")), None);
+    assert_eq!(probe.read_to_string(dir.path()), None, "a directory");
+}
+
 #[cfg(unix)]
 #[test]
 fn probe_which_excludes_kenaris_own_executable_and_shim_dir() {

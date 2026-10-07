@@ -32,6 +32,11 @@ pub struct SharedCx<'a> {
     pub now: i64,
     pub os: Os,
     pub home: &'a Path,
+    /// The directory the harness is launched in (the process's working directory), so a
+    /// module can say where a project-level file lives. To *read* one during detection
+    /// use [`Probe::read_project_file`](crate::Probe::read_project_file), which resolves
+    /// against the same directory without any I/O in `launch`.
+    pub cwd: &'a Path,
     pub env: &'a BTreeMap<String, String>,
     pub choices: &'a Choices,
     /// `kenari/<version>`.
