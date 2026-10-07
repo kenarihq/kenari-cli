@@ -1,0 +1,870 @@
+//! End-to-end tests of the command layer: the real binary, an isolated home, and the
+//! fake gateway.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::*;
+use predicates_free::{contains, lacks};
+
+/// Tiny assertions so the tests read well without another dependency.
+mod predicates_free {
+    pub fn contains(haystack: &str, needle: &str) {
+        assert!(
+            haystack.contains(needle),
+            "expected to find {needle:?} in:\n{haystack}"
+        );
+    }
+    pub fn lacks(haystack: &str, needle: &str) {
+        assert!(
+            !haystack.contains(needle),
+            "did not expect {needle:?} in:\n{haystack}"
+        );
+    }
+}
+
+// ---- login
+
+#[test]
+fn login_api_key_from_stdin_stores_the_key_and_masks_it() {
+    let home = Home::new();
+    let out = home
+        .kenari(&["login", "--api-key"])
+        .write_stdin(format!("{KEY}\n"))
+        .assert()
+        .success();
+    contains(&stdout(&out), &format!("ok: logged in ({KEY_MASKED})"));
+    lacks(&stdout(&out), KEY);
+    lacks(&stderr(&out), KEY);
+    contains(&stderr(&out), "stored in");
+    contains(&stderr(&out), "credentials");
+
+    let stored = std::fs::read_to_string(home.credentials_file()).unwrap();
+    contains(&stored, KEY);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(home.credentials_file())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn login_api_key_rejects_a_key_that_is_not_a_kenari_key() {
+    let home = Home::new();
+    let out = home
+        .kenari(&["login", "--api-key"])
+        .write_stdin("sk-not-a-kenari-key-1234\n")
+        .assert()
+        .code(1);
+    contains(&stderr(&out), "error: ");
+    contains(&stderr(&out), "does not look like a Kenari key");
+    assert!(!home.credentials_file().exists());
+}
+
+#[test]
+fn login_api_key_with_empty_stdin_says_no_key_was_entered() {
+    let home = Home::new();
+    let out = home
+        .kenari(&["login", "--api-key"])
+        .write_stdin("")
+        .assert()
+        .code(1);
+    contains(&stderr(&out), "no API key entered");
+}
+
+#[test]
+fn a_key_on_the_command_line_is_rejected_and_never_stored_or_echoed() {
+    for args in [
+        vec!["login", "--api-key", KEY],
+        vec!["login", "--api-key", KEY, "--quiet"],
+    ] {
+        let home = Home::new();
+        let out = home.kenari(&args).assert().code(1);
+        contains(&stderr(&out), "error: --api-key takes no value");
+        lacks(&stderr(&out), KEY);
+        lacks(&stdout(&out), KEY);
+        assert!(!home.credentials_file().exists());
+    }
+
+    // The `=` form is refused too, and the key is not written anywhere.
+    let home = Home::new();
+    let arg = format!("--api-key={KEY}");
+    let out = home.kenari(&["login", &arg]).assert().code(1);
+    contains(&stderr(&out), "error: --api-key takes no value");
+    lacks(&stderr(&out), KEY);
+    assert!(!home.credentials_file().exists());
+}
+
+#[test]
+fn quiet_login_prints_nothing_on_success() {
+    let home = Home::new();
+    let out = home
+        .kenari(&["--quiet", "login", "--api-key"])
+        .write_stdin(format!("{KEY}\n"))
+        .assert()
+        .success();
+    assert_eq!(stdout(&out), "");
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn login_warns_when_the_environment_key_will_win() {
+    let home = Home::new();
+    let out = home
+        .kenari(&["login", "--api-key"])
+        .env("KENARI_API_KEY", "kn-envkey1234567890")
+        .write_stdin(format!("{KEY}\n"))
+        .assert()
+        .success();
+    contains(&stderr(&out), "warning: KENARI_API_KEY is set");
+}
+
+// ---- logout
+
+#[test]
+fn logout_removes_the_stored_key_and_says_what_it_removed() {
+    let home = Home::new();
+    home.login();
+    assert!(home.credentials_file().exists());
+
+    let out = home.kenari(&["logout"]).assert().success();
+    contains(&stdout(&out), "ok: logged out (removed the key from");
+    contains(&stdout(&out), "credentials");
+    assert!(!home.credentials_file().exists());
+
+    let again = home.kenari(&["logout"]).assert().success();
+    contains(&stdout(&again), "no stored key was found");
+}
+
+#[test]
+fn logout_warns_when_the_environment_still_holds_a_key() {
+    let home = Home::new();
+    let out = home
+        .kenari(&["logout"])
+        .env("KENARI_API_KEY", KEY)
+        .assert()
+        .success();
+    contains(&stderr(&out), "KENARI_API_KEY is still set");
+}
+
+#[test]
+fn logout_does_not_stop_at_a_corrupt_or_missing_file() {
+    let home = Home::new();
+    home.kenari(&["logout"]).assert().success();
+}
+
+// ---- status
+
+#[test]
+fn status_when_logged_out_points_at_login() {
+    let home = Home::new();
+    let out = home.kenari(&["status"]).assert().success();
+    let text = stdout(&out);
+    contains(&text, "not logged in. Run: kenari login");
+    contains(&text, "https://kenari.id");
+    contains(&text, "no harness modules yet (M3)");
+    contains(&text, "config.toml (not created yet)");
+}
+
+#[test]
+fn status_when_logged_in_shows_the_masked_key_and_where_it_lives() {
+    let home = Home::new();
+    home.login();
+    let out = home.kenari(&["status"]).assert().success();
+    let text = stdout(&out);
+    contains(&text, &format!("logged in, {KEY_MASKED} via"));
+    contains(&text, "credentials");
+    lacks(&text, KEY);
+}
+
+#[test]
+fn status_reports_a_key_from_the_environment_as_such() {
+    let home = Home::new();
+    let out = home
+        .kenari(&["status"])
+        .env("KENARI_API_KEY", KEY)
+        .assert()
+        .success();
+    contains(&stdout(&out), "KENARI_API_KEY in the environment");
+}
+
+#[test]
+fn status_json_has_a_stable_shape() {
+    let gateway = fake_gateway();
+    let home = Home::with_gateway(&gateway.url());
+    home.login();
+    let out = home.kenari(&["status", "--json"]).assert().success();
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["login"]["logged_in"], true);
+    assert_eq!(v["login"]["source"], "file");
+    assert_eq!(v["login"]["key"], KEY_MASKED);
+    assert_eq!(v["gateway"], gateway.url());
+    assert_eq!(v["config"]["exists"], false);
+    assert!(v["config"]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("config.toml"));
+    assert_eq!(v["harnesses"], serde_json::json!([]));
+    assert!(v.get("check").is_none(), "no probe without --check");
+    lacks(&stdout(&out), KEY);
+
+    let out = home
+        .kenari(&["--quiet", "status", "--json"])
+        .assert()
+        .success();
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(
+        v["login"]["logged_in"], true,
+        "--quiet must not change --json"
+    );
+}
+
+#[test]
+fn status_json_when_logged_out() {
+    let home = Home::new();
+    let out = home.kenari(&["status", "--json"]).assert().success();
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["login"], serde_json::json!({"logged_in": false}));
+}
+
+#[test]
+fn status_check_probes_the_gateway_and_honors_kenari_base_url() {
+    let gateway = fake_gateway();
+    let home = Home::with_gateway(&gateway.url());
+    let out = home.kenari(&["status", "--check"]).assert().success();
+    contains(&stdout(&out), "gateway reachable (HTTP 200");
+    contains(&stdout(&out), &gateway.url());
+    assert!(
+        gateway.requests().iter().any(|r| r.path == "/v1/models"),
+        "the probe must reach the configured gateway"
+    );
+}
+
+#[test]
+fn status_check_fails_with_exit_1_when_the_gateway_is_down() {
+    let home = Home::with_gateway(&dead_origin());
+    let out = home.kenari(&["status", "--check"]).assert().code(1);
+    contains(&stdout(&out), "gateway not reachable");
+
+    let json = home
+        .kenari(&["status", "--check", "--json"])
+        .assert()
+        .code(1);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&json)).unwrap();
+    assert_eq!(v["check"]["ok"], false);
+}
+
+#[test]
+fn status_check_gives_up_on_a_silent_gateway_after_about_three_seconds() {
+    let home = Home::with_gateway(&silent_server());
+    let started = Instant::now();
+    let out = home.kenari(&["status", "--check"]).assert().code(1);
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(2),
+        "returned too early: {took:?}"
+    );
+    assert!(
+        took < Duration::from_secs(8),
+        "the probe is not bounded: {took:?}"
+    );
+    contains(&stdout(&out), "timed out after 3 s");
+}
+
+#[test]
+fn a_bare_invocation_without_a_terminal_is_status() {
+    let home = Home::new();
+    let out = home.kenari(&[]).assert().success();
+    contains(&stdout(&out), "not logged in. Run: kenari login");
+}
+
+// ---- whoami
+
+#[test]
+fn whoami_without_a_key_asks_for_login() {
+    let home = Home::new();
+    let out = home.kenari(&["whoami"]).assert().code(1);
+    contains(
+        &stderr(&out),
+        "error: Kenari login required. Run: kenari login",
+    );
+}
+
+fn account_server() -> String {
+    canned_server(|path| {
+        match path {
+        "/v1/account/balance" => (
+            200,
+            r#"{"balance_micro_idr":12500000000,"reserved_micro_idr":500000000,"available_micro_idr":12000000000,"currency":"IDR"}"#.into(),
+        ),
+        "/v1/account/quota" => (
+            200,
+            r#"{"plan":{"name":"Pro","windows":{"five_hour":{"used_rp":1000,"remaining_rp":9000,"resets_at":"2026-10-07T12:00:00Z"}}},"coupon":null}"#.into(),
+        ),
+        _ => (404, "{}".into()),
+    }
+    })
+}
+
+#[test]
+fn whoami_shows_plan_balance_and_the_masked_key() {
+    let home = Home::with_gateway(&account_server());
+    home.login();
+    let out = home.kenari(&["whoami"]).assert().success();
+    let text = stdout(&out);
+    contains(&text, KEY_MASKED);
+    contains(
+        &text,
+        "Rp12.000 available (Rp12.500 balance, Rp500 reserved)",
+    );
+    contains(&text, "Pro");
+    contains(&text, "Rp9.000 left");
+    lacks(&text, KEY);
+
+    let json = home.kenari(&["whoami", "--json"]).assert().success();
+    let v: serde_json::Value = serde_json::from_str(&stdout(&json)).unwrap();
+    assert_eq!(v["key"], KEY_MASKED);
+    assert_eq!(v["balance"]["available_micro_idr"], 12_000_000_000i64);
+    assert_eq!(v["plan"]["name"], "Pro");
+}
+
+#[test]
+fn whoami_explains_restricted_keys_instead_of_asking_to_log_in_again() {
+    let url = canned_server(|_| {
+        (
+            403,
+            r#"{"error":{"code":"restricted_key_not_allowed","message":"no"}}"#.into(),
+        )
+    });
+    let home = Home::with_gateway(&url);
+    home.login();
+    let out = home.kenari(&["whoami"]).assert().code(1);
+    contains(&stderr(&out), "this is a restricted key");
+    lacks(&stderr(&out), "Run: kenari login");
+}
+
+#[test]
+fn whoami_with_a_rejected_key_says_to_log_in() {
+    let url = canned_server(|_| (401, "invalid key".into()));
+    let home = Home::with_gateway(&url);
+    home.login();
+    let out = home.kenari(&["whoami"]).assert().code(1);
+    contains(
+        &stderr(&out),
+        "rejected the credential (HTTP 401). Run: kenari login",
+    );
+}
+
+// ---- models
+
+#[test]
+fn models_fetches_live_then_serves_the_cache_when_the_gateway_is_gone() {
+    let gateway = fake_gateway();
+    let home = Home::with_gateway(&gateway.url());
+
+    let live = home.kenari(&["models"]).assert().success();
+    let table = stdout(&live);
+    contains(&table, "ID");
+    contains(&table, "CONTEXT");
+    contains(&table, "IN RP/1M");
+    contains(&table, "agnes-2-0-flash:free");
+    contains(&table, "Rp0");
+    contains(&stderr(&live), "catalog: live from");
+
+    drop(gateway);
+    let cached = home.kenari(&["models"]).assert().success();
+    contains(&stdout(&cached), "agnes-2-0-flash:free");
+    contains(&stderr(&cached), "catalog: cache, ");
+    contains(&stderr(&cached), " old");
+
+    // --refresh with the gateway down still answers, from the cache, and says so.
+    let refreshed = home.kenari(&["models", "--refresh"]).assert().success();
+    contains(&stderr(&refreshed), "catalog: cache");
+}
+
+#[test]
+fn models_json_carries_every_field_and_the_source() {
+    let gateway = fake_gateway();
+    let home = Home::with_gateway(&gateway.url());
+    let out = home
+        .kenari(&["models", "--json", "--preset", "all"])
+        .assert()
+        .success();
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["source"]["kind"], "live");
+    assert_eq!(v["preset"], "all");
+    assert_eq!(v["gateway"], gateway.url());
+    let models = v["models"].as_array().unwrap();
+    assert!(!models.is_empty());
+    let first = &models[0];
+    assert!(first["id"].is_string());
+    assert!(first.get("reasoning").is_some());
+    assert!(first.get("price").is_some());
+    assert!(first.get("input").is_some());
+}
+
+#[test]
+fn model_presets_narrow_the_list() {
+    let gateway = fake_gateway();
+    let home = Home::with_gateway(&gateway.url());
+    let count = |preset: &str| -> usize {
+        let out = home
+            .kenari(&["models", "--json", "--preset", preset])
+            .assert()
+            .success();
+        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+        v["models"].as_array().unwrap().len()
+    };
+    let (all, agentic, free) = (count("all"), count("agentic"), count("free"));
+    assert!(
+        free > 0 && free < agentic && agentic <= all,
+        "{free} {agentic} {all}"
+    );
+
+    let out = home
+        .kenari(&["models", "--preset", "free"])
+        .assert()
+        .success();
+    for line in stdout(&out).lines().skip(1) {
+        assert!(line.contains("Rp0"), "a free model must show Rp0: {line}");
+    }
+}
+
+#[test]
+fn models_without_a_cache_or_gateway_names_the_problem() {
+    let home = Home::with_gateway(&dead_origin());
+    let out = home.kenari(&["models"]).assert().code(1);
+    contains(
+        &stderr(&out),
+        "error: Kenari model catalog unavailable from",
+    );
+}
+
+#[test]
+fn an_unknown_preset_is_a_usage_error() {
+    let home = Home::new();
+    home.kenari(&["models", "--preset", "bogus"])
+        .assert()
+        .code(2);
+}
+
+// ---- env, harnesses, completions
+
+#[test]
+fn env_prints_only_non_secret_exports() {
+    let home = Home::with_gateway("http://127.0.0.1:9");
+    let out = home
+        .kenari(&["env", "--shell", "sh"])
+        .env("KENARI_API_KEY", KEY)
+        .assert()
+        .success();
+    let text = stdout(&out);
+    contains(&text, "export KENARI_BASE_URL='http://127.0.0.1:9'");
+    contains(&text, "kenari login");
+    lacks(&text, KEY);
+    lacks(&text, "export KENARI_API_KEY");
+
+    let fish = home.kenari(&["env", "--shell", "fish"]).assert().success();
+    contains(
+        &stdout(&fish),
+        "set -gx KENARI_BASE_URL 'http://127.0.0.1:9'",
+    );
+    let pwsh = home.kenari(&["env", "--shell", "pwsh"]).assert().success();
+    contains(
+        &stdout(&pwsh),
+        "$env:KENARI_BASE_URL = 'http://127.0.0.1:9'",
+    );
+}
+
+#[test]
+fn harnesses_lists_the_registry() {
+    let home = Home::new();
+    let out = home.kenari(&["harnesses"]).assert().success();
+    contains(&stdout(&out), "no harness modules yet (M3)");
+    let json = home.kenari(&["harnesses", "--json"]).assert().success();
+    let v: serde_json::Value = serde_json::from_str(&stdout(&json)).unwrap();
+    assert_eq!(v, serde_json::json!([]));
+}
+
+#[test]
+fn an_unknown_harness_is_an_error_that_points_at_the_list() {
+    let home = Home::new();
+    for args in [
+        vec!["nosuchharness"],
+        vec!["run", "nosuchharness"],
+        vec!["nosuchharness", "--flag", "x"],
+    ] {
+        let out = home.kenari(&args).assert().code(1);
+        let err = stderr(&out);
+        contains(&err, "error: unknown command or harness `nosuchharness`");
+        contains(&err, "kenari harnesses");
+    }
+}
+
+#[test]
+fn a_mistyped_command_suggests_the_real_one() {
+    let home = Home::new();
+    let out = home.kenari(&["modles"]).assert().code(1);
+    contains(&stderr(&out), "Did you mean `kenari models`?");
+}
+
+#[test]
+fn completions_print_a_script_for_every_shell() {
+    let home = Home::new();
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        let out = home.kenari(&["completions", shell]).assert().success();
+        let text = stdout(&out);
+        assert!(!text.trim().is_empty(), "{shell}: empty");
+        contains(&text, "kenari");
+    }
+    home.kenari(&["completions", "nosh"]).assert().code(2);
+}
+
+#[test]
+fn completions_work_without_a_home_directory() {
+    let mut cmd = assert_cmd::Command::new(env!("CARGO_BIN_EXE_kenari"));
+    cmd.env_clear()
+        .args(["completions", "bash"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn usage_errors_exit_with_2_and_help_exits_with_0() {
+    let home = Home::new();
+    home.kenari(&["--no-such-flag"]).assert().code(2);
+    home.kenari(&["status", "--bogus"]).assert().code(2);
+    home.kenari(&["--help"]).assert().success();
+    home.kenari(&["--version"]).assert().success();
+}
+
+// ---- migration
+
+const V2_KEY: &str = "kn-legacykey1234567890";
+
+fn plant_v2(home: &Home) {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kenari-core/fixtures/legacy-v2/config.json");
+    std::fs::copy(fixture, home.path().join("config.json")).unwrap();
+    std::fs::write(
+        home.path().join("credentials.json"),
+        format!("{{\"api_key\":\"{V2_KEY}\"}}\n"),
+    )
+    .unwrap();
+}
+
+fn archive_dirs(home: &Home) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(home.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("migrated-"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_v2_home_is_migrated_once_and_the_originals_are_archived() {
+    let home = Home::new();
+    plant_v2(&home);
+
+    let first = home.kenari(&["status"]).assert().success();
+    let note = stderr(&first);
+    contains(&note, "migrated from the previous kenari: config.json to");
+    contains(&note, "credentials.json to");
+    contains(&note, "The originals were moved to");
+    lacks(&note, V2_KEY);
+    // The migrated key is now the logged-in key.
+    contains(&stdout(&first), "logged in, kn-lega…7890");
+
+    assert!(home.config_file().exists(), "config.toml was not written");
+    let config = std::fs::read_to_string(home.config_file()).unwrap();
+    contains(&config, "version = 3");
+    contains(
+        &std::fs::read_to_string(home.credentials_file()).unwrap(),
+        V2_KEY,
+    );
+
+    assert!(!home.path().join("config.json").exists());
+    assert!(!home.path().join("credentials.json").exists());
+    let archives = archive_dirs(&home);
+    assert_eq!(archives.len(), 1, "{archives:?}");
+    assert!(archives[0].join("config.json").exists());
+    assert!(archives[0].join("credentials.json").exists());
+
+    // Idempotent: nothing more to say, nothing more to move.
+    let second = home.kenari(&["status"]).assert().success();
+    lacks(&stderr(&second), "migrated");
+    assert_eq!(archive_dirs(&home).len(), 1);
+}
+
+#[test]
+fn migration_keeps_a_key_that_is_already_stored() {
+    let home = Home::new();
+    home.login();
+    plant_v2(&home);
+    let out = home.kenari(&["status"]).assert().success();
+    contains(&stderr(&out), "a key was already stored, so it was kept");
+    contains(&stdout(&out), KEY_MASKED);
+    contains(
+        &std::fs::read_to_string(home.credentials_file()).unwrap(),
+        KEY,
+    );
+    assert!(archive_dirs(&home)[0].join("credentials.json").exists());
+}
+
+#[test]
+fn migration_only_of_credentials_still_logs_the_user_in() {
+    let home = Home::new();
+    std::fs::write(
+        home.path().join("credentials.json"),
+        format!("{{\"api_key\":\"{V2_KEY}\"}}\n"),
+    )
+    .unwrap();
+    let out = home.kenari(&["status"]).assert().success();
+    contains(&stdout(&out), "logged in, kn-lega…7890");
+    assert!(!home.path().join("credentials.json").exists());
+}
+
+#[test]
+fn migration_can_be_turned_off() {
+    let home = Home::new();
+    plant_v2(&home);
+    let out = home
+        .kenari(&["status"])
+        .env("KENARI_NO_MIGRATE", "1")
+        .assert()
+        .success();
+    lacks(&stderr(&out), "migrated");
+    assert!(home.path().join("config.json").exists());
+    assert!(home.path().join("credentials.json").exists());
+    assert!(!home.config_file().exists());
+}
+
+#[test]
+fn a_broken_v2_config_warns_but_does_not_block_the_command() {
+    let home = Home::new();
+    std::fs::write(home.path().join("config.json"), "{ not json").unwrap();
+    let out = home.kenari(&["status"]).assert().success();
+    contains(
+        &stderr(&out),
+        "warning: could not migrate config.json (left in place)",
+    );
+    assert!(home.path().join("config.json").exists());
+}
+
+#[test]
+fn quiet_hides_the_migration_note() {
+    let home = Home::new();
+    plant_v2(&home);
+    let out = home.kenari(&["--quiet", "status"]).assert().success();
+    lacks(&stderr(&out), "migrated from");
+    assert!(home.config_file().exists());
+}
+
+// ---- update
+
+fn release(tag: &str) -> String {
+    canned_server({
+        let body = format!("{{\"tag_name\":\"{tag}\"}}");
+        move |_| (200, body.clone())
+    })
+}
+
+#[test]
+fn update_check_reports_a_newer_release_without_changing_anything() {
+    let home = Home::new();
+    let out = home
+        .kenari(&["update", "--check"])
+        .env("KENARI_UPDATE_URL", release("v99.0.0"))
+        .assert()
+        .success();
+    let text = stdout(&out);
+    contains(&text, &format!("current  {}", env!("CARGO_PKG_VERSION")));
+    contains(&text, "latest   99.0.0");
+    contains(&text, "update available");
+}
+
+#[test]
+fn update_check_says_when_there_is_nothing_newer() {
+    let home = Home::new();
+    let out = home
+        .kenari(&["update", "--check"])
+        .env("KENARI_UPDATE_URL", release("v0.0.1"))
+        .assert()
+        .success();
+    contains(&stdout(&out), "ok: already up to date");
+}
+
+#[test]
+fn update_check_reports_a_release_list_that_cannot_be_read() {
+    let home = Home::new();
+    let url = canned_server(|_| (500, "{}".into()));
+    let out = home
+        .kenari(&["update", "--check"])
+        .env("KENARI_UPDATE_URL", url)
+        .assert()
+        .code(1);
+    contains(&stderr(&out), "cannot read the release list (HTTP 500");
+
+    let out = home
+        .kenari(&["update", "--check"])
+        .env("KENARI_UPDATE_URL", dead_origin())
+        .assert()
+        .code(1);
+    contains(&stderr(&out), "cannot reach the release list");
+}
+
+#[test]
+fn update_never_replaces_a_source_build() {
+    // The test binary lives in target/debug, which is a build directory: kenari must
+    // refuse before it even asks for the release list, and say how to update.
+    let home = Home::new();
+    let out = home
+        .kenari(&["update"])
+        .env("KENARI_UPDATE_URL", dead_origin())
+        .assert()
+        .code(1);
+    let err = stderr(&out);
+    contains(&err, "will not replace it");
+    contains(&err, "kenari-installer.sh");
+    lacks(&err, "cannot reach");
+}
+
+// ---- browser login (loopback), unix only: it drives a running process
+
+#[cfg(unix)]
+mod loopback {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::{Child, Stdio};
+
+    use super::*;
+
+    /// Start `kenari login` with no browser launcher on PATH, and read the approval URL
+    /// it prints.
+    fn start(home: &Home) -> (Child, String, BufReader<std::process::ChildStdout>) {
+        let empty = tempfile::TempDir::new().unwrap();
+        let mut cmd = home.std_command(&["login"]);
+        cmd.env("PATH", empty.path())
+            .env("HOSTNAME", "test-box")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let url = loop {
+            let mut line = String::new();
+            assert!(
+                stdout.read_line(&mut line).unwrap() > 0,
+                "no URL was printed"
+            );
+            if line.starts_with("http") {
+                break line.trim().to_string();
+            }
+        };
+        (child, url, stdout)
+    }
+
+    fn query(url: &str, name: &str) -> String {
+        url.split(['?', '&'])
+            .find_map(|part| part.strip_prefix(&format!("{name}=")))
+            .unwrap_or_else(|| panic!("no {name} in {url}"))
+            .to_string()
+    }
+
+    #[test]
+    fn browser_login_completes_when_the_callback_arrives() {
+        let token_server = canned_server(|path| {
+            if path == "/api/cli-auth/token" {
+                (200, format!("{{\"key\":\"{KEY}\",\"prefix\":\"test\"}}"))
+            } else {
+                (404, "{}".into())
+            }
+        });
+        let home = Home::with_gateway(&token_server);
+        let (mut child, url, mut stdout) = start(&home);
+        assert!(
+            url.starts_with(&format!("{token_server}/cli-auth?")),
+            "{url}"
+        );
+        assert_eq!(query(&url, "host"), "test-box");
+
+        let (port, state) = (query(&url, "port"), query(&url, "state"));
+        let mut conn = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        write!(
+            conn,
+            "GET /callback?code=abc123&state={state} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut reply = String::new();
+        let _ = conn.read_to_string(&mut reply);
+        contains(&reply, "200");
+
+        let status = child.wait().unwrap();
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).unwrap();
+        let mut err = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut err)
+            .unwrap();
+        assert!(status.success(), "{rest}\n{err}");
+        contains(&rest, &format!("ok: logged in ({KEY_MASKED})"));
+        contains(
+            &std::fs::read_to_string(home.credentials_file()).unwrap(),
+            KEY,
+        );
+    }
+
+    #[test]
+    fn a_callback_with_the_wrong_state_does_not_log_anyone_in() {
+        let home = Home::with_gateway(&dead_origin());
+        let (mut child, url, _stdout) = start(&home);
+        let port = query(&url, "port");
+        let mut conn = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        write!(
+            conn,
+            "GET /callback?code=abc123&state=forged HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut reply = String::new();
+        let _ = conn.read_to_string(&mut reply);
+        contains(&reply, "400");
+        contains(&reply, "state mismatch");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!home.credentials_file().exists());
+    }
+
+    #[test]
+    fn ctrl_c_cancels_a_login_in_progress() {
+        let home = Home::with_gateway(&dead_origin());
+        let (mut child, _url, _stdout) = start(&home);
+        let signalled = std::process::Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(signalled.success());
+        let status = child.wait().unwrap();
+        let mut err = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut err)
+            .unwrap();
+        assert_eq!(status.code(), Some(1), "{err}");
+        contains(&err, "error: login cancelled");
+        assert!(!home.credentials_file().exists());
+    }
+}
