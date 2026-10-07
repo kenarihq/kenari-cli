@@ -1,0 +1,731 @@
+//! Crush: detection, the crushrc each catalog produces, the shell quoting of what the
+//! gateway sends, and the shadow home and data isolation around it.
+
+use std::path::PathBuf;
+
+use kenari_core::endpoint::Gateway;
+use kenari_core::{Effort, ModelSpec, Preset};
+use kenari_plan::{Depth, EnvValue, Harness, LaunchCx, NoticeLevel, Part, Strategy};
+use serde_json::{json, Value};
+
+use super::*;
+use crate::testkit::{all_notice_text, catalog, notice_texts, FakeProbe, World};
+
+fn launch(w: &World) -> LaunchPlan {
+    w.launch(&Crush, &[]).expect("a valid launch")
+}
+
+fn spec(value: Value) -> ModelSpec {
+    let mut value = value;
+    if value.get("endpoints").is_none() {
+        value["endpoints"] = json!(["chat"]);
+    }
+    serde_json::from_value(value).expect("a model")
+}
+
+/// The commands appended to the user's crushrc.
+fn rc(plan: &LaunchPlan) -> String {
+    let files = &plan.shadow_home.as_ref().expect("a shadow home").files;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].rel, PathBuf::from("crushrc"));
+    match &files[0].content {
+        ShadowContent::ShellAppend { append } => append.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What the shell would make of one line: single quotes, double quotes and the `'\''`
+/// idiom, nothing else (the module only ever writes those). `$` is kept as text so a test
+/// can see an expansion that was left in.
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut live = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                live = true;
+                for q in chars.by_ref() {
+                    if q == '\'' {
+                        break;
+                    }
+                    cur.push(q);
+                }
+            }
+            '"' => {
+                live = true;
+                for q in chars.by_ref() {
+                    if q == '"' {
+                        break;
+                    }
+                    cur.push(q);
+                }
+            }
+            '\\' => {
+                live = true;
+                cur.push(chars.next().expect("a character after a backslash"));
+            }
+            c if c.is_whitespace() => {
+                if live {
+                    out.push(std::mem::take(&mut cur));
+                    live = false;
+                }
+            }
+            c => {
+                live = true;
+                cur.push(c);
+            }
+        }
+    }
+    if live {
+        out.push(cur);
+    }
+    out
+}
+
+fn lines(text: &str) -> Vec<Vec<String>> {
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(words)
+        .collect()
+}
+
+fn flag<'a>(line: &'a [String], name: &str) -> Option<&'a str> {
+    line.iter()
+        .position(|w| w == name)
+        .and_then(|i| line.get(i + 1))
+        .map(String::as_str)
+}
+
+fn model_lines(text: &str) -> Vec<Vec<String>> {
+    lines(text)
+        .into_iter()
+        .filter(|l| l[..2] == ["model", "add"])
+        .collect()
+}
+
+fn view(plan: &LaunchPlan) -> Value {
+    let shadow = plan.shadow_home.as_ref().unwrap();
+    json!({
+        "program": plan.program,
+        "args": plan.args,
+        "env_set": plan.env_set,
+        "env_remove": plan.env_remove,
+        "temp_files": plan.temp_files,
+        "shadow_real": shadow.real,
+        "crushrc_appended": rc(plan).lines().collect::<Vec<_>>(),
+        "notices": plan.notices,
+    })
+}
+
+// --- detection and identity --------------------------------------------------------------
+
+#[test]
+fn the_module_identifies_itself() {
+    let meta = Crush.meta();
+    assert_eq!((meta.id, meta.name), ("crush", "Crush"));
+    assert_eq!(meta.tier, kenari_plan::Tier::One);
+    assert_eq!(
+        Crush.strategies(None),
+        &[Strategy::Env, Strategy::ShadowHome]
+    );
+    assert!(Crush.strategies(None).iter().all(|s| s.is_launch()));
+}
+
+#[test]
+fn detection_finds_the_binary_and_reads_the_version_out_of_its_banner() {
+    let p = FakeProbe::new().with_binary("crush").with_output(
+        "crush",
+        "--version",
+        "crush version v0.97.1\n",
+    );
+    let detection = Crush.detect(&p, Depth::Quick);
+    assert!(detection.installed);
+    assert_eq!(detection.version.unwrap().to_string(), "0.97.1");
+    assert!(Crush.detect(&p, Depth::Full).extra.is_null());
+}
+
+#[test]
+fn detection_names_the_config_files_where_crush_looks_for_them() {
+    let at = |p: &FakeProbe| Crush.detect(p, Depth::Quick).config_paths;
+    assert_eq!(
+        at(&FakeProbe::new()),
+        [
+            PathBuf::from("/home/u/.config/crush/crushrc"),
+            PathBuf::from("/home/u/.config/crush/crush.json")
+        ]
+    );
+    assert_eq!(
+        at(&FakeProbe::new().with_env("XDG_CONFIG_HOME", "/x")),
+        [
+            PathBuf::from("/x/crush/crushrc"),
+            PathBuf::from("/x/crush/crush.json")
+        ]
+    );
+    // Crush's own variable wins, and it is the directory itself.
+    assert_eq!(
+        at(&FakeProbe::new()
+            .with_env("XDG_CONFIG_HOME", "/x")
+            .with_env("CRUSH_GLOBAL_CONFIG", "/mine")),
+        [
+            PathBuf::from("/mine/crushrc"),
+            PathBuf::from("/mine/crush.json")
+        ]
+    );
+}
+
+#[test]
+fn the_tested_range_has_an_upper_bound_below_the_next_minor() {
+    let range = Crush.tested().unwrap();
+    for ok in ["0.97.1", "0.97.9"] {
+        assert!(range.matches(&ok.parse().unwrap()), "{ok}");
+    }
+    for bad in ["0.97.0", "0.98.0", "1.0.0"] {
+        assert!(!range.matches(&bad.parse().unwrap()), "{bad}");
+    }
+}
+
+#[test]
+fn options_are_the_default_model_keys() {
+    let keys: Vec<&str> = Crush.options().specs.iter().map(|s| s.key).collect();
+    assert_eq!(keys, ["model", "small_model", "preset", "effort"]);
+    let mut table = std::collections::BTreeMap::new();
+    table.insert("modle".to_string(), json!("x"));
+    let err = Crush.validate_options(&table).unwrap_err().to_string();
+    assert!(err.contains("unknown key \"harness.crush.modle\""), "{err}");
+}
+
+// --- the plan ----------------------------------------------------------------------------
+
+#[test]
+fn the_plan_moves_the_config_directory_and_isolates_the_data_directory() {
+    let plan = launch(&World::new(catalog("rich")));
+    let shadow = plan.shadow_home.as_ref().unwrap();
+    assert_eq!(shadow.real, PathBuf::from("/home/u/.config/crush"));
+    let get = |name: &str| {
+        plan.env_set
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    assert_eq!(get("CRUSH_GLOBAL_CONFIG"), EnvValue::ShadowHome);
+    // A directory next to a temp file in the run directory; Crush creates it when it first
+    // writes there.
+    assert_eq!(
+        get("CRUSH_GLOBAL_DATA"),
+        EnvValue::Concat(vec![
+            Part::TempPath(DATA_ANCHOR),
+            Part::Lit(".d".to_string())
+        ])
+    );
+    assert_eq!(plan.temp_files.len(), 1);
+    assert_eq!(plan.temp_files[0].id, DATA_ANCHOR);
+    assert!(plan.router.is_none());
+}
+
+#[test]
+fn the_real_config_directory_follows_crushs_own_rules() {
+    let real = |w: World| launch(&w).shadow_home.unwrap().real;
+    assert_eq!(
+        real(World::new(catalog("rich")).env("XDG_CONFIG_HOME", "/xdg")),
+        PathBuf::from("/xdg/crush")
+    );
+    assert_eq!(
+        real(
+            World::new(catalog("rich"))
+                .env("XDG_CONFIG_HOME", "/xdg")
+                .env("CRUSH_GLOBAL_CONFIG", "/own/crush")
+        ),
+        PathBuf::from("/own/crush")
+    );
+}
+
+#[test]
+fn the_key_is_in_the_environment_by_name_and_the_script_only_refers_to_it() {
+    let secret = "kn-0123456789abcdef0123456789abcdef";
+    let w = World::new(catalog("live")).env("KENARI_API_KEY", secret);
+    let plan = launch(&w);
+    let keys: Vec<&str> = plan
+        .env_set
+        .iter()
+        .filter(|(_, v)| *v == EnvValue::Key)
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(keys, ["KENARI_API_KEY"]);
+    let text = serde_json::to_string(&plan).unwrap();
+    assert!(!text.contains(secret));
+    assert_eq!(
+        kenari_core::redact::redact(&text),
+        text,
+        "a key-shaped string"
+    );
+    let providers: Vec<Vec<String>> = lines(&rc(&plan))
+        .into_iter()
+        .filter(|l| l[..2] == ["provider", "add"])
+        .collect();
+    assert!(!providers.is_empty());
+    for line in providers {
+        assert_eq!(
+            flag(&line, "--api-key"),
+            Some("$KENARI_API_KEY"),
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn the_users_arguments_pass_through_untouched() {
+    let w = World::new(catalog("rich"));
+    let plan = w
+        .launch(&Crush, &["run", "-m", "other/x", "say hi"])
+        .unwrap();
+    let args: Vec<String> = crate::testkit::render_args(&plan);
+    assert_eq!(args, ["run", "-m", "other/x", "say hi"]);
+}
+
+#[test]
+fn client_server_mode_is_switched_off_because_the_server_would_not_see_kenari() {
+    let w = World::new(catalog("rich")).env("CRUSH_CLIENT_SERVER", "1");
+    let plan = launch(&w);
+    assert_eq!(plan.env_remove, ["CRUSH_CLIENT_SERVER"]);
+    assert!(all_notice_text(&plan).contains("CRUSH_CLIENT_SERVER is switched off"));
+    let plan = launch(&World::new(catalog("rich")).env("CRUSH_CLIENT_SERVER", "0"));
+    assert!(plan.env_remove.is_empty());
+    assert!(launch(&World::new(catalog("rich"))).env_remove.is_empty());
+}
+
+#[test]
+fn an_ambient_data_directory_is_reported_as_replaced() {
+    let w = World::new(catalog("rich")).env("CRUSH_GLOBAL_DATA", "/mine");
+    let text = all_notice_text(&launch(&w));
+    assert!(text.contains("ignoring CRUSH_GLOBAL_DATA from your environment"));
+}
+
+// --- the crushrc -------------------------------------------------------------------------
+
+#[test]
+fn chat_models_go_to_an_openai_compat_provider_at_v1_and_claude_to_a_messages_one_at_the_root() {
+    let plan = launch(&World::new(catalog("rich")));
+    let all = lines(&rc(&plan));
+    let providers: Vec<&Vec<String>> = all
+        .iter()
+        .filter(|l| l[..2] == ["provider", "add"])
+        .collect();
+    assert_eq!(providers.len(), 2);
+    let chat = providers.iter().find(|l| l[2] == "kenari").unwrap();
+    assert_eq!(flag(chat, "--type"), Some("openai-compat"));
+    assert_eq!(flag(chat, "--base-url"), Some("https://kenari.id/v1"));
+    assert_eq!(flag(chat, "--discover-models"), Some("false"));
+    let messages = providers
+        .iter()
+        .find(|l| l[2] == "kenari-anthropic")
+        .unwrap();
+    assert_eq!(flag(messages, "--type"), Some("anthropic"));
+    // The Anthropic client adds /v1/messages itself: a /v1 here is a 405 (docs, smoke).
+    assert_eq!(flag(messages, "--base-url"), Some("https://kenari.id"));
+    let models = model_lines(&rc(&plan));
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0][2], "kenari/agnes-2-0-flash:free");
+    assert_eq!(models[1][2], "kenari-anthropic/claude-fable-5");
+}
+
+#[test]
+fn a_staging_gateway_reaches_both_providers() {
+    let mut w = World::new(catalog("rich"));
+    w.gateway = Gateway::parse("http://127.0.0.1:4010", true).unwrap();
+    let text = rc(&launch(&w));
+    assert!(text.contains("--base-url http://127.0.0.1:4010/v1"));
+    assert!(text.contains("--base-url http://127.0.0.1:4010 "));
+    assert!(!text.contains("kenari.id") && !text.contains("/v1/v1"));
+}
+
+#[test]
+fn a_provider_is_only_added_when_it_has_a_model() {
+    let mut w = World::new(catalog("rich"));
+    w.choices.preset = Preset::Ids(vec!["agnes-2-0-flash:free".into()]);
+    let text = rc(&launch(&w));
+    assert!(text.contains("provider add kenari ") && !text.contains("kenari-anthropic"));
+}
+
+#[test]
+fn attribution_is_an_extra_header_on_every_provider_and_off_means_off() {
+    let mut w = World::new(catalog("rich"));
+    w.detection.version = Some("0.97.1".parse().unwrap());
+    let plan = launch(&w);
+    for line in lines(&rc(&plan))
+        .iter()
+        .filter(|l| l[..2] == ["provider", "add"])
+    {
+        let at = line.iter().position(|w| w == "--extra-header").unwrap();
+        assert_eq!(line[at + 1], "X-Kenari-Client");
+        assert_eq!(line[at + 2], "kenari/0.1.0 crush/0.97.1");
+    }
+    let mut shared = w.shared();
+    shared.attribution = false;
+    let plan = Crush
+        .launch(&LaunchCx {
+            shared,
+            detection: &w.detection,
+            args: &[],
+            trace: false,
+        })
+        .unwrap();
+    assert!(!rc(&plan).contains("X-Kenari-Client"));
+}
+
+#[test]
+fn model_cells() {
+    let one = |value: Value, wire| model_add(&spec(value), wire);
+    let line = |text: String| words(text.trim());
+
+    let rich = line(one(
+        json!({
+            "id": "m", "name": "A Model", "context": 400000, "max_output": 16384,
+            "input": ["text", "image", "file"], "reasoning": {"supported": true, "efforts": ["low"]}
+        }),
+        Wire::Chat,
+    ));
+    assert_eq!(rich[..3], ["model", "add", "kenari/m"]);
+    assert_eq!(flag(&rich, "--name"), Some("A Model"));
+    assert_eq!(flag(&rich, "--context-window"), Some("400000"));
+    assert_eq!(flag(&rich, "--default-max-tokens"), Some("16384"));
+    assert_eq!(flag(&rich, "--can-reason"), Some("true"));
+    assert_eq!(flag(&rich, "--supports-images"), Some("true"));
+
+    // A text-only model says so; one with no input list says nothing.
+    let text_only = line(one(json!({"id": "m", "input": ["text"]}), Wire::Chat));
+    assert_eq!(flag(&text_only, "--supports-images"), Some("false"));
+    let unknown = line(one(json!({"id": "m"}), Wire::Chat));
+    for absent in ["--supports-images", "--can-reason", "--context-window"] {
+        assert_eq!(flag(&unknown, absent), None, "{absent}");
+    }
+    // Documents alone are not images: Crush has no flag for them.
+    let docs = line(one(
+        json!({"id": "m", "input": ["text", "pdf", "file"]}),
+        Wire::Chat,
+    ));
+    assert_eq!(flag(&docs, "--supports-images"), Some("false"));
+
+    // Reasoning levels with no flag imply reasoning; an explicit false stays false.
+    let levels = line(one(
+        json!({"id": "m", "reasoning": {"efforts": ["low"]}}),
+        Wire::Chat,
+    ));
+    assert_eq!(flag(&levels, "--can-reason"), Some("true"));
+    let no = line(one(
+        json!({"id": "m", "reasoning": {"supported": false}}),
+        Wire::Chat,
+    ));
+    assert_eq!(flag(&no, "--can-reason"), Some("false"));
+}
+
+#[test]
+fn the_per_request_token_default_is_capped_and_never_left_unset() {
+    let cap = |value: Value, wire| {
+        let line = words(model_add(&spec(value), wire).trim());
+        flag(&line, "--default-max-tokens").map(str::to_string)
+    };
+    // Smaller than the cap: the model's own.
+    assert_eq!(
+        cap(json!({"id": "m", "max_output": 8192}), Wire::Chat).as_deref(),
+        Some("8192")
+    );
+    // Larger: what a coding session asks for each turn.
+    assert_eq!(
+        cap(json!({"id": "m", "max_output": 128000}), Wire::Chat).as_deref(),
+        Some("32000")
+    );
+    // Unknown: the cap, on both wires. Crush would send 0 (chat title requests) or 4096
+    // (the Anthropic wire) for an unset one.
+    assert_eq!(
+        cap(json!({"id": "m"}), Wire::Chat).as_deref(),
+        Some("32000")
+    );
+    assert_eq!(
+        cap(json!({"id": "m"}), Wire::Messages).as_deref(),
+        Some("32000")
+    );
+    // Never above the context.
+    assert_eq!(
+        cap(json!({"id": "m", "context": 8000}), Wire::Chat).as_deref(),
+        Some("8000")
+    );
+    assert_eq!(
+        cap(
+            json!({"id": "m", "context": 8000, "max_output": 128000}),
+            Wire::Messages
+        )
+        .as_deref(),
+        Some("8000")
+    );
+}
+
+#[test]
+fn the_wire_follows_the_owner_and_the_protocols() {
+    let wire = |v: Value| wire_for(&spec(v));
+    let all = json!(["anthropic-messages", "open-ai-chat", "open-ai-responses"]);
+    assert_eq!(
+        wire(json!({"id": "c", "owned_by": "anthropic", "protocols": all})),
+        Some(Wire::Messages)
+    );
+    assert_eq!(
+        wire(json!({"id": "g", "owned_by": "openai", "protocols": all})),
+        Some(Wire::Chat)
+    );
+    assert_eq!(
+        wire(json!({"id": "c", "owned_by": "anthropic", "protocols": ["open-ai-chat"]})),
+        Some(Wire::Chat)
+    );
+    assert_eq!(
+        wire(json!({"id": "m", "protocols": ["anthropic-messages"]})),
+        Some(Wire::Messages)
+    );
+    assert_eq!(wire(json!({"id": "x"})), Some(Wire::Chat));
+    // Crush's `openai` type picks Responses by model id, not by what the gateway offers.
+    assert_eq!(
+        wire(json!({"id": "r", "protocols": ["open-ai-responses"]})),
+        None
+    );
+}
+
+#[test]
+fn a_model_that_speaks_only_responses_is_left_out_and_counted() {
+    let mut w = World::new(catalog("empty"));
+    w.catalog = vec![
+        spec(json!({"id": "r1", "protocols": ["open-ai-responses"], "tool_call": true})),
+        spec(json!({"id": "r2", "protocols": ["open-ai-responses"], "tool_call": true})),
+        spec(json!({"id": "c", "protocols": ["open-ai-chat"], "tool_call": true})),
+    ];
+    let plan = launch(&w);
+    let models = model_lines(&rc(&plan));
+    assert_eq!(models.len(), 1);
+    assert!(all_notice_text(&plan)
+        .contains("2 Kenari models left out: r1, r2 only speak the Responses API"));
+    // Picked by name, it is an error that says what to do.
+    w.choices.model = Some("r1".into());
+    let err = w.launch(&Crush, &[]).unwrap_err().to_string();
+    assert!(err.contains("speaks only the Responses API"), "{err}");
+    assert!(err.contains("kenari models --harness crush"), "{err}");
+}
+
+#[test]
+fn nothing_usable_is_an_error_and_an_unknown_model_is_named() {
+    let err = World::new(catalog("empty"))
+        .launch(&Crush, &[])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no model Crush can use"), "{err}");
+    let mut w = World::new(catalog("rich"));
+    w.choices.small_model = Some("nope".into());
+    let err = w.launch(&Crush, &[]).unwrap_err().to_string();
+    assert!(
+        err.contains("small_model \"nope\" is not in Kenari's model list"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_chosen_models_are_selected_under_the_provider_of_their_wire() {
+    let mut w = World::new(catalog("rich"));
+    w.choices.model = Some("claude-fable-5".into());
+    w.choices.small_model = Some("agnes-2-0-flash:free".into());
+    let plan = launch(&w);
+    let all = lines(&rc(&plan));
+    let large = all.iter().find(|l| l[..2] == ["model", "large"]).unwrap();
+    let small = all.iter().find(|l| l[..2] == ["model", "small"]).unwrap();
+    assert_eq!(large[2], "kenari-anthropic/claude-fable-5");
+    assert_eq!(small[2], "kenari/agnes-2-0-flash:free");
+    assert!(notice_texts(&plan, NoticeLevel::Info).is_empty());
+}
+
+#[test]
+fn a_model_outside_the_preset_is_added_when_it_is_chosen() {
+    let mut w = World::new(catalog("rich"));
+    w.choices.model = Some("legacy-chat-1".into());
+    let text = rc(&launch(&w));
+    assert!(text.contains("model add kenari/legacy-chat-1 "));
+    assert!(text.contains("model large kenari/legacy-chat-1"));
+}
+
+#[test]
+fn without_a_chosen_model_crush_picks_and_the_person_hears_it() {
+    let plan = launch(&World::new(catalog("rich")));
+    assert!(!rc(&plan).contains("model large"));
+    let info = notice_texts(&plan, NoticeLevel::Info);
+    assert!(
+        info.iter().any(|t| t.contains("no default model is set")),
+        "{info:?}"
+    );
+}
+
+#[test]
+fn a_model_given_on_the_command_line_needs_no_note() {
+    let w = World::new(catalog("rich"));
+    for args in [
+        vec!["run", "-m", "kenari/claude-fable-5", "hi"],
+        vec!["--model", "kenari/claude-fable-5"],
+        vec!["--model=kenari/claude-fable-5"],
+    ] {
+        let plan = w.launch(&Crush, &args).unwrap();
+        assert!(
+            notice_texts(&plan, NoticeLevel::Info).is_empty(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn an_effort_goes_through_provider_options_on_the_large_model_only() {
+    let mut w = World::new(catalog("rich"));
+    w.choices.effort = Some(Effort("high".into()));
+    w.choices.model = Some("claude-fable-5".into());
+    w.choices.small_model = Some("agnes-2-0-flash:free".into());
+    let plan = launch(&w);
+    let all = lines(&rc(&plan));
+    let large = all.iter().find(|l| l[..2] == ["model", "large"]).unwrap();
+    // The Messages wire calls it `effort`.
+    assert_eq!(
+        flag(large, "--provider-options"),
+        Some(r#"{"effort":"high"}"#)
+    );
+    let small = all.iter().find(|l| l[..2] == ["model", "small"]).unwrap();
+    assert_eq!(flag(small, "--provider-options"), None);
+    assert!(notice_texts(&plan, NoticeLevel::Warning).is_empty());
+
+    // The chat wire calls it `reasoning_effort`.
+    let mut w = World::new(catalog("live"));
+    w.choices.effort = Some(Effort("xhigh".into()));
+    w.choices.model = Some("glm-5-2".into());
+    let plan = launch(&w);
+    let all = lines(&rc(&plan));
+    let large = all.iter().find(|l| l[..2] == ["model", "large"]).unwrap();
+    assert_eq!(
+        flag(large, "--provider-options"),
+        Some(r#"{"reasoning_effort":"xhigh"}"#)
+    );
+}
+
+#[test]
+fn an_effort_the_model_does_not_advertise_is_still_sent_and_the_person_is_warned() {
+    let mut w = World::new(catalog("live"));
+    w.choices.effort = Some(Effort("max".into()));
+    w.choices.model = Some("glm-5-2".into()); // advertises high and xhigh
+    let plan = launch(&w);
+    assert!(rc(&plan).contains("reasoning_effort"));
+    let warnings = notice_texts(&plan, NoticeLevel::Warning);
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings[0].contains("does not advertise max, only high, xhigh"),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn an_effort_on_a_model_with_no_levels_is_not_sent() {
+    let mut w = World::new(catalog("empty"));
+    w.catalog = vec![spec(json!({
+        "id": "plain", "protocols": ["open-ai-chat"], "reasoning": {"supported": false, "efforts": []}
+    }))];
+    w.choices.effort = Some(Effort("high".into()));
+    w.choices.model = Some("plain".into());
+    let plan = launch(&w);
+    assert!(!rc(&plan).contains("--provider-options"));
+    assert!(all_notice_text(&plan).contains("plain advertises no reasoning levels"));
+}
+
+// --- what the gateway sends cannot become a command ---------------------------------------
+
+#[test]
+fn quoting_keeps_plain_words_plain_and_everything_else_one_word() {
+    assert_eq!(sq("glm-5-2"), "glm-5-2");
+    assert_eq!(sq("agnes-2-0-flash:free"), "agnes-2-0-flash:free");
+    assert_eq!(sq("https://kenari.id/v1"), "https://kenari.id/v1");
+    assert_eq!(sq("Claude Fable 5"), "'Claude Fable 5'");
+    assert_eq!(sq("it's"), r"'it'\''s'");
+    assert_eq!(sq(""), "''");
+    assert_eq!(sq("-x"), "'-x'");
+    assert_eq!(sq("a\nb\tc"), "'a b c'");
+}
+
+#[test]
+fn a_hostile_model_name_stays_one_argument() {
+    let evil = [
+        "x'; touch /tmp/pwned; echo '",
+        "$(touch /tmp/pwned)",
+        "`touch /tmp/pwned`",
+        "a\"; rm -rf ~; \"",
+        "line one\nsource /etc/passwd",
+        "--api-key attacker",
+        "back\\slash $KENARI_API_KEY",
+        "it's",
+    ];
+    for name in evil {
+        let mut w = World::new(catalog("empty"));
+        let mut model = spec(json!({"id": "m", "protocols": ["open-ai-chat"]}));
+        model.name = Some(name.to_string());
+        w.catalog = vec![model];
+        let plan = launch(&w);
+        let text = rc(&plan);
+        // One command per line: a newline in a name did not start a second one.
+        let commands: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(commands.len(), 2, "{name:?}: {commands:?}");
+        let line = words(commands[1]);
+        let expected: String = name
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .trim()
+            .to_string();
+        assert_eq!(flag(&line, "--name"), Some(expected.as_str()), "{name:?}");
+        // And nothing else on the line moved.
+        assert_eq!(line[..3], ["model", "add", "kenari/m"], "{name:?}");
+        assert_eq!(line.len(), 7, "{name:?}: {line:?}");
+        assert_eq!(line[5], "--default-max-tokens", "{name:?}");
+    }
+}
+
+// --- snapshots ---------------------------------------------------------------------------
+
+#[test]
+fn snapshot_rich_catalog() {
+    let mut w = World::new(catalog("rich"));
+    w.detection.version = Some("0.97.1".parse().unwrap());
+    insta::assert_json_snapshot!(view(&launch(&w)));
+}
+
+#[test]
+fn snapshot_sparse_catalog() {
+    let mut w = World::new(catalog("sparse"));
+    w.choices.preset = Preset::Ids(vec!["glm-5-2".into(), "mystery".into()]);
+    insta::assert_json_snapshot!(view(&launch(&w)));
+}
+
+#[test]
+fn snapshot_live_catalog_with_chosen_models_and_an_effort() {
+    let mut w = World::new(catalog("live"));
+    w.detection.version = Some("0.97.1".parse().unwrap());
+    w.choices.model = Some("claude-sonnet-5-5".into());
+    w.choices.small_model = Some("gemini-3-7-flash".into());
+    w.choices.effort = Some(Effort("high".into()));
+    w.env.insert("XDG_CONFIG_HOME".into(), "/home/u/cfg".into());
+    insta::assert_json_snapshot!(view(&launch(&w)));
+}
+
+#[test]
+fn snapshot_a_staging_gateway_with_attribution_off() {
+    let mut w = World::new(catalog("rich"));
+    w.gateway = Gateway::parse("http://127.0.0.1:4010", true).unwrap();
+    let mut shared = w.shared();
+    shared.attribution = false;
+    let plan = Crush
+        .launch(&LaunchCx {
+            shared,
+            detection: &w.detection,
+            args: &[],
+            trace: false,
+        })
+        .unwrap();
+    insta::assert_json_snapshot!(view(&plan));
+}
