@@ -30,6 +30,7 @@ expression: "view(&launch(&w, &[]))"
               ],
               "options": {
                 "apiKey": "{env:KENARI_API_KEY}",
+                "baseURL": "https://kenari.id/v1",
                 "headers": {
                   "X-Kenari-Client": "kenari/0.1.0 opencode"
                 }

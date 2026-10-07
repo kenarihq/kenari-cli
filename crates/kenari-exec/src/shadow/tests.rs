@@ -1352,3 +1352,209 @@ fn files_are_symlinks_or_copies_and_a_changed_copy_is_written_back() {
     ));
     assert_eq!(read(&f.real.join("auth.json")), "new");
 }
+
+// --- MergeBack: what the session saves in a file kenari edits is kept ------------------
+
+/// A Crush data file as a person has it: a provider key typed into a dialog, a model they
+/// once picked, and a setting.
+const DATA: &str = r#"{"providers":{"mine":{"api_key":"sk-typed"}},"models":{"large":{"model":"old"},"small":{"model":"old-small"}},"options":{"theme":"dark"}}"#;
+
+fn merge_back_file(rel: &str) -> ShadowFile {
+    owned(
+        rel,
+        ShadowContent::MergeBack {
+            format: Format::Json,
+            edits: vec![
+                Edit::Remove {
+                    pointer: "/models/large".into(),
+                },
+                Edit::Remove {
+                    pointer: "/models/small".into(),
+                },
+            ],
+        },
+    )
+}
+
+fn json_of(path: &Path) -> Value {
+    serde_json::from_str(&read(path)).unwrap()
+}
+
+/// The harness saving its own file: write a new file and rename it over ours.
+fn save_as_the_harness_does(path: &Path, value: &Value) {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, serde_json::to_string(value).unwrap()).unwrap();
+    fs::rename(&tmp, path).unwrap();
+}
+
+#[test]
+fn merge_back_hides_what_kenari_removed_and_keeps_the_rest_visible() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    build(&f, vec![merge_back_file("crush.json")]);
+    assert_eq!(
+        json_of(&f.root.join("crush.json")),
+        json!({"providers": {"mine": {"api_key": "sk-typed"}}, "options": {"theme": "dark"}, "models": {}})
+    );
+}
+
+#[test]
+fn merge_back_leaves_a_file_the_session_did_not_touch_exactly_as_it_was() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("crush.json")), DATA);
+}
+
+#[test]
+fn merge_back_applies_what_the_session_saved_and_keeps_what_kenari_removed() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    // The session saves a refreshed login and a theme.
+    let path = f.root.join("crush.json");
+    let mut saved = json_of(&path);
+    saved["providers"]["hyper"] = json!({"oauth": {"refresh_token": "new"}});
+    saved["options"]["theme"] = json!("light");
+    save_as_the_harness_does(&path, &saved);
+
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { rel }] if rel == Path::new("crush.json")),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        json_of(&f.real.join("crush.json")),
+        json!({
+            "providers": {"mine": {"api_key": "sk-typed"}, "hyper": {"oauth": {"refresh_token": "new"}}},
+            // The model the person once picked is still there: the session never touched it.
+            "models": {"large": {"model": "old"}, "small": {"model": "old-small"}},
+            "options": {"theme": "light"},
+        })
+    );
+}
+
+#[test]
+fn merge_back_keeps_a_removal_and_a_pick_the_session_makes() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    let path = f.root.join("crush.json");
+    let mut saved = json_of(&path);
+    saved["providers"].as_object_mut().unwrap().remove("mine");
+    // A model the person chooses in the session is their choice, as it is in plain Crush.
+    saved["models"]["large"] = json!({"model": "chosen-now"});
+    save_as_the_harness_does(&path, &saved);
+
+    write_back(&f, &shadow);
+    let real = json_of(&f.real.join("crush.json"));
+    assert!(real["providers"].get("mine").is_none(), "{real}");
+    assert_eq!(real["models"]["large"], json!({"model": "chosen-now"}));
+    assert_eq!(real["models"]["small"], json!({"model": "old-small"}));
+}
+
+#[test]
+fn merge_back_never_overwrites_a_real_file_that_changed_during_the_session() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    let path = f.root.join("crush.json");
+    let mut saved = json_of(&path);
+    saved["options"]["theme"] = json!("light");
+    save_as_the_harness_does(&path, &saved);
+    // Another crush instance saved in the meantime.
+    fs::write(
+        f.real.join("crush.json"),
+        r#"{"options":{"theme":"other"}}"#,
+    )
+    .unwrap();
+
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Conflict { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        read(&f.real.join("crush.json")),
+        r#"{"options":{"theme":"other"}}"#
+    );
+    let kept = json_of(&the_conflict(&f.real, "crush.json"));
+    assert_eq!(kept["options"]["theme"], "light");
+}
+
+#[test]
+fn merge_back_recovers_a_session_file_it_cannot_read_and_leaves_the_real_one() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    fs::write(f.root.join("crush.json"), "{ half a save").unwrap();
+
+    let outcome = write_back(&f, &shadow);
+    match outcome.as_slice() {
+        [Writeback::Failed {
+            recovery: Recovery::Copied(copy),
+            ..
+        }] => assert_eq!(read(copy), "{ half a save"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(read(&f.real.join("crush.json")), DATA);
+}
+
+#[test]
+fn merge_back_creates_the_real_file_when_there_was_none() {
+    let f = fixture();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    let path = f.root.join("crush.json");
+    save_as_the_harness_does(&path, &json!({"providers": {"new": {"api_key": "k"}}}));
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Created { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        json_of(&f.real.join("crush.json")),
+        json!({"providers": {"new": {"api_key": "k"}}})
+    );
+}
+
+#[test]
+fn a_plain_merge_file_is_still_never_written_back() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let plain = owned(
+        "crush.json",
+        ShadowContent::Merge {
+            format: Format::Json,
+            edits: vec![],
+        },
+    );
+    let shadow = build(&f, vec![plain]);
+    save_as_the_harness_does(&f.root.join("crush.json"), &json!({"changed": true}));
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("crush.json")), DATA);
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_back_writes_through_a_symlinked_real_file_and_keeps_the_link() {
+    let f = fixture();
+    let dotfiles = f.real.parent().unwrap().join("dotfiles");
+    fs::create_dir(&dotfiles).unwrap();
+    fs::write(dotfiles.join("crush.json"), DATA).unwrap();
+    std::os::unix::fs::symlink(dotfiles.join("crush.json"), f.real.join("crush.json")).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    let path = f.root.join("crush.json");
+    let mut saved = json_of(&path);
+    saved["options"]["theme"] = json!("light");
+    save_as_the_harness_does(&path, &saved);
+    write_back(&f, &shadow);
+    assert!(fs::symlink_metadata(f.real.join("crush.json"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        json_of(&dotfiles.join("crush.json"))["options"]["theme"],
+        "light"
+    );
+}

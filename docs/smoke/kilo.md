@@ -61,3 +61,15 @@ An image given by an absolute path outside the project is auto-rejected by Kilo'
 - PDF attachments, and `reasoning.toggle` (not mapped).
 - The Kilo extensions for VS Code and JetBrains: they share Kilo's files but are persistent targets for M4.
 - Whether Kilo fetches models.dev with no network: the smoke had network access.
+
+## Follow-up smoke: routing is explicit, empty variants clear (R60, ga review), 2026-10-07
+
+Same release (`@kilocode/cli` 7.8.3) and the same two-binary method as the OpenCode follow-up in opencode.md (`kenari-base` before, `kenari-new` after; fake gateway as `m3fga-gw`; the user config is `~/.config/kilo/kilo.json` and the project's `kilo.json`).
+
+| Case | before | after |
+|---|---|---|
+| hostile global and project config (blacklist, dead `options.baseURL`, renamed model id, other `npm` and `api`), `run -m kenari/glm-5-2 "say hi"` | exit 1, `Model not found: kenari/glm-5-2. Did you mean: glm-4-7-flash:free, glm-5-3, glm-5-3-flash?` (the user's blacklist hid it) | exit 0, `POST /v1/chat/completions 200`, model `glm-5-2` |
+| same, `-m kenari/claude-sonnet-5-5` | `Model not found: kenari/claude-sonnet-5-5` | exit 0, `POST /v1/messages 200`, `x-api-key`, `thinking: adaptive` |
+| `kenari run kilo -- models kenari --verbose` with the fixture of the OpenCode follow-up | `minimax-m3-test`: `thinking`; `glm-5-2`: `high`, `xhigh` | both none; `kimi-k2-6` keeps `high` |
+
+Kilo reads `opencode.json` and `opencode.jsonc` from its own config directory after `kilo.json(c)` (`config/config.ts`, 7.8.8), so `config_files` lists them (status and doctor name them).

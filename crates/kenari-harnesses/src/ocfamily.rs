@@ -21,21 +21,30 @@
 //!   "provider": { "kenari": {
 //!     "name": "Kenari", "npm": "@ai-sdk/openai-compatible", "api": "<gateway>/v1",
 //!     "env": ["KENARI_API_KEY"],
-//!     "options": { "apiKey": "{env:KENARI_API_KEY}", "headers": { "X-Kenari-Client": "..." } },
-//!     "whitelist": ["<id>", ...],
-//!     "models": { "<id>": { "name", "attachment", "reasoning", "tool_call",
-//!                           "modalities", "limit", "variants", "provider" } } } } }
+//!     "options": { "apiKey": "{env:KENARI_API_KEY}", "baseURL": "<gateway>/v1",
+//!                  "headers": { "X-Kenari-Client": "..." } },
+//!     "blacklist": [], "whitelist": ["<id>", ...],
+//!     "models": { "<id>": { "id", "provider": { "npm", "api" }, "name", "attachment",
+//!                           "reasoning", "tool_call", "modalities", "limit",
+//!                           "variants" } } } } }
 //! ```
 //!
-//! Why the base URL is `api` and not `options.baseURL`: an `options.baseURL` wins over every
-//! per-model `provider.api`, which would send Anthropic-owned models to the chat path. With
-//! `api` each model resolves its own URL, so Chat models use `@ai-sdk/openai-compatible`
-//! at `<gateway>/v1` and Messages models carry `provider: { npm: "@ai-sdk/anthropic", api:
-//! "<gateway>/v1" }` (the AI SDK appends `/messages`, so this is the V1 style for both).
+//! ## Routing is explicit (R60)
+//!
+//! Both tools deep-merge the user's global and project config under this overlay, so every
+//! field that decides where a request goes is set here, and nothing is left to be inherited:
+//! `options.baseURL` (which beats every `api`, so a user's old proxy cannot survive), the
+//! provider's `npm` and `api`, and for **every** model, Chat ones included, its own
+//! `provider.{npm,api}` and its API `id`. `blacklist` is emptied so the user's cannot hide a
+//! listed model. All three wires share one URL, `<gateway>/v1`: the AI SDK packages add
+//! `/chat/completions`, `/messages` or `/responses` themselves. `options.baseURL` is
+//! therefore safe even though it beats a model's `provider.api`: the two are the same.
 //!
 //! `whitelist` hides every model of the models.dev entry that is not in the selection, so
 //! the picker shows what the preset chose (agentic by default) and nothing dead. It is left
-//! out when the selection is empty, so an empty catalog cannot hide the whole provider.
+//! out only when the catalog itself is empty, so an empty catalog cannot hide the whole
+//! provider. A preset that selects nothing from a catalog that has models is refused: the
+//! tool's built-in list would answer it with models the person did not choose.
 //!
 //! ## What the model renderer maps
 //!
@@ -47,7 +56,7 @@
 //! | `File` | `pdf` (and `attachment`): Kenari reads attached documents for any chat model | |
 //! | `output` | `modalities.output` | omitted |
 //! | `tool_call` | `tool_call` | omitted (the tools default to true) |
-//! | `reasoning`, `efforts` | `reasoning`, and `variants`: one per advertised effort, the standard names the model does not advertise `disabled` | `efforts: None` leaves the tools' own derivation (low, medium, high) |
+//! | `reasoning`, `efforts` | `reasoning`, and `variants`: one per advertised effort, every other name the tools derive (`DERIVED_NAMES`) `disabled`; every name `disabled` for a model that does not reason or lists no level, because the tools reuse inherited variants whatever `reasoning` says | `efforts: None` and no negative `reasoning` leave the tools' own derivation (low, medium, high) |
 //! | `protocols`, `owned_by` | the wire: Messages for Anthropic-owned models that speak it, else Chat, else Responses | Chat |
 //!
 //! Not mapped: `price` (Kenari prices are IDR micro and both tools want USD), and
@@ -63,7 +72,7 @@ use kenari_plan::{
 };
 use serde_json::{json, Map, Value};
 
-use crate::common::{guard_passthrough, notice, override_notice, program, put, Guard};
+use crate::common::{guard_passthrough, notice, program, put, Guard};
 use crate::gwmodel::{
     detect_binaries, efforts, header_map, inert_for, pick_protocol, reasons, select, Selection,
     CHAT_FIRST, KEY_ENV,
@@ -173,7 +182,15 @@ pub(crate) fn detect(flavor: &Flavor, probe: &dyn Probe, depth: Depth) -> Detect
     )
 }
 
-const STANDARD_EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// Every variant name the tools derive on their own for a model of the three SDKs used here
+/// (`provider/transform.ts`, `variants`, OpenCode 1.18.35 and Kilo 7.8.3): the effort lists of
+/// `@ai-sdk/openai-compatible`, `@ai-sdk/openai` and `@ai-sdk/anthropic`, GLM-5.2's `high` and
+/// `max`, and the `none` and `thinking` pair of MiniMax M3. Only a `disabled` entry per name
+/// removes one, and a name outside this list that a models.dev entry carries stays (the
+/// catalog of that entry is not known here).
+const DERIVED_NAMES: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "thinking",
+];
 
 fn modality_names(set: &BTreeSet<Modality>) -> Vec<&'static str> {
     // Both tools take text, audio, image, video and pdf. `File` is Kenari's document
@@ -205,18 +222,28 @@ fn variant_for(wire: Wire, effort: &str) -> Value {
 }
 
 /// `variants` for a model, or None to leave the tool's own derivation alone.
-fn variants(spec: &ModelSpec, wire: Wire) -> Option<Value> {
-    let efforts = efforts(spec)?;
+///
+/// The tools derive variants from the model id and keep them unless the config disables the
+/// name, and they reuse the variants of a models.dev entry of the same id whatever `reasoning`
+/// says (`provider.ts`). So a model the catalog says does not reason, or lists no level, gets
+/// every name disabled, and one with levels gets the others disabled ([`DERIVED_NAMES`]).
+fn variants(spec: &ModelSpec, wire: Wire, reasoning: Option<bool>) -> Option<Value> {
+    let listed = efforts(spec);
+    if reasoning != Some(false) && listed.is_none() {
+        return None;
+    }
     let mut out = Map::new();
-    for effort in efforts {
+    // Nothing is listed for a model that does not reason, whatever the catalog also says.
+    for effort in listed
+        .filter(|_| reasoning != Some(false))
+        .unwrap_or_default()
+    {
         out.insert(
             effort.as_str().to_string(),
             variant_for(wire, effort.as_str()),
         );
     }
-    // The tools derive low, medium and high (and a few more for some ids) on their own.
-    // A model that advertises other levels, or none, must not be offered those.
-    for name in STANDARD_EFFORTS {
+    for name in DERIVED_NAMES {
         if !out.contains_key(name) {
             out.insert(name.to_string(), json!({ "disabled": true }));
         }
@@ -225,9 +252,20 @@ fn variants(spec: &ModelSpec, wire: Wire) -> Option<Value> {
 }
 
 /// One model in the tool's own schema.
-pub(crate) fn render_model(spec: &ModelSpec, gateway: &Gateway, provider_wire: Wire) -> Value {
+pub(crate) fn render_model(spec: &ModelSpec, gateway: &Gateway) -> Value {
     let wire = wire_for(spec);
     let mut model = Map::new();
+    // Routing is written for every model, whatever the wire (R60). Both tools deep-merge
+    // the config files, so a field left out here would be whatever a user's own global or
+    // project config says: another package, another URL, another API model id.
+    model.insert("id".into(), json!(spec.id));
+    model.insert(
+        "provider".into(),
+        json!({
+            "npm": wire.npm(),
+            "api": gateway.base_url(wire.protocol(), UrlStyle::V1),
+        }),
+    );
     if let Some(name) = inert_for("opencode").name(spec) {
         model.insert("name".into(), json!(name));
     }
@@ -263,19 +301,8 @@ pub(crate) fn render_model(spec: &ModelSpec, gateway: &Gateway, provider_wire: W
             }),
         );
     }
-    if reasoning != Some(false) {
-        if let Some(variants) = variants(spec, wire) {
-            model.insert("variants".into(), variants);
-        }
-    }
-    if wire != provider_wire {
-        model.insert(
-            "provider".into(),
-            json!({
-                "npm": wire.npm(),
-                "api": gateway.base_url(wire.protocol(), UrlStyle::V1),
-            }),
-        );
+    if let Some(variants) = variants(spec, wire, reasoning) {
+        model.insert("variants".into(), variants);
     }
     Value::Object(model)
 }
@@ -309,10 +336,15 @@ pub(crate) fn overlay(
     let shared = &cx.shared;
     let gateway = shared.gateway;
     let provider_wire = Wire::Chat;
+    let base = gateway.base_url(provider_wire.protocol(), UrlStyle::V1);
     let mut notices = Vec::new();
 
     let mut options = Map::new();
     options.insert("apiKey".into(), json!(format!("{{env:{KEY_ENV}}}")));
+    // `options.baseURL` beats every `api` in both tools, a user's included, so the plan
+    // sets it. All three wires share this URL (the SDKs add their own path), and each
+    // model still names its own `provider.{npm,api}` (R60).
+    options.insert("baseURL".into(), json!(base));
     let headers = shared.attribution_headers(flavor.id, cx.detection);
     if let Some(headers) = header_map(&headers) {
         options.insert("headers".into(), Value::Object(headers));
@@ -321,13 +353,11 @@ pub(crate) fn overlay(
     let mut provider = Map::new();
     provider.insert("name".into(), json!("Kenari"));
     provider.insert("npm".into(), json!(provider_wire.npm()));
-    provider.insert(
-        "api".into(),
-        json!(gateway.base_url(provider_wire.protocol(), UrlStyle::V1)),
-    );
+    provider.insert("api".into(), json!(base));
     provider.insert("env".into(), json!([KEY_ENV]));
     provider.insert("options".into(), Value::Object(options));
     if models.is_empty() {
+        // Only reached with an empty catalog (see `launch`).
         notices.push(notice(
             NoticeLevel::Warning,
             format!(
@@ -336,6 +366,8 @@ pub(crate) fn overlay(
             ),
         ));
     } else {
+        // A user's own blacklist would hide models the plan lists.
+        provider.insert("blacklist".into(), json!([]));
         provider.insert(
             "whitelist".into(),
             Value::Array(models.iter().map(|m| json!(m.id)).collect()),
@@ -345,7 +377,7 @@ pub(crate) fn overlay(
             Value::Object(
                 models
                     .iter()
-                    .map(|m| (m.id.clone(), render_model(m, gateway, provider_wire)))
+                    .map(|m| (m.id.clone(), render_model(m, gateway)))
                     .collect(),
             ),
         );
@@ -370,20 +402,30 @@ pub(crate) fn overlay(
 pub(crate) fn launch(flavor: &Flavor, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
     guard_passthrough(flavor.name, cx.args, flavor.guard)?;
     let models = selection(cx, flavor)?.models();
+    // An empty catalog leaves the tool's own Kenari list (and says so). A catalog with
+    // models and a selection with none is the person's preset, which a built-in list
+    // would silently ignore, paid models included (R56).
+    if models.is_empty() && !cx.shared.catalog.is_empty() {
+        return Err(PlanError::Invalid(format!(
+            "the preset selects no Kenari model {} can use, so its list would be empty. Choose another preset, or run: kenari models",
+            flavor.name
+        )));
+    }
     let (config, mut notices) = overlay(flavor, cx, &models);
 
     // The session's config is this one. An inline config the person (or a tool that starts
     // this one) already exported is not folded in: it can hold their own provider keys, and
     // it would then be printed with the rest of the plan by `--dry-run`. It is named, so the
     // person knows to move it into a file, which still applies underneath.
-    notices.extend(override_notice(
-        &[flavor.config_env]
-            .into_iter()
-            .filter(|name| cx.shared.env(name).is_some())
-            .map(str::to_string)
-            .collect::<Vec<_>>(),
-        "your environment",
-    ));
+    if cx.shared.env(flavor.config_env).is_some() {
+        notices.push(notice(
+            NoticeLevel::Warning,
+            format!(
+                "ignoring {} from your environment; this session sets its own for Kenari. If it holds settings you want, move it into a config file such as ~/.config/{}/{}, which still applies underneath.",
+                flavor.config_env, flavor.config_dir, flavor.config_files[0]
+            ),
+        ));
+    }
 
     let mut plan =
         LaunchPlan::new(program(cx.detection, flavor.binaries[0])).args(cx.args.iter().cloned());
@@ -393,15 +435,6 @@ pub(crate) fn launch(flavor: &Flavor, cx: &LaunchCx<'_>) -> Result<LaunchPlan, P
         flavor.config_env,
         EnvValue::Lit(config.to_string()),
     );
-    if cx.shared.choices.effort.is_some() {
-        notices.push(notice(
-            NoticeLevel::Warning,
-            format!(
-                "an effort was given, but {} picks the reasoning level per session. Cycle the variant in the session (ctrl+t); it is not pinned by kenari.",
-                flavor.name
-            ),
-        ));
-    }
     plan.notices.extend(notices);
     Ok(plan)
 }

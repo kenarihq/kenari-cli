@@ -56,7 +56,15 @@ pub(crate) const FLAVOR: Flavor = Flavor {
     binaries: &["kilo", "kilocode"],
     config_dir: "kilo",
     guard: &GUARD,
-    config_files: &["kilo.jsonc", "kilo.json", "config.json"],
+    // The order Kilo loads them in is config.json, kilo.json(c), opencode.json(c); a person's old
+    // OpenCode files in its directory apply too.
+    config_files: &[
+        "kilo.jsonc",
+        "kilo.json",
+        "opencode.jsonc",
+        "opencode.json",
+        "config.json",
+    ],
 };
 
 impl Harness for Kilo {
@@ -100,7 +108,7 @@ impl Harness for Kilo {
             steps: vec![
                 "Sign in to Kenari: kenari login".into(),
                 "Start Kilo through kenari: kenari kilo. kenari gives it your key as KENARI_API_KEY and a temporary config (KILO_CONFIG_CONTENT) with Kenari's live model list. Nothing is written to ~/.config/kilo or ~/.local/share/kilo, and your own config still applies.".into(),
-                "Choose the model with /models, or set model under [harness.kilo] in the kenari config. Claude models use the Messages API, the others Chat Completions.".into(),
+                "Choose the model with /models, or set model under [harness.kilo] in the kenari config. Claude models use the Messages API, the others Chat Completions. The list shows the models of the preset (agentic by default), not every model Kenari has: set preset = \"all\" under [harness.kilo] to see them all.".into(),
                 "Reasoning levels are variants: cycle them with ctrl+t.".into(),
                 "The Kilo extensions for VS Code and JetBrains share Kilo's config files but are not started by kenari. To use Kenari there, add the provider to ~/.config/kilo/kilo.jsonc (Settings > Providers > Custom provider), with the key in KENARI_API_KEY.".into(),
             ],

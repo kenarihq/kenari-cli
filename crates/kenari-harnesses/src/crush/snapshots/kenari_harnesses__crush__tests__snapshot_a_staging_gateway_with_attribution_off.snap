@@ -21,33 +21,12 @@ expression: view(&plan)
         "kind": "shadow-path",
         "value": "home"
       }
-    ],
-    [
-      "CRUSH_GLOBAL_DATA",
-      {
-        "kind": "concat",
-        "value": [
-          {
-            "kind": "temp-path",
-            "value": "crush-data"
-          },
-          {
-            "kind": "lit",
-            "value": ".d"
-          }
-        ]
-      }
     ]
   ],
   "env_remove": [],
-  "temp_files": [
-    {
-      "id": "crush-data",
-      "name": "crush-data",
-      "contents": "kenari: this file only names the directory next to it, crush-data.d, which is this session's Crush data directory (CRUSH_GLOBAL_DATA). It is removed with the session.\n"
-    }
-  ],
+  "temp_files": [],
   "shadow_real": "/home/u/.config/crush",
+  "data_shadow": null,
   "crushrc_appended": [
     "# Kenari, added by `kenari crush` for this session. Not saved anywhere.",
     "provider add kenari --type openai-compat --name Kenari --base-url http://127.0.0.1:4010/v1 --api-key \"$KENARI_API_KEY\" --discover-models false",
@@ -58,7 +37,7 @@ expression: view(&plan)
   "notices": [
     {
       "level": "info",
-      "text": "no default model is set, so Crush picks one itself. Choose with ctrl+l, or set model under [harness.crush] in the kenari config. What you pick in the session is not kept after it."
+      "text": "no default model is set, so Crush picks one itself. Choose with ctrl+l, or set model under [harness.crush] in the kenari config."
     }
   ]
 }

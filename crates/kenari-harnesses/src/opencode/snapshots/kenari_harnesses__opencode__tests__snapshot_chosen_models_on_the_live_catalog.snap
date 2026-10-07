@@ -37,10 +37,12 @@ expression: "view(&launch(&w, &[\"-c\"]))"
               ],
               "options": {
                 "apiKey": "{env:KENARI_API_KEY}",
+                "baseURL": "https://kenari.id/v1",
                 "headers": {
                   "X-Kenari-Client": "kenari/0.1.0 opencode"
                 }
               },
+              "blacklist": [],
               "whitelist": [
                 "claude-sonnet-5-5",
                 "gemini-3-7-flash",
@@ -48,6 +50,11 @@ expression: "view(&launch(&w, &[\"-c\"]))"
               ],
               "models": {
                 "claude-sonnet-5-5": {
+                  "id": "claude-sonnet-5-5",
+                  "provider": {
+                    "npm": "@ai-sdk/anthropic",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -101,14 +108,18 @@ expression: "view(&launch(&w, &[\"-c\"]))"
                     },
                     "minimal": {
                       "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
                     }
-                  },
-                  "provider": {
-                    "npm": "@ai-sdk/anthropic",
-                    "api": "https://kenari.id/v1"
                   }
                 },
                 "gemini-3-7-flash": {
+                  "id": "gemini-3-7-flash",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -149,10 +160,18 @@ expression: "view(&launch(&w, &[\"-c\"]))"
                     },
                     "max": {
                       "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
                     }
                   }
                 },
                 "glm-5-2": {
+                  "id": "glm-5-2",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -189,6 +208,9 @@ expression: "view(&launch(&w, &[\"-c\"]))"
                       "disabled": true
                     },
                     "max": {
+                      "disabled": true
+                    },
+                    "thinking": {
                       "disabled": true
                     }
                   }

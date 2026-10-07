@@ -31,10 +31,12 @@ expression: "view(&launch(&w, &[]))"
               ],
               "options": {
                 "apiKey": "{env:KENARI_API_KEY}",
+                "baseURL": "https://kenari.id/v1",
                 "headers": {
                   "X-Kenari-Client": "kenari/0.1.0 kilo"
                 }
               },
+              "blacklist": [],
               "whitelist": [
                 "claude-opus-5",
                 "glm-5-2",
@@ -42,6 +44,11 @@ expression: "view(&launch(&w, &[]))"
               ],
               "models": {
                 "claude-opus-5": {
+                  "id": "claude-opus-5",
+                  "provider": {
+                    "npm": "@ai-sdk/anthropic",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -95,14 +102,18 @@ expression: "view(&launch(&w, &[]))"
                     },
                     "minimal": {
                       "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
                     }
-                  },
-                  "provider": {
-                    "npm": "@ai-sdk/anthropic",
-                    "api": "https://kenari.id/v1"
                   }
                 },
                 "glm-5-2": {
+                  "id": "glm-5-2",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -140,10 +151,18 @@ expression: "view(&launch(&w, &[]))"
                     },
                     "max": {
                       "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
                     }
                   }
                 },
                 "gpt-6-sol": {
+                  "id": "gpt-6-sol",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -181,6 +200,9 @@ expression: "view(&launch(&w, &[]))"
                       "reasoningEffort": "max"
                     },
                     "minimal": {
+                      "disabled": true
+                    },
+                    "thinking": {
                       "disabled": true
                     }
                   }

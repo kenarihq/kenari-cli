@@ -30,10 +30,12 @@ expression: "trimmed(view(&launch(&w, &[])))"
               ],
               "options": {
                 "apiKey": "{env:KENARI_API_KEY}",
+                "baseURL": "https://kenari.id/v1",
                 "headers": {
                   "X-Kenari-Client": "kenari/0.1.0 opencode/1.18.35"
                 }
               },
+              "blacklist": [],
               "whitelist": [
                 "agnes-2-0-flash:free",
                 "agnes-2-5-flash:free",
@@ -110,6 +112,11 @@ expression: "trimmed(view(&launch(&w, &[])))"
               ],
               "models": {
                 "claude-sonnet-5-5": {
+                  "id": "claude-sonnet-5-5",
+                  "provider": {
+                    "npm": "@ai-sdk/anthropic",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -163,14 +170,18 @@ expression: "trimmed(view(&launch(&w, &[])))"
                     },
                     "minimal": {
                       "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
                     }
-                  },
-                  "provider": {
-                    "npm": "@ai-sdk/anthropic",
-                    "api": "https://kenari.id/v1"
                   }
                 },
                 "gemini-3-7-flash": {
+                  "id": "gemini-3-7-flash",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -211,10 +222,18 @@ expression: "trimmed(view(&launch(&w, &[])))"
                     },
                     "max": {
                       "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
                     }
                   }
                 },
                 "glm-5-2": {
+                  "id": "glm-5-2",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -252,10 +271,18 @@ expression: "trimmed(view(&launch(&w, &[])))"
                     },
                     "max": {
                       "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
                     }
                   }
                 },
                 "gpt-6-sol": {
+                  "id": "gpt-6-sol",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -294,10 +321,18 @@ expression: "trimmed(view(&launch(&w, &[])))"
                     },
                     "minimal": {
                       "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
                     }
                   }
                 },
                 "kimi-k2-6": {
+                  "id": "kimi-k2-6",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
@@ -317,6 +352,11 @@ expression: "trimmed(view(&launch(&w, &[])))"
                   }
                 },
                 "qwen3-8-max": {
+                  "id": "qwen3-8-max",
+                  "provider": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://kenari.id/v1"
+                  },
                   "attachment": true,
                   "modalities": {
                     "input": [
