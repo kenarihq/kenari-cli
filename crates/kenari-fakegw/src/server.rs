@@ -17,7 +17,7 @@ use futures_util::stream;
 use serde_json::{json, Value};
 
 use crate::inspect::{inspect, Seen};
-use crate::record::{Recorded, Sink};
+use crate::record::{redact_header, Recorded, Sink};
 use crate::wire::{self, Ctx, Rendered, Reply, Usage, Wire};
 use crate::{Options, Script};
 
@@ -91,7 +91,7 @@ async fn handler(State(shared): State<Arc<Shared>>, req: Request) -> Response {
         .map(|(k, v)| {
             (
                 k.as_str().to_owned(),
-                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                redact_header(k.as_str(), &String::from_utf8_lossy(v.as_bytes())),
             )
         })
         .collect();

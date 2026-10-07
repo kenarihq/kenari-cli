@@ -832,7 +832,8 @@ fn requests_records_method_path_headers_body_and_status_in_order() {
     assert_eq!(rec[0].body_json, Value::Null);
 
     assert_eq!(rec[1].path, "/v1/chat/completions");
-    assert_eq!(rec[1].header("authorization"), Some("Bearer kn-test-key"));
+    // R5: the credential is never recorded; the status says it was accepted.
+    assert_eq!(rec[1].header("authorization"), Some("Bearer kn-****"));
     assert_eq!(rec[1].body_json["model"], "glm-5");
     assert_eq!(rec[1].status, 200);
 
@@ -948,4 +949,105 @@ fn explicit_port_is_honoured_and_a_taken_port_is_an_error() {
     .err()
     .expect("port is taken");
     assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+}
+
+#[test]
+fn credentials_are_redacted_in_the_log_and_the_record_file_but_the_request_is_judged_on_the_real_one(
+) {
+    let dir = std::env::temp_dir().join(format!("kenari-fakegw-redact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.jsonl");
+    let real = "kn-0123456789abcdef0123456789abcdef";
+    let gw = FakeGateway::builder(Options {
+        models_fixture: fixture(),
+        script: Script::Echo,
+    })
+    .record_to(&path)
+    .spawn()
+    .unwrap();
+    let body = r#"{"model":"glm-5","messages":[]}"#;
+    // Bearer, x-api-key, and a key in a header nobody thinks of as a secret.
+    let ok = request(
+        &gw,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("Authorization", &format!("Bearer {real}")),
+            ("x-api-key", real),
+            ("x-forwarded-note", &format!("seen {real} here")),
+        ],
+        Some(body),
+    );
+    assert_eq!(ok.status, 200, "accepted on the real key");
+    let bad = request(
+        &gw,
+        "POST",
+        "/v1/chat/completions",
+        &[("Authorization", "Bearer sk-not-ours-0123456789")],
+        Some(body),
+    );
+    assert_eq!(bad.status, 401, "still judged on what was sent");
+
+    let rec = gw.requests();
+    assert_eq!(rec[0].header("authorization"), Some("Bearer kn-****"));
+    assert_eq!(rec[0].header("x-api-key"), Some("kn-****"));
+    assert_eq!(rec[0].header("x-forwarded-note"), Some("seen kn-**** here"));
+    assert_eq!(rec[1].header("authorization"), Some("Bearer kn-****"));
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !file.contains(real) && !file.contains("sk-not-ours"),
+        "{file}"
+    );
+    assert!(!format!("{rec:?}").contains(real));
+    gw.shutdown();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_record_file_is_private_even_when_it_existed_open_to_everyone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("kenari-fakegw-mode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.jsonl");
+    std::fs::write(&path, "").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let fresh = dir.join("new.jsonl");
+    for p in [&path, &fresh] {
+        let gw = FakeGateway::builder(Options {
+            models_fixture: fixture(),
+            script: Script::Echo,
+        })
+        .record_to(p)
+        .spawn()
+        .unwrap();
+        gw.shutdown();
+        assert_eq!(
+            std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_file_that_is_a_symlink_is_refused_and_its_target_untouched() {
+    let dir = std::env::temp_dir().join(format!("kenari-fakegw-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("victim.txt");
+    std::fs::write(&target, "precious").unwrap();
+    let link = dir.join("out.jsonl");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let err = FakeGateway::builder(Options {
+        models_fixture: fixture(),
+        script: Script::Echo,
+    })
+    .record_to(&link)
+    .spawn()
+    .err()
+    .expect("must fail");
+    assert!(err.to_string().contains("symlink"), "{err}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
