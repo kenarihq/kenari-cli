@@ -275,3 +275,72 @@ fn all_kenari_remaps_every_family_to_its_own_slot() {
         );
     }
 }
+
+// The twelve `Claude remap: *` cases of `test/v2-runtime-supervisor.test.js`
+// (`for (const [label, model, headers, roles, expected] of [...])`), one test per label
+// under its own name. Their role tables are the JS `REMAP_ROLES` (main, opus, sonnet and
+// fable fixed on distinct models, haiku and subagents native) and `ALL_FIXED` (every slot
+// on `kenari/a`), which the matrix tests above do not use. The capitalised `Plan` is
+// what Claude Code sends and what the JS case sent; the hint is compared lowercased.
+fn remap_roles() -> Roles {
+    roles(json!({
+        "main": { "mode": "fixed", "model": "kenari/main-model" },
+        "opus": { "mode": "fixed", "model": "kenari/opus-model" },
+        "sonnet": { "mode": "fixed", "model": "kenari/sonnet-model" },
+        "haiku": { "mode": "native" },
+        "fable": { "mode": "fixed", "model": "kenari/fable-model" },
+        "subagents": { "mode": "native" },
+    }))
+}
+
+fn js_all_fixed() -> Roles {
+    let every: serde_json::Map<String, Value> = CLAUDE_ROLES
+        .iter()
+        .map(|role| {
+            (
+                role.to_string(),
+                json!({ "mode": "fixed", "model": "kenari/a" }),
+            )
+        })
+        .collect();
+    roles(Value::Object(every))
+}
+
+macro_rules! claude_remap_cases {
+    ($($name:ident: $model:expr, [$(($header:expr, $value:expr)),*], $roles:ident => $expected:expr;)+) => {
+        $(
+            #[test]
+            fn $name() {
+                let sent = headers(&[$(($header, $value)),*]);
+                assert_eq!(remap_claude_model($model, &sent, &$roles()), $expected);
+            }
+        )+
+    };
+}
+
+claude_remap_cases! {
+    claude_remap_kenari_prefix_is_already_routed:
+        "kenari/glm-5-2", [], remap_roles => "kenari/glm-5-2";
+    claude_remap_mixed_main_class_full_id_stays_native:
+        "claude-sonnet-4-6", [("x-claude-code-request-class", "main")], remap_roles => "claude-sonnet-4-6";
+    claude_remap_mixed_auxiliary_full_id_remaps_when_family_is_fixed:
+        "claude-sonnet-4-6", [("x-claude-code-request-class", "auxiliary")], remap_roles => "kenari/sonnet-model";
+    claude_remap_mixed_bare_alias_remaps_when_family_is_fixed:
+        "sonnet", [], remap_roles => "kenari/sonnet-model";
+    claude_remap_mixed_alias_with_1m_suffix_remaps:
+        "sonnet[1m]", [], remap_roles => "kenari/sonnet-model";
+    claude_remap_mixed_native_family_stays_native_even_as_auxiliary:
+        "claude-haiku-4-5", [("x-claude-code-request-class", "auxiliary")], remap_roles => "claude-haiku-4-5";
+    claude_remap_mixed_best_prefers_fable_when_fable_is_fixed:
+        "best", [], remap_roles => "kenari/fable-model";
+    claude_remap_mixed_opusplan_without_hints_uses_opus:
+        "opusplan", [], remap_roles => "kenari/opus-model";
+    claude_remap_mixed_opusplan_plan_agent_uses_opus:
+        "opusplan", [("x-claude-code-agent-type", "Plan")], remap_roles => "kenari/opus-model";
+    claude_remap_mixed_opusplan_execution_uses_sonnet:
+        "opusplan", [("x-claude-code-request-class", "main")], remap_roles => "kenari/sonnet-model";
+    claude_remap_all_kenari_remaps_a_leftover_built_in_id_without_hints:
+        "claude-haiku-4-5", [], js_all_fixed => "kenari/a";
+    claude_remap_all_kenari_remaps_an_unrecognized_id_to_main:
+        "mystery-model", [], js_all_fixed => "kenari/a";
+}
