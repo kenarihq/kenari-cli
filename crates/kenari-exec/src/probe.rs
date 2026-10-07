@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use kenari_core::endpoint::{is_launch_key_env, LEGACY_KEY_ENVS};
 use kenari_core::paths::Os;
 use kenari_core::{Error, Result};
-use kenari_plan::{Probe, ProbeOutput, Program};
+use kenari_plan::{FileState, Probe, ProbeOutput, Program, UnreadReason};
 
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
@@ -402,6 +402,25 @@ fn stop(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+/// The file is not there: missing, or a parent that is not a directory.
+fn is_absent(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// Why a read failed, in words that carry no path and no content (R82).
+pub(crate) fn classify_unread(e: &io::Error) -> UnreadReason {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => UnreadReason::PermissionDenied,
+        // `read_to_string` reports bytes that are not UTF-8 this way.
+        io::ErrorKind::InvalidData => UnreadReason::NotUtf8,
+        // `Display` of an `io::Error` can carry the OS message only; the path is not in it.
+        _ => UnreadReason::Other(format!("the read failed: {e}")),
+    }
+}
+
 // ---- the probe --------------------------------------------------------------------
 
 /// A snapshot of the machine as the launcher will see it.
@@ -488,15 +507,35 @@ impl Probe for RealProbe {
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {
-        // Regular files only, decided before opening: a project file is the repository's,
-        // and opening a named pipe there would block this process for good.
-        if !std::fs::metadata(path).ok()?.is_file() {
-            return None;
+        self.read_file(path).into_text()
+    }
+
+    /// Regular files only, decided before opening: a project file is the repository's,
+    /// and opening a named pipe there would block this process for good. Anything that
+    /// is there and not read says why (R82); a missing file, a path below a file and a
+    /// link to nothing are `Absent`, as a loader would find them.
+    fn read_file(&self, path: &Path) -> FileState {
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if is_absent(&e) => return FileState::Absent,
+            Err(e) => return FileState::Unread(classify_unread(&e)),
+        };
+        if !meta.is_file() {
+            return FileState::Unread(UnreadReason::NotRegular);
         }
-        let file = std::fs::File::open(path).ok()?;
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if is_absent(&e) => return FileState::Absent,
+            Err(e) => return FileState::Unread(classify_unread(&e)),
+        };
         let mut text = String::new();
-        file.take(READ_LIMIT + 1).read_to_string(&mut text).ok()?;
-        (text.len() as u64 <= READ_LIMIT).then_some(text)
+        if let Err(e) = file.take(READ_LIMIT + 1).read_to_string(&mut text) {
+            return FileState::Unread(classify_unread(&e));
+        }
+        if text.len() as u64 > READ_LIMIT {
+            return FileState::Unread(UnreadReason::TooLarge { limit: READ_LIMIT });
+        }
+        FileState::Text(text)
     }
 
     fn home(&self) -> &Path {

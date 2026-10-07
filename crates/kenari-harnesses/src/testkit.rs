@@ -13,6 +13,7 @@ use kenari_plan::{
     Arg, Choices, Detection, EnvValue, Harness, LaunchCx, LaunchPlan, Notice, NoticeLevel, Part,
     PlanError, Probe, ProbeOutput, SharedCx,
 };
+use kenari_plan::{FileState, UnreadReason};
 use serde_json::{json, Value};
 
 /// Epoch seconds the tests run at, so sunset windows are the same on every day.
@@ -77,6 +78,9 @@ pub struct FakeProbe {
     /// Links: `Probe::canonicalize` of a path under a key is the same path under the value
     /// (the longest key that is a prefix wins), as `realpath` would resolve it.
     pub links: BTreeMap<PathBuf, PathBuf>,
+    /// Files that exist and that the probe does not read (R82): `read_file` answers
+    /// `Unread` for them, `exists` is true and `read_to_string` is `None`.
+    pub unread: BTreeMap<PathBuf, UnreadReason>,
 }
 
 impl FakeProbe {
@@ -101,6 +105,21 @@ impl FakeProbe {
 
     pub fn with_file(mut self, path: &str, text: &str) -> FakeProbe {
         self.files.insert(PathBuf::from(path), text.to_string());
+        self
+    }
+
+    /// A file that exists and is not read, for `reason` (R82).
+    #[allow(dead_code)]
+    pub fn with_unread_file(mut self, path: &str, reason: UnreadReason) -> FakeProbe {
+        self.unread.insert(PathBuf::from(path), reason);
+        self
+    }
+
+    /// [`FakeProbe::with_unread_file`] inside the launch directory.
+    #[allow(dead_code)]
+    pub fn with_unread_project_file(mut self, rel: &str, reason: UnreadReason) -> FakeProbe {
+        let cwd = self.cwd.clone().expect("a launch directory");
+        self.unread.insert(cwd.join(rel), reason);
         self
     }
 
@@ -162,7 +181,7 @@ impl Probe for FakeProbe {
         self.asked
             .borrow_mut()
             .push(format!("exists {}", path.display()));
-        self.files.contains_key(path)
+        self.files.contains_key(path) || self.unread.contains_key(path)
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {
@@ -170,6 +189,19 @@ impl Probe for FakeProbe {
             .borrow_mut()
             .push(format!("read {}", path.display()));
         self.files.get(path).cloned()
+    }
+
+    fn read_file(&self, path: &Path) -> FileState {
+        self.asked
+            .borrow_mut()
+            .push(format!("read {}", path.display()));
+        if let Some(reason) = self.unread.get(path) {
+            return FileState::Unread(reason.clone());
+        }
+        match self.files.get(path) {
+            Some(text) => FileState::Text(text.clone()),
+            None => FileState::Absent,
+        }
     }
 
     fn home(&self) -> &Path {
@@ -362,4 +394,41 @@ pub fn all_notice_text(plan: &LaunchPlan) -> String {
         .map(|n| n.text.as_str())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // R82: the fake can plant a file that exists and is not read, and says so through
+    // every question a detection can ask.
+    #[test]
+    fn an_unread_file_exists_and_has_no_text() {
+        let probe = FakeProbe::new()
+            .with_file("/home/u/.env", "A=1")
+            .with_unread_file("/home/u/.op.env", UnreadReason::TooLarge { limit: 7 })
+            .with_unread_project_file(".env", UnreadReason::PermissionDenied);
+        let op = Path::new("/home/u/.op.env");
+        assert!(probe.exists(op));
+        assert_eq!(probe.read_to_string(op), None);
+        assert_eq!(
+            probe.read_file(op),
+            FileState::Unread(UnreadReason::TooLarge { limit: 7 })
+        );
+        assert_eq!(
+            probe.read_file(Path::new("/home/u/.env")),
+            FileState::Text("A=1".into())
+        );
+        assert_eq!(
+            probe.read_file(Path::new("/home/u/none")),
+            FileState::Absent
+        );
+        assert_eq!(
+            probe.read_project_file_state(Path::new(".env")),
+            FileState::Unread(UnreadReason::PermissionDenied)
+        );
+        let mut detection = Detection::default();
+        assert_eq!(detection.read(&probe, op), None);
+        assert!(detection.refuse_if_unread(&[op], "references").is_err());
+    }
 }

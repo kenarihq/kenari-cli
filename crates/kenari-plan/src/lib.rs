@@ -17,7 +17,7 @@ pub mod probe;
 pub use context::Choices;
 pub use context::{InstallCx, LaunchCx, SharedCx};
 pub use harness::{
-    Depth, Detection, Guide, Harness, Kind, Lifecycle, Meta, PlanError, Strategy, Tier,
+    Depth, Detection, Guide, Harness, Kind, Lifecycle, Meta, PlanError, Strategy, Tier, UnreadFile,
 };
 pub use install::{Edit, Format, InstallPlan, Op, SecretCopy, KEY_PLACEHOLDER};
 pub use launch::{
@@ -25,4 +25,4 @@ pub use launch::{
     Part, Program, RouterSpec, ShadowContent, ShadowFile, ShadowId, ShadowSpec, TempFile, TempId,
 };
 pub use options::{OptionSchema, OptionSpec, OptionValueKind};
-pub use probe::{is_plain_relative, Probe, ProbeOutput, SMALL_OUTPUT};
+pub use probe::{is_plain_relative, FileState, Probe, ProbeOutput, UnreadReason, SMALL_OUTPUT};

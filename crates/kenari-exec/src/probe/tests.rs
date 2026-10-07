@@ -729,3 +729,108 @@ fn without_key_also_drops_names_shaped_like_a_launch_key() {
         .collect();
     assert_eq!(win, ["KENARI_KEY_short", "PATH"]);
 }
+
+// R82: the probe says "absent" and "exists but not read" apart.
+#[test]
+fn read_file_tells_absent_from_every_way_a_file_goes_unread() {
+    use kenari_plan::{FileState, UnreadReason};
+    let dir = tempfile::tempdir().unwrap();
+    let small = dir.path().join("small.env");
+    std::fs::write(&small, "A=1\n").unwrap();
+    let exact = dir.path().join("exact.env");
+    std::fs::write(&exact, vec![b'x'; READ_LIMIT as usize]).unwrap();
+    let big = dir.path().join("big.env");
+    std::fs::write(&big, vec![b'x'; (READ_LIMIT + 1) as usize]).unwrap();
+    let bin = dir.path().join("bin.env");
+    std::fs::write(&bin, [0xff, 0xfe, 0x00]).unwrap();
+    let probe = RealProbe::new("/h".into(), BTreeMap::new(), Os::Linux).with_cwd(dir.path());
+
+    assert_eq!(probe.read_file(&small), FileState::Text("A=1\n".into()));
+    assert!(matches!(probe.read_file(&exact), FileState::Text(t) if t.len() as u64 == READ_LIMIT));
+    assert_eq!(
+        probe.read_file(&big),
+        FileState::Unread(UnreadReason::TooLarge { limit: READ_LIMIT })
+    );
+    assert_eq!(
+        probe.read_file(&bin),
+        FileState::Unread(UnreadReason::NotUtf8)
+    );
+    assert_eq!(
+        probe.read_file(&dir.path().join("missing")),
+        FileState::Absent
+    );
+    assert_eq!(
+        probe.read_file(&small.join("below-a-file")),
+        FileState::Absent,
+        "a path through a file is nothing"
+    );
+    assert_eq!(
+        probe.read_file(dir.path()),
+        FileState::Unread(UnreadReason::NotRegular)
+    );
+    // The old answer for every one of them was the same `None`.
+    for path in [&big, &bin, &dir.path().join("missing")] {
+        assert_eq!(probe.read_to_string(path), None);
+    }
+    assert_eq!(
+        probe.read_project_file_state(Path::new("big.env")),
+        FileState::Unread(UnreadReason::TooLarge { limit: READ_LIMIT })
+    );
+    assert_eq!(
+        probe.read_project_file_state(Path::new("small.env")),
+        FileState::Text("A=1\n".into())
+    );
+    assert_eq!(
+        probe.read_project_file_state(Path::new("../small.env")),
+        FileState::Absent
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn read_file_never_opens_a_pipe_and_a_dangling_link_is_absent() {
+    use kenari_plan::{FileState, UnreadReason};
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("pipe.env");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let probe = RealProbe::new("/h".into(), BTreeMap::new(), Os::Linux);
+    assert_eq!(
+        probe.read_file(&fifo),
+        FileState::Unread(UnreadReason::NotRegular)
+    );
+    assert_eq!(
+        probe.read_file(Path::new("/dev/zero")),
+        FileState::Unread(UnreadReason::NotRegular)
+    );
+    let dangling = dir.path().join("dangling.env");
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), &dangling).unwrap();
+    assert_eq!(probe.read_file(&dangling), FileState::Absent);
+    let real = dir.path().join("real.env");
+    std::fs::write(&real, "B=2\n").unwrap();
+    let link = dir.path().join("link.env");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert_eq!(probe.read_file(&link), FileState::Text("B=2\n".into()));
+}
+
+#[test]
+fn an_io_error_is_classified_without_the_path() {
+    use kenari_plan::UnreadReason;
+    use std::io::{Error, ErrorKind};
+    assert_eq!(
+        classify_unread(&Error::from(ErrorKind::PermissionDenied)),
+        UnreadReason::PermissionDenied
+    );
+    let other = classify_unread(&Error::new(ErrorKind::Other, "disk on fire"));
+    assert!(
+        matches!(&other, UnreadReason::Other(w) if w.contains("disk on fire")),
+        "{other:?}"
+    );
+    assert_eq!(
+        classify_unread(&Error::from(ErrorKind::InvalidData)),
+        UnreadReason::NotUtf8
+    );
+}
