@@ -14,13 +14,21 @@
 //! Hermes also loads `<HERMES_HOME>/.env` after the process environment and lets it win
 //! (`hermes_cli/env_loader.py`, `override=True`), and a linked `.env` would bring back a
 //! stale `KENARI_API_KEY`, a provider or a model selector the plan had just set or
-//! removed. The shadow therefore owns the `.env` too: the user's file parsed, with those
-//! four variables removed (the plan sets the current key itself), every other line kept.
-//! Comments and formatting of that copy are not kept, the file is rewritten from its
-//! pairs. The shadow's `.env` only has values removed, so what Hermes saves in it during the
-//! session (`hermes config set`) is written back to the real file and the four variables stay
-//! as the user had them unless the session wrote them again (DESIGN.md §5.4 step 6). A `.env` kenari cannot read as `KEY=value`
-//! lines stops the launch with a message that names the file; kenari never edits it.
+//! removed. The shadow therefore owns the `.env` too: the user's file with those four
+//! variables removed (the plan sets the current key itself). Every other line is kept
+//! byte for byte, whatever python-dotenv makes of it (R78). What Hermes saves in the
+//! shadow's `.env` during the session (`hermes config set`) is written back to the real
+//! file, and the four variables stay as the user had them unless the session wrote them
+//! again (DESIGN.md §5.4 step 6).
+//!
+//! Hermes expands `${NAME}` in every value of that file with python-dotenv, against the
+//! process environment and the assignments before it (R74). So a line that stays and
+//! refers to a name the plan removes or sets would take the value kenari chose instead of
+//! the one the person wrote: with `KENARI_API_KEY=old` removed, `OPENAI_API_KEY="${KENARI_API_KEY}"`
+//! would hold the Kenari key. Such a line refuses the launch, naming the file, the line and
+//! the two variables. Detection (Full) reads the `.env` through the probe and keeps names
+//! and line numbers, never values. `${HERMES_HOME}` is not refused: the shadow home is not
+//! a secret.
 //!
 //! # The key
 //!
@@ -56,7 +64,10 @@ use kenari_plan::{
     ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
-use crate::common::{guard_passthrough, override_notice, program, Guard};
+use crate::common::{
+    dotenv_facts, guard_passthrough, override_notice, program, refuse_dotenv_references,
+    unexpressed_effort, Guard,
+};
 use crate::gwmodel::{
     base_url, detect_binary, effort_use, guide_model, header_map, left_out_notice, reasons,
     required_model, select, vision, CHAT_FIRST, KEY_ENV,
@@ -110,6 +121,16 @@ const DOTENV_DROPPED: [&str; 4] = [
     "HERMES_INFERENCE_MODEL",
     "HERMES_MODEL",
 ];
+
+/// The `agent.reasoning_effort` values Hermes reads: `VALID_REASONING_EFFORTS` of
+/// `hermes_constants.py` and `none`, which `parse_reasoning_effort` turns into "off".
+const HERMES_EFFORTS: [&str; 8] = [
+    "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "none",
+];
+
+/// What Full detection leaves in `Detection::extra` (R74): the `.env`'s `${NAME}`
+/// references, by variable name and line.
+const DOTENV_FACTS: &str = "dotenv";
 
 /// How a `providers:` entry for one protocol looks.
 struct Route {
@@ -175,16 +196,24 @@ impl Harness for Hermes {
         &META
     }
 
-    fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
-        // Nothing beyond the binary and its version decides a launch, so Quick and Full
-        // are the same.
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let env = |name: &str| probe.env(name);
         let dir = hermes_home(&env, probe.home(), probe.os());
-        detect_binary(
+        let mut detection = detect_binary(
             probe,
             "hermes",
             vec![dir.join("config.yaml"), dir.join(".env")],
-        )
+        );
+        // R74: a launch looks at the `.env` it will copy, for the lines that refer to a
+        // name the plan removes or sets. Names and line numbers only.
+        if depth == Depth::Full {
+            let path = dir.join(".env");
+            if let Some(text) = probe.read_to_string(&path) {
+                detection.extra =
+                    json!({ DOTENV_FACTS: dotenv_facts(&path.display().to_string(), &text) });
+            }
+        }
+        detection
     }
 
     fn protocols(&self) -> &'static [kenari_core::Protocol] {
@@ -259,14 +288,31 @@ impl Harness for Hermes {
         });
         let mut plan = LaunchPlan::new(program(cx.detection, "hermes"));
         if let Some(effort) = &shared.choices.effort {
-            let used = effort_use(main, effort.as_str());
-            if used.sent() {
-                edits.push(Edit::Merge {
-                    pointer: "/agent".into(),
-                    value: json!({ "reasoning_effort": effort.as_str() }),
-                });
+            let level = effort.as_str();
+            if !HERMES_EFFORTS.contains(&level) {
+                // Hermes reads only these (`parse_reasoning_effort`) and runs at its own
+                // level for anything else, without a word (R80).
+                let list = HERMES_EFFORTS.join(", ");
+                plan.notices.push(unexpressed_effort(
+                    shared,
+                    META.name,
+                    level,
+                    &format!("Hermes reads only {list} as reasoning_effort and ignores anything else"),
+                    "Choose one of those, or leave --effort off",
+                    format!(
+                        "ignoring effort \"{level}\": Hermes reads only {list} as reasoning_effort, so it uses its own level"
+                    ),
+                )?);
+            } else {
+                let used = effort_use(main, level);
+                if used.sent() {
+                    edits.push(Edit::Merge {
+                        pointer: "/agent".into(),
+                        value: json!({ "reasoning_effort": level }),
+                    });
+                }
+                plan.notices.extend(used.notice());
             }
-            plan.notices.extend(used.notice());
         }
         plan.notices.extend(left_out_notice(
             META.name,
@@ -274,6 +320,16 @@ impl Harness for Hermes {
             self.protocols(),
         ));
 
+        // R74: the lines of `.env` that stay must not pick up a name the plan removes or
+        // sets. Hermes expands `${NAME}` with python-dotenv, which reads the process
+        // environment (where the plan has put the key), and compares names exactly except
+        // on Windows, where the environment itself ignores case.
+        refuse_dotenv_references(
+            &cx.detection.extra[DOTENV_FACTS],
+            &DOTENV_DROPPED,
+            &DOTENV_DROPPED,
+            shared.os == Os::Windows,
+        )?;
         let env = |name: &str| shared.env(name).map(str::to_string);
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
@@ -338,7 +394,7 @@ impl Harness for Hermes {
                 format!(
                     "`kenari run hermes --model {model}` does this per session: it mirrors ~/.hermes into a temporary home, writes the provider and the models' limits into that copy of config.yaml, and sets KENARI_API_KEY for the process. Your own config.yaml is not touched. (`kenari hermes ...` hands every word after `hermes` to Hermes, so the model is chosen with `kenari run` or in the config.)"
                 ),
-                "Hermes loads ~/.hermes/.env after the environment and lets it win, so a KENARI_API_KEY (or HERMES_INFERENCE_PROVIDER, HERMES_INFERENCE_MODEL, HERMES_MODEL) in that file beats the one you export. In a kenari session that file is a copy without those four variables; your other keys in it are kept, and changes Hermes makes to the copy are not saved.".into(),
+                "Hermes loads ~/.hermes/.env after the environment and lets it win, so a KENARI_API_KEY (or HERMES_INFERENCE_PROVIDER, HERMES_INFERENCE_MODEL, HERMES_MODEL) in that file beats the one you export. In a kenari session that file is a copy without those four variables; your other keys in it are kept exactly as written, and a variable Hermes saves into the copy is written back to your file. A line in it that refers to ${KENARI_API_KEY} (or to one of the other three) stops the launch, because it would pick up what kenari sets.".into(),
             ],
             links: vec![
                 (
