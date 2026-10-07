@@ -477,3 +477,45 @@ fn a_malformed_key_is_refused_for_a_launch_with_a_router() {
     let err = sb.run(plan, Some("not-a-key")).0.unwrap_err().to_string();
     assert!(err.contains("Kenari key"), "{err}");
 }
+
+// R39: the hint under a router start failure is the variant's own. A setting the router
+// refuses is not a blocked local connection, and the message must say which setting.
+#[test]
+fn a_router_configuration_error_gets_its_own_hint_not_the_bind_one() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let mut plan = sh("exit 0");
+    plan.router = Some(spec(
+        "http://kenari.example.test",
+        "passthrough",
+        serde_json::Value::Null,
+    ));
+    let err = sb.run(plan, Some(KEY)).0.unwrap_err().to_string();
+    assert!(err.contains("KENARI_ALLOW_HTTP"), "{err}");
+    assert!(!err.contains("blocking local connections"), "{err}");
+    assert!(err.contains("Fix the setting named above"), "{err}");
+}
+
+// R49: the trace file is created once the router is up. A router that cannot start
+// leaves nothing behind in the state directory.
+#[test]
+fn a_router_that_cannot_start_leaves_no_trace_file() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let mut plan = sh("exit 0");
+    let mut router = spec(
+        "http://kenari.example.test",
+        "passthrough",
+        serde_json::Value::Null,
+    );
+    router.trace = true;
+    plan.router = Some(router);
+    let result = sb.run(plan, Some(KEY)).0;
+    assert!(result.is_err());
+    let dir = sb.state.join("trace");
+    let left: Vec<_> = match std::fs::read_dir(&dir) {
+        Ok(read) => read.map(|e| e.unwrap().path()).collect(),
+        Err(_) => Vec::new(),
+    };
+    assert!(left.is_empty(), "a failed start left {left:?}");
+}

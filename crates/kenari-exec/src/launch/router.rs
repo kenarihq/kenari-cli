@@ -66,19 +66,23 @@ impl RouterSession {
         state: &Path,
     ) -> Result<RouterSession> {
         let key = key.map(ApiKey::parse).transpose()?;
-        let trace_file = if spec.trace {
-            Some(create_trace_file(state)?)
-        } else {
-            None
-        };
         let (tx, rx) = mpsc::sync_channel::<RouterEvent>(EVENT_QUEUE);
         let handle =
             kenari_router::start(spec, key.as_ref(), inputs.attribution, inputs.catalog, tx)
-                .map_err(|e| {
-                    Error::msg(format!(
-                "{e}. Check that nothing is blocking local connections, then run the command again"
-            ))
-                })?;
+                .map_err(|e| Error::msg(format!("{e}. {}", e.hint())))?;
+        // After the router is up (R49): a start that fails must not leave an empty trace
+        // file behind. The router only queues trace lines, the event thread writes them.
+        let trace_file = if spec.trace {
+            match create_trace_file(state) {
+                Ok(path) => Some(path),
+                Err(e) => {
+                    handle.shutdown();
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
         let done = Arc::new(AtomicBool::new(false));
         let drain = {
             let done = Arc::clone(&done);
