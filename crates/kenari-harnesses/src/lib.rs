@@ -6,15 +6,22 @@ use kenari_plan::Harness;
 pub mod claude;
 pub mod codex;
 pub mod grok;
+pub mod pi;
 
 mod common;
+mod gwmodel;
 mod roles;
 #[cfg(test)]
 mod testkit;
 
 /// All harnesses, in the order `kenari harnesses` lists them.
 pub fn all() -> &'static [&'static dyn Harness] {
-    &[&claude::Claude, &codex::Codex, &grok::Grok]
+    &[
+        &claude::Claude,
+        &codex::Codex,
+        &grok::Grok,
+        &pi::Pi,
+    ]
 }
 
 pub fn find(id_or_alias: &str) -> Option<&'static dyn Harness> {
@@ -66,20 +73,33 @@ mod tests {
     }
 
     // R43 through the real schemas: F6's example, `role` for `roles`, must be refused
-    // by name instead of launching with native roles.
+    // by name instead of launching with native roles. Harnesses without slots have no
+    // `roles` to misspell, but the same typo is an unknown key there too.
     #[test]
     fn a_misspelled_roles_key_is_refused_by_every_harness() {
         for harness in all() {
             let id = harness.meta().id;
+            let has_slots = harness
+                .options()
+                .specs
+                .iter()
+                .any(|spec| spec.key.starts_with("roles."));
+            let given = if has_slots {
+                json!({"roles": {}, "role": {"sonnet": {}}})
+            } else {
+                json!({"role": {"sonnet": {}}})
+            };
             let err = harness
-                .validate_options(&table(json!({"roles": {}, "role": {"sonnet": {}}})))
+                .validate_options(&table(given))
                 .expect_err(id)
                 .to_string();
             assert!(
                 err.contains(&format!("unknown key \"harness.{id}.role\"")),
                 "{err}"
             );
-            assert!(err.contains("accepted keys: roles.main"), "{err}");
+            if has_slots {
+                assert!(err.contains("accepted keys: roles.main"), "{err}");
+            }
         }
     }
 
