@@ -309,7 +309,7 @@ impl Harness for Qwen {
         });
 
         let mut plan = LaunchPlan::new(program(cx.detection, "qwen"))
-            .temp(SETTINGS, "settings.json", pretty(&settings))
+            .temp(SETTINGS, "settings.json", pretty(&settings), 0)
             .env(KEY_ENV, EnvValue::Key)
             .env(SETTINGS_ENV, EnvValue::TempPath(SETTINGS))
             .args(cx.args.iter().cloned());

@@ -93,7 +93,7 @@ fn launch_text(plan: &LaunchPlan) -> String {
         );
         for file in &shadow.files {
             match &file.content {
-                ShadowContent::Replace { contents } => {
+                ShadowContent::Replace { contents, .. } => {
                     let _ = writeln!(out, "  {} is replaced with:", file.rel.display());
                     indent_block(&mut out, contents, "    | ");
                 }
@@ -250,7 +250,12 @@ mod tests {
             .env("HOME_OVERRIDE", EnvValue::ShadowPath(ShadowId("pi")))
             .env_lit("MODE", "kenari")
             .unset("ANTHROPIC_API_KEY")
-            .temp(TempId("overlay"), "overlay.json", "{\n  \"provider\": 1\n}")
+            .temp(
+                TempId("overlay"),
+                "overlay.json",
+                "{\n  \"provider\": 1\n}",
+                0,
+            )
             .notice(NoticeLevel::Warning, "opencode 2.0 is newer than tested");
         plan.args.push(Arg::TempPath(TempId("overlay")));
         plan.shadows.push(ShadowSpec {
@@ -261,6 +266,7 @@ mod tests {
                     rel: "models.json".into(),
                     content: ShadowContent::Replace {
                         contents: "{}".into(),
+                        key_slots: 0,
                     },
                 },
                 ShadowFile {
@@ -421,7 +427,7 @@ mod tests {
                     Part::RouterToken,
                 ]),
             )
-            .temp(TempId("c"), "c.json", format!("{{\"k\":\"{LEAK}\"}}"))
+            .temp(TempId("c"), "c.json", format!("{{\"k\":\"{LEAK}\"}}"), 0)
             .notice(NoticeLevel::Warning, format!("your {LEAK} is in there"));
         plan.args
             .push(Arg::Concat(vec![Part::Lit(format!("a={LEAK}"))]));
@@ -484,6 +490,7 @@ mod tests {
             TempId("c"),
             "c.json",
             "{\"k\":\"{{kenari:api-key}}\"}",
+            1,
         );
         assert!(describe_launch(&plan).contains("{{kenari:api-key}}"));
     }

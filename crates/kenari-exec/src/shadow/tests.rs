@@ -17,6 +17,7 @@ fn replace(rel: &str, text: &str) -> ShadowFile {
         rel,
         ShadowContent::Replace {
             contents: text.into(),
+            key_slots: kenari_plan::count_key_slots(text),
         },
     )
 }

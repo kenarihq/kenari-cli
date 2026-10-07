@@ -239,7 +239,7 @@ impl Harness for Codex {
             let contents = serde_json::to_string_pretty(&json!({ "models": merged }))
                 .expect("a JSON value always serializes")
                 + "\n";
-            plan = plan.temp(CATALOG_ID, "models.json", contents);
+            plan = plan.temp(CATALOG_ID, "models.json", contents, 0);
             plan.args.extend([
                 Arg::Lit("-c".into()),
                 Arg::Concat(vec![

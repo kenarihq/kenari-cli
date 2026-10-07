@@ -56,7 +56,7 @@ use kenari_core::{Error, Result};
 use kenari_plan::{Edit, Format, ShadowContent, ShadowSpec};
 use serde_json::{Map, Value};
 
-use crate::launch::substitute_key;
+use crate::launch::{check_slots, substitute_key};
 use crate::store::{file_err, io_err};
 
 /// Files up to this size are compared by content as well as size and mtime, so an
@@ -778,7 +778,13 @@ pub(crate) fn build_with(
         // it), and a `{{kenari:api-key}}` that is already there is theirs to keep
         // literal, not something to turn into their key.
         let text = match &file.content {
-            ShadowContent::Replace { contents } => substitute_key(contents, key)?,
+            ShadowContent::Replace {
+                contents,
+                key_slots,
+            } => {
+                check_slots(&rel.display().to_string(), contents, *key_slots)?;
+                substitute_key(contents, key)?
+            }
             ShadowContent::Merge { format, edits } | ShadowContent::MergeBack { format, edits } => {
                 merged_text(*format, &user_file, edits)?
             }

@@ -198,7 +198,7 @@ impl Harness for Cline {
         let settings = render_settings(main, shared.gateway, &headers, effort, shared.now);
 
         let mut plan = LaunchPlan::new(program(cx.detection, "cline"))
-            .temp(SETTINGS, "providers.json", pretty(&settings))
+            .temp(SETTINGS, "providers.json", pretty(&settings), 1)
             .env("CLINE_PROVIDER_SETTINGS_PATH", EnvValue::TempPath(SETTINGS))
             .env_lit("CLINE_SESSION_BACKEND_MODE", "local")
             .arg("-P")

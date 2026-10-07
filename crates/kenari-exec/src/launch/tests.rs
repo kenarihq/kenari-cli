@@ -342,6 +342,7 @@ fn the_key_stand_in_and_paths_resolve_into_the_env() {
         TempId("cfg"),
         "cfg.json",
         "{\"key\":\"{{kenari:api-key}}\"}",
+        1,
     );
     let mut plan = plan;
     plan.shadows.push(ShadowSpec {
@@ -420,7 +421,7 @@ fn temp_files_are_private_substituted_and_gone_after_exit() {
         out.display()
     ))
     .env("CFG", EnvValue::TempPath(TempId("cfg")))
-    .temp(TempId("cfg"), "settings.json", "{\"apiKey\":\"{{kenari:api-key}}\"}");
+    .temp(TempId("cfg"), "settings.json", "{\"apiKey\":\"{{kenari:api-key}}\"}", 1);
     assert_eq!(sb.run_ok(plan, Some("kn-secret")), 0);
     assert_eq!(
         fs::read_to_string(&out).unwrap(),
@@ -435,10 +436,13 @@ fn temp_files_are_private_substituted_and_gone_after_exit() {
 fn the_run_dir_is_removed_when_the_harness_fails_or_cannot_start() {
     let _guard = serial();
     let sb = Sandbox::new();
-    assert_eq!(sb.run_ok(sh("exit 3").temp(TempId("a"), "a", "x"), None), 3);
+    assert_eq!(
+        sb.run_ok(sh("exit 3").temp(TempId("a"), "a", "x", 0), None),
+        3
+    );
     assert!(sb.leftovers().is_empty());
     let (result, _) = sb.run(
-        LaunchPlan::new(Program::Path(sb.path("does-not-exist"))).temp(TempId("a"), "a", "x"),
+        LaunchPlan::new(Program::Path(sb.path("does-not-exist"))).temp(TempId("a"), "a", "x", 0),
         None,
     );
     let err = result.unwrap_err().to_string();
@@ -461,7 +465,7 @@ fn a_run_dir_is_named_pid_dash_random() {
             out.display()
         ))
         .env("F", EnvValue::TempPath(TempId("f")))
-        .temp(TempId("f"), "f", ""),
+        .temp(TempId("f"), "f", "", 0),
         None,
     );
     let name = fs::read_to_string(&out).unwrap();
@@ -494,6 +498,7 @@ fn a_shadow_home_is_built_run_against_written_back_and_removed() {
             rel: "models.json".into(),
             content: ShadowContent::Replace {
                 contents: "kenari".into(),
+                key_slots: 0,
             },
         }],
     });
@@ -657,6 +662,7 @@ fn owned_text(rel: &str, text: &str) -> ShadowFile {
         rel: rel.into(),
         content: ShadowContent::Replace {
             contents: text.into(),
+            key_slots: kenari_plan::count_key_slots(text),
         },
     }
 }
@@ -939,7 +945,7 @@ fn composite_values_join_their_pieces_and_escape_a_toml_path() {
         out.display()
     ))
     .arg("sh")
-    .temp(TempId("cat"), "models.json", "{}")
+    .temp(TempId("cat"), "models.json", "{}", 0)
     .env(
         "V",
         EnvValue::Concat(vec![
@@ -988,11 +994,121 @@ fn a_plan_that_needs_the_key_without_one_asks_for_login() {
     let (result, _) = sb.run(sh("exit 0").env("K", EnvValue::Key), None);
     assert!(matches!(result.unwrap_err(), Error::LoginRequired));
     let (result, _) = sb.run(
-        sh("exit 0").temp(TempId("c"), "c", "{{kenari:api-key}}"),
+        sh("exit 0").temp(TempId("c"), "c", "{{kenari:api-key}}", 1),
         None,
     );
     assert!(matches!(result.unwrap_err(), Error::LoginRequired));
     assert!(sb.leftovers().is_empty());
+}
+
+// ---- R73(b): the key is substituted only where the plan declared a slot ----
+
+/// A plan whose temp file or replaced shadow file holds a different number of key
+/// placeholders than it declared, with a marker the harness would create. The launch
+/// must fail without creating the run directory and without starting anything.
+#[cfg(unix)]
+fn key_slot_mismatch(plan: LaunchPlan, marker: &Path, sb: &Sandbox, key: Option<&str>) -> String {
+    let (result, _) = sb.run(plan, key);
+    let err = result
+        .expect_err("a key-slot mismatch must refuse the launch")
+        .to_string();
+    assert!(!marker.exists(), "the harness started");
+    assert!(
+        !sb.runtime.exists(),
+        "the run directory was created: {:?}",
+        sb.leftovers()
+    );
+    err
+}
+
+#[cfg(unix)]
+#[test]
+fn a_temp_file_with_more_placeholders_than_declared_is_refused_before_the_run_dir_exists() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let script = format!("touch {}", marker.display());
+    // The plan wrote one slot; text copied from a user's file brought a second.
+    let plan = sh(&script).temp(
+        TempId("cfg"),
+        "settings.json",
+        "{\"apiKey\":\"{{kenari:api-key}}\",\"name\":\"{{kenari:api-key}}\"}",
+        1,
+    );
+    let err = key_slot_mismatch(plan, &marker, &sb, Some("kn-secret"));
+    assert!(err.contains("settings.json"), "{err}");
+    assert!(err.contains('1') && err.contains('2'), "{err}");
+    assert!(!err.contains("kn-secret"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_temp_file_that_declares_no_slot_refuses_a_placeholder_that_arrived_anyway() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let script = format!("touch {}", marker.display());
+    let plan = sh(&script).temp(
+        TempId("cfg"),
+        "settings.json",
+        "{\"name\":\"{{kenari:api-key}}\"}",
+        0,
+    );
+    // With and without a key: the count is checked before the key is looked at.
+    key_slot_mismatch(plan.clone(), &marker, &sb, Some("kn-secret"));
+    key_slot_mismatch(plan, &marker, &sb, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_temp_file_with_fewer_placeholders_than_declared_is_refused_too() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let script = format!("touch {}", marker.display());
+    let plan = sh(&script).temp(TempId("cfg"), "settings.json", "{}", 1);
+    key_slot_mismatch(plan, &marker, &sb, Some("kn-secret"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_shadow_file_is_held_to_its_declared_slots_before_the_run_dir_exists() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let script = format!("touch {}", marker.display());
+    let mut plan = sh(&script);
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
+        real: sb.path("nohome"),
+        files: vec![ShadowFile {
+            rel: "a.json".into(),
+            content: ShadowContent::Replace {
+                contents: "{{kenari:api-key}} {{kenari:api-key}}".into(),
+                key_slots: 1,
+            },
+        }],
+    });
+    let err = key_slot_mismatch(plan, &marker, &sb, Some("kn-secret"));
+    assert!(err.contains("a.json"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn declared_slots_are_filled_and_nothing_else() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("seen");
+    let plan = sh(&format!("cat \"$CFG\" > {}", out.display()))
+        .env("CFG", EnvValue::TempPath(TempId("cfg")))
+        .temp(
+            TempId("cfg"),
+            "c",
+            "a={{kenari:api-key}};b={{kenari:api-key}}",
+            2,
+        );
+    assert_eq!(sb.run_ok(plan, Some("kn-secret")), 0);
+    assert_eq!(fs::read_to_string(&out).unwrap(), "a=kn-secret;b=kn-secret");
 }
 
 #[test]
@@ -1008,20 +1124,23 @@ fn a_plan_with_a_dangling_reference_or_bad_temp_name_is_rejected() {
             "does not define one",
         ),
         (
-            sh("x").temp(TempId("a"), "../escape", ""),
+            sh("x").temp(TempId("a"), "../escape", "", 0),
             "not a plain file name",
         ),
         (
-            sh("x").temp(TempId("a"), "dir/file", ""),
-            "not a plain file name",
-        ),
-        (sh("x").temp(TempId("a"), "", ""), "not a plain file name"),
-        (
-            sh("x").temp(TempId("a"), "shadow-home", ""),
+            sh("x").temp(TempId("a"), "dir/file", "", 0),
             "not a plain file name",
         ),
         (
-            sh("x").temp(TempId("a"), "shadow-", ""),
+            sh("x").temp(TempId("a"), "", "", 0),
+            "not a plain file name",
+        ),
+        (
+            sh("x").temp(TempId("a"), "shadow-home", "", 0),
+            "not a plain file name",
+        ),
+        (
+            sh("x").temp(TempId("a"), "shadow-", "", 0),
             "not a plain file name",
         ),
         (
@@ -1039,14 +1158,14 @@ fn a_plan_with_a_dangling_reference_or_bad_temp_name_is_rejected() {
         ),
         (
             sh("x")
-                .temp(TempId("a"), "one", "")
-                .temp(TempId("a"), "two", ""),
+                .temp(TempId("a"), "one", "", 0)
+                .temp(TempId("a"), "two", "", 0),
             "twice",
         ),
         (
             sh("x")
-                .temp(TempId("a"), "same", "")
-                .temp(TempId("b"), "same", ""),
+                .temp(TempId("a"), "same", "", 0)
+                .temp(TempId("b"), "same", "", 0),
             "twice",
         ),
     ];
@@ -1327,7 +1446,7 @@ fn launch_runs_under_paths_runtime_with_the_process_environment() {
         out.display()
     ))
     .env("F", EnvValue::TempPath(TempId("f")))
-    .temp(TempId("f"), "f", "");
+    .temp(TempId("f"), "f", "", 0);
     assert_eq!(
         launch(&plan, None, &paths, &RouterInputs::default()).unwrap(),
         4

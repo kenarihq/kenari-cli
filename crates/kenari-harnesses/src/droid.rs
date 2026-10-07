@@ -171,7 +171,12 @@ impl Harness for Droid {
         );
 
         let mut plan = LaunchPlan::new(program(cx.detection, "droid"))
-            .temp(SETTINGS, "settings.json", pretty(&Value::Object(settings)))
+            .temp(
+                SETTINGS,
+                "settings.json",
+                pretty(&Value::Object(settings)),
+                0,
+            )
             .env(KEY_ENV, EnvValue::Key);
         // Before the user's words, so it parses as Droid's own option even when they
         // start a subcommand (`droid --settings f exec ...` is accepted). The path is

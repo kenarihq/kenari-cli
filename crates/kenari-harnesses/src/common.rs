@@ -2,7 +2,9 @@
 //! text and plan values: no I/O, as everywhere in this crate.
 
 use kenari_core::ModelSpec;
-use kenari_plan::{Detection, EnvValue, LaunchPlan, Notice, NoticeLevel, PlanError, Program};
+use kenari_plan::{
+    Detection, EnvValue, LaunchPlan, Notice, NoticeLevel, PlanError, Program, KEY_PLACEHOLDER,
+};
 use semver::Version;
 use serde_json::Value;
 
@@ -81,6 +83,61 @@ pub(crate) fn notice(level: NoticeLevel, text: impl Into<String>) -> Notice {
         level,
         text: text.into(),
     }
+}
+
+/// R73(a): remove [`KEY_PLACEHOLDER`] from text a harness copies out of a file the user
+/// or a project owns, before it goes into a file kenari writes. The executor only fills
+/// a placeholder where the plan declared a slot (and refuses the launch otherwise), so
+/// text that carried the literal in would stop the launch; stripping it first keeps the
+/// launch working and the literal inert. Returns whether anything was removed, so the
+/// caller can say so with [`placeholder_notice`].
+///
+/// Removing one occurrence can join the text on either side into a new one
+/// (`{{kenari:{{kenari:api-key}}api-key}}`), so it repeats until none is left.
+#[cfg_attr(not(test), allow(dead_code))] // called by the harness modules (R73a)
+pub(crate) fn strip_key_placeholder(text: &mut String) -> bool {
+    let mut changed = false;
+    while text.contains(KEY_PLACEHOLDER) {
+        *text = text.replace(KEY_PLACEHOLDER, "");
+        changed = true;
+    }
+    changed
+}
+
+/// [`strip_key_placeholder`] over every string in a JSON value, object keys included
+/// (a key is written into the file as text too). Returns whether anything was removed.
+#[cfg_attr(not(test), allow(dead_code))] // called by the harness modules (R73a)
+pub(crate) fn strip_key_placeholder_value(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) => strip_key_placeholder(text),
+        Value::Array(items) => items.iter_mut().fold(false, |any, item| {
+            // Both sides run: `||` would skip the strip once something was found.
+            strip_key_placeholder_value(item) | any
+        }),
+        Value::Object(map) => {
+            let mut changed = false;
+            let entries = std::mem::take(map);
+            for (mut key, mut item) in entries {
+                changed |= strip_key_placeholder(&mut key);
+                changed |= strip_key_placeholder_value(&mut item);
+                map.insert(key, item);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// The notice for a file whose inherited text had the placeholder removed. It names
+/// the file the text came from and never the text.
+#[cfg_attr(not(test), allow(dead_code))] // called by the harness modules (R73a)
+pub(crate) fn placeholder_notice(file: &str) -> Notice {
+    notice(
+        NoticeLevel::Warning,
+        format!(
+            "{file} contains the text {KEY_PLACEHOLDER}, which kenari reserves for its own key. It was left out of what this session reads."
+        ),
+    )
 }
 
 /// The report for variables or settings the session takes over. The manual setup in
@@ -427,6 +484,64 @@ fn split_flag<'a>(arg: &'a str, flags: &[&'static str]) -> (Option<&'static str>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_placeholder_is_stripped_from_text_and_reports_whether_it_changed_anything() {
+        let mut text = String::from("a {{kenari:api-key}} b {{kenari:api-key}}");
+        assert!(strip_key_placeholder(&mut text));
+        assert_eq!(text, "a  b ");
+        let mut clean = String::from("a {{kenari:other}} b");
+        assert!(!strip_key_placeholder(&mut clean));
+        assert_eq!(clean, "a {{kenari:other}} b");
+        let mut empty = String::new();
+        assert!(!strip_key_placeholder(&mut empty));
+    }
+
+    #[test]
+    fn stripping_cannot_leave_a_placeholder_made_of_the_pieces_around_it() {
+        for nested in [
+            "{{kenari:{{kenari:api-key}}api-key}}",
+            "{{kenari:{{kenari:{{kenari:api-key}}api-key}}api-key}}",
+            "{{{{kenari:api-key}}kenari:api-key}}",
+            "{{kenari:api-key}}{{kenari:api-key}}",
+        ] {
+            let mut text = nested.to_string();
+            assert!(strip_key_placeholder(&mut text), "{nested}");
+            assert!(!text.contains(KEY_PLACEHOLDER), "{nested} -> {text}");
+        }
+    }
+
+    #[test]
+    fn the_placeholder_is_stripped_from_every_string_and_key_of_a_json_value() {
+        let mut value = json!({
+            "name": "{{kenari:api-key}}",
+            "{{kenari:api-key}}k": ["x{{kenari:api-key}}", 1, true, null, {"deep": "{{kenari:api-key}}"}],
+            "plain": "fine",
+        });
+        assert!(strip_key_placeholder_value(&mut value));
+        assert_eq!(
+            value,
+            json!({"name": "", "k": ["x", 1, true, null, {"deep": ""}], "plain": "fine"})
+        );
+        assert!(!strip_key_placeholder_value(&mut value));
+        let rendered = value.to_string();
+        assert!(!rendered.contains(KEY_PLACEHOLDER));
+    }
+
+    #[test]
+    fn a_value_with_the_placeholder_only_in_a_late_element_is_still_stripped() {
+        let mut value = json!(["a", "b", "{{kenari:api-key}}", "{{kenari:api-key}}"]);
+        assert!(strip_key_placeholder_value(&mut value));
+        assert_eq!(value, json!(["a", "b", "", ""]));
+    }
+
+    #[test]
+    fn the_placeholder_notice_names_the_file_and_not_the_text() {
+        let n = placeholder_notice("~/.qwen/settings.json");
+        assert_eq!(n.level, NoticeLevel::Warning);
+        assert!(n.text.contains("~/.qwen/settings.json"));
+    }
 
     #[test]
     fn versions_are_found_in_each_tools_wording() {

@@ -59,7 +59,7 @@ fn files(plan: &LaunchPlan) -> Vec<(String, Value)> {
         .files
         .iter()
         .map(|f| {
-            let ShadowContent::Replace { contents } = &f.content else {
+            let ShadowContent::Replace { contents, .. } = &f.content else {
                 panic!("an owned file is written whole")
             };
             (

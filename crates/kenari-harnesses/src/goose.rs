@@ -305,6 +305,7 @@ impl Harness for Goose {
                 .collect(),
                 content: ShadowContent::Replace {
                     contents: pretty(&provider),
+                    key_slots: 0,
                 },
             });
         }

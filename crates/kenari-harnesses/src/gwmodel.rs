@@ -838,7 +838,7 @@ pub(crate) mod testing {
             .collect();
         for shadow in &plan.shadows {
             for file in &shadow.files {
-                if let ShadowContent::Replace { contents } = &file.content {
+                if let ShadowContent::Replace { contents, .. } = &file.content {
                     texts.push(contents);
                 }
             }

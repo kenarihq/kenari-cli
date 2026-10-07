@@ -98,6 +98,7 @@ pub(crate) fn launch_with(
     }
     let temp_names = temp_names(plan)?;
     check_shadow_ids(plan)?;
+    check_key_slots(plan)?;
     let program = resolve_program(&plan.program, host.env, host.os, host.exclude)?;
 
     let _ = sweep_stale(host.runtime);
@@ -480,6 +481,41 @@ fn random_hex(bytes: usize) -> Result<String> {
         ))
     })?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// R73: the key goes only where the plan put the placeholder. Every temp file and every
+/// [`kenari_plan::ShadowContent::Replace`] file says how many slots it holds, and the
+/// text must hold exactly that many before anything is substituted. A placeholder that
+/// got in any other way (a line copied out of a user's or a project's config) would
+/// become the key in a file the harness may display or send on. Runs before the run
+/// directory exists. The message names the file kenari wrote and never its text.
+fn check_key_slots(plan: &LaunchPlan) -> Result<()> {
+    for file in &plan.temp_files {
+        check_slots(&file.name, &file.contents, file.key_slots)?;
+    }
+    for spec in &plan.shadows {
+        for file in &spec.files {
+            if let kenari_plan::ShadowContent::Replace {
+                contents,
+                key_slots,
+            } = &file.content
+            {
+                check_slots(&file.rel.display().to_string(), contents, *key_slots)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_slots(name: &str, contents: &str, declared: usize) -> Result<()> {
+    let found = kenari_plan::count_key_slots(contents);
+    if found == declared {
+        return Ok(());
+    }
+    Err(Error::msg(format!(
+        "kenari will not start the program: the file it generated for {name} holds the key placeholder {found} time(s) where its plan declared {declared}, so text from one of your own files (a config or a project file) has reached it. Nothing was written or started. Remove the literal {} from that file, then run the command again",
+        KEY_PLACEHOLDER
+    )))
 }
 
 /// Replace [`KEY_PLACEHOLDER`] with the key. A file that wants the key when there is

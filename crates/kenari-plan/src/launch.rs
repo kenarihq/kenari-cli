@@ -96,6 +96,18 @@ pub struct TempFile {
     /// an env var; the executor substitutes it and keeps the file 0600. Together with
     /// [`ShadowContent::Replace`] the only place the placeholder is filled in (R72).
     pub contents: String,
+    /// How many times the plan put the placeholder in `contents` (R73). The executor
+    /// counts the occurrences before it substitutes anything and refuses the launch,
+    /// before the run directory exists, when the count differs: a placeholder that
+    /// arrived any other way (text copied from a user's or a project's file) would
+    /// otherwise be turned into the key.
+    pub key_slots: usize,
+}
+
+/// How many times [`crate::install::KEY_PLACEHOLDER`] occurs in `text`. What a plan
+/// declares as `key_slots` and what the executor counts before it substitutes.
+pub fn count_key_slots(text: &str) -> usize {
+    text.matches(crate::install::KEY_PLACEHOLDER).count()
 }
 
 /// DESIGN.md §5.4: a mirror of the harness's real home made of links, with only
@@ -121,8 +133,9 @@ pub struct ShadowFile {
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum ShadowContent {
     /// Write exactly this, with [`crate::install::KEY_PLACEHOLDER`] filled in. Use for
-    /// files kenari owns entirely.
-    Replace { contents: String },
+    /// files kenari owns entirely. `key_slots` is how many placeholders the plan put in
+    /// `contents`; the executor refuses the launch when it finds another number (R73).
+    Replace { contents: String, key_slots: usize },
     /// Parse the user's real file (or start empty when it is missing), apply `edits`,
     /// write the result. Comments may be lost: this is a temporary copy. The key
     /// placeholder is not filled in (R72): the text is the user's own.
@@ -140,6 +153,31 @@ pub enum ShadowContent {
     /// Crush's `crushrc` is a Bash script: write `source <real file>` (when it exists)
     /// followed by `append`. The key placeholder is not filled in (R72).
     ShellAppend { append: String },
+}
+
+/// A locking convention the harness itself follows for one file of a shadow home (R75).
+/// Kenari takes its own lock around a write-back; where the harness's native writers
+/// use another lock for the same file, the plan names it and the executor takes it too
+/// (after its own), with a bounded wait, so a save the harness makes in another session
+/// is never overwritten half way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NativeLock {
+    /// The shadow home the file belongs to.
+    pub shadow: ShadowId,
+    /// The file, relative to the home, as in [`ShadowFile::rel`].
+    pub rel: PathBuf,
+    pub convention: LockConvention,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "kind")]
+pub enum LockConvention {
+    /// npm `proper-lockfile` with `realpath: false`: the lock is the directory
+    /// `<real path of the file>.lock`, created with `mkdir`, which fails with
+    /// `EEXIST` while somebody holds it. A holder keeps it alive by touching the
+    /// directory's mtime, so a lock whose mtime is older than `stale_ms` is dead and is
+    /// removed. Whoever cannot take it waits and retries for at most `wait_ms`.
+    ProperLockfile { stale_ms: u64, wait_ms: u64 },
 }
 
 /// DESIGN.md §5.5. Present only when the harness needs mixed routing, catalog
@@ -184,6 +222,9 @@ pub struct LaunchPlan {
     pub temp_files: Vec<TempFile>,
     /// Every shadow home this launch needs, in build order (R63).
     pub shadows: Vec<ShadowSpec>,
+    /// The harness's own lock conventions for files in those homes, taken around the
+    /// write-back of each (R75).
+    pub native_locks: Vec<NativeLock>,
     pub router: Option<RouterSpec>,
     pub notices: Vec<Notice>,
 }
@@ -197,6 +238,7 @@ impl LaunchPlan {
             env_remove: Vec::new(),
             temp_files: Vec::new(),
             shadows: Vec::new(),
+            native_locks: Vec::new(),
             router: None,
             notices: Vec::new(),
         }
@@ -236,17 +278,34 @@ impl LaunchPlan {
         id: TempId,
         name: impl Into<String>,
         contents: impl Into<String>,
+        key_slots: usize,
     ) -> Self {
         self.temp_files.push(TempFile {
             id,
             name: name.into(),
             contents: contents.into(),
+            key_slots,
         });
         self
     }
 
     pub fn shadow(mut self, spec: ShadowSpec) -> Self {
         self.shadows.push(spec);
+        self
+    }
+
+    /// Declare the harness's own lock for `rel` in the shadow home `shadow` (R75).
+    pub fn native_lock(
+        mut self,
+        shadow: ShadowId,
+        rel: impl Into<PathBuf>,
+        convention: LockConvention,
+    ) -> Self {
+        self.native_locks.push(NativeLock {
+            shadow,
+            rel: rel.into(),
+            convention,
+        });
         self
     }
 

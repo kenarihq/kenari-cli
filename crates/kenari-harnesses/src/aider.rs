@@ -240,8 +240,9 @@ impl Harness for Aider {
                 METADATA,
                 "model-metadata.json",
                 pretty(&Value::Object(metadata)),
+                0,
             )
-            .temp(ENV_FILE, "aider.env", env_file(&base))
+            .temp(ENV_FILE, "aider.env", env_file(&base), 2)
             .env("OPENAI_API_BASE", EnvValue::Lit(base.clone()))
             .env("OPENAI_API_KEY", EnvValue::Key)
             .env("AIDER_OPENAI_API_KEY", EnvValue::Key)
@@ -278,7 +279,12 @@ impl Harness for Aider {
 
         let headers = shared.attribution_headers(META.id, cx.detection);
         if let Some(headers) = header_map(&headers) {
-            plan = plan.temp(SETTINGS, "model-settings.yml", pretty(&settings(headers)));
+            plan = plan.temp(
+                SETTINGS,
+                "model-settings.yml",
+                pretty(&settings(headers)),
+                0,
+            );
             plan = plan.arg("--model-settings-file");
             plan.args.push(Arg::TempPath(SETTINGS));
         }
