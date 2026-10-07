@@ -1,0 +1,116 @@
+//! `kenari harnesses`, and the detection the other commands share.
+
+use kenari_core::paths::{EnvSource, RealEnv};
+use kenari_core::Result;
+use kenari_exec::probe::RealProbe;
+use kenari_plan::{Detection, Lifecycle, Meta, Tier};
+use serde::Serialize;
+
+use crate::ctx::{say, Ctx};
+use crate::fmt;
+
+pub const NO_MODULES: &str = "no harness modules yet (M3)";
+
+/// One registry entry with what detection found.
+#[derive(Serialize)]
+pub struct Row {
+    #[serde(flatten)]
+    pub meta: &'static Meta,
+    #[serde(flatten)]
+    pub detection: Detection,
+    /// Whether the detected version is inside the range the module was tested with.
+    /// `None` when there is no version to compare.
+    pub tested: Option<bool>,
+}
+
+/// The probe every detection goes through: this machine, minus kenari's own shims.
+pub fn real_probe(ctx: &Ctx) -> RealProbe {
+    let home = RealEnv
+        .home_dir()
+        .unwrap_or_else(|| ctx.paths.legacy_home.clone());
+    RealProbe::from_process(home, &[ctx.paths.legacy_home.join("bin")])
+}
+
+pub fn detect_all(ctx: &Ctx) -> Vec<Row> {
+    let probe = real_probe(ctx);
+    kenari_harnesses::all()
+        .iter()
+        .map(|h| {
+            let detection = h.detect(&probe);
+            let tested = detection.version.as_ref().map(|v| h.tested().matches(v));
+            Row {
+                meta: h.meta(),
+                detection,
+                tested,
+            }
+        })
+        .collect()
+}
+
+pub fn tier_label(tier: Tier) -> &'static str {
+    match tier {
+        Tier::One => "1",
+        Tier::Two => "2",
+        Tier::Three => "3",
+        Tier::Unsupported => "unsupported",
+    }
+}
+
+pub fn lifecycle_label(lifecycle: Lifecycle) -> &'static str {
+    match lifecycle {
+        Lifecycle::Active => "active",
+        Lifecycle::Maintenance => "maintenance",
+        Lifecycle::Archived => "archived",
+        Lifecycle::Dead => "dead",
+    }
+}
+
+fn status_label(row: &Row) -> String {
+    if !row.detection.installed {
+        return "not installed".to_string();
+    }
+    let version = match (&row.detection.version, &row.detection.version_raw) {
+        (Some(v), _) => v.to_string(),
+        (None, Some(raw)) => raw.clone(),
+        (None, None) => "version unknown".to_string(),
+    };
+    match row.tested {
+        Some(false) => format!("installed {version} (outside the tested range)"),
+        _ => format!("installed {version}"),
+    }
+}
+
+pub fn harnesses(ctx: &Ctx, json: bool) -> Result<i32> {
+    let rows = detect_all(ctx);
+    if json {
+        say!("{}", fmt::json(&rows));
+        return Ok(0);
+    }
+    if rows.is_empty() {
+        say!("{NO_MODULES}");
+        return Ok(0);
+    }
+    let mut table = vec![vec![
+        "ID".to_string(),
+        "NAME".to_string(),
+        "TIER".to_string(),
+        "LIFECYCLE".to_string(),
+        "STATUS".to_string(),
+    ]];
+    for row in &rows {
+        table.push(vec![
+            row.meta.id.to_string(),
+            row.meta.name.to_string(),
+            tier_label(row.meta.tier).to_string(),
+            lifecycle_label(row.meta.lifecycle).to_string(),
+            status_label(row),
+        ]);
+    }
+    say!("{}", fmt::table(&table, &[]).trim_end());
+    for row in &rows {
+        if let Some(alternative) = row.meta.alternative {
+            say!("{}: use {alternative} instead", row.meta.id);
+        }
+    }
+    Ok(0)
+}

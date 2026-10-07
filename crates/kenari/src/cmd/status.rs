@@ -1,0 +1,223 @@
+//! `kenari status`, and the bare `kenari` that falls back to it.
+
+use std::time::{Duration, Instant};
+
+use kenari_core::catalog::{self, Catalog, CatalogSource};
+use kenari_core::config::Config;
+use kenari_core::credentials::KeySource;
+use kenari_core::Result;
+use serde_json::{json, Value};
+
+use crate::cmd::harnesses::{self, detect_all};
+use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
+use crate::fmt;
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// `kenari` with no arguments: a welcome and the next step on a first run at a
+/// terminal, otherwise the same as `kenari status`.
+pub fn bare(ctx: &Ctx) -> Result<i32> {
+    let logged_in = matches!(ctx.key(), Ok(Some(_)));
+    if !logged_in && stdin_is_tty() && stdout_is_tty() {
+        say!("Welcome to kenari: run every coding agent on Kenari.");
+        say!();
+        say!("Next step: kenari login");
+        say!();
+        say!("Then see what is supported with `kenari harnesses`, or all commands with `kenari --help`.");
+        return Ok(0);
+    }
+    status(ctx, false, false)
+}
+
+/// The outcome of the reachability probe.
+struct Check {
+    ok: bool,
+    detail: String,
+    http_status: Option<u16>,
+    millis: Option<u128>,
+}
+
+fn probe_gateway(ctx: &Ctx) -> Check {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(CHECK_TIMEOUT))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .user_agent(kenari_core::gateway::user_agent())
+        .build()
+        .into();
+    let url = ctx.gateway.models_url();
+    let started = Instant::now();
+    match agent.get(url.as_str()).call() {
+        Ok(response) => {
+            let code = response.status().as_u16();
+            let millis = started.elapsed().as_millis();
+            // Any answer below 500 means the gateway is there. A 5xx means it is not
+            // serving, which is what a person running --check wants to know.
+            Check {
+                ok: code < 500,
+                detail: format!("HTTP {code} in {millis} ms"),
+                http_status: Some(code),
+                millis: Some(millis),
+            }
+        }
+        Err(e) => Check {
+            ok: false,
+            detail: match e {
+                ureq::Error::Timeout(_) => format!("timed out after {} s", CHECK_TIMEOUT.as_secs()),
+                other => other.to_string(),
+            },
+            http_status: None,
+            millis: None,
+        },
+    }
+}
+
+fn catalog_view(ctx: &Ctx) -> Option<Catalog> {
+    // refresh=false never touches the network: status is a local view.
+    catalog::load(&ctx.paths, &ctx.client(None), false, now()).ok()
+}
+
+pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
+    let login = ctx.key();
+    let config = Config::load_with_warnings(&ctx.paths.config_file());
+    let catalog = catalog_view(ctx);
+    let rows = detect_all(ctx);
+    let probe = check.then(|| probe_gateway(ctx));
+    let check_failed = probe.as_ref().is_some_and(|c| !c.ok);
+
+    if json {
+        let login_json = match &login {
+            Ok(Some((key, source))) => json!({
+                "logged_in": true,
+                "key": key.masked(),
+                "source": match source {
+                    KeySource::Env => "env",
+                    KeySource::Keychain => "keychain",
+                    KeySource::File => "file",
+                },
+            }),
+            Ok(None) => json!({"logged_in": false}),
+            Err(e) => json!({"logged_in": false, "error": e.to_string()}),
+        };
+        let catalog_json = match &catalog {
+            Some(c) => json!({
+                "source": c.source,
+                "models": c.models.len(),
+                "fetched_at": c.fetched_at,
+                "gateway": c.gateway,
+            }),
+            None => Value::Null,
+        };
+        let config_json = match &config {
+            Ok(Some(_)) => json!({"path": ctx.paths.config_file(), "exists": true}),
+            Ok(None) => json!({"path": ctx.paths.config_file(), "exists": false}),
+            Err(e) => {
+                json!({"path": ctx.paths.config_file(), "exists": true, "error": e.to_string()})
+            }
+        };
+        let mut out = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "login": login_json,
+            "gateway": ctx.gateway.origin(),
+            "catalog": catalog_json,
+            "config": config_json,
+            "harnesses": rows,
+        });
+        if let Some(c) = &probe {
+            out["check"] = json!({
+                "ok": c.ok,
+                "detail": c.detail,
+                "http_status": c.http_status,
+                "millis": c.millis,
+            });
+        }
+        say!("{}", fmt::json(&out));
+        return Ok(i32::from(check_failed));
+    }
+
+    let row =
+        |label: &str, value: String| say!("{} {value}", ctx.out.label(&format!("{label:<10}")));
+    row("kenari", env!("CARGO_PKG_VERSION").to_string());
+    row(
+        "login",
+        match &login {
+            Ok(Some((key, source))) => {
+                format!(
+                    "logged in, {} via {}",
+                    key.masked(),
+                    ctx.describe_source(*source)
+                )
+            }
+            Ok(None) => "not logged in. Run: kenari login".to_string(),
+            Err(e) => format!("problem with the stored key: {e}"),
+        },
+    );
+    row("gateway", ctx.gateway.origin());
+    row(
+        "catalog",
+        match &catalog {
+            Some(c) => {
+                let source = c
+                    .source
+                    .as_ref()
+                    .map(|s| fmt::catalog_source(s, &c.gateway))
+                    .unwrap_or_default();
+                let note = matches!(c.source, Some(CatalogSource::Embedded { .. }))
+                    .then_some(" Run: kenari models --refresh")
+                    .unwrap_or_default();
+                format!("{} models, {source}.{note}", c.models.len())
+            }
+            None => "not cached yet. Run: kenari models".to_string(),
+        },
+    );
+    row(
+        "config",
+        match &config {
+            Ok(Some(_)) => ctx.paths.config_file().display().to_string(),
+            Ok(None) => format!("{} (not created yet)", ctx.paths.config_file().display()),
+            Err(e) => format!("invalid: {e}"),
+        },
+    );
+    if let Ok(Some(parsed)) = &config {
+        for warning in &parsed.warnings {
+            ctx.out.warn(warning);
+        }
+    }
+    if rows.is_empty() {
+        row("harnesses", harnesses::NO_MODULES.to_string());
+    } else {
+        let installed: Vec<String> = rows
+            .iter()
+            .filter(|r| r.detection.installed)
+            .map(|r| match &r.detection.version {
+                Some(v) => format!("{} {v}", r.meta.id),
+                None => r.meta.id.to_string(),
+            })
+            .collect();
+        row(
+            "harnesses",
+            if installed.is_empty() {
+                format!("{} supported, none installed", rows.len())
+            } else {
+                format!(
+                    "{} of {} installed: {}",
+                    installed.len(),
+                    rows.len(),
+                    installed.join(", ")
+                )
+            },
+        );
+    }
+    if let Some(c) = &probe {
+        row(
+            "check",
+            if c.ok {
+                format!("gateway reachable ({})", c.detail)
+            } else {
+                format!("gateway not reachable: {}", c.detail)
+            },
+        );
+    }
+    Ok(i32::from(check_failed))
+}

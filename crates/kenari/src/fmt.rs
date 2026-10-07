@@ -1,0 +1,183 @@
+//! Small formatting helpers shared by the commands.
+
+use kenari_core::catalog::CatalogSource;
+
+/// Pretty JSON for `--json` output. The values we print are plain data, so encoding
+/// cannot fail.
+pub fn json(value: &impl serde::Serialize) -> String {
+    serde_json::to_string_pretty(value).expect("plain data always serializes")
+}
+
+/// `45s`, `5m`, `3h`, `2d`: the largest whole unit, floored.
+pub fn age(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
+/// `1234567` becomes `1.234.567`, the grouping Indonesian readers expect.
+pub fn group(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    if n < 0 {
+        out.insert(0, '-');
+    }
+    out
+}
+
+/// Whole rupiah: `Rp12.500`.
+pub fn rp(amount: i64) -> String {
+    if amount < 0 {
+        format!("-Rp{}", group(-amount))
+    } else {
+        format!("Rp{}", group(amount))
+    }
+}
+
+/// A price in micro-rupiah per 1M tokens as rupiah, with up to two decimals when the
+/// price is not a whole rupiah (`Rp0,40`), so a cheap model never reads as free.
+pub fn rp_from_micro(micro: i64) -> String {
+    // Hundredths of a rupiah, rounded to nearest.
+    let cents = (micro.saturating_add(5_000)).div_euclid(10_000);
+    let (whole, frac) = (cents.div_euclid(100), cents.rem_euclid(100));
+    if frac == 0 {
+        rp(whole)
+    } else {
+        format!(
+            "{},{}",
+            rp(whole),
+            format!("{frac:02}").trim_end_matches('0')
+        )
+    }
+}
+
+/// `256000` becomes `256k`, `1000000` becomes `1M`; anything not round stays exact.
+pub fn compact_count(n: u64) -> String {
+    if n >= 1_000_000 && n % 1_000_000 == 0 {
+        format!("{}M", n / 1_000_000)
+    } else if n >= 1_000 && n % 1_000 == 0 {
+        format!("{}k", n / 1_000)
+    } else {
+        n.to_string()
+    }
+}
+
+/// `2026-10-07` from epoch seconds.
+pub fn date(epoch: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(epoch)
+        .ok()
+        .and_then(|t| {
+            t.format(time::macros::format_description!("[year]-[month]-[day]"))
+                .ok()
+        })
+        .unwrap_or_else(|| "?".to_string())
+}
+
+/// One line for where a catalog came from.
+pub fn catalog_source(source: &CatalogSource, gateway: &str) -> String {
+    match source {
+        CatalogSource::Live => format!("live from {gateway}"),
+        CatalogSource::Cache { age_secs } => format!("cache, {} old", age(*age_secs)),
+        CatalogSource::StaleCache { age_secs, error } => {
+            format!(
+                "stale cache, {} old (refresh failed: {error})",
+                age(*age_secs)
+            )
+        }
+        CatalogSource::Embedded { built_at } => {
+            format!("embedded snapshot from {built_at} (offline, may be out of date)")
+        }
+    }
+}
+
+/// Left-aligned columns separated by two spaces, numbers right-aligned where
+/// `right[i]` is set. The first row is the header. No trailing whitespace.
+pub fn table(rows: &[Vec<String>], right: &[bool]) -> String {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut widths = vec![0usize; cols];
+    for row in rows {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cell.chars().count());
+        }
+    }
+    let mut out = String::new();
+    for row in rows {
+        let mut line = String::new();
+        for (i, cell) in row.iter().enumerate() {
+            if i > 0 {
+                line.push_str("  ");
+            }
+            let pad = widths[i] - cell.chars().count();
+            if right.get(i).copied().unwrap_or(false) {
+                line.push_str(&" ".repeat(pad));
+                line.push_str(cell);
+            } else {
+                line.push_str(cell);
+                line.push_str(&" ".repeat(pad));
+            }
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ages_use_the_largest_whole_unit() {
+        assert_eq!(age(0), "0s");
+        assert_eq!(age(59), "59s");
+        assert_eq!(age(60), "1m");
+        assert_eq!(age(3599), "59m");
+        assert_eq!(age(3600), "1h");
+        assert_eq!(age(86_400 * 3 + 5), "3d");
+    }
+
+    #[test]
+    fn rupiah_groups_thousands_and_keeps_sub_rupiah_prices_visible() {
+        assert_eq!(rp(0), "Rp0");
+        assert_eq!(rp(12_500), "Rp12.500");
+        assert_eq!(rp(-1_234_567), "-Rp1.234.567");
+        assert_eq!(rp_from_micro(0), "Rp0");
+        assert_eq!(rp_from_micro(12_500_000_000), "Rp12.500");
+        assert_eq!(rp_from_micro(400_000), "Rp0,4");
+        assert_eq!(rp_from_micro(1_250_000), "Rp1,25");
+    }
+
+    #[test]
+    fn counts_compact_only_when_exact() {
+        assert_eq!(compact_count(256_000), "256k");
+        assert_eq!(compact_count(1_000_000), "1M");
+        assert_eq!(compact_count(131_072), "131072");
+        assert_eq!(compact_count(512), "512");
+    }
+
+    #[test]
+    fn dates_are_utc_calendar_days() {
+        assert_eq!(date(1_791_331_200), "2026-10-07");
+    }
+
+    #[test]
+    fn tables_align_and_never_end_in_spaces() {
+        let rows = vec![
+            vec!["id".to_string(), "n".to_string(), "x".to_string()],
+            vec!["glm".to_string(), "5".to_string(), String::new()],
+        ];
+        assert_eq!(table(&rows, &[false, true]), "id   n  x\nglm  5\n");
+    }
+}

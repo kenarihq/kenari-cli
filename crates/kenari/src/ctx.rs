@@ -1,0 +1,219 @@
+//! What every command needs: resolved paths, the gateway, the credential store, and
+//! the output helpers that honor `--quiet` and `--no-color`.
+
+use std::io::IsTerminal;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kenari_core::credentials::{self, ApiKey, CredentialStore, KeySource, STORE_ENV};
+use kenari_core::endpoint::Gateway;
+use kenari_core::gateway::Client;
+use kenari_core::paths::{EnvSource, Paths, RealEnv};
+use kenari_core::Result;
+
+/// `println!` that does not panic when the reader went away (`kenari models | head`).
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
+/// `eprintln!` with the same property.
+macro_rules! sayerr {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
+pub(crate) use say;
+pub(crate) use sayerr;
+
+/// Output policy: `--quiet`, and whether to color each stream.
+#[derive(Debug, Clone, Copy)]
+pub struct Out {
+    pub quiet: bool,
+    color_out: bool,
+    color_err: bool,
+}
+
+impl Out {
+    pub fn new(quiet: bool, no_color_flag: bool) -> Out {
+        let allowed = !no_color_flag && color_allowed(&RealEnv);
+        Out {
+            quiet,
+            color_out: allowed && std::io::stdout().is_terminal(),
+            color_err: allowed && std::io::stderr().is_terminal(),
+        }
+    }
+
+    /// `ok: <message>` on stdout. Silent with `--quiet`.
+    pub fn ok(&self, message: &str) {
+        if !self.quiet {
+            say!("{} {message}", paint(self.color_out, GREEN, "ok:"));
+        }
+    }
+
+    /// An informational line on stderr. Silent with `--quiet`.
+    pub fn note(&self, message: &str) {
+        if !self.quiet {
+            sayerr!("{message}");
+        }
+    }
+
+    /// `warning: <message>` on stderr. Not silenced by `--quiet`.
+    pub fn warn(&self, message: &str) {
+        sayerr!("{} {message}", paint(self.color_err, YELLOW, "warning:"));
+    }
+
+    /// The `error:` prefix for stderr.
+    pub fn error_label(&self) -> String {
+        paint(self.color_err, RED, "error:")
+    }
+
+    /// A section label for human output on stdout.
+    pub fn label(&self, text: &str) -> String {
+        paint(self.color_out, BOLD, text)
+    }
+}
+
+const GREEN: &str = "32";
+const YELLOW: &str = "33";
+const RED: &str = "31";
+const BOLD: &str = "1";
+
+fn paint(on: bool, code: &str, text: &str) -> String {
+    if on {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
+/// `NO_COLOR` (any non-empty value) and `TERM=dumb` turn color off.
+fn color_allowed(env: &dyn EnvSource) -> bool {
+    if env.var("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    env.var("TERM").as_deref() != Some("dumb")
+}
+
+pub struct Ctx {
+    pub paths: Paths,
+    pub gateway: Gateway,
+    pub out: Out,
+}
+
+impl Ctx {
+    pub fn load(out: Out) -> Result<Ctx> {
+        let env = RealEnv;
+        let paths = Paths::resolve(&env)?;
+        let allow_http = env.var("KENARI_ALLOW_HTTP").as_deref() == Some("1");
+        let gateway = match env.var("KENARI_BASE_URL").filter(|v| !v.is_empty()) {
+            Some(raw) => Gateway::parse(&raw, allow_http)?,
+            None => Gateway::default_gateway(),
+        };
+        Ok(Ctx {
+            paths,
+            gateway,
+            out,
+        })
+    }
+
+    pub fn var(&self, name: &str) -> Option<String> {
+        RealEnv.var(name).filter(|v| !v.is_empty())
+    }
+
+    /// The store `login` writes to and `logout` clears first.
+    pub fn credential_store(&self) -> Box<dyn CredentialStore> {
+        credentials::default_store(&RealEnv, &self.paths)
+    }
+
+    /// `KENARI_CREDENTIAL_STORE=file`: the keychain is never touched.
+    pub fn file_store_forced(&self) -> bool {
+        self.var(STORE_ENV)
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("file"))
+    }
+
+    /// The key and where it came from: env, keychain, then file.
+    pub fn key(&self) -> Result<Option<(ApiKey, KeySource)>> {
+        credentials::resolve_key(&RealEnv, &self.paths)
+    }
+
+    pub fn client(&self, key: Option<ApiKey>) -> Client {
+        Client::new(self.gateway.clone(), key)
+    }
+
+    /// Where a key from `source` lives, for people.
+    pub fn describe_source(&self, source: KeySource) -> String {
+        describe_key_source(&self.paths, source)
+    }
+}
+
+/// Where a key from `source` lives, for people.
+pub fn describe_key_source(paths: &Paths, source: KeySource) -> String {
+    match source {
+        KeySource::Env => "KENARI_API_KEY in the environment".to_string(),
+        KeySource::Keychain => "the OS keychain".to_string(),
+        KeySource::File => format!("{} (mode 0600)", paths.credentials_file().display()),
+    }
+}
+
+/// Epoch seconds.
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+pub fn stdin_is_tty() -> bool {
+    std::io::stdin().is_terminal()
+}
+
+pub fn stdout_is_tty() -> bool {
+    std::io::stdout().is_terminal()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use kenari_core::paths::Os;
+
+    use super::*;
+
+    struct MapEnv(BTreeMap<&'static str, &'static str>);
+
+    impl EnvSource for MapEnv {
+        fn var(&self, name: &str) -> Option<String> {
+            self.0.get(name).map(|v| v.to_string())
+        }
+        fn home_dir(&self) -> Option<PathBuf> {
+            None
+        }
+        fn os(&self) -> Os {
+            Os::Linux
+        }
+    }
+
+    fn env(pairs: &[(&'static str, &'static str)]) -> MapEnv {
+        MapEnv(pairs.iter().copied().collect())
+    }
+
+    #[test]
+    fn no_color_and_dumb_terminals_turn_color_off() {
+        assert!(color_allowed(&env(&[])));
+        assert!(!color_allowed(&env(&[("NO_COLOR", "1")])));
+        assert!(color_allowed(&env(&[("NO_COLOR", "")])));
+        assert!(!color_allowed(&env(&[("TERM", "dumb")])));
+    }
+
+    #[test]
+    fn paint_is_plain_when_off() {
+        assert_eq!(paint(false, GREEN, "ok:"), "ok:");
+        assert_eq!(paint(true, GREEN, "ok:"), "\x1b[32mok:\x1b[0m");
+    }
+}

@@ -1,9 +1,64 @@
 //! `kenari`. Command surface: DESIGN.md §7.
+//!
+//! Exit codes: 0 ok, 1 error (`error: <message>` on stderr), 2 usage error (clap).
+
+mod cli;
+mod cmd;
+mod ctx;
+mod fmt;
+mod migrate;
+
+use clap::{CommandFactory, Parser};
+use kenari_core::Result;
+
+use crate::cli::{Cli, Command};
+use crate::ctx::{sayerr, Ctx, Out};
 
 fn main() {
-    eprintln!(
-        "kenari {}: under construction, see DESIGN.md",
-        env!("CARGO_PKG_VERSION")
-    );
-    std::process::exit(2);
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // Help and version exit 0, a usage error exits 2.
+        Err(e) => e.exit(),
+    };
+    let out = Out::new(cli.quiet, cli.no_color);
+    let code = match run(cli, out) {
+        Ok(code) => code,
+        Err(e) => {
+            sayerr!("{} {e}", out.error_label());
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run(cli: Cli, out: Out) -> Result<i32> {
+    // Completions need nothing from the machine, so they work with no HOME and never
+    // trigger a migration.
+    if let Some(Command::Completions { shell }) = &cli.command {
+        let mut command = Cli::command();
+        clap_complete::generate(*shell, &mut command, "kenari", &mut std::io::stdout());
+        return Ok(0);
+    }
+
+    let ctx = Ctx::load(out)?;
+    migrate::run(&ctx);
+
+    match cli.command {
+        None => cmd::status::bare(&ctx),
+        Some(Command::Login(args)) => cmd::account::login(&ctx, &args),
+        Some(Command::Logout) => cmd::account::logout(&ctx),
+        Some(Command::Whoami { json }) => cmd::account::whoami(&ctx, json),
+        Some(Command::Status { check, json }) => cmd::status::status(&ctx, check, json),
+        Some(Command::Models {
+            json,
+            preset,
+            refresh,
+        }) => cmd::models::models(&ctx, json, preset, refresh),
+        Some(Command::Env { shell }) => cmd::env::env(&ctx, shell),
+        Some(Command::Harnesses { json }) => cmd::harnesses::harnesses(&ctx, json),
+        Some(Command::Run(args)) => cmd::run::run(&ctx, &args),
+        Some(Command::Update { check }) => cmd::update::update(&ctx, check),
+        Some(Command::External(words)) => cmd::run::shorthand(&ctx, &words),
+        Some(Command::Completions { .. }) => unreachable!("handled above"),
+    }
 }

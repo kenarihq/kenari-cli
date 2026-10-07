@@ -1,0 +1,279 @@
+//! `login`, `logout` and `whoami`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use kenari_core::credentials::{
+    is_keychain_unavailable, ApiKey, CredentialStore, FileStore, KeySource, KeychainStore,
+};
+use kenari_core::gateway::{micro_idr_to_rp, Whoami};
+use kenari_core::login::{cancel_login, login_loopback, read_api_key};
+use kenari_core::paths::Paths;
+use kenari_core::{Error, Result};
+use kenari_exec::manifest::Manifest;
+use serde_json::json;
+
+use crate::cli::LoginArgs;
+use crate::ctx::{say, stdin_is_tty, Ctx};
+use crate::fmt;
+
+const ARGV_KEY_REJECTED: &str = "--api-key takes no value: a key passed on the command line is \
+recorded in your shell history and visible in `ps`. Run `kenari login --api-key` and paste at the \
+prompt, or pipe it: echo \"$KENARI_KEY\" | kenari login --api-key";
+
+pub fn login(ctx: &Ctx, args: &LoginArgs) -> Result<i32> {
+    let key = match args.api_key.as_deref() {
+        Some(value) if !value.is_empty() => return Err(Error::msg(ARGV_KEY_REJECTED)),
+        Some(_) => read_api_key(stdin_is_tty())?,
+        None => browser_login(ctx)?,
+    };
+    let store = ctx.credential_store();
+    let stored = store_key_in(store.as_ref(), &ctx.paths, &key)?;
+
+    ctx.out.ok(&format!("logged in ({})", key.masked()));
+    ctx.out
+        .note(&format!("stored in {}", ctx.describe_source(stored.kind)));
+    if stored.kind == KeySource::File && (stored.keychain_failed || !ctx.file_store_forced()) {
+        ctx.out.note(
+            "note: no OS keychain is available here, so the key is in a private file instead",
+        );
+    }
+    if ctx.var(kenari_core::endpoint::KEY_ENV).is_some() {
+        ctx.out.warn(
+            "KENARI_API_KEY is set in your environment and takes precedence over the stored key",
+        );
+    }
+    if let Some(copies) = secret_copy_paths(ctx) {
+        ctx.out.warn(&format!(
+            "plain-text key copies recorded in the manifest still hold the previous key and were \
+             not updated: {copies}"
+        ));
+    }
+    Ok(0)
+}
+
+fn browser_login(ctx: &Ctx) -> Result<ApiKey> {
+    install_interrupt_handler();
+    let host = hostname();
+    let mut stdout = std::io::stdout();
+    login_loopback(&ctx.gateway, &host, true, &mut stdout)
+}
+
+/// Ctrl-C cancels a login in progress (twice exits at once, in case it is stuck).
+fn install_interrupt_handler() {
+    static PRESSED: AtomicBool = AtomicBool::new(false);
+    // Err means a handler is already installed; the login code then keeps its own.
+    let _ = ctrlc::set_handler(|| {
+        if PRESSED.swap(true, Ordering::SeqCst) {
+            std::process::exit(130);
+        }
+        cancel_login();
+    });
+}
+
+/// A label for the approval page ("which machine is this?"). Never fails.
+fn hostname() -> String {
+    for var in ["HOSTNAME", "COMPUTERNAME"] {
+        if let Ok(v) = std::env::var(var) {
+            if !v.trim().is_empty() {
+                return v.trim().to_string();
+            }
+        }
+    }
+    if let Ok(v) = std::fs::read_to_string("/etc/hostname") {
+        if !v.trim().is_empty() {
+            return v.trim().to_string();
+        }
+    }
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "this machine".to_string())
+}
+
+/// Where a key was written.
+pub struct Stored {
+    pub kind: KeySource,
+    /// The keychain looked usable but refused the write, so the file store took it.
+    pub keychain_failed: bool,
+}
+
+/// Write to `store`; when a keychain that looked usable fails at write time, use the
+/// file store rather than lose the login.
+pub fn store_key_in(store: &dyn CredentialStore, paths: &Paths, key: &ApiKey) -> Result<Stored> {
+    let kind = store.kind();
+    match store.set(key) {
+        Ok(()) => Ok(Stored {
+            kind,
+            keychain_failed: false,
+        }),
+        Err(e) if kind == KeySource::Keychain && is_keychain_unavailable(&e) => {
+            FileStore::new(paths).set(key)?;
+            Ok(Stored {
+                kind: KeySource::File,
+                keychain_failed: true,
+            })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Paths of plain-text key copies the manifest knows about, comma separated.
+fn secret_copy_paths(ctx: &Ctx) -> Option<String> {
+    let manifest = Manifest::read(&ctx.paths).ok()?;
+    let paths: Vec<String> = manifest
+        .harnesses
+        .values()
+        .flat_map(|record| record.secret_copies.iter())
+        .map(|copy| copy.path.display().to_string())
+        .collect();
+    (!paths.is_empty()).then(|| paths.join(", "))
+}
+
+pub fn logout(ctx: &Ctx) -> Result<i32> {
+    let mut removed: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+
+    // With the file store forced the keychain is off limits: tests and CI use that
+    // switch precisely so they never touch a real keychain.
+    if !ctx.file_store_forced() {
+        match KeychainStore::new().delete() {
+            Ok(true) => removed.push("the OS keychain".to_string()),
+            Ok(false) => {}
+            Err(e) if is_keychain_unavailable(&e) => {}
+            Err(e) => failures.push(e.to_string()),
+        }
+    }
+    match FileStore::new(&ctx.paths).delete() {
+        Ok(true) => removed.push(ctx.paths.credentials_file().display().to_string()),
+        Ok(false) => {}
+        Err(e) => failures.push(e.to_string()),
+    }
+    if !failures.is_empty() {
+        return Err(Error::msg(format!(
+            "could not remove every stored key: {}",
+            failures.join("; ")
+        )));
+    }
+
+    if removed.is_empty() {
+        ctx.out.ok("logged out (no stored key was found)");
+    } else {
+        ctx.out.ok(&format!(
+            "logged out (removed the key from {})",
+            removed.join(" and ")
+        ));
+    }
+    if ctx.var(kenari_core::endpoint::KEY_ENV).is_some() {
+        ctx.out.warn(
+            "KENARI_API_KEY is still set in your environment, so kenari still has a key. Unset it \
+             to finish logging out",
+        );
+    }
+    if let Some(copies) = secret_copy_paths(ctx) {
+        ctx.out.warn(&format!(
+            "plain-text copies of your key recorded in the manifest were left in place. Delete \
+             them by hand: {copies}"
+        ));
+    }
+    Ok(0)
+}
+
+pub fn whoami(ctx: &Ctx, json: bool) -> Result<i32> {
+    let (key, source) = ctx.key()?.ok_or(Error::LoginRequired)?;
+    let who = ctx.client(Some(key)).whoami()?;
+    if json {
+        say!("{}", fmt::json(&whoami_json(&who, source)));
+    } else {
+        print_whoami(ctx, &who, source);
+    }
+    Ok(0)
+}
+
+fn whoami_json(who: &Whoami, source: KeySource) -> serde_json::Value {
+    let window = |w: &kenari_core::gateway::QuotaWindow| json!({"used_rp": w.used_rp, "remaining_rp": w.remaining_rp, "resets_at": w.resets_at});
+    let plan = who.quota.plan.as_ref().map(|plan| {
+        let windows: serde_json::Map<String, serde_json::Value> = plan
+            .windows
+            .present()
+            .into_iter()
+            .map(|(name, w)| (name.to_string(), window(w)))
+            .collect();
+        json!({"name": plan.name, "windows": windows})
+    });
+    let coupon = who.quota.coupon.as_ref().map(|c| {
+        json!({
+            "name": c.name, "used_rp": c.used_rp, "remaining_rp": c.remaining_rp,
+            "expires_at": c.expires_at, "scope_models": c.scope_models,
+        })
+    });
+    json!({
+        "gateway": who.gateway,
+        "key": who.key,
+        "key_source": match source {
+            KeySource::Env => "env",
+            KeySource::Keychain => "keychain",
+            KeySource::File => "file",
+        },
+        "balance": {
+            "balance_micro_idr": who.balance.balance_micro_idr,
+            "reserved_micro_idr": who.balance.reserved_micro_idr,
+            "available_micro_idr": who.balance.available_micro_idr,
+            "currency": who.balance.currency,
+        },
+        "plan": plan,
+        "coupon": coupon,
+    })
+}
+
+fn print_whoami(ctx: &Ctx, who: &Whoami, source: KeySource) {
+    let row = |label: &str, value: String| say!("{label:<9} {value}");
+    row("gateway", who.gateway.clone());
+    row(
+        "key",
+        format!("{} ({})", who.key, ctx.describe_source(source)),
+    );
+    let b = &who.balance;
+    row(
+        "balance",
+        format!(
+            "{} available ({} balance, {} reserved)",
+            fmt::rp(micro_idr_to_rp(b.available_micro_idr)),
+            fmt::rp(micro_idr_to_rp(b.balance_micro_idr)),
+            fmt::rp(micro_idr_to_rp(b.reserved_micro_idr)),
+        ),
+    );
+    match &who.quota.plan {
+        Some(plan) => {
+            row("plan", plan.name.clone());
+            for (name, w) in plan.windows.present() {
+                let label = match name {
+                    "five_hour" => "5 hours",
+                    "week" => "week",
+                    "month" => "month",
+                    other => other,
+                };
+                say!(
+                    "  {label:<8} {} left, {} used, resets {}",
+                    fmt::rp(w.remaining_rp),
+                    fmt::rp(w.used_rp),
+                    w.resets_at
+                );
+            }
+        }
+        None => row("plan", "none (pay as you go)".to_string()),
+    }
+    if let Some(coupon) = &who.quota.coupon {
+        let left = coupon
+            .remaining_rp
+            .map_or("no spending limit".to_string(), |r| {
+                format!("{} left", fmt::rp(r))
+            });
+        row(
+            "coupon",
+            format!("{} ({left}, expires {})", coupon.name, coupon.expires_at),
+        );
+    }
+}
