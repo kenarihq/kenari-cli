@@ -74,6 +74,9 @@ pub struct FakeProbe {
     pub outputs: BTreeMap<(String, String), String>,
     /// Every question asked, so a test can see what detection ran.
     pub asked: RefCell<Vec<String>>,
+    /// Links: `Probe::canonicalize` of a path under a key is the same path under the value
+    /// (the longest key that is a prefix wins), as `realpath` would resolve it.
+    pub links: BTreeMap<PathBuf, PathBuf>,
 }
 
 impl FakeProbe {
@@ -112,6 +115,14 @@ impl FakeProbe {
     #[allow(dead_code)]
     pub fn with_cwd(mut self, cwd: &str) -> FakeProbe {
         self.cwd = Some(PathBuf::from(cwd));
+        self
+    }
+
+    /// `link` is a symbolic link to `target`.
+    #[allow(dead_code)]
+    pub fn with_link(mut self, link: &str, target: &str) -> FakeProbe {
+        self.links
+            .insert(PathBuf::from(link), PathBuf::from(target));
         self
     }
 
@@ -175,6 +186,18 @@ impl Probe for FakeProbe {
 
     fn cwd(&self) -> Option<PathBuf> {
         self.cwd.clone()
+    }
+
+    fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+        self.asked
+            .borrow_mut()
+            .push(format!("canonicalize {}", path.display()));
+        let (link, target) = self
+            .links
+            .iter()
+            .filter(|(link, _)| path.starts_with(link))
+            .max_by_key(|(link, _)| link.components().count())?;
+        Some(target.join(path.strip_prefix(link).ok()?))
     }
 }
 

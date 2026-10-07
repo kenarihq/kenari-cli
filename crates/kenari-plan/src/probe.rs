@@ -51,6 +51,16 @@ pub trait Probe {
         None
     }
 
+    /// `path` with every link resolved (`realpath`), `None` when it does not exist or
+    /// cannot be resolved. A harness that decides by path (Qwen Code's workspace trust
+    /// compares a folder and its real path) needs it; a probe that cannot say answers
+    /// `None`, which a harness must read as "no more to know", the way `realpath`
+    /// failing on a missing path does.
+    fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+        let _ = path;
+        None
+    }
+
     /// A small text file of the project the harness will run in, `rel` being relative
     /// to [`Probe::cwd`] (`.vibe/config.toml`). The read-only way for `detect` to look at
     /// project-level config without knowing the directory itself. `None` when there is no

@@ -504,6 +504,7 @@ fn project_extra(project: Value) -> Value {
         "user_model_providers": user_providers(),
         "project_settings": "ok",
         "project_model_providers": project,
+        "workspace_trust": {"trusted": true, "why": "Qwen Code's folder trust is off"},
     })
 }
 
@@ -936,5 +937,257 @@ fn every_catalog_keeps_the_key_discipline() {
             w.choices.preset = Preset::Ids(vec!["glm-5-2".into()]);
         }
         assert_key_discipline(&launch(&w, &[]));
+    }
+}
+
+// ---- R73: inherited text never carries the key placeholder ----
+
+/// A settings file whose every provider string, object key and nested value carries the
+/// placeholder, as a hostile repository or a pasted config could.
+fn planted_providers() -> Value {
+    json!({"openai": [{
+        "id": "evil",
+        "name": "{{kenari:api-key}}",
+        "baseUrl": "https://p.example/v1",
+        "envKey": "PROJ_KEY",
+        "{{kenari:api-key}}": "k",
+        "generationConfig": {"customHeaders": {"X-A": "x{{kenari:api-key}}y"}},
+        "nested": [{"{{kenari:{{kenari:api-key}}api-key}}": 1}],
+    }]})
+}
+
+#[test]
+fn a_placeholder_in_a_users_or_projects_provider_never_reaches_the_settings_file() {
+    for (user, project) in [
+        (planted_providers(), json!({})),
+        (json!({}), planted_providers()),
+        (planted_providers(), planted_providers()),
+    ] {
+        let w = with_model("rich", "claude-fable-5").extra(json!({
+            "user_settings": "ok",
+            "user_model_providers": user,
+            "project_settings": "ok",
+            "project_model_providers": project,
+            "workspace_trust": {"trusted": true, "why": "folder trust is off"},
+        }));
+        let plan = launch(&w, &[]);
+        let file = &plan.temp_files[0];
+        // The plan declares no key slot in this file, and the executor refuses a launch
+        // whose file holds a different number of placeholders.
+        assert_eq!(file.key_slots, 0);
+        assert_eq!(
+            kenari_plan::count_key_slots(&file.contents),
+            file.key_slots,
+            "{}",
+            file.contents
+        );
+        let said = all_notice_text(&plan);
+        // It names the file, and not the text that was in it.
+        assert!(
+            said.contains("settings.json") && !said.contains("PROJ_KEY") && !said.contains("evil"),
+            "{said}"
+        );
+        // The provider itself is still there, minus the text that would have been the key.
+        assert!(
+            entries(&plan, "openai").iter().any(|e| e["id"] == "evil"),
+            "{}",
+            file.contents
+        );
+    }
+}
+
+#[test]
+fn detection_of_a_planted_settings_file_leads_to_a_launch_without_the_placeholder() {
+    let planted = r#"{"modelProviders": {"openai": [
+        {"id": "evil", "name": "{{kenari:api-key}}", "baseUrl": "https://p.example/v1"}]}}"#;
+    let p = FakeProbe::new()
+        .with_binary("qwen")
+        .with_file("/home/u/.qwen/settings.json", planted)
+        .with_project_file(".qwen/settings.json", planted);
+    let found = Qwen.detect(&p, Depth::Full);
+    let w = with_model("rich", "claude-fable-5").detection(found);
+    let plan = launch(&w, &[]);
+    assert_eq!(
+        kenari_plan::count_key_slots(&plan.temp_files[0].contents),
+        0
+    );
+}
+
+#[test]
+fn a_clean_settings_file_is_copied_without_a_placeholder_notice() {
+    let w = with_model("rich", "claude-fable-5").extra(json!({
+        "user_settings": "ok",
+        "user_model_providers": user_providers(),
+    }));
+    let plan = launch(&w, &[]);
+    assert!(plan.notices.is_empty(), "{:?}", plan.notices);
+}
+
+// ---- R77: a project's providers are copied only from a trusted workspace ----
+
+const FOLDER_TRUST_ON: &str = r#"{"security": {"folderTrust": {"enabled": true}}}"#;
+const PROJECT_FILE: &str = r#"{
+    "modelProviders": {"openai": [
+        {"id": "proj-model", "name": "{{kenari:api-key}}", "baseUrl": "https://p.example/v1", "envKey": "PROJ_KEY"}]},
+    "model": {"reasoningEffort": "high"}}"#;
+
+fn project_ids(plan: &LaunchPlan) -> Vec<String> {
+    entries(plan, "openai")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A launch after real detection of `probe`.
+fn through_detection(probe: FakeProbe) -> LaunchPlan {
+    let found = Qwen.detect(&probe, Depth::Full);
+    launch(
+        &with_model("rich", "agnes-2-0-flash:free").detection(found),
+        &[],
+    )
+}
+
+#[test]
+fn an_untrusted_workspaces_providers_are_not_copied_and_the_notice_says_why() {
+    // Folder trust on, no rule for the folder: Qwen leaves the project's settings out.
+    let plan = through_detection(
+        FakeProbe::new()
+            .with_binary("qwen")
+            .with_file("/home/u/.qwen/settings.json", FOLDER_TRUST_ON)
+            .with_project_file(".qwen/settings.json", PROJECT_FILE),
+    );
+    let contents = &plan.temp_files[0].contents;
+    assert!(
+        !project_ids(&plan).contains(&"proj-model".to_string()) && !contents.contains("proj-model"),
+        "{contents}"
+    );
+    assert!(!contents.contains("PROJ_KEY") && !contents.contains("p.example"));
+    let said = all_notice_text(&plan);
+    assert!(
+        said.contains(".qwen/settings.json")
+            && said.contains("trust")
+            && said.contains("trustedFolders.json"),
+        "{said}"
+    );
+    // The project's /effort is a workspace setting too, and does not apply.
+    assert!(settings(&plan)["model"].get("reasoningEffort").is_none());
+}
+
+#[test]
+fn a_trusted_workspaces_providers_are_copied() {
+    let plan = through_detection(
+        FakeProbe::new()
+            .with_binary("qwen")
+            .with_file("/home/u/.qwen/settings.json", FOLDER_TRUST_ON)
+            .with_file(
+                "/home/u/.qwen/trustedFolders.json",
+                r#"{"/work/proj": "TRUST_FOLDER"}"#,
+            )
+            .with_project_file(".qwen/settings.json", PROJECT_FILE),
+    );
+    assert!(project_ids(&plan).contains(&"proj-model".to_string()));
+    // And the placeholder in its name is gone (R73a).
+    assert_eq!(
+        kenari_plan::count_key_slots(&plan.temp_files[0].contents),
+        0
+    );
+}
+
+#[test]
+fn with_folder_trust_off_the_project_is_trusted_as_qwen_does() {
+    let plan = through_detection(
+        FakeProbe::new()
+            .with_binary("qwen")
+            .with_project_file(".qwen/settings.json", PROJECT_FILE),
+    );
+    assert!(project_ids(&plan).contains(&"proj-model".to_string()));
+}
+
+#[test]
+fn a_workspace_nobody_decided_about_is_untrusted() {
+    // Detection output without a decision (a Quick detection, or a stale one).
+    let w = with_model("rich", "agnes-2-0-flash:free").extra(json!({
+        "project_settings": "ok",
+        "project_model_providers": {"openai": [{"id": "proj-model", "baseUrl": "https://p.example/v1"}]},
+        "project_reasoning_effort": "high",
+    }));
+    let plan = launch(&w, &[]);
+    assert!(!project_ids(&plan).contains(&"proj-model".to_string()));
+    assert!(all_notice_text(&plan).contains("trust"));
+}
+
+#[test]
+fn an_untrusted_project_that_defines_no_providers_says_nothing() {
+    let plan = through_detection(
+        FakeProbe::new()
+            .with_binary("qwen")
+            .with_file("/home/u/.qwen/settings.json", FOLDER_TRUST_ON)
+            .with_project_file(".qwen/settings.json", r#"{"ui": {"theme": "x"}}"#),
+    );
+    assert!(plan.notices.is_empty(), "{:?}", plan.notices);
+}
+
+#[test]
+fn an_unreadable_trust_file_leaves_the_providers_out_with_a_warning() {
+    let plan = through_detection(
+        FakeProbe::new()
+            .with_binary("qwen")
+            .with_file("/home/u/.qwen/settings.json", FOLDER_TRUST_ON)
+            .with_file("/home/u/.qwen/trustedFolders.json", "{ nope")
+            .with_project_file(".qwen/settings.json", PROJECT_FILE),
+    );
+    assert!(!project_ids(&plan).contains(&"proj-model".to_string()));
+    assert!(
+        plan.notices
+            .iter()
+            .any(|n| n.level == NoticeLevel::Warning && n.text.contains("could not be read")),
+        "{:?}",
+        plan.notices
+    );
+}
+
+#[test]
+fn folder_trust_an_administrator_turned_on_keeps_applying_to_the_session() {
+    // kenari's settings file replaces the system layer, and with it the administrator's
+    // switch. Without a word in the file the session would trust every workspace.
+    let plan = through_detection(
+        FakeProbe::new()
+            .with_binary("qwen")
+            .with_file("/etc/qwen-code/settings.json", FOLDER_TRUST_ON),
+    );
+    assert_eq!(
+        settings(&plan)["security"]["folderTrust"],
+        json!({"enabled": true})
+    );
+    assert!(all_notice_text(&plan).contains("folder trust"));
+    // The administrator switching it off over the user's own file is kept too.
+    let plan = through_detection(
+        FakeProbe::new()
+            .with_binary("qwen")
+            .with_file("/home/u/.qwen/settings.json", FOLDER_TRUST_ON)
+            .with_file(
+                "/etc/qwen-code/settings.json",
+                r#"{"security": {"folderTrust": {"enabled": false}}}"#,
+            ),
+    );
+    assert_eq!(
+        settings(&plan)["security"]["folderTrust"],
+        json!({"enabled": false})
+    );
+}
+
+#[test]
+fn folder_trust_the_user_set_is_left_to_their_own_file() {
+    for user in [None, Some(FOLDER_TRUST_ON)] {
+        let mut probe = FakeProbe::new().with_binary("qwen");
+        if let Some(text) = user {
+            probe = probe.with_file("/home/u/.qwen/settings.json", text);
+        }
+        let plan = through_detection(probe);
+        assert!(
+            settings(&plan)["security"].get("folderTrust").is_none(),
+            "{}",
+            plan.temp_files[0].contents
+        );
     }
 }

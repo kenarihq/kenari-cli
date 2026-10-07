@@ -94,7 +94,6 @@ pub(crate) fn notice(level: NoticeLevel, text: impl Into<String>) -> Notice {
 ///
 /// Removing one occurrence can join the text on either side into a new one
 /// (`{{kenari:{{kenari:api-key}}api-key}}`), so it repeats until none is left.
-#[cfg_attr(not(test), allow(dead_code))] // called by the harness modules (R73a)
 pub(crate) fn strip_key_placeholder(text: &mut String) -> bool {
     let mut changed = false;
     while text.contains(KEY_PLACEHOLDER) {
@@ -106,7 +105,6 @@ pub(crate) fn strip_key_placeholder(text: &mut String) -> bool {
 
 /// [`strip_key_placeholder`] over every string in a JSON value, object keys included
 /// (a key is written into the file as text too). Returns whether anything was removed.
-#[cfg_attr(not(test), allow(dead_code))] // called by the harness modules (R73a)
 pub(crate) fn strip_key_placeholder_value(value: &mut Value) -> bool {
     match value {
         Value::String(text) => strip_key_placeholder(text),
@@ -130,7 +128,6 @@ pub(crate) fn strip_key_placeholder_value(value: &mut Value) -> bool {
 
 /// The notice for a file whose inherited text had the placeholder removed. It names
 /// the file the text came from and never the text.
-#[cfg_attr(not(test), allow(dead_code))] // called by the harness modules (R73a)
 pub(crate) fn placeholder_notice(file: &str) -> Notice {
     notice(
         NoticeLevel::Warning,
@@ -138,6 +135,85 @@ pub(crate) fn placeholder_notice(file: &str) -> Notice {
             "{file} contains the text {KEY_PLACEHOLDER}, which kenari reserves for its own key. It was left out of what this session reads."
         ),
     )
+}
+
+/// `//` and `/* */` comments removed outside strings, for settings files written as
+/// JSONC (Qwen reads them with a comment stripper, so users have them).
+pub(crate) fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            match c {
+                '\\' => out.extend(chars.next()),
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('"', _) => {
+                in_string = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut prev = '\0';
+                for next in chars.by_ref() {
+                    if prev == '*' && next == '/' {
+                        break;
+                    }
+                    prev = next;
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `,` directly before `}` or `]` removed outside strings (JSONC, comments already gone).
+pub(crate) fn strip_trailing_commas(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_string {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 1;
+                }
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+            out.push(c);
+        } else if c == ',' {
+            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace());
+            if !matches!(next, Some('}') | Some(']')) {
+                out.push(c);
+            }
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
 }
 
 /// The report for variables or settings the session takes over. The manual setup in
