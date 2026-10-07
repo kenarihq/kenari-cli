@@ -24,6 +24,10 @@ serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 url = { version = "2", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
+fs4 = { version = "1", features = ["sync"] }
+similar = "3"
+sha2 = "0.11"
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

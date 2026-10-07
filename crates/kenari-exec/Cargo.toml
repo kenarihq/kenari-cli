@@ -14,6 +14,12 @@ kenari-edit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+fs4.workspace = true
+similar.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
