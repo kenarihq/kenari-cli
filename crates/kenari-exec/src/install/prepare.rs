@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::run::program_name;
 use super::secret::{
     holds_key, key_from_identity, op_has_placeholder, placeholderize, redact, restorable, rotation,
-    substitute, substitute_edit, KEY_MASK,
+    same_up_to_key, substitute, substitute_edit, KEY_MASK,
 };
 use super::{edit_err, Editor, InstallOpts};
 use crate::manifest::{
@@ -644,6 +644,32 @@ pub(super) fn drift_error(path: &Path, applied: &Applied, drifts: &[Drift]) -> E
     Error::Message(text)
 }
 
+/// Whether a revert of `applied` already happened in the file `drifts` were taken from
+/// (R26, N4): every key kenari set is back to what the user had there, or is absent
+/// where the user had nothing. It is the sign of a `remove` that reverted this file and
+/// stopped before it could say so, and does not depend on the rest of the file, which
+/// the user may have edited in between. A key with some other value is the user's edit.
+fn already_reverted(applied: &Applied, drifts: &[Drift]) -> bool {
+    let reverted =
+        |c: &kenari_edit::Change| match drifts.iter().find(|d| d.pointer == change_name(c)) {
+            Some(drift) => match (&c.previous, &drift.current) {
+                (None, None) => true,
+                (Some(before), Some(now)) => same_up_to_key(before, now),
+                _ => false,
+            },
+            // No drift: the file still holds what kenari wrote, so only a change that wrote
+            // what was there already is reverted.
+            None => c.previous.as_ref() == Some(&c.written),
+        };
+    !drifts.is_empty()
+        && applied
+            .changes
+            .iter()
+            // A parent kenari made is not a value of its own: it goes with its last child.
+            .filter(|c| !c.created_parent)
+            .all(reverted)
+}
+
 /// Work out how to undo `record`. `strict`: drift is an error unless forced (remove, and
 /// re-applying the same file). Otherwise the item is kept and reported (stale ops
 /// dropped by a new plan).
@@ -677,6 +703,11 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
                 return Ok(Cleanup::Forget { warning: None });
             }
             let scan = scan_drifts(prep, *format, &current, applied, path)?;
+            // The same, when the file was edited since (a key kenari does not own): what
+            // is left of kenari's keys is the user's own values, or nothing.
+            if prep.resuming && already_reverted(applied, &scan.drifts) {
+                return Ok(Cleanup::Forget { warning: None });
+            }
             if store::hash_bytes(current.as_bytes()) != *post_sha256 && !scan.drifts.is_empty() && !prep.force {
                 return if strict {
                     Err(drift_error(path, applied, &scan.drifts))
