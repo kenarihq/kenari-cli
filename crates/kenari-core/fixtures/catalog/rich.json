@@ -1,0 +1,70 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "claude-fable-5",
+      "object": "model",
+      "name": "Claude Fable 5",
+      "owned_by": "anthropic",
+      "endpoints": ["chat"],
+      "context_length": 1000000,
+      "max_output_tokens": 128000,
+      "modalities": { "input": ["text", "image", "pdf", "file"], "output": ["text"] },
+      "tool_call": true,
+      "reasoning": true,
+      "reasoning_options": ["low", "medium", "high", "xhigh", "max"],
+      "reasoning_toggle": false,
+      "reasoning_default": "high",
+      "protocols": ["anthropic-messages", "openai-chat", "openai-responses"],
+      "pricing": {
+        "currency": "IDR",
+        "unit": "micro_idr_per_1m_tokens",
+        "free": false,
+        "input": 210000000000,
+        "output": 1000000000000,
+        "cache_read": 21000000000,
+        "cache_write": 260000000000
+      },
+      "sunset_at": null,
+      "subscriber_only": true,
+      "some_future_field": { "ignored": true }
+    },
+    {
+      "id": "agnes-2-0-flash:free",
+      "object": "model",
+      "name": "Agnes 2.0 Flash (free)",
+      "owned_by": "agnes",
+      "endpoints": ["chat"],
+      "context_length": 256000,
+      "output_limit": 16384,
+      "modalities": { "input": ["text", "image", "file", "hologram"], "output": ["text"] },
+      "tool_call": true,
+      "reasoning": false,
+      "reasoning_options": [],
+      "reasoning_toggle": false,
+      "protocols": ["openai-chat", "telepathy"],
+      "pricing": { "unit": "micro_idr_per_1m_tokens", "free": true, "input": null, "output": null },
+      "sunset_at": "2026-10-10T00:00:00Z"
+    },
+    {
+      "id": "legacy-chat-1",
+      "object": "model",
+      "owned_by": "meta",
+      "endpoints": ["chat"],
+      "context_length": 32000,
+      "max_completion_tokens": 4096,
+      "modalities": { "input": ["text"], "output": ["text"] },
+      "tool_call": false,
+      "pricing": { "unit": "usd_per_1k", "free": false, "input": 5, "output": 15 },
+      "sunset_at": 1791331200
+    },
+    {
+      "id": "gpt-image-2",
+      "object": "model",
+      "owned_by": "openai",
+      "endpoints": ["images"],
+      "modalities": { "input": ["text", "image"], "output": ["image"] },
+      "pricing": { "free": false }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "tools": {
+    "claude": {
+      "roles": {
+        "main": { "mode": "fixed", "model": "kenari/glm-5-2" },
+        "opus": { "mode": "fixed", "model": "kenari/claude-fable-5", "effort": "max" },
+        "sonnet": { "mode": "fixed", "model": "kenari/glm-5-2" },
+        "haiku": { "mode": "native" },
+        "fable": { "mode": "native" },
+        "subagents": { "mode": "native" }
+      }
+    },
+    "codex": {
+      "roles": {
+        "main": { "mode": "picker" },
+        "review": { "mode": "inherit" },
+        "subagents": { "mode": "inherit" }
+      }
+    }
+  }
+}
