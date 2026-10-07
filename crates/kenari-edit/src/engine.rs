@@ -658,7 +658,7 @@ fn superseded_by(o: &Owner, segs: &[String], el: Option<&Element>) -> bool {
 
 /// Apply `ch` to the value an enclosing claim expects, as the edit itself would have:
 /// objects are created on the way.
-fn fold(expected: &mut Value, rel: &[String], ch: &Change) {
+pub(crate) fn fold(expected: &mut Value, rel: &[String], ch: &Change) {
     match &ch.element {
         None => {
             let Some((last, parent)) = rel.split_last() else {
