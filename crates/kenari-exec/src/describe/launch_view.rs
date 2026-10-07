@@ -16,12 +16,26 @@ use serde_json::Value;
 /// `{"kind":"key"}`.
 ///
 /// Redacted (R36): a plan carries literal text a harness copied from the user's own
-/// settings, and that can hold a key. The redactor runs over the serialized text, so it
-/// covers object member names too, and `kn-****` is plain JSON string content.
+/// settings, and that can hold a key. The redactor runs over every string and every
+/// object member name of the JSON value (R55), with no text round trip: a value nested
+/// past the parser's depth limit is still just data.
 pub fn describe_launch_json(plan: &LaunchPlan) -> Value {
-    let text =
-        serde_json::to_string(plan).expect("a LaunchPlan is plain data and always serializes");
-    serde_json::from_str(&redact(&text)).expect("redacting a key inside a string keeps JSON valid")
+    redact_value(
+        serde_json::to_value(plan).expect("a LaunchPlan is plain data and always serializes"),
+    )
+}
+
+fn redact_value(value: Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(redact(&s)),
+        Value::Array(items) => Value::Array(items.into_iter().map(redact_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(name, v)| (redact(&name), redact_value(v)))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// What `kenari run <harness> --dry-run` prints: the program, arguments, environment,
@@ -402,6 +416,34 @@ mod tests {
         let machine = describe_launch_json(&plan).to_string();
         assert!(!machine.contains(LEAK), "{machine}");
         assert!(machine.contains("kn-****"), "{machine}");
+    }
+
+    // R55 / N4: redaction walks the JSON value. A value nested past serde_json's parsing
+    // depth (128) is still plain data, and rendering it must not panic.
+    #[test]
+    fn a_plan_value_nested_past_the_parser_depth_is_described_and_redacted() {
+        const LEAK: &str = "kn-testkey1234abcdWXYZ";
+        let mut deep = json!({ LEAK: LEAK });
+        for _ in 0..130 {
+            deep = json!([deep]);
+        }
+        let mut plan = LaunchPlan::new(Program::Name("claude"));
+        plan.shadow_home = Some(ShadowSpec {
+            real: "/home/u".into(),
+            files: vec![ShadowFile {
+                rel: "s.json".into(),
+                content: ShadowContent::Merge {
+                    format: Format::Json,
+                    edits: vec![Edit::Set {
+                        pointer: "/p".into(),
+                        value: deep,
+                    }],
+                },
+            }],
+        });
+        let machine = describe_launch_json(&plan).to_string();
+        assert!(!machine.contains(LEAK), "{machine}");
+        assert!(machine.contains("kn-****"));
     }
 
     // The placeholder is not the key: it is what a plan holds until the executor fills
