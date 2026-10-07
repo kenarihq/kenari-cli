@@ -433,8 +433,8 @@ pub fn roles_from_flags(harness: &dyn Harness, flags: &Flags) -> Result<Roles> {
 
 /// `--<slot>-effort` for a slot that follows main (R41). Such a slot inherits main's
 /// model and its level, so the flag is not a setting of its own: it sets main's level
-/// when main has none, and is refused when it would disagree with the one main has or
-/// when main is not a Kenari model. It used to be accepted and dropped without a word.
+/// when main has none, is accepted when it equals the one main has (R57), and is refused
+/// when it conflicts with it or when main is not a Kenari model. It used to be accepted and dropped without a word.
 fn apply_follower_effort(
     harness: &dyn Harness,
     slot: &str,

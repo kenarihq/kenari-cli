@@ -364,7 +364,7 @@ fn grok_subagents_effort_applies_to_main_when_main_has_none() {
             "--subagents-effort",
             "high",
         ],
-        // Agreeing with main is not a conflict.
+        // R57: an equal duplicate is accepted; only a conflicting one is refused (below).
         vec!["--main-effort", "high", "--subagents-effort", "high"],
     ] {
         let mut args = vec!["configure", "grok", "--main", "kenari/glm-5-2", "--yes"];
