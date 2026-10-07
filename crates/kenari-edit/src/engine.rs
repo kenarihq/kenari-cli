@@ -353,15 +353,21 @@ impl<B: Backend> Engine<'_, B> {
                     ),
                 ))
             }
+            // No array yet: create it already holding the element, which lets a format
+            // pick the natural spelling (TOML writes `[[name]]` sections).
             Res::NoRoot => {
-                self.b.insert_root(&empty_array())?;
+                self.b.insert_root(&Value::Array(vec![value.clone()]))?;
                 self.changes.push(created(String::new(), empty_array()));
+                self.changes.push(created("/0".to_string(), value.clone()));
+                return Ok(());
             }
             Res::Missing => {
                 let (last, parent) = split(&segs)?;
-                let actual = self.insert(parent, last, &empty_array())?;
+                let actual = self.insert(parent, last, &Value::Array(vec![value.clone()]))?;
                 let at = pointer::join(&pointer::from_segments(parent), &actual);
-                self.changes.push(created(at, empty_array()));
+                self.changes.push(created(at.clone(), empty_array()));
+                self.changes.push(created(pointer::join(&at, "0"), value.clone()));
+                return Ok(());
             }
             Res::Blocked(depth) => return Err(blocked(&segs, depth)),
         }

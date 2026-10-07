@@ -107,7 +107,13 @@ fn delete_top_level_removes_only_that_line() {
     let (out, _) = tm(SAMPLE, &[remove("/model")]);
     assert_eq!(doc(&out).get("model"), None);
     assert_eq!(doc(&out)["approval_policy"], json!("never"));
-    assert_eq!(out, SAMPLE.replace("model = \"gpt-5-5\"  # keep me fast\n", ""));
+    // toml_edit ties the comment lines directly above a key to that key, so the
+    // header comment goes with it. (The JSON editor keeps comments; there a comment is
+    // not attached to the member below it.)
+    assert_eq!(
+        out,
+        SAMPLE.replace("# my codex config\nmodel = \"gpt-5-5\"  # keep me fast\n", "")
+    );
 }
 
 #[test]

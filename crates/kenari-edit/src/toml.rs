@@ -37,23 +37,88 @@ pub(crate) fn render(value: &Value) -> Result<String, EditError> {
 }
 
 pub(crate) fn apply(text: &str, edits: &[Edit]) -> Result<(String, Applied), EditError> {
+    let norm = normalize(text);
     let mut ed = Ed {
-        doc: parse_doc(text)?,
+        doc: parse_doc(&norm)?,
     };
     let applied = engine::apply(&mut ed, edits)?;
-    Ok((ed.doc.to_string(), applied))
+    Ok((restore(text, &norm, ed.doc.to_string()), applied))
 }
 
 pub(crate) fn revert(text: &str, applied: &Applied) -> Result<String, EditError> {
+    let norm = normalize(text);
     let mut ed = Ed {
-        doc: parse_doc(text)?,
+        doc: parse_doc(&norm)?,
     };
     engine::revert(&mut ed, applied)?;
-    Ok(ed.doc.to_string())
+    Ok(restore(text, &norm, ed.doc.to_string()))
 }
 
 pub(crate) fn drifted(text: &str, applied: &Applied) -> Result<Vec<Drift>, EditError> {
     engine::drifted(&parse(text)?, applied)
+}
+
+// ---- line endings ---------------------------------------------------------------------
+//
+// `toml_edit` writes its own line ending (`\n`) after every line it prints, so CRLF
+// cannot survive a round trip through it. We hand it LF-only text and put the
+// original endings back afterwards.
+
+fn normalize(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// Turn `edited` (LF text from `toml_edit`, derived from `norm`) back into the file's
+/// own conventions: its line endings, and whether it ends with a line break.
+fn restore(original: &str, norm: &str, mut edited: String) -> String {
+    // `toml_edit` terminates the last line; a file that did not stay that way.
+    if !norm.is_empty() && !norm.ends_with('\n') && edited.ends_with('\n') {
+        edited.pop();
+    }
+    let crlf = original.matches("\r\n").count();
+    if crlf == 0 {
+        return edited;
+    }
+    let lf = original.matches('\n').count();
+    if crlf == lf {
+        return edited.replace('\n', "\r\n");
+    }
+    // Mixed endings. Lines at the start and end that kenari did not touch keep their
+    // own ending; the lines in between take the file's dominant one.
+    let dominant = if crlf * 2 > lf { "\r\n" } else { "\n" };
+    let orig: Vec<(&str, &str)> = original.split_inclusive('\n').map(split_eol).collect();
+    let out: Vec<&str> = edited.split_inclusive('\n').collect();
+    let content = |l: &str| l.strip_suffix('\n').unwrap_or(l).to_string();
+    let n = orig.len();
+    let m = out.len();
+    let prefix = (0..n.min(m))
+        .take_while(|&i| orig[i].0 == content(out[i]))
+        .count();
+    let suffix = (0..n.min(m) - prefix)
+        .take_while(|&i| orig[n - 1 - i].0 == content(out[m - 1 - i]))
+        .count();
+    let mut result = String::with_capacity(edited.len() + m);
+    for (i, line) in out.iter().enumerate() {
+        result.push_str(&content(line));
+        if i < prefix {
+            result.push_str(orig[i].1);
+        } else if i >= m - suffix {
+            result.push_str(orig[n - (m - i)].1);
+        } else if line.ends_with('\n') {
+            result.push_str(dominant);
+        }
+    }
+    result
+}
+
+fn split_eol(line: &str) -> (&str, &str) {
+    if let Some(l) = line.strip_suffix("\r\n") {
+        (l, "\r\n")
+    } else if let Some(l) = line.strip_suffix('\n') {
+        (l, "\n")
+    } else {
+        (line, "")
+    }
 }
 
 // ---- toml_edit <-> JSON -------------------------------------------------------------
@@ -288,10 +353,19 @@ impl Backend for Ed {
                 t.insert(key, item);
             }
             Cont::Inline(t) => {
-                let v = match raw_value(raw) {
+                let mut v = match raw_value(raw) {
                     Some(v) => v,
                     None => to_tv(value)?,
                 };
+                // The space before `}` sits on the last value's decor; it moves to the
+                // new last value so `{ a = 1 }` becomes `{ a = 1, b = 2 }`.
+                if let Some((_, last)) = t.iter_mut().last() {
+                    let closing = last.decor().suffix().cloned();
+                    last.decor_mut().set_suffix("");
+                    if let Some(s) = closing {
+                        v.decor_mut().set_suffix(s);
+                    }
+                }
                 t.insert(key, v);
             }
             Cont::Array(a) => {
@@ -380,7 +454,18 @@ impl Backend for Ed {
         let c = self.container(parent).ok_or_else(|| Self::missing(segs))?;
         let gone = match c {
             Cont::Table(t) => t.remove(last).is_some(),
-            Cont::Inline(t) => t.remove(last).is_some(),
+            Cont::Inline(t) => {
+                let was_last = t.iter().last().is_some_and(|(k, _)| k == last.as_str());
+                let removed = t.remove(last);
+                if let (true, Some(v)) = (was_last, &removed) {
+                    if let (Some(s), Some((_, new_last))) =
+                        (v.decor().suffix().cloned(), t.iter_mut().last())
+                    {
+                        new_last.decor_mut().set_suffix(s);
+                    }
+                }
+                removed.is_some()
+            }
             Cont::Array(a) => pointer::index(last)
                 .filter(|i| *i < a.len())
                 .map(|i| a.remove(i))
