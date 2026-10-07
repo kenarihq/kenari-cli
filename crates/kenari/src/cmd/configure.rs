@@ -111,7 +111,7 @@ pub fn configure(ctx: &Ctx, args: &ConfigureArgs) -> Result<i32> {
         ));
     }
 
-    let config = load_config(ctx)?;
+    let config = ctx.load_config()?;
     let mut lazy = LazyModels::new(ctx);
     let mut summaries: Vec<(&'static dyn Harness, Roles)> = Vec::new();
     for harness in chosen {
@@ -136,7 +136,6 @@ pub fn configure(ctx: &Ctx, args: &ConfigureArgs) -> Result<i32> {
 /// What `kenari run <harness>` does on a terminal when the harness has no routing yet:
 /// ask, save, and go on with what was chosen.
 pub fn configure_interactively_and_save(ctx: &Ctx, harness: &'static dyn Harness) -> Result<Roles> {
-    routing::validate_harness_table(&load_config(ctx)?, harness)?;
     let mut lazy = LazyModels::new(ctx);
     let roles = configure_interactively(harness, &Roles::new(), &mut Stdio, &mut lazy)?;
     check_models(harness, &roles, &mut lazy, ctx)?;
@@ -190,25 +189,11 @@ pub fn reset(ctx: &Ctx, harness: Option<&str>) -> Result<i32> {
     Ok(0)
 }
 
-fn load_config(ctx: &Ctx) -> Result<Config> {
-    Ok(
-        match Config::load_with_warnings(&ctx.paths.config_file())? {
-            Some(parsed) => {
-                for warning in &parsed.warnings {
-                    ctx.out.warn(warning);
-                }
-                parsed.config
-            }
-            None => Config::default(),
-        },
-    )
-}
-
 /// Reload under the lock and replace only these harnesses' roles, so a change made
 /// while a long interactive session was open is not lost.
 fn save_roles(ctx: &Ctx, summaries: &[(&'static dyn Harness, Roles)]) -> Result<()> {
     let _lock = store::lock(&ctx.paths, &ctx.paths.config_file(), LOCK_WAIT)?;
-    let mut config = load_config(ctx)?;
+    let mut config = ctx.load_config()?;
     for (harness, roles) in summaries {
         config.set_roles(harness.meta().id, roles);
     }

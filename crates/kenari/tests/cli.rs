@@ -1365,3 +1365,56 @@ mod status_check {
         assert_eq!(names, ["router"], "{v}");
     }
 }
+
+// R49 / Fable wire: a config warning (an unknown key under `[defaults]` loads in an older
+// binary on purpose) was printed once per load, and `configure` and a first `run` load the
+// file up to four times. It is printed once per command.
+#[cfg(unix)]
+#[test]
+fn a_config_warning_is_printed_once_per_command() {
+    let gateway = fake_gateway();
+    let home = Home::with_gateway(&gateway.url());
+    home.login();
+    std::fs::create_dir_all(home.config_file().parent().unwrap()).unwrap();
+    std::fs::write(
+        home.config_file(),
+        "version = 3\n[defaults]\nfuture_setting = 1\n",
+    )
+    .unwrap();
+    let out = home
+        .kenari(&[
+            "configure",
+            "claude",
+            "--yes",
+            "--main",
+            "native",
+            "--opus",
+            "native",
+            "--sonnet",
+            "native",
+            "--haiku",
+            "native",
+            "--fable",
+            "native",
+            "--subagents",
+            "native",
+        ])
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert_eq!(err.matches("future_setting").count(), 1, "{err}");
+
+    // `configure` saved the file without the setting it does not know; put it back.
+    std::fs::write(
+        home.config_file(),
+        "version = 3\n[defaults]\nfuture_setting = 1\n",
+    )
+    .unwrap();
+    let bin = home.bin_with_tool("claude", "2.1.206 (Claude Code)");
+    let out = home
+        .kenari_with_path(&bin, &["run", "claude", "--dry-run"])
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert_eq!(err.matches("future_setting").count(), 1, "{err}");
+}

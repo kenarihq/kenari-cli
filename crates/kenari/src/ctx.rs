@@ -4,6 +4,7 @@
 use std::io::IsTerminal;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use kenari_core::config::Config;
 use kenari_core::credentials::{self, ApiKey, CredentialStore, KeySource, STORE_ENV};
 use kenari_core::endpoint::Gateway;
 use kenari_core::gateway::Client;
@@ -142,6 +143,31 @@ impl Ctx {
             gateway,
             out,
         })
+    }
+
+    /// The config, or the defaults when there is no file. Its warnings are printed once
+    /// per command, however many times the file is read: a first `run` reads it up to
+    /// four times, and `configure` re-reads it under the lock on purpose (R49).
+    pub fn load_config(&self) -> Result<Config> {
+        match Config::load_with_warnings(&self.paths.config_file())? {
+            Some(parsed) => {
+                for warning in &parsed.warnings {
+                    self.warn_once(warning);
+                }
+                Ok(parsed.config)
+            }
+            None => Ok(Config::default()),
+        }
+    }
+
+    /// `warning: <message>` the first time this process says it, and nothing after.
+    pub fn warn_once(&self, message: &str) {
+        static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if !said.iter().any(|m| m == message) {
+            said.push(message.to_string());
+            self.out.warn(message);
+        }
     }
 
     pub fn var(&self, name: &str) -> Option<String> {

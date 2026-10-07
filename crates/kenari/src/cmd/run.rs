@@ -111,7 +111,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         }
     }
 
-    let mut config = load_config(ctx)?;
+    let mut config = ctx.load_config()?;
     routing::validate_harness_table(&config, harness)?;
 
     // Claude Code, Codex and Grok Build mix native and Kenari models by slot. What each
@@ -126,7 +126,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
             None if opts.dry_run => BTreeMap::new(),
             None if stdin_is_tty() && stdout_is_tty() => {
                 configure_interactively_and_save(ctx, harness)?;
-                config = load_config(ctx)?;
+                config = ctx.load_config()?;
                 routing::configured(&config, meta.id)?.unwrap_or_default()
             }
             None => {
@@ -220,16 +220,6 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         attribution: &attribution,
     };
     launch(&plan, key.as_ref(), &ctx.paths, &router)
-}
-
-fn load_config(ctx: &Ctx) -> Result<Config> {
-    let parsed = Config::load_with_warnings(&ctx.paths.config_file())?;
-    if let Some(parsed) = &parsed {
-        for warning in &parsed.warnings {
-            ctx.out.warn(warning);
-        }
-    }
-    Ok(parsed.map(|p| p.config).unwrap_or_default())
 }
 
 /// `--model`, `--small-model` and `--effort` choose one default model. These harnesses

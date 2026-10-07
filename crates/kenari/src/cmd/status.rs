@@ -407,7 +407,7 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
     );
     if let Ok(Some(parsed)) = &config {
         for warning in &parsed.warnings {
-            ctx.out.warn(warning);
+            ctx.warn_once(warning);
         }
     }
     if rows.is_empty() {
