@@ -92,6 +92,13 @@ pub struct Detection {
     pub version_raw: Option<String>,
     /// Config files the harness reads, existing or not, for `doctor` and `status`.
     pub config_paths: Vec<PathBuf>,
+    /// Harness-specific facts gathered through the probe at detection time, for
+    /// `launch` to use without doing I/O: for example Codex's native model catalog
+    /// (`codex debug models`) and login method (`codex login status`), or which
+    /// credential Grok Build is logged in with. Opaque to everything but the harness
+    /// module that wrote it. `Null` when there is nothing.
+    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    pub extra: serde_json::Value,
 }
 
 /// The text shown for the Manual strategy, and in `doctor` for every harness.
