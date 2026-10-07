@@ -109,6 +109,23 @@ expression: "launch(&with_model(world(\"rich\"), \"claude-fable-5\"))"
               }
             ]
           }
+        },
+        {
+          "rel": ".env",
+          "content": {
+            "kind": "merge",
+            "format": "dot-env",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/VIBE_ACTIVE_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/KENARI_API_KEY"
+              }
+            ]
+          }
         }
       ]
     }
