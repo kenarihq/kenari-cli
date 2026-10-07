@@ -1,6 +1,10 @@
-//! `kenari configure [claude|codex|grok]` and `kenari reset [harness]`: which slots of
-//! the three mixed-routing harnesses use Kenari models, saved as
-//! `[harness.<id>.roles]` in `config.toml`.
+//! `kenari configure [<harness>]` and `kenari reset [harness]`.
+//!
+//! The three mixed-routing harnesses (Claude Code, Codex, Grok Build) choose which slots
+//! use Kenari models, saved as `[harness.<id>.roles]` in `config.toml`. Every other
+//! harness that declares a `model` option chooses a default model (and a small model and
+//! a level where it takes them), saved as `model`, `small_model` and `effort` under
+//! `[harness.<id>]`, from the models its preset selects.
 //!
 //! A port of `cmdConfigure`, `configureClaude`, `configureCodex`, `configureGrok`,
 //! `configureAdvanced`, `pickFixedModel`, `chooseConfigureTools` and `cmdReset` in the
@@ -45,13 +49,18 @@ pub trait ModelList {
     }
 }
 
-/// The harnesses `configure` and `reset` know: the ones with slots.
+/// The harnesses `configure` and `reset` know: the ones with slots, and the ones that
+/// declare a `model` option.
 fn tools() -> Vec<&'static dyn Harness> {
     kenari_harnesses::all()
         .iter()
         .copied()
-        .filter(|h| routing::is_routed(*h))
+        .filter(|h| is_configurable(*h))
         .collect()
+}
+
+fn is_configurable(harness: &dyn Harness) -> bool {
+    routing::is_routed(harness) || routing::declares(harness, "model")
 }
 
 fn tool_ids() -> Vec<&'static str> {
@@ -61,7 +70,7 @@ fn tool_ids() -> Vec<&'static str> {
 /// A harness by id or alias that `configure` can set up.
 pub fn find_tool(name: &str) -> Result<&'static dyn Harness> {
     kenari_harnesses::find(name)
-        .filter(|h| routing::is_routed(*h))
+        .filter(|h| is_configurable(*h))
         .ok_or_else(|| {
             Error::msg(format!(
                 "unknown tool \"{name}\". Known tools: {}",
@@ -90,14 +99,16 @@ pub fn configure(ctx: &Ctx, args: &ConfigureArgs) -> Result<i32> {
             }
             let installed: Vec<&'static str> = detect_all(ctx)
                 .into_iter()
-                .filter(|row| row.detection.installed && routing::is_routed_id(row.meta.id))
+                .filter(|row| {
+                    row.detection.installed
+                        && kenari_harnesses::find(row.meta.id).is_some_and(is_configurable)
+                })
                 .map(|row| row.meta.id)
                 .collect();
             if installed.is_empty() {
-                let names: Vec<String> =
-                    tools().iter().map(|h| h.meta().name.to_string()).collect();
-                ctx.out
-                    .warn(&format!("{} were not detected", join_english(&names)));
+                ctx.out.warn(
+                    "no supported harness was detected; listing every one that can be configured",
+                );
             }
             choose_configure_tools(&installed, &mut Stdio)?
                 .into_iter()
@@ -107,37 +118,236 @@ pub fn configure(ctx: &Ctx, args: &ConfigureArgs) -> Result<i32> {
     };
 
     let flags = Flags::from_args(args);
-    if !args.yes && flags.any() {
+    let model_flags = ModelFlags::from_args(args);
+    // A flag for the other kind of harness would otherwise be ignored in silence.
+    for harness in &chosen {
+        let id = harness.meta().id;
+        if routing::is_routed(*harness) {
+            if let Some(given) = model_flags.first_given() {
+                return Err(Error::msg(format!(
+                    "{given} does not apply to {id}, which has a model per slot. Use the slot flags: kenari configure {id} --yes --main kenari/<model-id> ..."
+                )));
+            }
+        } else if flags.any() {
+            return Err(Error::msg(format!(
+                "{id} has no model slots to set. It takes --model, --small-model and --effort"
+            )));
+        }
+    }
+    let routed_chosen = chosen.iter().any(|h| routing::is_routed(*h));
+    if routed_chosen && !args.yes && flags.any() {
         return Err(Error::msg(
             "role flags need --yes (and every role): kenari configure <tool> --yes --main native ...",
         ));
     }
-    if !args.yes && !interactive {
-        return Err(Error::msg(
-            "non-interactive configuration requires --yes and every role",
-        ));
+    // A harness with a default model is configured by its flags alone, as `--yes` does
+    // for slots; a terminal is needed only to be asked.
+    let asks =
+        |h: &&'static dyn Harness| !args.yes && (routing::is_routed(*h) || !model_flags.any());
+    if !interactive && chosen.iter().any(asks) {
+        return Err(Error::msg(if routed_chosen {
+            "non-interactive configuration requires --yes and every role"
+        } else {
+            "non-interactive configuration requires --model (or --yes with a model already saved)"
+        }));
     }
 
     let config = ctx.load_config()?;
     let mut lazy = LazyModels::new(ctx, config.clone());
-    let mut summaries: Vec<(&'static dyn Harness, Roles)> = Vec::new();
+    let mut summaries: Vec<(&'static dyn Harness, Outcome)> = Vec::new();
     for harness in chosen {
         routing::validate_harness_table(&config, harness)?;
-        let current = routing::configured(&config, harness.meta().id)?.unwrap_or_default();
-        let roles = if args.yes {
-            roles_from_flags(harness, &flags)?
+        routing::validate_option_values(&config, harness)?;
+        let id = harness.meta().id;
+        let outcome = if routing::is_routed(harness) {
+            let current = routing::configured(&config, id)?.unwrap_or_default();
+            let roles = if args.yes {
+                roles_from_flags(harness, &flags)?
+            } else {
+                configure_interactively(harness, &current, &mut Stdio, &mut lazy)?
+            };
+            check_models(harness, &roles, &mut lazy, ctx)?;
+            Outcome::Roles(roles)
         } else {
-            configure_interactively(harness, &current, &mut Stdio, &mut lazy)?
+            let current = ModelChoice::from_config(&config, id);
+            let choice = if args.yes || model_flags.any() {
+                choice_from_flags(harness, &current, &model_flags)?
+            } else {
+                configure_model_harness(harness, &current, &mut Stdio, &mut lazy)?
+            };
+            check_choice_models(&choice, &mut lazy, ctx)?;
+            Outcome::Models(choice)
         };
-        check_models(harness, &roles, &mut lazy, ctx)?;
-        summaries.push((harness, roles));
+        summaries.push((harness, outcome));
     }
-    for (harness, roles) in &summaries {
-        print_summary(*harness, roles);
+    for (harness, outcome) in &summaries {
+        print_summary(*harness, outcome);
     }
-    save_roles(ctx, &summaries)?;
-    ctx.out.ok("routing configuration saved");
+    save_outcomes(ctx, &summaries)?;
+    ctx.out.ok(
+        if summaries
+            .iter()
+            .all(|(_, o)| matches!(o, Outcome::Roles(_)))
+        {
+            "routing configuration saved"
+        } else {
+            "configuration saved"
+        },
+    );
     Ok(0)
+}
+
+/// What one harness was configured to.
+enum Outcome {
+    Roles(Roles),
+    Models(ModelChoice),
+}
+
+/// What a harness with a default model keeps under `[harness.<id>]`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ModelChoice {
+    pub model: Option<String>,
+    pub small_model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// The `[harness.<id>]` keys a [`ModelChoice`] owns. `preset` and everything else a person
+/// wrote there is left alone.
+const CHOICE_KEYS: [&str; 3] = ["model", "small_model", "effort"];
+
+impl ModelChoice {
+    pub fn from_config(config: &Config, id: &str) -> ModelChoice {
+        let string = |key: &str| {
+            config
+                .harness
+                .get(id)
+                .and_then(|t| t.get(key))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        };
+        ModelChoice {
+            model: string("model"),
+            small_model: string("small_model"),
+            effort: string("effort"),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&String> {
+        match key {
+            "model" => self.model.as_ref(),
+            "small_model" => self.small_model.as_ref(),
+            _ => self.effort.as_ref(),
+        }
+    }
+
+    /// The Kenari models it names.
+    fn models(&self) -> impl Iterator<Item = &str> {
+        [&self.model, &self.small_model]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == ModelChoice::default()
+    }
+}
+
+/// `--model`, `--small-model` and `--effort` as given to `configure`.
+#[derive(Debug, Default, Clone)]
+pub struct ModelFlags {
+    model: Option<String>,
+    small_model: Option<String>,
+    effort: Option<String>,
+}
+
+impl ModelFlags {
+    pub fn from_args(args: &ConfigureArgs) -> ModelFlags {
+        ModelFlags {
+            model: args.model.clone(),
+            small_model: args.small_model.clone(),
+            effort: args.effort.clone(),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.first_given().is_some()
+    }
+
+    fn first_given(&self) -> Option<&'static str> {
+        [
+            ("--model", &self.model),
+            ("--small-model", &self.small_model),
+            ("--effort", &self.effort),
+        ]
+        .into_iter()
+        .find_map(|(flag, value)| value.is_some().then_some(flag))
+    }
+}
+
+/// `kenari configure <harness> --model M [--small-model M] [--effort L]`: the flags given
+/// replace what is saved, and what they leave out stays. A flag for an option the harness
+/// does not declare is refused by name (R43).
+pub fn choice_from_flags(
+    harness: &dyn Harness,
+    current: &ModelChoice,
+    flags: &ModelFlags,
+) -> Result<ModelChoice> {
+    let id = harness.meta().id;
+    for (flag, key, value) in [
+        ("--model", "model", &flags.model),
+        ("--small-model", "small_model", &flags.small_model),
+        ("--effort", "effort", &flags.effort),
+    ] {
+        if value.is_some() && !routing::declares(harness, key) {
+            return Err(Error::msg(format!(
+                "{flag} does not apply to {id}, which has no {key} option. It takes: {}",
+                declared_flags(harness)
+            )));
+        }
+    }
+    let model_id = |flag: &str, value: &str| -> Result<String> {
+        let bare = value.strip_prefix("kenari/").unwrap_or(value);
+        if is_valid_model_id(bare) {
+            Ok(bare.to_string())
+        } else {
+            Err(Error::msg(format!(
+                "{flag} \"{value}\" is not a model id (<model-id> or kenari/<model-id>, no spaces or further /)"
+            )))
+        }
+    };
+    let mut choice = current.clone();
+    if let Some(value) = &flags.model {
+        choice.model = Some(model_id("--model", value)?);
+    }
+    if let Some(value) = &flags.small_model {
+        choice.small_model = Some(model_id("--small-model", value)?);
+    }
+    if let Some(level) = &flags.effort {
+        if level.trim().is_empty() {
+            return Err(Error::msg("--effort needs a level, for example high"));
+        }
+        choice.effort = Some(level.trim().to_string());
+    }
+    if choice.model.is_none() && routing::declares(harness, "model") {
+        return Err(Error::msg(format!(
+            "{id} has no model saved yet: pass --model <model-id> (kenari models lists them)"
+        )));
+    }
+    Ok(choice)
+}
+
+fn declared_flags(harness: &dyn Harness) -> String {
+    [
+        ("--model", "model"),
+        ("--small-model", "small_model"),
+        ("--effort", "effort"),
+    ]
+    .into_iter()
+    .filter(|(_, key)| routing::declares(harness, key))
+    .map(|(flag, _)| flag)
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
 /// What `kenari run <harness>` does on a terminal when the harness has no routing yet:
@@ -146,10 +356,48 @@ pub fn configure_interactively_and_save(ctx: &Ctx, harness: &'static dyn Harness
     let mut lazy = LazyModels::new(ctx, ctx.load_config()?);
     let roles = configure_interactively(harness, &Roles::new(), &mut Stdio, &mut lazy)?;
     check_models(harness, &roles, &mut lazy, ctx)?;
-    print_summary(harness, &roles);
-    save_roles(ctx, &[(harness, roles.clone())])?;
+    let outcome = Outcome::Roles(roles.clone());
+    print_summary(harness, &outcome);
+    save_outcomes(ctx, &[(harness, outcome)])?;
     ctx.out.ok("routing configuration saved");
     Ok(roles)
+}
+
+/// What `kenari run <harness>` does on a terminal when a harness that needs a model has
+/// none: ask over the models already loaded, save the answer, and go on with it.
+pub fn configure_model_harness_and_save(
+    ctx: &Ctx,
+    harness: &'static dyn Harness,
+    models: &[ModelSpec],
+    config: &Config,
+) -> Result<ModelChoice> {
+    let mut loaded = Loaded {
+        models,
+        config: config.clone(),
+    };
+    let current = ModelChoice::from_config(config, harness.meta().id);
+    let choice = configure_model_harness(harness, &current, &mut Stdio, &mut loaded)?;
+    let outcome = Outcome::Models(choice.clone());
+    print_summary(harness, &outcome);
+    save_outcomes(ctx, &[(harness, outcome)])?;
+    ctx.out.ok("configuration saved");
+    Ok(choice)
+}
+
+/// A model list that is already in hand.
+struct Loaded<'a> {
+    models: &'a [ModelSpec],
+    config: Config,
+}
+
+impl ModelList for Loaded<'_> {
+    fn models(&mut self) -> Result<&[ModelSpec]> {
+        Ok(self.models)
+    }
+
+    fn preset(&self, harness: &str) -> Preset {
+        routing::resolve_preset(&self.config, harness).unwrap_or_default()
+    }
 }
 
 pub fn reset(ctx: &Ctx, harness: Option<&str>) -> Result<i32> {
@@ -159,28 +407,43 @@ pub fn reset(ctx: &Ctx, harness: Option<&str>) -> Result<i32> {
         say!("nothing to reset");
         return Ok(0);
     };
-    let targets: Vec<&'static str> = match requested {
-        Some(h) => vec![h.meta().id],
-        None => tool_ids()
+    let is_set = |config: &Config, h: &dyn Harness| {
+        let id = h.meta().id;
+        if routing::is_routed(h) {
+            config
+                .harness
+                .get(id)
+                .is_some_and(|t| t.contains_key("roles"))
+        } else {
+            !ModelChoice::from_config(config, id).is_empty()
+        }
+    };
+    let targets: Vec<&'static dyn Harness> = match requested {
+        Some(h) => vec![h],
+        None => tools()
             .into_iter()
-            .filter(|id| {
-                config
-                    .harness
-                    .get(*id)
-                    .is_some_and(|t| t.contains_key("roles"))
-            })
+            .filter(|h| is_set(&config, *h))
             .collect(),
     };
-    for id in &targets {
-        config.clear_roles(id);
+    for h in &targets {
+        if routing::is_routed(*h) {
+            config.clear_roles(h.meta().id);
+        } else {
+            clear_choice(&mut config, h.meta().id);
+        }
     }
     config.save(&ctx.paths.config_file())?;
     // The model list is only worth keeping while something routes to Kenari. Login stays.
-    let any_routes = tool_ids().into_iter().any(|id| {
-        routing::configured(&config, id)
-            .ok()
-            .flatten()
-            .is_some_and(|roles| routing::routes_to_kenari(&roles))
+    let any_routes = tools().into_iter().any(|h| {
+        let id = h.meta().id;
+        if routing::is_routed(h) {
+            routing::configured(&config, id)
+                .ok()
+                .flatten()
+                .is_some_and(|roles| routing::routes_to_kenari(&roles))
+        } else {
+            !ModelChoice::from_config(&config, id).is_empty()
+        }
     });
     if !any_routes {
         let _ = std::fs::remove_file(ctx.paths.catalog_cache());
@@ -188,29 +451,96 @@ pub fn reset(ctx: &Ctx, harness: Option<&str>) -> Result<i32> {
     ctx.out.ok(&format!(
         "reset {}",
         if targets.is_empty() {
-            "routing configuration".to_string()
+            "configuration".to_string()
         } else {
-            targets.join(", ")
+            targets
+                .iter()
+                .map(|h| h.meta().id)
+                .collect::<Vec<_>>()
+                .join(", ")
         }
     ));
     Ok(0)
 }
 
-/// Reload under the lock and replace only these harnesses' roles, so a change made
+/// Remove the model, small model and level a harness was configured with, leaving its
+/// other keys; a table that held nothing else goes with them.
+fn clear_choice(config: &mut Config, id: &str) {
+    if let Some(table) = config.harness.get_mut(id) {
+        for key in CHOICE_KEYS {
+            table.remove(key);
+        }
+        if table.is_empty() {
+            config.harness.remove(id);
+        }
+    }
+}
+
+/// Reload under the lock and replace only these harnesses' settings, so a change made
 /// while a long interactive session was open is not lost.
-fn save_roles(ctx: &Ctx, summaries: &[(&'static dyn Harness, Roles)]) -> Result<()> {
+fn save_outcomes(ctx: &Ctx, summaries: &[(&'static dyn Harness, Outcome)]) -> Result<()> {
     let _lock = store::lock(&ctx.paths, &ctx.paths.config_file(), LOCK_WAIT)?;
     let mut config = ctx.load_config()?;
-    for (harness, roles) in summaries {
-        config.set_roles(harness.meta().id, roles);
+    for (harness, outcome) in summaries {
+        let id = harness.meta().id;
+        match outcome {
+            Outcome::Roles(roles) => config.set_roles(id, roles),
+            Outcome::Models(choice) => set_choice(&mut config, id, choice),
+        }
     }
     config.save(&ctx.paths.config_file())
 }
 
-fn print_summary(harness: &dyn Harness, roles: &Roles) {
+/// Write the three keys a [`ModelChoice`] owns: set where it has a value, removed where it
+/// has none.
+fn set_choice(config: &mut Config, id: &str, choice: &ModelChoice) {
+    let table = config.harness.entry(id.to_string()).or_default();
+    for key in CHOICE_KEYS {
+        match choice.get(key) {
+            Some(value) => {
+                table.insert(key.to_string(), toml::Value::String(value.clone()));
+            }
+            None => {
+                table.remove(key);
+            }
+        }
+    }
+    if table.is_empty() {
+        config.harness.remove(id);
+    }
+}
+
+fn print_summary(harness: &dyn Harness, outcome: &Outcome) {
     say!("{}", harness.meta().name);
-    for (slot, role) in routing::effective(harness, roles) {
-        say!("  {slot:<12} {}", routing::target_with_pin(&role));
+    match outcome {
+        Outcome::Roles(roles) => {
+            for (slot, role) in routing::effective(harness, roles) {
+                say!("  {slot:<12} {}", routing::target_with_pin(&role));
+            }
+        }
+        Outcome::Models(choice) => {
+            for (label, value) in [
+                (
+                    "model",
+                    choice.model.as_ref().map(|m| format!("kenari/{m}")),
+                ),
+                (
+                    "small model",
+                    choice.small_model.as_ref().map(|m| format!("kenari/{m}")),
+                ),
+                ("effort", choice.effort.clone()),
+            ] {
+                if let Some(value) = value {
+                    say!("  {label:<12} {value}");
+                }
+            }
+            if choice.is_empty() {
+                say!(
+                    "  nothing chosen: {} picks its own model",
+                    harness.meta().name
+                );
+            }
+        }
     }
 }
 
@@ -234,6 +564,26 @@ fn check_models(
 /// Every Kenari model the roles name must be one the gateway lists.
 fn check_catalog(harness: &dyn Harness, roles: &Roles, list: &[ModelSpec]) -> Result<()> {
     for (_, id) in routing::fixed(harness, roles) {
+        if !list.iter().any(|m| m.id == id) {
+            return Err(Error::msg(format!(
+                "model \"kenari/{id}\" is not in the Kenari catalog. Run: kenari models"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The models a [`ModelChoice`] names must be ones the gateway lists, and naming one needs
+/// a login.
+fn check_choice_models(choice: &ModelChoice, models: &mut dyn ModelList, ctx: &Ctx) -> Result<()> {
+    if choice.models().next().is_none() {
+        return Ok(());
+    }
+    if ctx.key()?.is_none() {
+        return Err(Error::LoginRequired);
+    }
+    let list = models.models()?;
+    for id in choice.models() {
         if !list.iter().any(|m| m.id == id) {
             return Err(Error::msg(format!(
                 "model \"kenari/{id}\" is not in the Kenari catalog. Run: kenari models"
@@ -512,8 +862,9 @@ fn default_roles(harness: &dyn Harness) -> Roles {
         .collect()
 }
 
-/// "Configure which tool?" with one entry per tool and a last one for all of them,
-/// which is the default. A single detected tool skips the question.
+/// "Configure which tool?" with one entry per detected tool and a last one for all of
+/// them, which is the default. A single detected tool skips the question; none detected
+/// lists every tool that can be configured.
 pub fn choose_configure_tools(
     installed: &[&'static str],
     prompt: &mut dyn Prompt,
@@ -521,8 +872,16 @@ pub fn choose_configure_tools(
     if let [only] = installed {
         return Ok(vec![only]);
     }
-    let all = tool_ids();
-    let mut labels: Vec<String> = tools().iter().map(|h| h.meta().name.to_string()).collect();
+    let shown: Vec<&'static dyn Harness> = if installed.is_empty() {
+        tools()
+    } else {
+        installed
+            .iter()
+            .filter_map(|id| kenari_harnesses::find(id))
+            .collect()
+    };
+    let all: Vec<&'static str> = shown.iter().map(|h| h.meta().id).collect();
+    let mut labels: Vec<String> = shown.iter().map(|h| h.meta().name.to_string()).collect();
     labels.push(if all.len() == 2 { "Both" } else { "All" }.to_string());
     let last = labels.len() - 1;
     let picked = pick_number(prompt, "Configure which tool?", &labels, last)?;
@@ -700,16 +1059,42 @@ fn pick_fixed_model(
     prompt: &mut dyn Prompt,
     models: &mut dyn ModelList,
 ) -> Result<Role> {
+    let current_model = match current {
+        Some(Role::Model { model, .. }) => Some(model.as_str()),
+        _ => None,
+    };
+    let picked = choose_model(harness, slot, current_model, false, prompt, models)?
+        .expect("a model was required");
+    // Offered per slot because Claude Code's effort is one session-wide setting, which
+    // cannot express "this level on the delegated slot only".
+    let prior = match current {
+        Some(Role::Model { model, effort }) if *model == picked.id => effort.clone(),
+        _ => None,
+    };
+    let effort = ask_effort(harness, slot, &picked, prior, prompt)?;
+    Ok(Role::Model {
+        model: picked.id.clone(),
+        effort,
+    })
+}
+
+/// One model from the catalog for `what`: the models the harness's preset selects, plus
+/// the one already chosen. With `allow_none` the first entry is "no model", for a choice
+/// the harness can do without.
+fn choose_model(
+    harness: &dyn Harness,
+    what: &str,
+    current_model: Option<&str>,
+    allow_none: bool,
+    prompt: &mut dyn Prompt,
+    models: &mut dyn ModelList,
+) -> Result<Option<ModelSpec>> {
     let id = harness.meta().id;
     let preset = models.preset(id);
     let all = models.models()?;
     if all.is_empty() {
         return Err(Error::msg("the Kenari catalog returned no models"));
     }
-    let current_model = match current {
-        Some(Role::Model { model, .. }) => Some(model.as_str()),
-        _ => None,
-    };
     // The models the harness is meant to be given, plus the one already chosen, so a
     // working choice is never offered away just because a preset changed.
     let mut list: Vec<&ModelSpec> = catalog::select(all, &preset, now());
@@ -736,45 +1121,106 @@ fn pick_fixed_model(
             return Err(Error::msg("the Kenari catalog has no chat models"));
         }
     }
-    let items: Vec<String> = list.iter().map(|m| model_line(m)).collect();
-    let default_index = current_model
-        .and_then(|c| list.iter().position(|m| m.id == c))
-        .unwrap_or(0);
-    let picked = list[pick_number(prompt, &format!("{id}: {slot}"), &items, default_index)?];
-
-    // Offered per slot because Claude Code's effort is one session-wide setting, which
-    // cannot express "this level on the delegated slot only".
-    let mut effort = None;
-    let advertised = picked.reasoning.efforts.as_ref();
-    if advertised.is_none_or(|levels| !levels.is_empty()) {
-        let known = match advertised {
-            None => "gateway reports no capability".to_string(),
-            Some(levels) => levels
-                .iter()
-                .map(|e| e.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
-        };
-        let prior = match current {
-            Some(Role::Model { model, effort }) if *model == picked.id => effort.clone(),
-            _ => None,
-        };
-        let answer = prompt.ask(&format!(
-            "{id}: {slot} effort [Enter = {}; {known}]: ",
-            prior.as_deref().unwrap_or("let the session decide")
-        ))?;
-        effort = if answer.is_empty() {
-            prior
-        } else if answer.eq_ignore_ascii_case("none") {
-            None
-        } else {
-            Some(answer)
-        };
+    let mut items: Vec<String> = Vec::new();
+    if allow_none {
+        items.push(format!("none (let {} decide)", harness.meta().name));
     }
-    Ok(Role::Model {
-        model: picked.id.clone(),
-        effort,
+    items.extend(list.iter().map(|m| model_line(m)));
+    let offset = usize::from(allow_none);
+    let default_index = match current_model {
+        Some(c) => list
+            .iter()
+            .position(|m| m.id == c)
+            .map_or(0, |at| at + offset),
+        None => 0,
+    };
+    let picked = pick_number(prompt, &format!("{id}: {what}"), &items, default_index)?;
+    Ok(match picked.checked_sub(offset) {
+        Some(at) => Some(list[at].clone()),
+        None => None,
     })
+}
+
+/// The level to pin on `picked`, `None` to let the session decide. Not asked for a model
+/// the gateway says has no levels.
+fn ask_effort(
+    harness: &dyn Harness,
+    what: &str,
+    picked: &ModelSpec,
+    prior: Option<String>,
+    prompt: &mut dyn Prompt,
+) -> Result<Option<String>> {
+    let id = harness.meta().id;
+    let advertised = picked.reasoning.efforts.as_ref();
+    if advertised.is_some_and(|levels| levels.is_empty()) {
+        return Ok(None);
+    }
+    let known = match advertised {
+        None => "gateway reports no capability".to_string(),
+        Some(levels) => levels
+            .iter()
+            .map(|e| e.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let answer = prompt.ask(&format!(
+        "{id}: {what} effort [Enter = {}; {known}]: ",
+        prior.as_deref().unwrap_or("let the session decide")
+    ))?;
+    Ok(if answer.is_empty() {
+        prior
+    } else if answer.eq_ignore_ascii_case("none") {
+        None
+    } else {
+        Some(answer)
+    })
+}
+
+/// A harness with a default model: which model, which small model where it has one, and
+/// which level where it takes one, from the models its preset selects.
+pub fn configure_model_harness(
+    harness: &dyn Harness,
+    current: &ModelChoice,
+    prompt: &mut dyn Prompt,
+    models: &mut dyn ModelList,
+) -> Result<ModelChoice> {
+    let mut choice = ModelChoice::default();
+    let mut picked_main: Option<ModelSpec> = None;
+    if routing::declares(harness, "model") {
+        let picked = choose_model(
+            harness,
+            "model",
+            current.model.as_deref(),
+            false,
+            prompt,
+            models,
+        )?
+        .expect("a model was required");
+        choice.model = Some(picked.id.clone());
+        picked_main = Some(picked);
+    }
+    if routing::declares(harness, "small_model") {
+        let picked = choose_model(
+            harness,
+            "small model",
+            current.small_model.as_deref(),
+            true,
+            prompt,
+            models,
+        )?;
+        choice.small_model = picked.map(|m| m.id);
+    }
+    if routing::declares(harness, "effort") {
+        if let Some(main) = &picked_main {
+            let prior = current
+                .model
+                .as_deref()
+                .filter(|m| *m == main.id)
+                .and(current.effort.clone());
+            choice.effort = ask_effort(harness, "model", main, prior, prompt)?;
+        }
+    }
+    Ok(choice)
 }
 
 fn model_line(model: &ModelSpec) -> String {
@@ -790,14 +1236,6 @@ fn model_line(model: &ModelSpec) -> String {
         price(|p| p.output),
         model.context.map_or("-".into(), |c| c.to_string()),
     )
-}
-
-fn join_english(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [init @ .., last] => format!("{} and {last}", init.join(", ")),
-    }
 }
 
 #[cfg(test)]

@@ -510,3 +510,176 @@ fn an_empty_preset_is_stated_and_the_whole_catalog_is_offered_only_when_asked_fo
     assert!(shown.contains("no models match preset free"), "{shown}");
     assert!(shown.contains("kenari/paid-one"), "{shown}");
 }
+
+// ---- harnesses with a default model ----
+
+fn choice(model: Option<&str>, small: Option<&str>, effort: Option<&str>) -> ModelChoice {
+    ModelChoice {
+        model: model.map(str::to_string),
+        small_model: small.map(str::to_string),
+        effort: effort.map(str::to_string),
+    }
+}
+
+fn model_flags(model: Option<&str>, small: Option<&str>, effort: Option<&str>) -> ModelFlags {
+    ModelFlags {
+        model: model.map(str::to_string),
+        small_model: small.map(str::to_string),
+        effort: effort.map(str::to_string),
+    }
+}
+
+#[test]
+fn every_harness_that_declares_a_model_can_be_configured_and_the_slot_ones_still_are() {
+    for h in kenari_harnesses::all() {
+        let id = h.meta().id;
+        let expected = routing::is_routed(*h) || routing::declares(*h, "model");
+        assert_eq!(find_tool(id).is_ok(), expected, "{id}");
+    }
+    assert!(find_tool("opencode").is_ok());
+    assert!(find_tool("claude").is_ok());
+    let message = find_tool("nope").err().unwrap().to_string();
+    assert!(message.contains("opencode"), "{message}");
+}
+
+#[test]
+fn the_tool_picker_offers_the_detected_tools_and_all_of_them_when_none_are() {
+    let mut prompt = Scripted::new(&["2"]);
+    assert_eq!(
+        choose_configure_tools(&["claude", "opencode", "droid"], &mut prompt).unwrap(),
+        ["opencode"]
+    );
+    let shown = prompt.transcript.join("\n");
+    assert!(shown.contains("4) All"), "{shown}");
+    assert!(!shown.contains("Codex"), "{shown}");
+    // Nothing detected: every tool that can be configured is listed.
+    let mut prompt = Scripted::new(&[""]);
+    let all = choose_configure_tools(&[], &mut prompt).unwrap();
+    assert!(all.contains(&"claude") && all.contains(&"qwen"));
+}
+
+#[test]
+fn flags_replace_only_what_they_name_and_refuse_what_the_harness_lacks() {
+    let current = choice(Some("glm-5-2"), None, Some("low"));
+    let droid = harness("droid");
+    let got = choice_from_flags(droid, &current, &model_flags(None, None, Some("high"))).unwrap();
+    assert_eq!(got, choice(Some("glm-5-2"), None, Some("high")));
+    let got = choice_from_flags(
+        droid,
+        &current,
+        &model_flags(Some("kenari/plain"), None, None),
+    )
+    .unwrap();
+    assert_eq!(got.model.as_deref(), Some("plain"));
+    assert_eq!(got.effort.as_deref(), Some("low"));
+    let message = err_choice(choice_from_flags(
+        droid,
+        &current,
+        &model_flags(None, Some("plain"), None),
+    ));
+    assert!(
+        message.contains("--small-model does not apply to droid"),
+        "{message}"
+    );
+    assert!(message.contains("--model, --effort"), "{message}");
+    let message = err_choice(choice_from_flags(
+        harness("opencode"),
+        &ModelChoice::default(),
+        &model_flags(None, Some("plain"), None),
+    ));
+    assert!(message.contains("pass --model"), "{message}");
+    let message = err_choice(choice_from_flags(
+        droid,
+        &ModelChoice::default(),
+        &model_flags(Some("a b"), None, None),
+    ));
+    assert!(message.contains("is not a model id"), "{message}");
+    let message = err_choice(choice_from_flags(
+        droid,
+        &current,
+        &model_flags(None, None, Some("  ")),
+    ));
+    assert!(message.contains("--effort needs a level"), "{message}");
+}
+
+fn err_choice(r: Result<ModelChoice>) -> String {
+    r.unwrap_err().to_string()
+}
+
+#[test]
+fn the_flow_asks_only_for_what_the_harness_declares() {
+    // OpenCode: a model and a small model, no level.
+    let mut prompt = Scripted::new(&["2", "3"]);
+    let got = configure_model_harness(
+        harness("opencode"),
+        &ModelChoice::default(),
+        &mut prompt,
+        &mut catalog(),
+    )
+    .unwrap();
+    assert_eq!(got, choice(Some("plain"), Some("plain"), None));
+    let shown = prompt.transcript.join("\n");
+    assert!(shown.contains("opencode: model"), "{shown}");
+    assert!(shown.contains("none (let OpenCode decide)"), "{shown}");
+    assert!(!shown.contains("effort"), "{shown}");
+    assert_eq!(prompt.left(), 0);
+
+    // Droid: a model and a level, no small model; the level is offered from the model.
+    let mut prompt = Scripted::new(&["1", "xhigh"]);
+    let got = configure_model_harness(
+        harness("droid"),
+        &ModelChoice::default(),
+        &mut prompt,
+        &mut catalog(),
+    )
+    .unwrap();
+    assert_eq!(got, choice(Some("glm-5-2"), None, Some("xhigh")));
+    let shown = prompt.transcript.join("\n");
+    assert!(
+        shown.contains("[Enter = let the session decide; high, xhigh]"),
+        "{shown}"
+    );
+    assert!(!shown.contains("small model"), "{shown}");
+}
+
+#[test]
+fn enter_keeps_the_saved_model_small_model_and_level() {
+    let saved = choice(Some("plain"), Some("glm-5-2"), None);
+    let mut prompt = Scripted::new(&["", ""]);
+    let got =
+        configure_model_harness(harness("opencode"), &saved, &mut prompt, &mut catalog()).unwrap();
+    assert_eq!(got, saved);
+    let saved = choice(Some("glm-5-2"), None, Some("high"));
+    let mut prompt = Scripted::new(&["", ""]);
+    let got =
+        configure_model_harness(harness("droid"), &saved, &mut prompt, &mut catalog()).unwrap();
+    assert_eq!(got, saved);
+    // A different model does not inherit the old level.
+    let mut prompt = Scripted::new(&["2", ""]);
+    let got =
+        configure_model_harness(harness("droid"), &saved, &mut prompt, &mut catalog()).unwrap();
+    assert_eq!(got.model.as_deref(), Some("plain"));
+    assert_eq!(got.effort, None);
+}
+
+#[test]
+fn a_choice_is_written_and_cleared_without_touching_the_keys_a_person_wrote() {
+    let mut config = Config::default();
+    config
+        .harness
+        .entry("droid".into())
+        .or_default()
+        .insert("preset".into(), toml::Value::String("free".into()));
+    set_choice(&mut config, "droid", &choice(Some("a"), None, Some("high")));
+    let table = &config.harness["droid"];
+    assert_eq!(table["model"].as_str(), Some("a"));
+    assert_eq!(table["effort"].as_str(), Some("high"));
+    assert!(!table.contains_key("small_model"));
+    set_choice(&mut config, "droid", &choice(Some("b"), None, None));
+    assert!(!config.harness["droid"].contains_key("effort"));
+    clear_choice(&mut config, "droid");
+    assert_eq!(config.harness["droid"].len(), 1, "preset survives");
+    config.harness.get_mut("droid").unwrap().remove("preset");
+    set_choice(&mut config, "droid", &ModelChoice::default());
+    assert!(!config.harness.contains_key("droid"), "an empty table goes");
+}

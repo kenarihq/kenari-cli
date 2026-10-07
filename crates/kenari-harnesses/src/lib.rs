@@ -24,6 +24,8 @@ mod direct;
 mod gwmodel;
 mod modelmap;
 mod ocfamily;
+#[cfg(test)]
+mod registry_tests;
 mod roles;
 #[cfg(test)]
 mod testkit;

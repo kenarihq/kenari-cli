@@ -70,6 +70,45 @@ pub fn validate_harness_table(config: &Config, harness: &dyn Harness) -> Result<
         .map_err(|e| kenari_core::Error::Config(format!("{e}. Fix or remove it in config.toml")))
 }
 
+/// Whether the harness declares `key` in its option schema.
+pub fn declares(harness: &dyn Harness, key: &str) -> bool {
+    harness.options().specs.iter().any(|spec| spec.key == key)
+}
+
+/// The values of `[harness.<id>]` against the kinds the harness declared (R43). Keys were
+/// checked by `validate_harness_table`; this checks what is written under them, so a
+/// number where a model id belongs fails here, by name, instead of being read as unset.
+/// Presets and roles are parsed by their own readers, which already name the key.
+pub fn validate_option_values(config: &Config, harness: &dyn Harness) -> Result<()> {
+    let id = harness.meta().id;
+    let Some(table) = config.harness.get(id) else {
+        return Ok(());
+    };
+    let fail = |key: &str, want: &str| {
+        Err(kenari_core::Error::Config(format!(
+            "harness.{id}.{key} must be {want}. Fix or remove it in config.toml"
+        )))
+    };
+    for spec in harness.options().specs {
+        let Some(value) = table.get(spec.key) else {
+            continue;
+        };
+        match spec.kind {
+            OptionValueKind::Model | OptionValueKind::Effort => match value.as_str() {
+                Some(text) if !text.trim().is_empty() => {}
+                _ => return fail(spec.key, "a non-empty string"),
+            },
+            OptionValueKind::Bool if !value.is_bool() => return fail(spec.key, "true or false"),
+            OptionValueKind::Choice { values } => match value.as_str() {
+                Some(text) if values.contains(&text) => {}
+                _ => return fail(spec.key, &format!("one of {}", values.join(", "))),
+            },
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Every slot, in the order the harness lists them. Empty for a harness that has none
 /// (it takes `model` and `small_model` instead).
 pub fn slots(harness: &dyn Harness) -> Vec<Slot> {
@@ -93,11 +132,6 @@ pub fn slots(harness: &dyn Harness) -> Vec<Slot> {
 /// Whether this harness mixes native and Kenari models by slot.
 pub fn is_routed(harness: &dyn Harness) -> bool {
     !slots(harness).is_empty()
-}
-
-/// [`is_routed`] by id.
-pub fn is_routed_id(id: &str) -> bool {
-    kenari_harnesses::find(id).is_some_and(is_routed)
 }
 
 /// The slots a person is asked about and shown.
