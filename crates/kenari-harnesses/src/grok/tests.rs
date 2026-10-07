@@ -396,3 +396,63 @@ fn guide_and_errors_never_suggest_a_kenari_key_for_a_native_slot() {
     assert!(error.contains("grok login"), "{error}");
     assert!(error.contains("not a Kenari key"), "{error}");
 }
+
+// R41: slots are compared by mode and model only, as `same_grok_slot` in core and the
+// Node validator do. A migrated config can pin different efforts on the same model.
+// Main's effort is the pin, and the dropped subagents effort is named.
+#[test]
+fn different_efforts_on_the_same_model_launch_with_mains_pin_and_a_notice() {
+    let roles = json!({
+        "main": {"model": "glm-5-2", "effort": "high"},
+        "subagents": {"model": "glm-5-2", "effort": "low"},
+    });
+    let w = world(&["glm-5-2"], roles, None);
+    let plan = w.launch(&Grok, &[]).expect("a migrated config must launch");
+    let config = plan.router.as_ref().unwrap().hooks_config.clone();
+    assert_eq!(config["roles"]["main"]["effort"], "high");
+    assert_eq!(config["roles"]["subagents"]["effort"], "high");
+    let warnings = notice_texts(&plan, NoticeLevel::Warning).join("\n");
+    assert!(
+        warnings.contains("subagents effort \"low\"") && warnings.contains("\"high\""),
+        "{warnings}"
+    );
+}
+
+#[test]
+fn a_subagents_pin_alone_is_dropped_with_a_notice_and_main_stays_unpinned() {
+    let roles = json!({
+        "main": {"model": "glm-5-2"},
+        "subagents": {"model": "glm-5-2", "effort": "low"},
+    });
+    let plan = world(&["glm-5-2"], roles, None)
+        .launch(&Grok, &[])
+        .expect("a migrated config must launch");
+    let config = plan.router.as_ref().unwrap().hooks_config.clone();
+    assert!(config["roles"]["subagents"].get("effort").is_none());
+    assert!(
+        notice_texts(&plan, NoticeLevel::Warning)
+            .join("\n")
+            .contains("subagents effort \"low\""),
+        "{:?}",
+        plan.notices
+    );
+}
+
+#[test]
+fn equal_slots_with_equal_efforts_say_nothing_and_a_different_model_is_still_refused() {
+    let same = json!({
+        "main": {"model": "glm-5-2", "effort": "high"},
+        "subagents": {"model": "glm-5-2", "effort": "high"},
+    });
+    let plan = world(&["glm-5-2"], same, None).launch(&Grok, &[]).unwrap();
+    assert!(!all_notice_text(&plan).contains("subagents"));
+    let other = json!({
+        "main": {"model": "glm-5-2", "effort": "high"},
+        "subagents": {"model": "agnes-2-0-flash:free", "effort": "high"},
+    });
+    let err = world(&["glm-5-2", "agnes-2-0-flash:free"], other, None)
+        .launch(&Grok, &[])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("inherit the parent model"), "{err}");
+}

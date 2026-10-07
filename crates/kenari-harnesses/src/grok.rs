@@ -24,11 +24,12 @@ use serde_json::{json, Value};
 
 use kenari_plan::{
     Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
-    OptionSchema, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
+    NoticeLevel, OptionSchema, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier,
+    SMALL_OUTPUT,
 };
 
 use crate::common::{
-    capability_notices, override_notice, parse_version, program, put, state_dir, tidy_env,
+    capability_notices, notice, override_notice, parse_version, program, put, state_dir, tidy_env,
 };
 use crate::roles::{Roles, SlotDef};
 
@@ -65,7 +66,7 @@ fn slot_defs() -> Vec<SlotDef> {
             name: "subagents",
             extras: &[],
             default: Role::Native,
-            help: "always follows roles.main, because Grok's subagents inherit the parent model; accepted only when equal to it, so configs migrated from the Node CLI load",
+            help: "always follows roles.main, because Grok's subagents inherit the parent model; accepted when it has the same mode and model (an effort pin on it is ignored in favour of main's), so configs migrated from the Node CLI load",
         },
     ]
 }
@@ -144,18 +145,42 @@ impl Harness for Grok {
         let shared = &cx.shared;
         let mut roles = Roles::resolve("grok", &shared.choices.options, &slot_defs())?;
         // Grok's subagents inherit the parent session's model, so a separate slot was
-        // a false choice: it always follows main. A migrated config that holds an
-        // equal copy is fine, a different one is a mistake worth naming.
+        // a false choice: it always follows main. A migrated config that holds the same
+        // mode and model is fine (only those are compared, as core's `same_grok_slot`
+        // and the Node validator do, so the two efforts may differ), a different model
+        // is a mistake worth naming.
         let given = shared
             .choices
             .options
             .get("roles")
             .and_then(|r| r.get("subagents"));
-        if given.is_some() && roles.get("subagents") != roles.get("main") {
+        if given.is_some() && !same_slot(roles.get("subagents"), roles.get("main")) {
             return Err(PlanError::Invalid(
                 "grok.subagents must match grok.main; Grok subagents inherit the parent model. Set roles.main only".into(),
             ));
         }
+        // Main's effort is the pin. A subagents effort that differs is dropped, and the
+        // person hears which one.
+        let dropped = match (given, roles.get("subagents"), roles.get("main")) {
+            (
+                Some(_),
+                Role::Model {
+                    effort: Some(sub), ..
+                },
+                Role::Model { effort: main, .. },
+            ) if main.as_ref() != Some(sub) => Some(notice(
+                NoticeLevel::Warning,
+                match main {
+                    Some(main) => format!(
+                        "roles.subagents effort \"{sub}\" is ignored: Grok subagents run on the main model, so main's effort (\"{main}\") applies"
+                    ),
+                    None => format!(
+                        "roles.subagents effort \"{sub}\" is ignored: Grok subagents run on the main model, and main pins no effort. Set an effort on roles.main to pin one"
+                    ),
+                },
+            )),
+            _ => None,
+        };
         let main = roles.get("main").clone();
         roles.set("subagents", main);
         roles.check_catalog(shared)?;
@@ -221,6 +246,7 @@ impl Harness for Grok {
             .collect();
         plan.notices
             .extend(override_notice(&conflicts, "your environment"));
+        plan.notices.extend(dropped);
         // The subagents slot is Grok's own implementation detail, not a choice.
         let mut visible = roles.clone();
         visible.hide("subagents");
@@ -253,6 +279,15 @@ impl Harness for Grok {
             ],
             links: vec![("kenari CLI".into(), "https://kenari.id/en/docs/cli".into())],
         }
+    }
+}
+
+/// Two slots send a session to the same place: both native, or both on the same Kenari
+/// model. Effort is a pin on top of that, not part of where the request goes.
+fn same_slot(a: &Role, b: &Role) -> bool {
+    match (a, b) {
+        (Role::Model { model: a, .. }, Role::Model { model: b, .. }) => a == b,
+        _ => a == b,
     }
 }
 
