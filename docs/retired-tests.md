@@ -119,4 +119,102 @@ Cases in the files above that are not about the three harness modules. Ported by
 
 - **Router hooks** (`kenari-router`, the `claude`, `codex` and `grok` hook sets): the twelve `Claude remap: *` cases of `v2-runtime-supervisor.test.js` (`remapClaudeModel`, hint-aware remap, all-Kenari leftovers), and in `v2-router.test.js` the Claude 1m marker, warmup, remap matrix, `GET /v1/models` cases, the Grok `kenariCatalog` and server-tool injection cases, and the effort pin and observation cases.
 - **Executor and launcher** (`kenari-exec`): `binaryCandidates`, `resolveBinary` (both Windows cases and the excluded-wrapper case), `spawnTarget`, the real `.cmd` shim, the two resize cases.
-- **CLI, config and catalog** (`kenari`, `kenari-core`): everything else in `cli.test.js` (help, configure flows and the target picker, status, models, reset, logout, login, update, native-only automation) and `v2-config-catalog.test.js`.
+- **CLI, config and catalog** (`kenari`, `kenari-core`): everything else in `cli.test.js` (help, configure flows and the target picker, status, models, reset, logout, login, update, native-only automation), mapped case by case in the next section, and `v2-config-catalog.test.js` (ported by the core branch).
+
+## kenari CLI and executor (`crates/kenari`, `crates/kenari-exec`): the wire branch
+
+The integration of M2. Three JS files were left to it: `cli.test.js`, `contract.test.js` and `v2-runtime-supervisor.test.js`. Every case is below, with the Rust test that carries it or the reason it is gone. Where the plan half of a case lives in `kenari-harnesses`, the table says so; the CLI half is a test of the real binary with an isolated home and `kenari-fakegw`.
+
+Files: `crates/kenari/tests/configure.rs` (the CLI half of `cli.test.js`), `crates/kenari/tests/e2e.rs` (the new end-to-end tests), `crates/kenari/src/cmd/configure/tests.rs` (flows with scripted answers), `crates/kenari-exec/src/launch/tests/router.rs` and `.../effort/tests.rs`.
+
+### `cli.test.js`
+
+All Rust names are the JS names in snake_case, in `tests/configure.rs`, unless another place is named.
+
+| JS case | Rust test or reason |
+|---|---|
+| help exposes v2 surface and removed commands stay unknown | `help_exposes_v2_surface_and_removed_commands_stay_unknown`. A removed command is now `unknown command or harness`, since any word is tried as a harness id. |
+| native-only automation needs no login or catalog | `native_only_automation_needs_no_login_or_catalog` (writes `config.toml` v3, not `config.json`). |
+| non-interactive automation rejects partial roles | `non_interactive_automation_rejects_partial_roles`, and the same in `cmd::configure::tests` against `roles_from_flags`. |
+| configure target picker defaults to all and maps every choice | `cmd::configure::tests::configure_target_picker_defaults_to_all_and_maps_every_choice` (a scripted prompt in place of the injected chooser). |
+| configure target picker skips the prompt for one detected tool | `cmd::configure::tests::configure_target_picker_skips_the_prompt_for_one_detected_tool`. |
+| non-interactive configure requires an explicit tool | `non_interactive_configure_requires_an_explicit_tool` (also: without `--yes` and without a terminal). |
+| fixed route validates catalog and writes namespaced config | `fixed_route_validates_catalog_and_writes_namespaced_config`. The config is `[harness.codex.roles]` with a bare model id (no `kenari/` prefix, DESIGN.md §9); the cache is `cache/catalog.json`. |
+| unknown fixed model fails closed | `unknown_fixed_model_fails_closed`, plus `cmd::configure::tests::a_fixed_model_the_catalog_does_not_list_is_refused_by_name`. |
+| status JSON is offline and never prints credential | `status_json_is_offline_and_never_prints_credential`. The shape is `login.logged_in` and `login.key` (masked), not `"credential": "stored"`; the test also asserts that the gateway saw no request. |
+| the narrowing warning is per model, not per slot, and names the right tool | `the_narrowing_warning_is_per_model_not_per_slot_and_names_the_right_tool` (plan half: `claude::tests::the_narrowing_warning_is_per_model_not_per_slot_and_names_the_right_tool`). Lines are `note: ...` and `warning: ...`, printed by the executor. |
+| the narrowing warning names Codex when Codex is what is launching | `the_narrowing_warning_names_codex_when_codex_is_what_is_launching` (through the fake Codex, so detection, catalog and launch all run). |
+| status renders effort record and distinguishes unreported from none | `status_renders_effort_record_and_distinguishes_unreported_from_none`. The record is `<state>/effort.json`, which the test writes, and `status --json` has `effort` as a list, newest first, not a map. |
+| status omits effort when no record exists | `status_omits_effort_when_no_record_exists` (and an unreadable file counts as none). |
+| models JSON uses reasoning options and limits | `models_json_uses_reasoning_options_and_limits`. The JSON is `ModelSpec`: `reasoning.efforts`, `max_output`, `context`. |
+| models table renders unknown, unsupported, and advertised effort states | `models_table_renders_unknown_unsupported_and_advertised_effort_states`. The column is `high,xhigh` (no space) and the id has no `kenari/` prefix. |
+| models table renders none as the level it is, not as the empty set | `models_table_renders_none_as_the_level_it_is_not_as_the_empty_set`. |
+| reset leaves login but removes unused shared cache | `reset_leaves_login_but_removes_unused_shared_cache`, and `reset_keeps_the_cache_while_another_harness_still_routes_to_kenari` for the other branch of the rule. |
+| logout deletes only the Kenari credential | `logout_deletes_only_the_kenari_credential`. |
+| login flag matrix: every removed flag is rejected and stores nothing | `login_flag_matrix_every_removed_flag_is_rejected_and_stores_nothing`. `--stdin`, `--paste` and `--no-browser` are hidden flags that print the old "was removed, use `kenari login --api-key`" message (exit 1). A stray positional is a clap usage error (exit 2) instead of the old usage line. |
+| loginApiKey: stores a valid key, rejects a malformed or empty one | `login_api_key_from_stdin_stores_the_key_and_masks_it`, `login_api_key_rejects_a_key_that_is_not_a_kenari_key`, `login_api_key_with_empty_stdin_says_no_key_was_entered` in `tests/cli.rs`. |
+| the key prompt renders one mask character per key character, never the key | `kenari-core` `login::tests::masked_prompt_shows_one_star_per_character_and_never_the_key` and `masked_prompt_backspace_shrinks_the_row_and_ctrl_u_clears_it`. |
+| askSecret resolves empty on EOF so an abandoned prompt fails loudly | `kenari-core` `login::tests::empty_or_closed_stdin_is_no_key_entered_not_a_silent_success`. |
+| wrapper requires configuration outside a TTY | `wrapper_requires_configuration_outside_a_tty`. |
+| fixed slots print advertised effort capabilities and narrowing warning on stderr | `fixed_slots_print_advertised_effort_capabilities_and_narrowing_warning_on_stderr` (all five cases). |
+| native-only wrapper prints no capability output | `native_only_wrapper_prints_no_capability_output`. |
+| native wrapper preserves original child exit code | `native_wrapper_preserves_original_child_exit_code`, and `e2e::a_native_only_claude_needs_no_login_and_keeps_the_exit_code` through the router. |
+| two slots on different models each report their own capability, aligned | `two_slots_on_different_models_each_report_their_own_capability_aligned`. |
+| a launch that dies on a bad environment prints no capability advice first | `a_launch_that_dies_on_a_bad_environment_prints_no_capability_advice_first`. |
+| the documented manual environment is reported and taken over, not fatal | `the_documented_manual_environment_is_reported_and_taken_over_not_fatal`. |
+| Claude settings env and apiKeyHelper are reported and left untouched | `claude_settings_env_and_api_key_helper_are_reported_and_left_untouched`. |
+| configure pins effort per slot and refuses it on a native slot | `configure_pins_effort_per_slot_and_refuses_it_on_a_native_slot`, and the same name in `cmd::configure::tests`. |
+| the launch banner shows a pinned slot and warns only when the model cannot honor it | `the_launch_banner_shows_a_pinned_slot_and_warns_only_when_the_model_cannot_honor_it`. |
+| status marks a pinned level so it never silently disagrees with the session | `status_marks_a_pinned_level_so_it_never_silently_disagrees_with_the_session`, and `e2e::a_pinned_level_reaches_the_gateway_and_kenari_status_reports_it` from a real session. |
+| kenari update refuses a git checkout | `update_never_replaces_a_source_build` in `tests/cli.rs`. The Rust binary is not an npm install, so it refuses a build from source and points at the installer, not "npm global install". |
+| grok automation copies matching slots and rejects a mismatch | `grok_automation_copies_matching_slots_and_rejects_a_mismatch`. The config keeps `main` only: `subagents` always follows it, and an explicit equal copy is accepted. |
+| all-Kenari Grok launches with only a Kenari login | `all_kenari_grok_launches_with_only_a_kenari_login`. |
+| native Grok still needs a Grok login | `native_grok_still_needs_a_grok_login`. |
+| Grok launch reports overridden Grok environment variables | `grok_launch_reports_overridden_grok_environment_variables`. |
+
+### `contract.test.js`
+
+The three router cases are `kenari-router`'s `tests/contract.rs` (see the router section above). Nothing else is in the file.
+
+### `v2-runtime-supervisor.test.js`
+
+The Claude, Codex and Grok launch cases are in `kenari-harnesses` (the harness section above). The twelve `Claude remap` cases are in `kenari-router`. The rest, which is the launcher, is in `kenari-exec`:
+
+| JS case | Rust test or reason |
+|---|---|
+| binaryCandidates asks for the Windows extensions and leaves POSIX alone | `probe::tests::binary_candidates_asks_for_the_windows_extensions_and_leaves_posix_alone` |
+| resolveBinary prefers the runnable Windows shim over the bare one | `probe::tests::resolve_binary_prefers_the_runnable_windows_shim_over_the_bare_one` |
+| resolveBinary on Windows still accepts a bare name when it is the only candidate | `probe::tests::resolve_binary_on_windows_still_accepts_a_bare_name_when_it_is_the_only_candidate` |
+| spawnTarget routes a script through the interpreter and everything else directly | Retired. R14: a `.cmd` or `.bat` is handed to std `Command` as it is, and std quotes batch arguments itself, so there is no `cmd.exe` line to build or test. Replaced by `probe::tests::a_cmd_shim_in_a_spaced_directory_gets_metacharacters_as_plain_text` (Windows). |
+| a real .cmd shim runs, keeps its arguments and returns its exit code | `probe::tests::a_cmd_shim_in_a_spaced_directory_gets_metacharacters_as_plain_text` (Windows only, still unrun here). |
+| a resize is forwarded on POSIX and withheld on Windows | `launch::tests::a_resize_is_forwarded_on_posix_and_withheld_on_windows` |
+| a resize reaches a POSIX child and never reaches a Windows one | `launch::tests::a_resize_reaches_a_posix_child` (the Windows half is the previous case: the signal is not in the list, so it cannot be sent). |
+| resolveBinary skips excluded wrapper and supervisor returns child exit code | `probe::tests::resolve_binary_skips_excluded_wrapper` and `launch::tests::the_supervisor_returns_the_childs_exit_code`. |
+
+### Cases with no JS ancestor
+
+The JS suite never ran the router, the harness and the CLI together. These do (`tests/e2e.rs`, a fake harness in `examples/fake_harness.rs`, the real binary, `kenari-fakegw` and a second upstream):
+
+- `claude_routes_each_request_by_slot_swaps_only_the_kenari_credential_and_leaves_nothing_behind`
+- `claude_with_every_slot_on_kenari_holds_a_stand_in_credential_and_never_reaches_the_native_provider`
+- `claude_in_bare_mode_gets_the_stand_in_as_an_api_key`
+- `a_pinned_level_reaches_the_gateway_and_kenari_status_reports_it`
+- `a_native_only_claude_needs_no_login_and_keeps_the_exit_code`
+- `a_launch_that_needs_kenari_without_a_login_stops_before_the_harness_starts`
+- `a_model_the_gateway_no_longer_lists_stops_the_launch_and_names_the_fix`
+- `codex_routes_by_model_reads_a_merged_catalog_and_leaves_nothing_behind`
+- `a_native_only_codex_writes_no_catalog_and_does_not_need_kenari`
+- `codex_refuses_an_override_that_would_leave_the_router_before_starting_it`
+- `harnesses_json_never_carries_the_native_codex_catalog`
+
+In `kenari-exec`, `launch/tests/router.rs`: the router runs only while the harness does and its port is closed after (also when the harness exits with an error code, cannot be started, or a value cannot be resolved), the capability token reaches the harness and is demanded, a Kenari request leaves with the key and the attribution header and the effort is recorded, trace lines go to a private file, a router that cannot start fails the launch, a malformed key is refused. In `effort/tests.rs`: the record file (newest first, bounded to eight models, private, tolerant of damage).
+
+Interactive flows, under a pseudo-terminal from `script(1)` (they do nothing when it is missing), in `tests/configure.rs`: `configure_asks_the_claude_roles_then_a_model_and_a_level_for_each_and_saves_them`, `configure_without_a_tool_asks_which_one_unless_only_one_is_installed`, `an_abandoned_prompt_fails_loudly_and_saves_nothing`, `a_launch_of_an_unconfigured_harness_in_a_terminal_configures_it_first_and_then_runs`. With scripted answers, in `cmd/configure/tests.rs`: every flow of the Node CLI's `configureClaude`, `configureCodex`, `configureGrok`, `configureAdvanced` and `pickFixedModel`.
+
+### Behaviour that changed on purpose
+
+- **Role flags need `--yes`.** The Node CLI read them only with `--yes` and ignored them otherwise, which made a typo in a script look honoured. Now it is an error (`role_flags_without_yes_are_refused_not_ignored`). A flag for a slot the harness does not have (`--opus` for Codex) is an error too, where the Node CLI ignored it.
+- **`--model`, `--small-model` and `--effort` are refused for the three slot harnesses**, not ignored: a default model would silently send the main slot to Kenari (`the_model_flags_do_not_apply_to_a_harness_with_a_model_per_slot`).
+- **A native-only launch does not load the model catalog**, so it needs neither a login nor the network (`a_native_only_claude_needs_no_login_and_keeps_the_exit_code`); the Node CLI loaded a cached one when it had it.
+- **`--dry-run` of an unconfigured slot harness** shows the all-native plan instead of asking questions or failing (`a_dry_run_of_an_unconfigured_harness_asks_nothing_and_writes_nothing`).
+- **The model list in the interactive picker follows the preset** (agentic by default) plus the model already chosen, where the Node CLI listed every catalog entry, embeddings and image models included.

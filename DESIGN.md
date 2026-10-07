@@ -339,6 +339,7 @@ kenari <harness> [args…]       launch (shorthand for: kenari run <harness> -- 
 kenari run <harness> [--model m] [--small-model m] [--effort e] [--trace] [--dry-run] [-- args…]
 kenari harnesses [--json]      supported / detected / version vs tested / strategy / tier
 kenari configure <harness>     per-harness options (roles for claude/codex/grok, default models, preset)
+kenari reset [harness]         clear the roles of claude, codex or grok (every one when none is named)
 kenari sync [h…|--all]         re-render persistent configs from the live catalog; rotate key copies
 kenari remove <h…|--all>       undo persistent changes (manifest-driven, drift-aware)
 kenari doctor [h]              versions, drift, endpoint probes per protocol, key validity, PATH shims
@@ -383,7 +384,7 @@ kenari completions <shell>
 
 ```
 config   ~/.config/kenari/config.toml       (macOS: ~/Library/Application Support/kenari, Windows: %APPDATA%\kenari)
-state    ~/.local/state/kenari/             manifest.json, backups/, effort records, trace logs
+state    ~/.local/state/kenari/             manifest.json, backups/, effort.json (the last effort level per model, for status), trace/ (one file per --trace run)
 cache    ~/.cache/kenari/                   catalog.json, harness version probes
 runtime  $XDG_RUNTIME_DIR/kenari/ (or state/run)   overlays, shadow homes. Per process, swept on start
 KENARI_HOME=/path                           puts all four under one dir (containers, tests). Same as today

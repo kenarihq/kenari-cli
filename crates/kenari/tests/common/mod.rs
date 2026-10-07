@@ -433,3 +433,64 @@ fn read_request(stream: &mut std::net::TcpStream) -> Option<Seen> {
 pub fn nothing_listens_at(url: &str) -> bool {
     std::net::TcpStream::connect(url.trim_start_matches("http://")).is_err()
 }
+
+// ---- a terminal ----
+
+/// The output of a command run under a pseudo-terminal, and its exit code.
+pub struct Terminal {
+    pub code: Option<i32>,
+    /// Everything the command wrote, with the terminal's own echo of `input` in it.
+    pub output: String,
+}
+
+/// Whether `script(1)` is there to give a command a terminal.
+pub fn have_a_terminal_tool() -> bool {
+    Path::new("/usr/bin/script").exists()
+}
+
+impl Home {
+    /// `kenari <args>` with a terminal on stdin and stdout, so the interactive flows run,
+    /// answered by `input` (one answer per line). Uses `script(1)`; callers return early
+    /// when [`have_a_terminal_tool`] is false.
+    pub fn in_terminal(&self, bin: &Path, args: &[&str], input: &str) -> Terminal {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        let inner = self.std_command(args);
+        let quote =
+            |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy().replace('\'', "'\\''"));
+        let mut line = quote(inner.get_program());
+        for arg in inner.get_args() {
+            line.push(' ');
+            line.push_str(&quote(arg));
+        }
+        let mut cmd = std::process::Command::new("/usr/bin/script");
+        cmd.args(["-qec", &line, "/dev/null"])
+            .env_clear()
+            .env("PATH", bin)
+            // A terminal turns color on, which would put escape codes into the text.
+            .env("NO_COLOR", "1")
+            .current_dir(self.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // The same variables the plain command would have, so the two cannot drift.
+        for (name, value) in inner.get_envs() {
+            if let (Some(value), true) = (value, name != "PATH") {
+                cmd.env(name, value);
+            }
+        }
+        let mut child = cmd.spawn().expect("cannot start script(1)");
+        let mut stdin = child.stdin.take().unwrap();
+        let input = input.to_string();
+        let feeder = std::thread::spawn(move || {
+            let _ = stdin.write_all(input.as_bytes());
+            // Dropping closes it: a prompt that wants more than was given sees the end.
+        });
+        let out = child.wait_with_output().unwrap();
+        let _ = feeder.join();
+        Terminal {
+            code: out.status.code(),
+            output: String::from_utf8_lossy(&out.stdout).replace('\r', ""),
+        }
+    }
+}

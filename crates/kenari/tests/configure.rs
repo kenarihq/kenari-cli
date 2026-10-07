@@ -1027,3 +1027,123 @@ fn a_dry_run_of_an_unconfigured_harness_asks_nothing_and_writes_nothing() {
     contains(&text, "ANTHROPIC_BASE_URL=<router url>");
     assert!(!home.config_file().exists());
 }
+
+// ---- the interactive flows, under a terminal ----
+
+/// The terminal tests need `script(1)`; without it they do nothing rather than fail.
+macro_rules! need_a_terminal {
+    () => {
+        if !have_a_terminal_tool() {
+            eprintln!("skipped: script(1) is not installed");
+            return;
+        }
+    };
+}
+
+fn system_bin() -> PathBuf {
+    // `script` runs the command through /bin/sh, which finds nothing else it needs.
+    PathBuf::from("/usr/bin:/bin")
+}
+
+#[test]
+fn configure_asks_the_claude_roles_then_a_model_and_a_level_for_each_and_saves_them() {
+    need_a_terminal!();
+    let (home, _gateway) = setup(json!([
+        entry("narrow", Some(json!(["high", "xhigh"]))),
+        entry("plain", None),
+    ]));
+    // advanced? no | roles | sonnet: model 1, effort max | haiku: model 2, effort: Enter
+    let term = home.in_terminal(
+        &system_bin(),
+        &["configure", "claude"],
+        "n\nsonnet,haiku\n1\nmax\n2\n\n",
+    );
+    assert_eq!(term.code, Some(0), "{}", term.output);
+    let out = &term.output;
+    contains(out, "Use advanced claude role configuration? [y/N]:");
+    contains(
+        out,
+        "Claude roles to use Kenari (main, opus, sonnet, haiku, fable, subagents) [Enter = none]:",
+    );
+    contains(
+        out,
+        "claude: sonnet effort [Enter = let the session decide; high, xhigh]:",
+    );
+    contains(
+        out,
+        "claude: haiku effort [Enter = let the session decide; gateway reports no capability]:",
+    );
+    contains(out, "ok: routing configuration saved");
+    let table = config(&home);
+    let roles = &table["harness"]["claude"]["roles"];
+    assert_eq!(roles["sonnet"]["model"].as_str(), Some("narrow"));
+    assert_eq!(roles["sonnet"]["effort"].as_str(), Some("max"));
+    assert_eq!(roles["haiku"]["model"].as_str(), Some("plain"));
+    assert!(roles["haiku"].get("effort").is_none());
+    assert_eq!(roles["main"].as_str(), Some("native"));
+}
+
+#[test]
+fn configure_without_a_tool_asks_which_one_unless_only_one_is_installed() {
+    need_a_terminal!();
+    let (home, _gateway) = setup(json!([entry("narrow", None)]));
+    // One tool installed: no question, straight to its own.
+    let one = home.bin_with_script("claude", "exit 0");
+    let term = home.in_terminal(&one, &["configure"], "n\nnone\n");
+    assert_eq!(term.code, Some(0), "{}", term.output);
+    lacks(&term.output, "Configure which tool?");
+    contains(&term.output, "Claude roles to use Kenari");
+    assert!(config(&home)["harness"].get("claude").is_some());
+
+    // Two installed: the question, with all of them as the default.
+    let both = home.bin_with_fakes(&["claude", "codex"]);
+    let term = home.in_terminal(
+        &both,
+        &["configure"],
+        // All | claude: not advanced, no roles | codex: not advanced, picker, not
+        // independent | grok: native
+        "\nn\nnone\nn\n\nn\n\n",
+    );
+    assert_eq!(term.code, Some(0), "{}", term.output);
+    contains(&term.output, "Configure which tool?");
+    contains(&term.output, "4) All");
+    contains(&term.output, "pick [Enter = 4]");
+    let table = config(&home);
+    assert_eq!(
+        table["harness"]["codex"]["roles"]["main"].as_str(),
+        Some("picker")
+    );
+    assert_eq!(
+        table["harness"]["codex"]["roles"]["review"].as_str(),
+        Some("inherit")
+    );
+}
+
+#[test]
+fn an_abandoned_prompt_fails_loudly_and_saves_nothing() {
+    need_a_terminal!();
+    let (home, _gateway) = setup(json!([entry("narrow", None)]));
+    let bin = home.bin_with_script("claude", "exit 0");
+    // The input ends after the first answer.
+    let term = home.in_terminal(&bin, &["configure", "claude"], "n\n");
+    assert_eq!(term.code, Some(1), "{}", term.output);
+    contains(&term.output, "no answer: the input was closed");
+    assert!(!home.config_file().exists());
+}
+
+#[test]
+fn a_launch_of_an_unconfigured_harness_in_a_terminal_configures_it_first_and_then_runs() {
+    need_a_terminal!();
+    let (home, _gateway) = setup(json!([entry("narrow", None)]));
+    let marker = home.path().join("ran");
+    let bin = home.bin_with_script("claude", &format!(": > {}\nexit 3", marker.display()));
+    let term = home.in_terminal(&bin, &["claude"], "n\nnone\n");
+    // The harness's own exit code, after the questions.
+    assert_eq!(term.code, Some(3), "{}", term.output);
+    contains(&term.output, "ok: routing configuration saved");
+    assert!(marker.exists(), "the harness ran after the questions");
+    assert_eq!(
+        config(&home)["harness"]["claude"]["roles"]["main"].as_str(),
+        Some("native")
+    );
+}
