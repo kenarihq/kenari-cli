@@ -40,6 +40,11 @@ toml_edit = "0.25"
 # serde_yaml is archived; serde_yaml_ng is the maintained fork.
 serde_yaml_ng = "0.10"
 proptest = "1"
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
+signal-hook = "0.4"
+fs4 = "1"
+junction = "2"
+dunce = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
