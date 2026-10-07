@@ -382,7 +382,12 @@ pub fn roles_from_flags(harness: &dyn Harness, flags: &Flags) -> Result<Roles> {
             continue;
         };
         let mut role = parse_role_value(harness, slot, value)?;
-        if let Some(level) = flags.efforts.get(slot.name) {
+        // A slot that follows main has no level of its own; see below.
+        let own_level = flags
+            .efforts
+            .get(slot.name)
+            .filter(|_| !routing::follows_main(id, slot.name));
+        if let Some(level) = own_level {
             let Role::Model { effort, .. } = &mut role else {
                 return Err(Error::msg(format!(
                     "--{0}-effort needs --{0} set to a kenari/<model-id>",
@@ -401,6 +406,7 @@ pub fn roles_from_flags(harness: &dyn Harness, flags: &Flags) -> Result<Roles> {
     }
     for slot in &all {
         if routing::follows_main(id, slot.name) {
+            apply_follower_effort(harness, slot.name, flags, &mut roles)?;
             // An explicit copy is accepted, so a command line written for the Node CLI
             // still works. A different one is a mistake worth naming; no copy is saved.
             match roles.remove(slot.name) {
@@ -416,6 +422,44 @@ pub fn roles_from_flags(harness: &dyn Harness, flags: &Flags) -> Result<Roles> {
         }
     }
     Ok(roles)
+}
+
+/// `--<slot>-effort` for a slot that follows main (R41). Such a slot inherits main's
+/// model and its level, so the flag is not a setting of its own: it sets main's level
+/// when main has none, and is refused when it would disagree with the one main has or
+/// when main is not a Kenari model. It used to be accepted and dropped without a word.
+fn apply_follower_effort(
+    harness: &dyn Harness,
+    slot: &str,
+    flags: &Flags,
+    roles: &mut Roles,
+) -> Result<()> {
+    let Some(level) = flags.efforts.get(slot) else {
+        return Ok(());
+    };
+    let id = harness.meta().id;
+    let name = harness.meta().name;
+    let level = level.trim();
+    if level.is_empty() {
+        return Err(Error::msg(format!(
+            "--{slot}-effort needs a level, for example max"
+        )));
+    }
+    match roles.get_mut("main") {
+        Some(Role::Model { effort, .. }) => match effort {
+            None => {
+                *effort = Some(level.to_string());
+                Ok(())
+            }
+            Some(current) if current == level => Ok(()),
+            Some(current) => Err(Error::msg(format!(
+                "--{slot}-effort {level} conflicts with --main-effort {current}: {name} {slot} inherit the parent model and its level, so {id} has one level. Use --main-effort only"
+            ))),
+        },
+        _ => Err(Error::msg(format!(
+            "--{slot}-effort needs --main set to a kenari/<model-id>: {name} {slot} inherit main's model and level"
+        ))),
+    }
 }
 
 /// Whether two roles pick the same thing: the same words, or the same model. The pinned

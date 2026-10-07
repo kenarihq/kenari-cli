@@ -350,6 +350,58 @@ fn grok_automation_copies_matching_slots_and_rejects_a_mismatch() {
     contains(&stderr(&out), "inherit the parent model");
 }
 
+// R41: Grok's subagents inherit main's model and its effort, so `--subagents-effort` is
+// not a setting of its own. It used to be accepted and dropped without a word. It now
+// sets main's effort when main has none, and is refused when it would disagree.
+#[test]
+fn grok_subagents_effort_applies_to_main_when_main_has_none() {
+    let (home, _gateway) = setup(json!([glm()]));
+    for extra in [
+        vec!["--subagents-effort", "high"],
+        vec!["--subagents", "kenari/glm-5-2", "--subagents-effort", "high"],
+        // Agreeing with main is not a conflict.
+        vec!["--main-effort", "high", "--subagents-effort", "high"],
+    ] {
+        let mut args = vec!["configure", "grok", "--main", "kenari/glm-5-2", "--yes"];
+        args.extend_from_slice(&extra);
+        let out = home.kenari(&args).assert().success();
+        let table = config(&home);
+        let roles = table["harness"]["grok"]["roles"].as_table().unwrap();
+        assert_eq!(roles["main"]["effort"].as_str(), Some("high"), "{extra:?}");
+        assert!(roles.get("subagents").is_none(), "{extra:?}");
+        contains(&stdout(&out), "main         kenari/glm-5-2");
+    }
+}
+
+#[test]
+fn grok_subagents_effort_that_disagrees_with_main_is_refused_and_nothing_is_written() {
+    let (home, _gateway) = setup(json!([glm()]));
+    let out = home
+        .kenari(&[
+            "configure", "grok", "--main", "kenari/glm-5-2", "--main-effort", "xhigh",
+            "--subagents-effort", "high", "--yes",
+        ])
+        .assert()
+        .failure()
+        .code(1);
+    let err = stderr(&out);
+    contains(&err, "--subagents-effort");
+    contains(&err, "inherit");
+    contains(&err, "--main-effort");
+    assert!(!home.config_file().exists());
+
+    // Nothing to apply it to: main is not a Kenari model.
+    let out = home
+        .kenari(&[
+            "configure", "grok", "--main", "native", "--subagents-effort", "high", "--yes",
+        ])
+        .assert()
+        .failure()
+        .code(1);
+    contains(&stderr(&out), "--subagents-effort");
+    assert!(!home.config_file().exists());
+}
+
 // ---- status ----
 
 #[test]
