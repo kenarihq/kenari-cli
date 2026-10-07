@@ -1,7 +1,7 @@
 //! Goose. DESIGN.md §13: ShadowHome with an owned `custom_providers/kenari.json`.
 //!
 //! Goose finds custom providers as `*.json` files in `<config dir>/custom_providers/`.
-//! The plan owns one file there (two when some models go over Messages) and starts Goose
+//! The plan owns one file there per wire in use (up to three) and starts Goose
 //! with `GOOSE_PROVIDER` and `GOOSE_MODEL` pointing at it, so the user's own config,
 //! providers, sessions and extensions are untouched: the config directory is a mirror of
 //! the real one made of links (DESIGN.md §5.4) with the owned files added, and the key is
@@ -13,20 +13,32 @@
 //! (`<root>/config`, `<root>/data`, `<root>/state`, and `<root>/.agents`). That is exactly
 //! one mirrored directory when the user already sets `GOOSE_PATH_ROOT`, and the plan then
 //! mirrors that root. Without it Goose keeps the three apart (on Linux and macOS
-//! `~/.config/goose`, `~/.local/share/goose` and `~/.local/state/goose`), and one
-//! `ShadowSpec::real` cannot mirror three unrelated directories: a `GOOSE_PATH_ROOT`
-//! shadow would start Goose with no sessions and no history. So on Linux and macOS the
-//! plan moves only the config, through `XDG_CONFIG_HOME` (Goose derives its config dir
-//! from it; verified with 1.53.0, `docs/smoke/goose.md`): the shadow mirrors the real
-//! `$XDG_CONFIG_HOME` and sessions and logs stay where they are. On Windows Goose's
-//! three directories sit under one `%APPDATA%\Block\goose`, which `GOOSE_PATH_ROOT`
-//! mirrors; Goose's `~/.agents` (skills, plugins) is then not visible in the session, and
-//! that case has not been run (no Windows host).
+//! `~/.config/goose`, `~/.local/share/goose` and `~/.local/state/goose`), and a shadow is
+//! a mirror of one real directory, so a `GOOSE_PATH_ROOT` shadow would start Goose with no
+//! sessions and no history, and several shadows (R63) cannot be made siblings under one
+//! root. Goose reads each of the three from its own XDG variable instead, so on Linux and
+//! macOS the plan moves only the config, through `XDG_CONFIG_HOME` (Goose derives its
+//! config dir from it; verified with 1.53.0, `docs/smoke/goose.md`): the one shadow mirrors
+//! the real `$XDG_CONFIG_HOME`, and `XDG_DATA_HOME` and `XDG_STATE_HOME` stay the user's, so
+//! sessions and logs stay where they are and no second shadow is needed. What a session or
+//! one of its tools creates in the mirror is written back by the executor (R10). On Windows
+//! Goose's three directories sit under one `%APPDATA%\Block\goose`, which `GOOSE_PATH_ROOT`
+//! mirrors; Goose's `~/.agents` (skills, plugins) is not under it, so it is not visible in
+//! the session, and that case has not been run (no Windows host).
 //!
 //! The Env-only fallback needs no files and gives up the model list and metadata (see
 //! [`Goose::guide`]).
 //!
 //! # Per model
+//!
+//! # The wire is set by the plan, not guessed by Goose
+//!
+//! Goose's `openai` engine chooses Chat or Responses by the model's name unless the
+//! provider sets `base_path` (gc F3, [`CHAT_PATH`]), so a `gpt-5-4-mini` that the gateway
+//! serves over Chat only would have been sent to `/v1/responses`. Each provider file
+//! therefore names its path (and its origin as `base_url`, since a `base_path` replaces
+//! the path of the URL): `kenari` is Chat, `kenari-responses` is Responses, and the
+//! models a provider lists are exactly the ones Kenari picked that wire for.
 //!
 //! Goose's custom-provider schema has `context_limit` and `reasoning` and nothing for
 //! images, output limit, tools or documents: image support comes from Goose's own
@@ -37,14 +49,14 @@
 //! | `id` | `name` |
 //! | `context` | `context_limit` |
 //! | `reasoning` | `reasoning` |
-//! | protocol | provider file: `kenari` (`engine: openai`, `base_url` ends in `/v1`) for Chat, `kenari-messages` (`engine: anthropic`, root URL) for Anthropic's models |
+//! | protocol | provider file: `kenari` (`engine: openai`, `base_path` Chat) for Chat, `kenari-responses` (`engine: openai`, `base_path` Responses) for the models only served over Responses and OpenAI's own, `kenari-messages` (`engine: anthropic`, root URL) for Anthropic's models |
 //! | attribution | provider `headers` |
 
 use std::path::{Path, PathBuf};
 
 use kenari_core::endpoint::Gateway;
 use kenari_core::paths::Os;
-use kenari_core::{ModelSpec, Protocol};
+use kenari_core::{ModelSpec, Protocol, UrlStyle};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
@@ -57,7 +69,7 @@ use kenari_plan::{
 use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
 use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_level, effort_use, header_map, left_out_notice,
-    pretty, reasons, select, EffortUse, KEY_ENV,
+    pretty, reasons, select, EffortUse, CHAT_FIRST, KEY_ENV,
 };
 
 pub struct Goose;
@@ -77,6 +89,20 @@ static META: Meta = Meta {
 /// The provider ids, which are also the file names under `custom_providers/`.
 const OPENAI_PROVIDER: &str = "kenari";
 const MESSAGES_PROVIDER: &str = "kenari-messages";
+const RESPONSES_PROVIDER: &str = "kenari-responses";
+
+/// The `base_path` of the Chat provider. Goose's `openai` engine picks Responses for
+/// `o3` and `gpt-5*` model names whenever the path is unset or exactly the default
+/// `v1/chat/completions` (observed on 1.53.0, `docs/smoke/goose.md`), which a model the
+/// gateway serves over Chat only cannot take. Any other path is used as it is, so the
+/// plan writes the default with an empty query appended: the request is still
+/// `POST /v1/chat/completions`, and the engine is no longer left to guess from the
+/// model's name.
+const CHAT_PATH: &str = "v1/chat/completions?";
+
+/// The `base_path` of the Responses provider: the engine speaks Responses for every
+/// model of it, whatever its name.
+const RESPONSES_PATH: &str = "v1/responses";
 
 /// R61. Goose 1.53.0 (`goose run --help`, the CLI commands guide): `--provider` names
 /// another provider than the one the plan sets in `GOOSE_PROVIDER` (the flag overrides the
@@ -100,9 +126,27 @@ enum Mode {
     XdgConfig { real: PathBuf },
 }
 
+/// Whether Goose, running on `os`, reads `path` as an absolute directory. It is decided by
+/// the text and the OS the plan is for, not by the host that builds it: `Path::is_absolute`
+/// follows the host, so a plan built for Windows on Linux rejected `C:\data` and a native
+/// Windows run rejected a `/data/goose` meant for another OS. On Windows that is a drive
+/// letter with a separator, or a UNC path; elsewhere a leading slash.
+fn is_absolute(os: Os, path: &str) -> bool {
+    match os {
+        Os::Windows => {
+            let b = path.as_bytes();
+            let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':';
+            (drive && matches!(b[2], b'\\' | b'/'))
+                || path.starts_with("\\\\")
+                || path.starts_with("//")
+        }
+        Os::Linux | Os::MacOs => path.starts_with('/'),
+    }
+}
+
 impl Mode {
     fn of(os: Os, home: &Path, get: &dyn Fn(&str) -> Option<String>) -> Mode {
-        let absolute = |name: &str| get(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        let absolute = |name: &str| get(name).filter(|p| is_absolute(os, p)).map(PathBuf::from);
         // Goose ignores a relative `GOOSE_PATH_ROOT` and so does this.
         if let Some(root) = absolute("GOOSE_PATH_ROOT") {
             return Mode::PathRoot { real: root };
@@ -164,6 +208,7 @@ impl Harness for Goose {
         &[
             kenari_core::Protocol::OpenAiChat,
             kenari_core::Protocol::AnthropicMessages,
+            kenari_core::Protocol::OpenAiResponses,
         ]
     }
 
@@ -212,7 +257,7 @@ impl Harness for Goose {
             shared,
             META.name,
             self.protocols(),
-            &|_| crate::gwmodel::CHAT_FIRST.to_vec(),
+            &protocol_order,
             &[("model", shared.choices.model.as_deref())],
         )?
         .require_any(META.name)?;
@@ -228,9 +273,16 @@ impl Harness for Goose {
         };
         let mut files = Vec::new();
         let chat = of(Protocol::OpenAiChat);
+        let responses = of(Protocol::OpenAiResponses);
         let messages = of(Protocol::AnthropicMessages);
         for (name, display, protocol, models) in [
             (OPENAI_PROVIDER, "Kenari", Protocol::OpenAiChat, &chat),
+            (
+                RESPONSES_PROVIDER,
+                "Kenari (Responses)",
+                Protocol::OpenAiResponses,
+                &responses,
+            ),
             (
                 MESSAGES_PROVIDER,
                 "Kenari (Messages)",
@@ -259,7 +311,8 @@ impl Harness for Goose {
 
         let provider = match default_protocol {
             Protocol::AnthropicMessages => MESSAGES_PROVIDER,
-            Protocol::OpenAiChat | Protocol::OpenAiResponses => OPENAI_PROVIDER,
+            Protocol::OpenAiResponses => RESPONSES_PROVIDER,
+            Protocol::OpenAiChat => OPENAI_PROVIDER,
         };
         let mut plan = LaunchPlan::new(program(cx.detection, "goose"))
             .args(cx.args.iter().cloned())
@@ -323,15 +376,17 @@ impl Harness for Goose {
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
         let chat = base_url(cx.gateway, Protocol::OpenAiChat);
+        let origin = cx.gateway.origin();
         let steps = vec![
-            "Run Goose through kenari: kenari goose. It adds a custom provider file (kenari, and kenari-messages for Claude models) to a mirror of your Goose config directory, with the key by reference (api_key_env KENARI_API_KEY), and starts Goose with GOOSE_PROVIDER and GOOSE_MODEL set. Your own config, sessions and extensions are unchanged.".to_string(),
-            "Goose runs one provider at a time. kenari starts on kenari for most models and on kenari-messages when the default is one of Anthropic's models, so /model lists the models of that provider; the other is available through goose configure.".to_string(),
+            "Run Goose through kenari: kenari run goose. It adds custom provider files (kenari for Chat Completions, kenari-responses for the models served over Responses, kenari-messages for Claude models) to a mirror of your Goose config directory, with the key by reference (api_key_env KENARI_API_KEY), and starts Goose with GOOSE_PROVIDER and GOOSE_MODEL set. Your own config, sessions and extensions are unchanged.".to_string(),
+            "Goose runs one provider at a time. kenari starts on the provider of the default model, so /model lists the models of that provider; the others are available through goose configure.".to_string(),
             "Without kenari, per process and with no files (no model list, no context or reasoning metadata, Chat Completions only):".to_string(),
             format!(
                 "  GOOSE_PROVIDER=openai GOOSE_MODEL=<id> OPENAI_BASE_URL={chat} OPENAI_API_KEY=\"$KENARI_API_KEY\" goose session"
             ),
+            "Goose's openai engine chooses Responses by itself for the o-series and gpt-5 and later model names, whatever the gateway serves them over; a model Kenari only serves over Chat Completions needs the provider file below, whose base_path fixes the wire.".to_string(),
             format!(
-                "Persistently, save the provider file as custom_providers/kenari.json in Goose's config directory: {{\"name\": \"kenari\", \"engine\": \"openai\", \"display_name\": \"Kenari\", \"api_key_env\": \"KENARI_API_KEY\", \"base_url\": \"{chat}\", \"dynamic_models\": false, \"models\": [{{\"name\": \"<id>\", \"context_limit\": 200000}}]}}. The desktop app lists it under Custom Providers."
+                "Persistently, save the provider file as custom_providers/kenari.json in Goose's config directory: {{\"name\": \"kenari\", \"engine\": \"openai\", \"display_name\": \"Kenari\", \"api_key_env\": \"KENARI_API_KEY\", \"base_url\": \"{origin}\", \"base_path\": \"{CHAT_PATH}\", \"dynamic_models\": false, \"models\": [{{\"name\": \"<id>\", \"context_limit\": 200000}}]}}. A base_path replaces the path of base_url; for Responses use base_path \"{RESPONSES_PATH}\". The desktop app lists it under Custom Providers."
             ),
             "Goose has no field for image or document support, so it decides images from its own model catalog by name.".to_string(),
         ];
@@ -367,7 +422,24 @@ pub fn render_provider(
     provider.insert("engine".into(), json!(engine));
     provider.insert("display_name".into(), json!(display_name));
     provider.insert("api_key_env".into(), json!(KEY_ENV));
-    provider.insert("base_url".into(), json!(base_url(gateway, protocol)));
+    match protocol {
+        // A `base_path` replaces the path of the URL, so the URL is the origin and the
+        // path is the plan's own.
+        Protocol::OpenAiChat | Protocol::OpenAiResponses => {
+            provider.insert(
+                "base_url".into(),
+                json!(gateway.base_url(protocol, UrlStyle::Root)),
+            );
+            let path = match protocol {
+                Protocol::OpenAiResponses => RESPONSES_PATH,
+                _ => CHAT_PATH,
+            };
+            provider.insert("base_path".into(), json!(path));
+        }
+        Protocol::AnthropicMessages => {
+            provider.insert("base_url".into(), json!(base_url(gateway, protocol)));
+        }
+    }
     provider.insert("requires_auth".into(), json!(true));
     provider.insert("supports_streaming".into(), json!(true));
     provider.insert("dynamic_models".into(), json!(false));
@@ -379,6 +451,31 @@ pub fn render_provider(
         Value::Array(models.iter().map(|m| render_model(m)).collect()),
     );
     Value::Object(provider)
+}
+
+/// What Goose is best at per model: the OpenAI families its own engine sends over
+/// Responses when it chooses by name (`o1`, `o3`, `o4-mini`, `gpt-5*`, `gpt-6*`; observed on
+/// 1.53.0, and `gpt-4*`, `gpt-oss-*` and the rest stay on Chat) go over Responses when
+/// the gateway serves them so, which keeps what worked before the plan set the path
+/// itself. Everything else goes over Chat Completions, and Anthropic's own models take
+/// Messages by the shared rule. A family this misses simply goes over Chat, which the
+/// plan's `base_path` makes certain.
+fn protocol_order(spec: &ModelSpec) -> Vec<Protocol> {
+    let id = spec.id.as_str();
+    let reasoning_family = id.starts_with("gpt-5")
+        || id.starts_with("gpt-6")
+        || id
+            .strip_prefix('o')
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    if spec.owned_by.as_deref() == Some("openai") && reasoning_family {
+        vec![
+            Protocol::OpenAiResponses,
+            Protocol::OpenAiChat,
+            Protocol::AnthropicMessages,
+        ]
+    } else {
+        CHAT_FIRST.to_vec()
+    }
 }
 
 /// One `models` entry (Goose's `ModelInfo`).

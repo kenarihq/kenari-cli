@@ -60,7 +60,8 @@ expression: "view(&launch(&w, &[]))"
               "engine": "openai",
               "display_name": "Kenari",
               "api_key_env": "KENARI_API_KEY",
-              "base_url": "http://127.0.0.1:8123/v1",
+              "base_url": "http://127.0.0.1:8123",
+              "base_path": "v1/chat/completions?",
               "requires_auth": true,
               "supports_streaming": true,
               "dynamic_models": false,
@@ -143,56 +144,6 @@ expression: "view(&launch(&w, &[]))"
                 {
                   "name": "glm-5-3-flash",
                   "context_limit": 1000000,
-                  "reasoning": true
-                },
-                {
-                  "name": "gpt-5-4",
-                  "context_limit": 1050000,
-                  "reasoning": true
-                },
-                {
-                  "name": "gpt-5-4-mini",
-                  "context_limit": 272000,
-                  "reasoning": true
-                },
-                {
-                  "name": "gpt-5-5",
-                  "context_limit": 272000,
-                  "reasoning": true
-                },
-                {
-                  "name": "gpt-5-6-luna",
-                  "context_limit": 872000,
-                  "reasoning": true
-                },
-                {
-                  "name": "gpt-5-6-sol",
-                  "context_limit": 872000,
-                  "reasoning": true
-                },
-                {
-                  "name": "gpt-5-6-terra",
-                  "context_limit": 872000,
-                  "reasoning": true
-                },
-                {
-                  "name": "gpt-6-1-sol",
-                  "context_limit": 1050000,
-                  "reasoning": true
-                },
-                {
-                  "name": "gpt-6-astra",
-                  "context_limit": 1050000,
-                  "reasoning": true
-                },
-                {
-                  "name": "gpt-6-luna",
-                  "context_limit": 872000,
-                  "reasoning": true
-                },
-                {
-                  "name": "gpt-6-sol",
-                  "context_limit": 1050000,
                   "reasoning": true
                 },
                 {
@@ -380,6 +331,78 @@ expression: "view(&launch(&w, &[]))"
                 {
                   "name": "step-3-7-flash:free",
                   "context_limit": 262144,
+                  "reasoning": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "rel": "goose/custom_providers/kenari-responses.json",
+          "content": {
+            "kind": "replace",
+            "contents": {
+              "name": "kenari-responses",
+              "engine": "openai",
+              "display_name": "Kenari (Responses)",
+              "api_key_env": "KENARI_API_KEY",
+              "base_url": "http://127.0.0.1:8123",
+              "base_path": "v1/responses",
+              "requires_auth": true,
+              "supports_streaming": true,
+              "dynamic_models": false,
+              "headers": {
+                "X-Kenari-Client": "kenari/0.1.0 goose/1.53.0"
+              },
+              "models": [
+                {
+                  "name": "gpt-5-4",
+                  "context_limit": 1050000,
+                  "reasoning": true
+                },
+                {
+                  "name": "gpt-5-4-mini",
+                  "context_limit": 272000,
+                  "reasoning": true
+                },
+                {
+                  "name": "gpt-5-5",
+                  "context_limit": 272000,
+                  "reasoning": true
+                },
+                {
+                  "name": "gpt-5-6-luna",
+                  "context_limit": 872000,
+                  "reasoning": true
+                },
+                {
+                  "name": "gpt-5-6-sol",
+                  "context_limit": 872000,
+                  "reasoning": true
+                },
+                {
+                  "name": "gpt-5-6-terra",
+                  "context_limit": 872000,
+                  "reasoning": true
+                },
+                {
+                  "name": "gpt-6-1-sol",
+                  "context_limit": 1050000,
+                  "reasoning": true
+                },
+                {
+                  "name": "gpt-6-astra",
+                  "context_limit": 1050000,
+                  "reasoning": true
+                },
+                {
+                  "name": "gpt-6-luna",
+                  "context_limit": 872000,
+                  "reasoning": true
+                },
+                {
+                  "name": "gpt-6-sol",
+                  "context_limit": 1050000,
                   "reasoning": true
                 }
               ]
