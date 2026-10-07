@@ -13,6 +13,19 @@ kenari-plan.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 http = "1"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
+# TLS to the gateway and to native providers: rustls with the bundled webpki roots and
+# the ring provider. No OpenSSL, no system trust store, so the static musl builds work.
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "webpki-tokio", "tls12"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+getrandom.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util"] }
 
 [lints]
 workspace = true
