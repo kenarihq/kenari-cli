@@ -1,0 +1,188 @@
+//! Launch plans: strategies Env, Flags, Overlay, ShadowHome and Router (DESIGN.md
+//! §5.1–§5.5). Everything lives for one process and is cleaned up after it.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+use crate::install::{Edit, Format};
+
+/// Names a temp file inside one plan, so args and env can point at its path before
+/// the executor has created it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub struct TempId(pub &'static str);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "kind", content = "value")]
+pub enum Program {
+    /// Resolved by detection. Preferred.
+    Path(PathBuf),
+    /// Resolved on PATH by the launcher, skipping kenari's own shims.
+    Name(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "kind", content = "value")]
+pub enum Arg {
+    Lit(String),
+    /// The absolute path of a temp file in this plan.
+    TempPath(TempId),
+    /// The absolute path of the shadow home.
+    ShadowHome,
+}
+
+/// A value for a child environment variable. The key itself never appears in a plan:
+/// `Key` is substituted by the executor, so plans can be printed and snapshotted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "kind", content = "value")]
+pub enum EnvValue {
+    Lit(String),
+    /// The Kenari key.
+    Key,
+    TempPath(TempId),
+    ShadowHome,
+    /// `http://127.0.0.1:<port>` of the router, plus `suffix` (e.g. `/v1`).
+    RouterUrl { suffix: &'static str },
+    /// The router capability token, for harnesses that can send a custom header.
+    RouterToken,
+    /// A random stand-in credential for tools that insist on their own key. Never
+    /// equal to the Kenari key; the router swaps it on the way out.
+    StandIn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TempFile {
+    pub id: TempId,
+    /// File name inside the per-process runtime dir, e.g. `settings.json`.
+    pub name: String,
+    /// May contain [`crate::install::KEY_PLACEHOLDER`] when a format cannot reference
+    /// an env var; the executor substitutes it and keeps the file 0600.
+    pub contents: String,
+}
+
+/// DESIGN.md §5.4: a mirror of the harness's real home made of links, with only
+/// `files` replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShadowSpec {
+    /// The real directory being mirrored, e.g. `~/.pi/agent`. May not exist yet.
+    pub real: PathBuf,
+    pub files: Vec<ShadowFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShadowFile {
+    /// Relative to the home, e.g. `models.json` or `config/custom_providers/kenari.json`.
+    pub rel: PathBuf,
+    pub content: ShadowContent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "kind")]
+pub enum ShadowContent {
+    /// Write exactly this. Use for files kenari owns entirely.
+    Replace { contents: String },
+    /// Parse the user's real file (or start empty when it is missing), apply `edits`,
+    /// write the result. Comments may be lost: this is a temporary copy.
+    Merge { format: Format, edits: Vec<Edit> },
+    /// Crush's `crushrc` is a Bash script: write `source <real file>` (when it exists)
+    /// followed by `append`.
+    ShellAppend { append: String },
+}
+
+/// DESIGN.md §5.5. Present only when the harness needs mixed routing, catalog
+/// rewriting, or `kenari trace`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RouterSpec {
+    /// Where non-Kenari requests go (Anthropic, OpenAI, xAI, ChatGPT backend), or
+    /// None when every request is Kenari's.
+    pub native_base: Option<String>,
+    /// Gateway base the router forwards Kenari requests to.
+    pub kenari_base: String,
+    /// The router hook set, by id (`claude`, `codex`, `grok`, `passthrough`), plus its
+    /// serialized configuration. Resolved by `kenari-router`.
+    pub hooks: &'static str,
+    pub hooks_config: serde_json::Value,
+    /// Require `X-Kenari-Capability: <token>` on every request.
+    pub capability_token: bool,
+    /// Log requests and responses locally (redacted) for `kenari trace`.
+    pub trace: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+}
+
+/// Printed to stderr before the harness takes the terminal, never after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    pub level: NoticeLevel,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaunchPlan {
+    pub program: Program,
+    pub args: Vec<Arg>,
+    pub env_set: Vec<(String, EnvValue)>,
+    pub env_remove: Vec<String>,
+    pub temp_files: Vec<TempFile>,
+    pub shadow_home: Option<ShadowSpec>,
+    pub router: Option<RouterSpec>,
+    pub notices: Vec<Notice>,
+}
+
+impl LaunchPlan {
+    pub fn new(program: Program) -> LaunchPlan {
+        LaunchPlan {
+            program,
+            args: Vec::new(),
+            env_set: Vec::new(),
+            env_remove: Vec::new(),
+            temp_files: Vec::new(),
+            shadow_home: None,
+            router: None,
+            notices: Vec::new(),
+        }
+    }
+
+    pub fn arg(mut self, value: impl Into<String>) -> Self {
+        self.args.push(Arg::Lit(value.into()));
+        self
+    }
+
+    pub fn args<I, S>(mut self, values: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.args.extend(values.into_iter().map(|v| Arg::Lit(v.into())));
+        self
+    }
+
+    pub fn env(mut self, name: impl Into<String>, value: EnvValue) -> Self {
+        self.env_set.push((name.into(), value));
+        self
+    }
+
+    pub fn env_lit(self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env(name, EnvValue::Lit(value.into()))
+    }
+
+    pub fn unset(mut self, name: impl Into<String>) -> Self {
+        self.env_remove.push(name.into());
+        self
+    }
+
+    pub fn temp(mut self, id: TempId, name: impl Into<String>, contents: impl Into<String>) -> Self {
+        self.temp_files.push(TempFile { id, name: name.into(), contents: contents.into() });
+        self
+    }
+
+    pub fn notice(mut self, level: NoticeLevel, text: impl Into<String>) -> Self {
+        self.notices.push(Notice { level, text: text.into() });
+        self
+    }
+}

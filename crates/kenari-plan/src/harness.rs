@@ -1,0 +1,158 @@
+use std::path::PathBuf;
+
+use semver::{Version, VersionReq};
+use serde::Serialize;
+
+use crate::{InstallCx, InstallPlan, LaunchCx, LaunchPlan, OptionSchema, Probe};
+
+/// What kind of thing the harness is. Decides which strategies make sense.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    /// A terminal program kenari can launch.
+    Cli,
+    /// An editor extension (VS Code, JetBrains). Nothing to wrap.
+    Extension,
+    /// A standalone editor or desktop app (Zed, Cursor, Warp).
+    App,
+    /// A long-running daemon (OpenClaw).
+    Daemon,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Lifecycle {
+    Active,
+    /// Still works, slow or no releases (Aider).
+    Maintenance,
+    /// Repo archived or product frozen (Continue). Kept working, never extended.
+    Archived,
+    /// Shut down. Listed only so `kenari harnesses` can say so and suggest an alternative.
+    Dead,
+}
+
+/// DESIGN.md §13. Tier 1: launch plus full canary. Tier 2: persistent plus
+/// file-level canary. Tier 3: guided only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tier {
+    One,
+    Two,
+    Three,
+    Unsupported,
+}
+
+/// The delivery taxonomy, in preference order. DESIGN.md §5. The executor picks the
+/// highest-ranked strategy that is allowed for the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Strategy {
+    Env,
+    Flags,
+    Overlay,
+    ShadowHome,
+    Router,
+    OwnedFile,
+    ToolCommand,
+    PatchedFile,
+    DeepLink,
+    Manual,
+}
+
+impl Strategy {
+    /// Strategies 1–5 live only for one process.
+    pub fn is_launch(self) -> bool {
+        self <= Strategy::Router
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Meta {
+    /// Lowercase, `[a-z0-9-]`, never equal to a kenari subcommand (enforced by a test
+    /// in the CLI crate). This is what users type: `kenari <id>`.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub kind: Kind,
+    pub lifecycle: Lifecycle,
+    pub tier: Tier,
+    pub homepage: &'static str,
+    /// The upstream page that documents custom providers, for `doctor` and the guide.
+    pub provider_docs: &'static str,
+    /// For `Dead` and `Unsupported`: what to use instead.
+    pub alternative: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Detection {
+    pub installed: bool,
+    pub binary: Option<PathBuf>,
+    pub version: Option<Version>,
+    /// Raw `--version` output when it could not be parsed as semver.
+    pub version_raw: Option<String>,
+    /// Config files the harness reads, existing or not, for `doctor` and `status`.
+    pub config_paths: Vec<PathBuf>,
+}
+
+/// The text shown for the Manual strategy, and in `doctor` for every harness.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Guide {
+    pub steps: Vec<String>,
+    pub links: Vec<(String, String)>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlanError {
+    #[error("{harness} cannot be launched by kenari: {reason}")]
+    LaunchUnsupported { harness: &'static str, reason: String },
+    #[error("{harness} has no persistent setup: {reason}")]
+    InstallUnsupported { harness: &'static str, reason: String },
+    /// A model or option the user asked for does not fit this harness.
+    #[error("{0}")]
+    Invalid(String),
+    /// The installed version is outside the supported range.
+    #[error("{harness} {found} is not supported (needs {required}). {hint}")]
+    Version { harness: &'static str, found: Version, required: VersionReq, hint: String },
+}
+
+/// One supported coding tool. See DESIGN.md §6.3 and `crates/kenari-harnesses` for
+/// implementations. Every method is pure: no filesystem, no network, no processes.
+/// Anything a harness needs to know about the machine comes through [`Probe`]
+/// (detection) or the context (everything else).
+pub trait Harness: Sync {
+    fn meta(&self) -> &'static Meta;
+
+    /// Read-only detection through the probe the executor provides.
+    fn detect(&self, probe: &dyn Probe) -> Detection;
+
+    /// The versions this module was tested against. Outside the range: launch warns
+    /// and continues, persistent edits refuse below the minimum. The canary widens it.
+    fn tested(&self) -> VersionReq;
+
+    /// Supported strategies for the detected version, in preference order.
+    fn strategies(&self, version: Option<&Version>) -> &'static [Strategy];
+
+    /// Per-harness options for `kenari configure <id>` and `[harness.<id>]` in config.
+    fn options(&self) -> OptionSchema {
+        OptionSchema::default_models()
+    }
+
+    fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
+        let _ = cx;
+        Err(PlanError::LaunchUnsupported {
+            harness: self.meta().id,
+            reason: "it has no launch-time configuration".into(),
+        })
+    }
+
+    fn install(&self, cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
+        let _ = cx;
+        Err(PlanError::InstallUnsupported {
+            harness: self.meta().id,
+            reason: "it has no persistent configuration kenari can write".into(),
+        })
+    }
+
+    /// The manual steps. Always available, also for harnesses with automated support.
+    fn guide(&self, cx: &crate::SharedCx<'_>) -> Guide;
+}

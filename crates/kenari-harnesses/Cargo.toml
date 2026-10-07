@@ -1,0 +1,17 @@
+[package]
+name = "kenari-harnesses"
+description = "One module per supported coding tool, plus the registry."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kenari-core.workspace = true
+kenari-plan.workspace = true
+semver.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

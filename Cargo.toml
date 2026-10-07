@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/kenarihq/kenari"
+homepage = "https://kenari.id"
+
+[workspace.dependencies]
+kenari-core = { path = "crates/kenari-core" }
+kenari-edit = { path = "crates/kenari-edit" }
+kenari-plan = { path = "crates/kenari-plan" }
+kenari-exec = { path = "crates/kenari-exec" }
+kenari-router = { path = "crates/kenari-router" }
+kenari-harnesses = { path = "crates/kenari-harnesses" }
+kenari-fakegw = { path = "crates/kenari-fakegw" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+url = { version = "2", features = ["serde"] }
+semver = { version = "1", features = ["serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

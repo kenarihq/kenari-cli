@@ -1,0 +1,26 @@
+//! Plans and the `Harness` trait. DESIGN.md §5–§6.3.
+//!
+//! The rule that keeps the codebase maintainable: **this crate and every harness
+//! module do no I/O.** A harness receives a context and returns a plan, which is
+//! plain data. The executor (`kenari-exec`) is the only thing that touches disk,
+//! spawns processes or edits configs, so dry-run, diffs, backups, rollback and the
+//! ownership manifest work the same for every harness, and every harness can be
+//! snapshot-tested without a filesystem.
+
+pub mod context;
+pub mod harness;
+pub mod launch;
+pub mod install;
+pub mod options;
+pub mod probe;
+
+pub use context::{InstallCx, LaunchCx, SharedCx};
+pub use harness::{Detection, Guide, Harness, Kind, Lifecycle, Meta, PlanError, Strategy, Tier};
+pub use install::{Edit, Format, InstallPlan, Op, SecretCopy, KEY_PLACEHOLDER};
+pub use context::Choices;
+pub use launch::{
+    Arg, EnvValue, LaunchPlan, Notice, NoticeLevel, Program, RouterSpec, ShadowContent, ShadowFile, ShadowSpec,
+    TempFile, TempId,
+};
+pub use options::{OptionSchema, OptionSpec, OptionValueKind};
+pub use probe::Probe;

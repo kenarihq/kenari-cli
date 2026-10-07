@@ -1,0 +1,94 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use kenari_core::catalog;
+use kenari_core::endpoint::Gateway;
+use kenari_core::paths::Os;
+use kenari_core::{Effort, ModelSpec, Preset};
+
+use crate::Detection;
+
+/// What the user chose for this run, resolved from flags > profile > `[harness.<id>]`
+/// > `[defaults]` by the CLI before any harness sees it.
+#[derive(Debug, Clone, Default)]
+pub struct Choices {
+    /// A Kenari model id (no `kenari/` prefix), already checked against the catalog.
+    pub model: Option<String>,
+    pub small_model: Option<String>,
+    pub preset: Preset,
+    pub effort: Option<Effort>,
+    /// The raw `[harness.<id>]` table after the harness's `OptionSchema` validated it.
+    pub options: BTreeMap<String, serde_json::Value>,
+}
+
+/// Everything a harness may know. Plain data: the environment and home directory are
+/// snapshots taken by the executor, so plans are reproducible in tests.
+pub struct SharedCx<'a> {
+    pub gateway: &'a Gateway,
+    pub catalog: &'a [ModelSpec],
+    /// Epoch seconds.
+    pub now: i64,
+    pub os: Os,
+    pub home: &'a Path,
+    pub env: &'a BTreeMap<String, String>,
+    pub choices: &'a Choices,
+    /// `kenari/<version>`.
+    pub client: &'a str,
+    /// `[defaults] attribution`. When false, no `X-Kenari-Client` header anywhere.
+    pub attribution: bool,
+}
+
+impl<'a> SharedCx<'a> {
+    /// The models this harness should be given, preset applied, catalog order kept.
+    pub fn models(&self) -> Vec<&'a ModelSpec> {
+        catalog::select(self.catalog, &self.choices.preset, self.now)
+    }
+
+    pub fn model(&self, id: &str) -> Option<&'a ModelSpec> {
+        self.catalog.iter().find(|m| m.id == id)
+    }
+
+    pub fn chosen_model(&self) -> Option<&'a ModelSpec> {
+        self.choices.model.as_deref().and_then(|id| self.model(id))
+    }
+
+    pub fn chosen_small_model(&self) -> Option<&'a ModelSpec> {
+        self.choices.small_model.as_deref().and_then(|id| self.model(id))
+    }
+
+    /// `X-Kenari-Client: kenari/0.1.0 opencode/1.18.35`. Empty when attribution is off.
+    /// DESIGN.md §10 and §12.4.
+    pub fn attribution_headers(&self, harness_id: &str, detection: &Detection) -> Vec<(String, String)> {
+        if !self.attribution {
+            return Vec::new();
+        }
+        let harness = match &detection.version {
+            Some(v) => format!("{harness_id}/{v}"),
+            None => harness_id.to_string(),
+        };
+        vec![("X-Kenari-Client".to_string(), format!("{} {harness}", self.client))]
+    }
+
+    pub fn env(&self, name: &str) -> Option<&'a str> {
+        self.env.get(name).map(String::as_str).filter(|v| !v.is_empty())
+    }
+}
+
+pub struct LaunchCx<'a> {
+    pub shared: SharedCx<'a>,
+    pub detection: &'a Detection,
+    /// Arguments after the harness name, passed through untouched unless the harness
+    /// must reject an unsafe override (as Codex does today).
+    pub args: &'a [String],
+    /// `kenari trace`: the plan should include the router so requests are logged.
+    pub trace: bool,
+}
+
+pub struct InstallCx<'a> {
+    pub shared: SharedCx<'a>,
+    pub detection: &'a Detection,
+    /// The user consented to a plain-text key copy for targets that cannot reference
+    /// an env var (DESIGN.md §8). When false, such a harness plans a Manual step for
+    /// the key instead.
+    pub allow_literal_key: bool,
+}

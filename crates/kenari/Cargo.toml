@@ -1,0 +1,22 @@
+[package]
+name = "kenari"
+description = "The official Kenari client: run and configure every coding agent on Kenari."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "kenari"
+path = "src/main.rs"
+
+[dependencies]
+kenari-core.workspace = true
+kenari-plan.workspace = true
+kenari-exec.workspace = true
+kenari-harnesses.workspace = true
+
+[lints]
+workspace = true

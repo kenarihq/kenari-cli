@@ -1,0 +1,18 @@
+[package]
+name = "kenari-edit"
+description = "Format-preserving config editors with ownership tracking."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kenari-core.workspace = true
+kenari-plan.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "kenari-plan"
+description = "Plan types and the Harness trait. No I/O: harnesses turn a context into data."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kenari-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+semver.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
