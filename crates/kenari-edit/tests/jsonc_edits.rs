@@ -89,7 +89,9 @@ fn comment_only_file_keeps_its_comments() {
 
 #[test]
 fn whitespace_only_file_is_treated_as_new() {
-    let out = apply(Format::Jsonc, "\n\n", &[set("/a", json!(1))]).unwrap().0;
+    let out = apply(Format::Jsonc, "\n\n", &[set("/a", json!(1))])
+        .unwrap()
+        .0;
     assert_eq!(out, "{\n  \"a\": 1\n}\n");
 }
 
@@ -101,16 +103,19 @@ fn new_key_matches_two_space_indent_without_trailing_commas() {
 
 #[test]
 fn new_key_matches_tab_indent() {
-    let out = rt("{\n\t\"a\": {\n\t\t\"x\": 1\n\t}\n}\n", &[set("/a/y", json!([1, 2]))]);
-    assert_eq!(out, "{\n\t\"a\": {\n\t\t\"x\": 1,\n\t\t\"y\": [1, 2]\n\t}\n}\n");
+    let out = rt(
+        "{\n\t\"a\": {\n\t\t\"x\": 1\n\t}\n}\n",
+        &[set("/a/y", json!([1, 2]))],
+    );
+    assert_eq!(
+        out,
+        "{\n\t\"a\": {\n\t\t\"x\": 1,\n\t\t\"y\": [1, 2]\n\t}\n}\n"
+    );
 }
 
 #[test]
 fn new_nested_object_uses_the_documents_indent_unit() {
-    let out = rt(
-        "{\n    \"a\": 1\n}\n",
-        &[set("/b", json!({"c": {"d": 1}}))],
-    );
+    let out = rt("{\n    \"a\": 1\n}\n", &[set("/b", json!({"c": {"d": 1}}))]);
     assert_eq!(
         out,
         "{\n    \"a\": 1,\n    \"b\": {\n        \"c\": {\n            \"d\": 1\n        }\n    }\n}\n"
@@ -131,7 +136,10 @@ fn trailing_commas_are_matched_including_in_new_nested_values() {
 fn crlf_is_preserved_in_everything_kenari_writes() {
     let text = "{\r\n  \"a\": 1\r\n}\r\n";
     let out = rt(text, &[set("/b", json!({"c": 2}))]);
-    assert_eq!(out, "{\r\n  \"a\": 1,\r\n  \"b\": {\r\n    \"c\": 2\r\n  }\r\n}\r\n");
+    assert_eq!(
+        out,
+        "{\r\n  \"a\": 1,\r\n  \"b\": {\r\n    \"c\": 2\r\n  }\r\n}\r\n"
+    );
     assert!(!out.replace("\r\n", "").contains('\n'));
 }
 
@@ -179,7 +187,9 @@ fn bom_is_preserved() {
     let text = "\u{feff}{\n  \"a\": 1\n}\n";
     let out = rt(text, &[set("/b", json!(2))]);
     assert!(out.starts_with('\u{feff}'));
-    let out = apply(Format::Jsonc, "\u{feff}", &[set("/b", json!(2))]).unwrap().0;
+    let out = apply(Format::Jsonc, "\u{feff}", &[set("/b", json!(2))])
+        .unwrap()
+        .0;
     assert!(out.starts_with("\u{feff}{"));
 }
 
@@ -204,7 +214,10 @@ fn strings_are_escaped_and_unicode_kept() {
 fn set_replaces_only_the_value_text() {
     let text = "{\n  // keep\n  \"a\": 1, // me\n  \"b\": [1,2,  3] /* too */\n}\n";
     let out = rt(text, &[set("/b", json!("x"))]);
-    assert_eq!(out, "{\n  // keep\n  \"a\": 1, // me\n  \"b\": \"x\" /* too */\n}\n");
+    assert_eq!(
+        out,
+        "{\n  // keep\n  \"a\": 1, // me\n  \"b\": \"x\" /* too */\n}\n"
+    );
 }
 
 #[test]
@@ -222,7 +235,10 @@ fn set_with_the_same_value_changes_nothing() {
     let (out, applied) = jc(text, &[set("/a", json!(1)), set("/b", json!([1, 2]))]);
     assert_eq!(out, text);
     assert_eq!(applied.changes.len(), 2);
-    assert!(applied.changes.iter().all(|c| c.previous.as_ref() == Some(&c.written)));
+    assert!(applied
+        .changes
+        .iter()
+        .all(|c| c.previous.as_ref() == Some(&c.written)));
 }
 
 #[test]
@@ -235,7 +251,10 @@ fn set_replaces_across_types() {
 #[test]
 fn set_creates_missing_parents_and_records_them() {
     let (out, applied) = jc("{\"x\": 1}", &[set("/a/b/c", json!(1))]);
-    assert_eq!(parse(Format::Jsonc, &out).unwrap(), json!({"x": 1, "a": {"b": {"c": 1}}}));
+    assert_eq!(
+        parse(Format::Jsonc, &out).unwrap(),
+        json!({"x": 1, "a": {"b": {"c": 1}}})
+    );
     let pointers: Vec<_> = applied.changes.iter().map(|c| c.pointer.as_str()).collect();
     assert_eq!(pointers, ["/a", "/a/b", "/a/b/c"]);
     assert_eq!(applied.changes[0].written, json!({}));
@@ -255,7 +274,10 @@ fn revert_keeps_a_created_parent_the_user_has_since_filled() {
     // The user adds a sibling inside the container kenari created.
     let (edited, _) = jc(&out, &[set("/a/mine", json!(2))]);
     let reverted = revert(Format::Jsonc, &edited, &applied).unwrap();
-    assert_eq!(parse(Format::Jsonc, &reverted).unwrap(), json!({"a": {"mine": 2}}));
+    assert_eq!(
+        parse(Format::Jsonc, &reverted).unwrap(),
+        json!({"a": {"mine": 2}})
+    );
 }
 
 #[test]
@@ -276,12 +298,18 @@ fn set_root_replaces_or_creates_the_document() {
     assert_eq!(out, "{\n  \"a\": 1\n}\n");
     let (out, applied) = jc("{\"old\": true}\n", &[set("", json!({"new": 1}))]);
     assert_eq!(parse(Format::Jsonc, &out).unwrap(), json!({"new": 1}));
-    assert_eq!(revert(Format::Jsonc, &out, &applied).unwrap(), "{\"old\": true}\n");
+    assert_eq!(
+        revert(Format::Jsonc, &out, &applied).unwrap(),
+        "{\"old\": true}\n"
+    );
 }
 
 #[test]
 fn pointer_escapes_address_keys_with_slashes_and_tildes() {
-    let out = rt("{\"a/b\": {\"c~d\": 1}}", &[set("/a~1b/c~0d", json!(2)), set("/a~1b/new~1key", json!(3))]);
+    let out = rt(
+        "{\"a/b\": {\"c~d\": 1}}",
+        &[set("/a~1b/c~0d", json!(2)), set("/a~1b/new~1key", json!(3))],
+    );
     assert_eq!(
         parse(Format::Jsonc, &out).unwrap(),
         json!({"a/b": {"c~d": 2, "new/key": 3}})
@@ -310,7 +338,10 @@ fn set_addresses_array_elements_by_index() {
         "{\"a\": [10, 20, 30]}",
         &[set("/a/1", json!(99)), set("/a/3", json!(40))],
     );
-    assert_eq!(parse(Format::Jsonc, &out).unwrap(), json!({"a": [10, 99, 30, 40]}));
+    assert_eq!(
+        parse(Format::Jsonc, &out).unwrap(),
+        json!({"a": [10, 99, 30, 40]})
+    );
 }
 
 #[test]
@@ -345,10 +376,7 @@ fn multiline_arrays_of_objects_take_new_elements() {
 #[test]
 fn merge_adds_keys_and_leaves_siblings_alone() {
     let text = "{\n  \"o\": {\n    // mine\n    \"keep\": 1,\n    \"deep\": {\"x\": 1}\n  }\n}\n";
-    let out = rt(
-        text,
-        &[merge("/o", json!({"new": 2, "deep": {"y": 2}}))],
-    );
+    let out = rt(text, &[merge("/o", json!({"new": 2, "deep": {"y": 2}}))]);
     assert_eq!(
         parse(Format::Jsonc, &out).unwrap(),
         json!({"o": {"keep": 1, "deep": {"x": 1, "y": 2}, "new": 2}})
@@ -389,7 +417,12 @@ fn merge_replaces_arrays_wholesale_and_scalars_in_the_way() {
 
 #[test]
 fn merge_into_a_non_object_or_with_a_non_object_is_an_error() {
-    let e = apply(Format::Jsonc, "{\"o\": [1]}", &[merge("/o", json!({"a": 1}))]).unwrap_err();
+    let e = apply(
+        Format::Jsonc,
+        "{\"o\": [1]}",
+        &[merge("/o", json!({"a": 1}))],
+    )
+    .unwrap_err();
     assert!(e.to_string().contains("cannot be merged into"), "{e}");
     let e = apply(Format::Jsonc, "{}", &[merge("/o", json!(1))]).unwrap_err();
     assert!(e.to_string().contains("merge needs an object"), "{e}");
@@ -462,9 +495,18 @@ fn remove_keeps_comments_that_belong_to_neighbours() {
 
 #[test]
 fn remove_inline_members() {
-    assert_eq!(removed("{\"a\": 1, \"b\": 2, \"c\": 3}", "/b"), "{\"a\": 1, \"c\": 3}");
-    assert_eq!(removed("{\"a\": 1, \"b\": 2, \"c\": 3}", "/c"), "{\"a\": 1, \"b\": 2}");
-    assert_eq!(removed("{\"a\": 1, \"b\": 2, \"c\": 3}", "/a"), "{\"b\": 2, \"c\": 3}");
+    assert_eq!(
+        removed("{\"a\": 1, \"b\": 2, \"c\": 3}", "/b"),
+        "{\"a\": 1, \"c\": 3}"
+    );
+    assert_eq!(
+        removed("{\"a\": 1, \"b\": 2, \"c\": 3}", "/c"),
+        "{\"a\": 1, \"b\": 2}"
+    );
+    assert_eq!(
+        removed("{\"a\": 1, \"b\": 2, \"c\": 3}", "/a"),
+        "{\"b\": 2, \"c\": 3}"
+    );
 }
 
 #[test]
@@ -513,7 +555,10 @@ fn upsert_appends_then_replaces_by_key() {
 #[test]
 fn upsert_creates_the_array_and_its_parents() {
     let (out, applied) = jc("{}", &[upsert("/a/list", "id", json!({"id": 1}))]);
-    assert_eq!(parse(Format::Jsonc, &out).unwrap(), json!({"a": {"list": [{"id": 1}]}}));
+    assert_eq!(
+        parse(Format::Jsonc, &out).unwrap(),
+        json!({"a": {"list": [{"id": 1}]}})
+    );
     assert_eq!(applied.changes.len(), 3);
     assert_eq!(revert(Format::Jsonc, &out, &applied).unwrap(), "{}");
 }
@@ -532,17 +577,30 @@ fn upsert_replace_restores_the_original_element_text() {
 
 #[test]
 fn upsert_errors() {
-    let e = apply(Format::Jsonc, "{}", &[upsert("/a", "id", json!({"nope": 1}))]).unwrap_err();
+    let e = apply(
+        Format::Jsonc,
+        "{}",
+        &[upsert("/a", "id", json!({"nope": 1}))],
+    )
+    .unwrap_err();
     assert!(e.to_string().contains("\"id\" field"), "{e}");
     let e = apply(Format::Jsonc, "{}", &[upsert("/a", "id", json!(5))]).unwrap_err();
     assert!(e.to_string().contains("\"id\" field"), "{e}");
-    let e = apply(Format::Jsonc, "{\"a\": {}}", &[upsert("/a", "id", json!({"id": 1}))]).unwrap_err();
+    let e = apply(
+        Format::Jsonc,
+        "{\"a\": {}}",
+        &[upsert("/a", "id", json!({"id": 1}))],
+    )
+    .unwrap_err();
     assert!(e.to_string().contains("not an array"), "{e}");
 }
 
 #[test]
 fn revert_finds_an_upserted_element_after_the_array_was_reordered() {
-    let (out, applied) = jc("{\"m\": [{\"id\": 1}]}", &[upsert("/m", "id", json!({"id": 2}))]);
+    let (out, applied) = jc(
+        "{\"m\": [{\"id\": 1}]}",
+        &[upsert("/m", "id", json!({"id": 2}))],
+    );
     // The user inserts an element in front, so our index (1) now points elsewhere.
     let (shifted, _) = jc(&out, &[set("/m/2", json!({"id": 3}))]);
     let mut v = parse(Format::Jsonc, &shifted).unwrap();
@@ -550,7 +608,10 @@ fn revert_finds_an_upserted_element_after_the_array_was_reordered() {
     let text = render(Format::Jsonc, &v).unwrap();
     assert!(drifted(Format::Jsonc, &text, &applied).unwrap().is_empty());
     let back = revert(Format::Jsonc, &text, &applied).unwrap();
-    assert_eq!(parse(Format::Jsonc, &back).unwrap(), json!({"m": [{"id": 1}, {"id": 3}]}));
+    assert_eq!(
+        parse(Format::Jsonc, &back).unwrap(),
+        json!({"m": [{"id": 1}, {"id": 3}]})
+    );
 }
 
 // ---- strict JSON ----------------------------------------------------------------------
@@ -618,7 +679,9 @@ fn drift_reports_values_the_user_changed() {
 fn drift_reports_deleted_keys_and_ignores_unrelated_edits() {
     let (out, applied) = jc("{}", &[set("/a", json!(1)), set("/b", json!(2))]);
     let (unrelated, _) = jc(&out, &[set("/zzz", json!(true))]);
-    assert!(drifted(Format::Jsonc, &unrelated, &applied).unwrap().is_empty());
+    assert!(drifted(Format::Jsonc, &unrelated, &applied)
+        .unwrap()
+        .is_empty());
 
     let (gone, _) = jc(&out, &[remove("/b")]);
     let d = drifted(Format::Jsonc, &gone, &applied).unwrap();
@@ -647,7 +710,10 @@ fn drift_after_our_own_removal() {
 
 #[test]
 fn applied_survives_a_trip_through_the_manifest_json() {
-    let (_, applied) = jc("{\"a\": 1 }", &[set("/a", json!(2)), set("/n/k", json!([1]))]);
+    let (_, applied) = jc(
+        "{\"a\": 1 }",
+        &[set("/a", json!(2)), set("/n/k", json!([1]))],
+    );
     let s = serde_json::to_string(&applied).unwrap();
     let back: Applied = serde_json::from_str(&s).unwrap();
     assert_eq!(back, applied);
@@ -672,8 +738,24 @@ fn merge_keeps_the_first_previous_across_re_applies() {
     let edits2 = [set("/a", json!(5)), set("/n/k", json!("x"))];
     let (out2, second) = jc(&out1, &edits2);
     applied.merge(second);
-    assert_eq!(applied.changes.iter().find(|c| c.pointer == "/a").unwrap().previous, Some(json!(0)));
-    assert_eq!(applied.changes.iter().find(|c| c.pointer == "/a").unwrap().written, json!(5));
+    assert_eq!(
+        applied
+            .changes
+            .iter()
+            .find(|c| c.pointer == "/a")
+            .unwrap()
+            .previous,
+        Some(json!(0))
+    );
+    assert_eq!(
+        applied
+            .changes
+            .iter()
+            .find(|c| c.pointer == "/a")
+            .unwrap()
+            .written,
+        json!(5)
+    );
     assert_eq!(revert(Format::Jsonc, &out2, &applied).unwrap(), original);
 }
 
@@ -738,14 +820,22 @@ fn parse_drops_comments_and_accepts_trailing_commas() {
 
 #[test]
 fn parse_of_an_empty_file_is_an_empty_object() {
-    for f in [Format::Json, Format::Jsonc, Format::Toml, Format::Yaml, Format::DotEnv] {
+    for f in [
+        Format::Json,
+        Format::Jsonc,
+        Format::Toml,
+        Format::Yaml,
+        Format::DotEnv,
+    ] {
         assert_eq!(parse(f, "").unwrap(), json!({}), "{f:?}");
     }
 }
 
 #[test]
 fn parse_errors_name_the_format_and_position() {
-    let e = parse(Format::Jsonc, "{\n  \"a\": nope\n}").unwrap_err().to_string();
+    let e = parse(Format::Jsonc, "{\n  \"a\": nope\n}")
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("Jsonc") && e.contains("line 2"), "{e}");
     assert!(parse(Format::Json, "{\"a\": 1,}").is_err());
     assert!(parse(Format::Toml, "a = ").is_err());

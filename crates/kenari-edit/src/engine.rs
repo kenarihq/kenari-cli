@@ -276,13 +276,15 @@ impl<B: Backend> Engine<'_, B> {
         let doc = self.snap()?;
         match resolve(&doc, &segs, false)? {
             Res::Found(Value::Object(_)) => {}
-            Res::Found(other) => return Err(pointer::bad(
-                pointer_str,
-                &format!(
+            Res::Found(other) => {
+                return Err(pointer::bad(
+                    pointer_str,
+                    &format!(
                     "holds {}, not an object, so it cannot be merged into; use set to replace it",
                     kind(&other)
                 ),
-            )),
+                ))
+            }
             _ => self.ensure_container(&segs)?,
         }
         self.merge_object(&segs, obj)
@@ -369,7 +371,8 @@ impl<B: Backend> Engine<'_, B> {
                 let actual = self.insert(parent, last, &Value::Array(vec![value.clone()]))?;
                 let at = pointer::join(&pointer::from_segments(parent), &actual);
                 self.changes.push(created(at.clone(), empty_array()));
-                self.changes.push(created(pointer::join(&at, "0"), value.clone()));
+                self.changes
+                    .push(created(pointer::join(&at, "0"), value.clone()));
                 return Ok(());
             }
             Res::Blocked(depth) => return Err(blocked(&segs, depth)),
@@ -565,7 +568,7 @@ pub(crate) fn drifted(doc: &Value, applied: &Applied) -> Result<Vec<Drift>, Edit
         } else if let Some(items) = array_parent(doc, segs) {
             // Array indexes shift when the user adds or removes elements, so look for
             // our element by content before calling it drifted.
-            !items.iter().any(|e| *e == expected)
+            !items.contains(&expected)
         } else {
             current.as_ref() != Some(&expected)
         };

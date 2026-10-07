@@ -280,7 +280,7 @@ fn detect_style(text: &str, root: Option<&Node>, strict: bool) -> Style {
     let Some(root) = root else { return style };
     let mut unit = None;
     let mut tc = None;
-    walk(text, root, 0, &mut |node, depth| {
+    walk(root, 0, &mut |node, depth| {
         let Some(items) = node.items() else { return };
         for it in items {
             if unit.is_none() && syntax::leads_line(text, it.start) {
@@ -308,11 +308,11 @@ fn detect_style(text: &str, root: Option<&Node>, strict: bool) -> Style {
     style
 }
 
-fn walk(text: &str, node: &Node, depth: usize, f: &mut impl FnMut(&Node, usize)) {
+fn walk(node: &Node, depth: usize, f: &mut impl FnMut(&Node, usize)) {
     f(node, depth);
     if let Some(items) = node.items() {
         for it in items {
-            walk(text, &it.node, depth + 1, f);
+            walk(&it.node, depth + 1, f);
         }
     }
 }
@@ -513,7 +513,8 @@ fn insert_before_splices(
     let items = container.items().unwrap_or_default();
     let it = &items[j];
     let tc = items.last().is_some_and(|l| l.comma.is_some());
-    let body = |base: &str| raw.map_or_else(|| render_value(value, base, style, tc), str::to_string);
+    let body =
+        |base: &str| raw.map_or_else(|| render_value(value, base, style, tc), str::to_string);
     match syntax::eol_before(text, it.start) {
         Some(lead) => {
             let indent = syntax::line_indent(text, it.start);

@@ -410,10 +410,7 @@ impl Backend for Ed {
                     Some(v) => Item::Value(v),
                     None => to_item(value)?,
                 };
-                let old_is_value = t
-                    .get(last)
-                    .ok_or_else(|| Self::missing(segs))?
-                    .is_value();
+                let old_is_value = t.get(last).ok_or_else(|| Self::missing(segs))?.is_value();
                 let mut new = new;
                 if old_is_value != new.is_value() {
                     swap_kind(t, last, &mut new);
@@ -521,7 +518,10 @@ fn replace_item(slot: &mut Item, mut new: Item) {
         }
         (old, n) if !old.is_value() && !n.is_value() => {
             // `[t]` <-> `[[t]]`: the header comments stay with the (first) header.
-            if let (Some(d), Some(first)) = (first_table(old).map(|t| (t.decor().clone(), t.position())), first_table_mut(n)) {
+            if let (Some(d), Some(first)) = (
+                first_table(old).map(|t| (t.decor().clone(), t.position())),
+                first_table_mut(n),
+            ) {
                 *first.decor_mut() = d.0;
                 first.set_position(d.1);
             }

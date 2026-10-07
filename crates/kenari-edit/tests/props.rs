@@ -27,7 +27,10 @@ fn escape(segs: &[String]) -> String {
 }
 
 fn index(seg: &str) -> Option<usize> {
-    if seg.is_empty() || (seg.len() > 1 && seg.starts_with('0')) || !seg.bytes().all(|b| b.is_ascii_digit()) {
+    if seg.is_empty()
+        || (seg.len() > 1 && seg.starts_with('0'))
+        || !seg.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     seg.parse().ok()
@@ -122,7 +125,9 @@ fn model(doc: &mut Value, edits: &[Edit]) -> Result<(), ()> {
         match e {
             Edit::Set { pointer, value } => m_set(doc, &unescape(pointer), value.clone())?,
             Edit::Merge { pointer, value } => {
-                let Value::Object(obj) = value else { return Err(()) };
+                let Value::Object(obj) = value else {
+                    return Err(());
+                };
                 let segs = unescape(pointer);
                 let target = match segs.split_last() {
                     None => &mut *doc,
@@ -134,12 +139,16 @@ fn model(doc: &mut Value, edits: &[Edit]) -> Result<(), ()> {
                         child_mut(c, last).ok_or(())?
                     }
                 };
-                let Value::Object(t) = target else { return Err(()) };
+                let Value::Object(t) = target else {
+                    return Err(());
+                };
                 m_merge_obj(t, obj);
             }
             Edit::Remove { pointer } => {
                 let segs = unescape(pointer);
-                let Some((last, parent)) = segs.split_last() else { return Err(()) };
+                let Some((last, parent)) = segs.split_last() else {
+                    return Err(());
+                };
                 if let Some(cur) = find_mut(doc, parent) {
                     match cur {
                         Value::Object(m) => {
@@ -154,13 +163,19 @@ fn model(doc: &mut Value, edits: &[Edit]) -> Result<(), ()> {
                     }
                 }
             }
-            Edit::Upsert { pointer, key, value } => {
+            Edit::Upsert {
+                pointer,
+                key,
+                value,
+            } => {
                 let id = value.get(*key).cloned().ok_or(())?;
                 let segs = unescape(pointer);
                 let new_array = Value::Array(vec![value.clone()]);
                 match segs.split_last() {
                     None => {
-                        let Value::Array(a) = &mut *doc else { return Err(()) };
+                        let Value::Array(a) = &mut *doc else {
+                            return Err(());
+                        };
                         upsert_into(a, key, &id, value);
                     }
                     Some((last, parent)) => {
@@ -252,14 +267,19 @@ fn paths(v: &Value) -> Vec<Vec<String>> {
 }
 
 fn pointer_for(doc: &Value) -> BoxedStrategy<String> {
-    pointer_in(doc).prop_filter("not the root", |p| !p.is_empty()).boxed()
+    pointer_in(doc)
+        .prop_filter("not the root", |p| !p.is_empty())
+        .boxed()
 }
 
 fn pointer_in(doc: &Value) -> BoxedStrategy<String> {
     let existing = paths(doc);
     (
         prop::sample::select(existing),
-        prop::collection::vec(prop_oneof![key(), Just("0".to_string()), Just("1".to_string())], 0..3),
+        prop::collection::vec(
+            prop_oneof![key(), Just("0".to_string()), Just("1".to_string())],
+            0..3,
+        ),
     )
         .prop_map(|(mut base, extra)| {
             base.extend(extra);
@@ -273,7 +293,11 @@ fn edit_for(doc: &Value, allow_null: bool, allow_remove: bool) -> BoxedStrategy<
         .prop_map(|(pointer, value)| Edit::Set { pointer, value });
     let merge = (pointer_in(doc), object(allow_null))
         .prop_map(|(pointer, value)| Edit::Merge { pointer, value });
-    let upsert = (pointer_for(doc), scalar(false), prop::collection::vec((key(), scalar(allow_null)), 0..2))
+    let upsert = (
+        pointer_for(doc),
+        scalar(false),
+        prop::collection::vec((key(), scalar(allow_null)), 0..2),
+    )
         .prop_map(|(pointer, id, extra)| {
             let mut m: Map<String, Value> = extra.into_iter().collect();
             m.insert("id".into(), id);
@@ -314,15 +338,17 @@ fn jstyle() -> impl Strategy<Value = JStyle> {
         any::<bool>(),
         any::<bool>(),
     )
-        .prop_map(|(unit, crlf, tc, inline, comments, tight, final_newline)| JStyle {
-            unit,
-            crlf,
-            tc,
-            inline,
-            comments,
-            tight,
-            final_newline,
-        })
+        .prop_map(
+            |(unit, crlf, tc, inline, comments, tight, final_newline)| JStyle {
+                unit,
+                crlf,
+                tc,
+                inline,
+                comments,
+                tight,
+                final_newline,
+            },
+        )
 }
 
 struct Flags(Vec<u8>, usize);
@@ -348,7 +374,10 @@ fn jprint(v: &Value, st: &JStyle, depth: usize, f: &mut Flags) -> String {
                     .iter()
                     .map(|(k, c)| format!("{}{colon}{c}", serde_json::to_string(k).unwrap()))
                     .collect();
-                return format!("{{{sep}{}{sep}}}", body.join(if st.tight { "," } else { ", " }));
+                return format!(
+                    "{{{sep}{}{sep}}}",
+                    body.join(if st.tight { "," } else { ", " })
+                );
             }
             let inner = st.unit.repeat(depth + 1);
             let mut out = String::from("{");
@@ -428,7 +457,10 @@ fn jdoc(v: &Value, st: &JStyle, flags: Vec<u8>) -> String {
 // ---- TOML printer with random style ---------------------------------------------------
 
 fn tkey(k: &str) -> String {
-    if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+    if !k.is_empty()
+        && k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
         k.to_string()
     } else {
         serde_json::to_string(k).unwrap()
@@ -457,12 +489,21 @@ struct TStyle {
     spaced: bool,
 }
 
-fn tprint(m: &Map<String, Value>, path: &mut Vec<String>, st: &TStyle, f: &mut Flags, out: &mut String, eol: &str) {
+fn tprint(
+    m: &Map<String, Value>,
+    path: &mut Vec<String>,
+    st: &TStyle,
+    f: &mut Flags,
+    out: &mut String,
+    eol: &str,
+) {
     let eq = if st.spaced { "   =   " } else { " = " };
     let mut tables = Vec::new();
     for (k, v) in m {
         let is_table = v.is_object() && f.next() % 3 != 0;
-        let is_aot = v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_object));
+        let is_aot = v
+            .as_array()
+            .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_object));
         if is_table || is_aot {
             tables.push((k, v));
             continue;
@@ -548,7 +589,9 @@ fn comments(text: &str) -> Vec<String> {
                 continue;
             }
             b'/' if !in_str && b.get(i + 1) == Some(&b'*') => {
-                let end = text[i + 2..].find("*/").map_or(text.len(), |e| i + 2 + e + 2);
+                let end = text[i + 2..]
+                    .find("*/")
+                    .map_or(text.len(), |e| i + 2 + e + 2);
                 out.push(text[i..end].to_string());
                 i = end;
                 continue;
@@ -575,9 +618,22 @@ fn check(format: Format, text: &str, doc: &Value, edits: &[Edit]) -> Result<(), 
         (Ok(()), Ok(r)) => r,
         // The one thing the model allows and TOML cannot spell: a non-table inside an
         // array of tables.
-        (Ok(()), Err(e)) if e.to_string().contains("array of tables can only hold tables") => return Ok(()),
-        (Ok(()), Err(e)) => return Err(TestCaseError::fail(format!("model accepts, editor says: {e}\ninput:\n{text}\nedits: {edits:?}"))),
-        (Err(()), Ok((out, _))) => return Err(TestCaseError::fail(format!("model rejects, editor accepted:\n{out}\ninput:\n{text}\nedits: {edits:?}"))),
+        (Ok(()), Err(e))
+            if e.to_string()
+                .contains("array of tables can only hold tables") =>
+        {
+            return Ok(())
+        }
+        (Ok(()), Err(e)) => {
+            return Err(TestCaseError::fail(format!(
+                "model accepts, editor says: {e}\ninput:\n{text}\nedits: {edits:?}"
+            )))
+        }
+        (Err(()), Ok((out, _))) => {
+            return Err(TestCaseError::fail(format!(
+                "model rejects, editor accepted:\n{out}\ninput:\n{text}\nedits: {edits:?}"
+            )))
+        }
     };
     let ctx = || format!("input:\n{text:?}\nedits: {edits:?}\noutput:\n{out:?}");
 
@@ -603,20 +659,33 @@ fn check(format: Format, text: &str, doc: &Value, edits: &[Edit]) -> Result<(), 
     if !has_remove && stable {
         match apply(format, &out, edits) {
             Ok((again, _)) => prop_assert_eq!(&again, &out, "not idempotent\n{}", ctx()),
-            Err(e) if e.to_string().contains("array of tables can only hold tables") => {}
+            Err(e)
+                if e.to_string()
+                    .contains("array of tables can only hold tables") => {}
             Err(e) => return Err(TestCaseError::fail(format!("re-apply: {e}\n{}", ctx()))),
         }
     }
 
     // 3. Revert: byte-identical, except that a removed key returns at the end of its
     //    object, so with removals compare values.
-    let back = revert(format, &out, &applied).map_err(|e| TestCaseError::fail(format!("revert: {e}\n{}", ctx())))?;
+    let back = revert(format, &out, &applied)
+        .map_err(|e| TestCaseError::fail(format!("revert: {e}\n{}", ctx())))?;
     if has_remove {
-        prop_assert_eq!(&parse(format, &back).unwrap(), doc, "revert changed meaning\n{}", ctx());
+        prop_assert_eq!(
+            &parse(format, &back).unwrap(),
+            doc,
+            "revert changed meaning\n{}",
+            ctx()
+        );
     } else if format == Format::Toml && applied.changes.iter().any(changes_table_kind) {
         // Turning a `key = value` into a `[table]` (or back) rewrites the key's own
         // spacing, which cannot be restored from the value alone.
-        prop_assert_eq!(&parse(format, &back).unwrap(), doc, "revert changed meaning\n{}", ctx());
+        prop_assert_eq!(
+            &parse(format, &back).unwrap(),
+            doc,
+            "revert changed meaning\n{}",
+            ctx()
+        );
     } else {
         prop_assert_eq!(&back, text, "revert not byte-identical\n{}", ctx());
     }
@@ -631,12 +700,20 @@ fn check(format: Format, text: &str, doc: &Value, edits: &[Edit]) -> Result<(), 
                 .changes
                 .iter()
                 .any(|ch| ch.previous_raw.as_deref().is_some_and(|r| r.contains(&c)));
-            prop_assert!(replaced || out.contains(&c), "comment {c:?} lost\n{}", ctx());
+            prop_assert!(
+                replaced || out.contains(&c),
+                "comment {c:?} lost\n{}",
+                ctx()
+            );
         }
     }
     let additive = applied.changes.iter().all(|c| c.previous.is_none());
     if additive && format != Format::Toml {
-        prop_assert!(is_subsequence(text, &out), "bytes of the original were changed\n{}", ctx());
+        prop_assert!(
+            is_subsequence(text, &out),
+            "bytes of the original were changed\n{}",
+            ctx()
+        );
     }
 
     // 5. Drift: none right after applying; a user edit to a value we wrote shows up,
@@ -648,7 +725,9 @@ fn check(format: Format, text: &str, doc: &Value, edits: &[Edit]) -> Result<(), 
 }
 
 fn table_like(v: &Value) -> bool {
-    v.is_object() || v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_object))
+    v.is_object()
+        || v.as_array()
+            .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_object))
 }
 
 fn shape(v: &Value) -> u8 {
@@ -686,7 +765,9 @@ fn drift_probe(format: Format, out: &str, applied: &Applied) -> Result<(), TestC
         a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
     };
     for (i, ch) in applied.changes.iter().enumerate() {
-        let untouched_later = applied.changes[i + 1..].iter().all(|c| !related(&c.pointer, &ch.pointer));
+        let untouched_later = applied.changes[i + 1..]
+            .iter()
+            .all(|c| !related(&c.pointer, &ch.pointer));
         let scalar = !ch.written.is_object() && !ch.written.is_array() && ch.written != Value::Null;
         let indexed = ch.pointer.split('/').skip(1).any(|s| index(s).is_some());
         if !(untouched_later && scalar && ch.previous.is_none() && !indexed) {
@@ -723,11 +804,16 @@ fn config() -> ProptestConfig {
 }
 
 fn jsonc_case(allow_remove: bool) -> impl Strategy<Value = (String, Value, Vec<Edit>)> {
-    (object(true), jstyle(), prop::collection::vec(any::<u8>(), 64)).prop_flat_map(move |(doc, st, flags)| {
-        let text = jdoc(&doc, &st, flags);
-        let edits = prop::collection::vec(edit_for(&doc, true, allow_remove), 1..4);
-        edits.prop_map(move |e| (text.clone(), doc.clone(), e))
-    })
+    (
+        object(true),
+        jstyle(),
+        prop::collection::vec(any::<u8>(), 64),
+    )
+        .prop_flat_map(move |(doc, st, flags)| {
+            let text = jdoc(&doc, &st, flags);
+            let edits = prop::collection::vec(edit_for(&doc, true, allow_remove), 1..4);
+            edits.prop_map(move |e| (text.clone(), doc.clone(), e))
+        })
 }
 
 fn toml_case(allow_remove: bool) -> impl Strategy<Value = (String, Value, Vec<Edit>)> {
@@ -736,12 +822,19 @@ fn toml_case(allow_remove: bool) -> impl Strategy<Value = (String, Value, Vec<Ed
         (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()),
         prop::collection::vec(any::<u8>(), 64),
     )
-        .prop_flat_map(move |(doc, (crlf, comments, final_newline, spaced), flags)| {
-            let st = TStyle { crlf, comments, final_newline, spaced };
-            let text = tdoc(&doc, &st, flags);
-            let edits = prop::collection::vec(edit_for(&doc, false, allow_remove), 1..4);
-            edits.prop_map(move |e| (text.clone(), doc.clone(), e))
-        })
+        .prop_flat_map(
+            move |(doc, (crlf, comments, final_newline, spaced), flags)| {
+                let st = TStyle {
+                    crlf,
+                    comments,
+                    final_newline,
+                    spaced,
+                };
+                let text = tdoc(&doc, &st, flags);
+                let edits = prop::collection::vec(edit_for(&doc, false, allow_remove), 1..4);
+                edits.prop_map(move |e| (text.clone(), doc.clone(), e))
+            },
+        )
 }
 
 proptest! {
@@ -793,5 +886,43 @@ proptest! {
                 prop_assert!(parse(f, &out).is_ok(), "{f:?} produced unparsable text {out:?} from {text:?}");
             }
         }
+    }
+}
+
+/// The generators must produce edit lists the editors accept often enough, and
+/// including every operation, or the properties above would pass vacuously.
+#[test]
+fn generators_are_not_vacuous() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    let mut runner = TestRunner::deterministic();
+    for (format, toml) in [(Format::Jsonc, false), (Format::Toml, true)] {
+        let (mut ok, mut by_op, total) = (0, [0usize; 4], 300);
+        for _ in 0..total {
+            let (text, _, edits) = if toml {
+                toml_case(true).new_tree(&mut runner).unwrap().current()
+            } else {
+                jsonc_case(true).new_tree(&mut runner).unwrap().current()
+            };
+            if apply(format, &text, &edits).is_ok() {
+                ok += 1;
+                for e in &edits {
+                    by_op[match e {
+                        Edit::Set { .. } => 0,
+                        Edit::Merge { .. } => 1,
+                        Edit::Remove { .. } => 2,
+                        Edit::Upsert { .. } => 3,
+                    }] += 1;
+                }
+            }
+        }
+        assert!(
+            ok * 100 >= total * 30,
+            "{format:?}: only {ok}/{total} edit lists were accepted"
+        );
+        assert!(
+            by_op.iter().all(|n| *n >= 30),
+            "{format:?}: operations seen {by_op:?}"
+        );
     }
 }

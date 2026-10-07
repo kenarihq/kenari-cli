@@ -112,7 +112,10 @@ fn delete_top_level_removes_only_that_line() {
     // not attached to the member below it.)
     assert_eq!(
         out,
-        SAMPLE.replace("# my codex config\nmodel = \"gpt-5-5\"  # keep me fast\n", "")
+        SAMPLE.replace(
+            "# my codex config\nmodel = \"gpt-5-5\"  # keep me fast\n",
+            ""
+        )
     );
 }
 
@@ -124,7 +127,11 @@ fn table_roundtrip_set_get_replace_delete() {
     let got = &doc(&out)["model_providers"]["kenari"];
     assert_eq!(got["base_url"], json!("https://kenari.id/v1"));
     // replace
-    out = tm(&out, &[set("/model_providers/kenari", json!({"name": "K2"}))]).0;
+    out = tm(
+        &out,
+        &[set("/model_providers/kenari", json!({"name": "K2"}))],
+    )
+    .0;
     assert!(!out.contains("base_url"));
     assert!(out.contains("[profiles.work]"));
     // delete
@@ -157,7 +164,10 @@ fn crlf_preserved() {
     // Text kenari adds uses the file's line ending too.
     let out = rt(
         &crlf,
-        &[set("/model_providers/kenari", json!({"name": "Kenari", "env_key": "K"}))],
+        &[set(
+            "/model_providers/kenari",
+            json!({"name": "Kenari", "env_key": "K"}),
+        )],
     );
     assert!(!out.replace("\r\n", "").contains('\n'), "{out:?}");
 }
@@ -165,7 +175,10 @@ fn crlf_preserved() {
 #[test]
 fn content_outside_owned_regions_always_survives() {
     let with_comment = format!("{SAMPLE}\n# tail comment\n");
-    let out = rt(&with_comment, &[set("/model_providers/kenari", json!({"name": "Kenari"}))]);
+    let out = rt(
+        &with_comment,
+        &[set("/model_providers/kenari", json!({"name": "Kenari"}))],
+    );
     assert!(out.contains("# tail comment"));
 }
 
@@ -179,7 +192,10 @@ fn mixed_eol_set_top_level_keeps_every_table_line_and_key() {
     let (out, _) = tm(MIXED, &[set("/model", json!("glm-5-2"))]);
     assert_eq!(out, MIXED.replace("gpt-5-5", "glm-5-2"));
     let v = doc(&out);
-    assert_eq!(v["profiles"]["work"], json!({"model": "o5", "extra": "keep"}));
+    assert_eq!(
+        v["profiles"]["work"],
+        json!({"model": "o5", "extra": "keep"})
+    );
     assert_eq!(v["mcp_servers"]["db"], json!({"command": "npx"}));
     assert_eq!(v["approval_policy"], json!("never"));
 }
@@ -206,7 +222,10 @@ fn nested_new_tables_get_one_header_not_a_ladder() {
 fn values_keep_their_decor_when_replaced() {
     let text = "a   =   1   # one\nb = 'literal'\nlist = [\n  1,\n  2, # two\n]\n";
     let out = rt(text, &[set("/a", json!(5)), set("/b", json!("s"))]);
-    assert_eq!(out, "a   =   5   # one\nb = \"s\"\nlist = [\n  1,\n  2, # two\n]\n");
+    assert_eq!(
+        out,
+        "a   =   5   # one\nb = \"s\"\nlist = [\n  1,\n  2, # two\n]\n"
+    );
 }
 
 #[test]
@@ -226,9 +245,21 @@ fn revert_restores_values_exactly_as_the_user_spelled_them() {
 #[test]
 fn inline_tables_and_arrays_are_addressed_by_pointer() {
     let text = "[x]\ninline = { a = 1, b = [10, 20] }\n";
-    let out = rt(text, &[set("/x/inline/c", json!(3)), set("/x/inline/b/1", json!(99))]);
-    assert_eq!(doc(&out)["x"]["inline"], json!({"a": 1, "b": [10, 99], "c": 3}));
-    assert!(out.contains("inline = { a = 1, b = [10, 99], c = 3 }"), "{out}");
+    let out = rt(
+        text,
+        &[
+            set("/x/inline/c", json!(3)),
+            set("/x/inline/b/1", json!(99)),
+        ],
+    );
+    assert_eq!(
+        doc(&out)["x"]["inline"],
+        json!({"a": 1, "b": [10, 99], "c": 3})
+    );
+    assert!(
+        out.contains("inline = { a = 1, b = [10, 99], c = 3 }"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -245,26 +276,38 @@ fn array_elements_can_be_set_appended_and_removed() {
 #[test]
 fn arrays_of_tables_are_edited_by_upsert() {
     let text = "[[servers]]\nname = \"a\"\nport = 1\n\n[[servers]]\nname = \"b\"\n";
-    let out = rt(text, &[upsert("/servers", "name", json!({"name": "c", "port": 3}))]);
+    let out = rt(
+        text,
+        &[upsert("/servers", "name", json!({"name": "c", "port": 3}))],
+    );
     assert_eq!(
         doc(&out)["servers"],
         json!([{"name": "a", "port": 1}, {"name": "b"}, {"name": "c", "port": 3}])
     );
     assert_eq!(out.matches("[[servers]]").count(), 3);
-    let out = rt(text, &[upsert("/servers", "name", json!({"name": "b", "port": 2}))]);
+    let out = rt(
+        text,
+        &[upsert("/servers", "name", json!({"name": "b", "port": 2}))],
+    );
     assert_eq!(doc(&out)["servers"][1], json!({"name": "b", "port": 2}));
 }
 
 #[test]
 fn upsert_creates_an_array_of_tables() {
-    let out = rt("", &[upsert("/hooks", "id", json!({"id": "x", "cmd": "run"}))]);
+    let out = rt(
+        "",
+        &[upsert("/hooks", "id", json!({"id": "x", "cmd": "run"}))],
+    );
     assert_eq!(out, "[[hooks]]\nid = \"x\"\ncmd = \"run\"\n");
 }
 
 #[test]
 fn array_of_tables_elements_are_addressed_by_index() {
     let text = "[[s]]\nn = 1\n\n[[s]]\nn = 2\n";
-    let out = rt(text, &[set("/s/1/n", json!(20)), set("/s/0/extra", json!(true))]);
+    let out = rt(
+        text,
+        &[set("/s/1/n", json!(20)), set("/s/0/extra", json!(true))],
+    );
     assert_eq!(doc(&out)["s"], json!([{"n": 1, "extra": true}, {"n": 20}]));
 }
 
@@ -286,7 +329,10 @@ fn merge_into_existing_and_missing_tables() {
         )],
     );
     let v = doc(&out);
-    assert_eq!(v["model_providers"]["mine"], json!({"name": "Mine", "extra": 1}));
+    assert_eq!(
+        v["model_providers"]["mine"],
+        json!({"name": "Mine", "extra": 1})
+    );
     assert_eq!(v["model_providers"]["kenari"]["base_url"], json!("u"));
 }
 
@@ -326,8 +372,19 @@ fn file_without_trailing_newline() {
 
 #[test]
 fn numbers_keep_their_kind() {
-    let out = rt("", &[set("/i", json!(3)), set("/f", json!(1.5)), set("/g", json!(2.0)), set("/neg", json!(-7))]);
-    assert!(out.contains("i = 3\n") && out.contains("f = 1.5\n") && out.contains("g = 2.0\n"), "{out}");
+    let out = rt(
+        "",
+        &[
+            set("/i", json!(3)),
+            set("/f", json!(1.5)),
+            set("/g", json!(2.0)),
+            set("/neg", json!(-7)),
+        ],
+    );
+    assert!(
+        out.contains("i = 3\n") && out.contains("f = 1.5\n") && out.contains("g = 2.0\n"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -374,26 +431,49 @@ fn parse_errors_carry_a_position_and_leave_the_file_alone() {
 
 #[test]
 fn drift_in_toml() {
-    let (out, applied) = tm(SAMPLE, &[set("/model", json!("glm-5-2")), set("/model_providers/kenari", json!({"name": "K"}))]);
+    let (out, applied) = tm(
+        SAMPLE,
+        &[
+            set("/model", json!("glm-5-2")),
+            set("/model_providers/kenari", json!({"name": "K"})),
+        ],
+    );
     assert!(drifted(Format::Toml, &out, &applied).unwrap().is_empty());
-    let user = out.replace("\"glm-5-2\"", "\"mine\"").replace("name = \"K\"", "name = \"Mine\"");
+    let user = out
+        .replace("\"glm-5-2\"", "\"mine\"")
+        .replace("name = \"K\"", "name = \"Mine\"");
     let d = drifted(Format::Toml, &user, &applied).unwrap();
-    let mut got: Vec<_> = d.iter().map(|d| (d.pointer.as_str(), d.current.clone())).collect();
+    let mut got: Vec<_> = d
+        .iter()
+        .map(|d| (d.pointer.as_str(), d.current.clone()))
+        .collect();
     got.sort_by(|a, b| a.0.cmp(b.0));
-    assert_eq!(got, vec![("/model", Some(json!("mine"))), ("/model_providers/kenari", Some(json!({"name": "Mine"})))]);
+    assert_eq!(
+        got,
+        vec![
+            ("/model", Some(json!("mine"))),
+            ("/model_providers/kenari", Some(json!({"name": "Mine"})))
+        ]
+    );
 }
 
 #[test]
 fn revert_keeps_user_content_added_after_apply() {
-    let (out, applied) = tm(SAMPLE, &[set("/model_providers/kenari", json!({"name": "K"}))]);
+    let (out, applied) = tm(
+        SAMPLE,
+        &[set("/model_providers/kenari", json!({"name": "K"}))],
+    );
     let user = format!("{out}\n[mine]\nx = 1\n");
     let back = revert(Format::Toml, &user, &applied).unwrap();
-    assert_eq!(doc(&back), json!({
-        "model": "gpt-5-5", "approval_policy": "never",
-        "profiles": {"work": {"model": "o5"}},
-        "mcp_servers": {"db": {"command": "npx"}},
-        "mine": {"x": 1}
-    }));
+    assert_eq!(
+        doc(&back),
+        json!({
+            "model": "gpt-5-5", "approval_policy": "never",
+            "profiles": {"work": {"model": "o5"}},
+            "mcp_servers": {"db": {"command": "npx"}},
+            "mine": {"x": 1}
+        })
+    );
 }
 
 #[test]
