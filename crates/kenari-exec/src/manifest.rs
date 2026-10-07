@@ -5,11 +5,18 @@
 //! while holding the manifest lock, so two kenari processes cannot lose each other's
 //! records.
 //!
-//! The key is never in it (review decision R2). Values kenari wrote carry
-//! [`kenari_plan::KEY_PLACEHOLDER`] where the key went, and drift and revert put the
-//! current key (or, when it has been rotated since, any key-shaped text) back in at
-//! compare time. Values the user had before are their own bytes and are kept as they
-//! were: that is what makes a revert exact.
+//! The key is never in it (review decisions R2 and R20). The current key is replaced by
+//! [`kenari_plan::KEY_PLACEHOLDER`] everywhere: in the values kenari wrote, in the
+//! user's own previous values and raw text, and in element ids. Drift and revert put
+//! the key (or, when it was rotated since, the key found in the file) back in at
+//! compare time. The user's other previous values are kept as they were, because that
+//! is what makes a revert exact; the file is private (0600 in 0700).
+//!
+//! Two records outlive an install. `pending_purge` lists key-bearing backups that
+//! could not be deleted yet; it belongs to no harness, so removing a harness does not
+//! forget them, and `remove` and `logout` retry them. `removing` marks a harness whose
+//! `remove` has started (R26): it is saved before the first undo and `ops` shrinks as
+//! each undo is done, so a stopped remove resumes where it stopped.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,6 +38,12 @@ pub struct Manifest {
     pub version: u32,
     #[serde(default)]
     pub harnesses: BTreeMap<String, HarnessRecord>,
+    /// Backups that hold the key and could not be deleted yet (a locked file, a symlink
+    /// put in their place), or that a rollback kept on purpose because the file they
+    /// were taken from was changed meanwhile. They outlive the harness record that took
+    /// them: `remove` and `logout` retry them until they are gone (R20).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_purge: Vec<SecretCopyRecord>,
 }
 
 impl Default for Manifest {
@@ -38,6 +51,7 @@ impl Default for Manifest {
         Manifest {
             version: MANIFEST_VERSION,
             harnesses: BTreeMap::new(),
+            pending_purge: Vec::new(),
         }
     }
 }
@@ -52,6 +66,15 @@ pub struct HarnessRecord {
     /// Plain-text key copies, for consent display, rotation and `logout`.
     #[serde(default)]
     pub secret_copies: Vec<SecretCopyRecord>,
+    /// A `remove` started and did not finish (R26). It is saved before the first undo,
+    /// and `ops` then shrinks as each undo completes, so a re-run resumes where it
+    /// stopped. `install` and `sync` refuse a harness in this state.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub removing: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl HarnessRecord {
@@ -234,6 +257,10 @@ impl Manifest {
     }
 
     fn write(&self, paths: &Paths) -> Result<()> {
+        #[cfg(test)]
+        if fault::should_fail(self) {
+            return Err(Error::msg("injected manifest save failure"));
+        }
         let mut json = serde_json::to_string_pretty(self)
             .map_err(|e| Error::msg(format!("cannot encode the manifest: {e}")))?;
         json.push('\n');
@@ -273,6 +300,33 @@ impl LockedManifest {
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
         self.manifest.write(paths)
+    }
+}
+
+/// A test-only way to make a save fail, for the failures a real disk produces only at
+/// bad moments: a full disk after the files were already changed (N4).
+#[cfg(test)]
+pub(crate) mod fault {
+    use super::Manifest;
+    use std::cell::RefCell;
+
+    type Rule = Box<dyn Fn(&Manifest) -> bool>;
+
+    thread_local! {
+        static RULE: RefCell<Option<Rule>> = const { RefCell::new(None) };
+    }
+
+    /// Fail every save of a manifest for which `rule` is true, on this thread.
+    pub(crate) fn fail_saves_where(rule: impl Fn(&Manifest) -> bool + 'static) {
+        RULE.with(|r| *r.borrow_mut() = Some(Box::new(rule)));
+    }
+
+    pub(crate) fn clear() {
+        RULE.with(|r| *r.borrow_mut() = None);
+    }
+
+    pub(super) fn should_fail(manifest: &Manifest) -> bool {
+        RULE.with(|r| r.borrow().as_ref().is_some_and(|rule| rule(manifest)))
     }
 }
 
@@ -340,6 +394,7 @@ mod tests {
                         kind: SecretKind::Backup,
                     },
                 ],
+                removing: false,
             },
         );
         m

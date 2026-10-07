@@ -1443,9 +1443,8 @@ fn a_file_changed_between_prepare_and_write_aborts_the_install() {
             mode: None,
         },
     };
-    let secrets = HashSet::new();
     let o = opts();
-    let err = Tx::new(&f.paths, &o, &f.machine, KEY, &secrets)
+    let err = Tx::new(&f.paths, &o, &f.machine, KEY)
         .write_file(&step)
         .unwrap_err()
         .to_string();

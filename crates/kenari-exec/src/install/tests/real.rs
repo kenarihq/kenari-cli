@@ -7,7 +7,6 @@
 // Some of these tests run `/bin/sh`; on Windows only the pure ones apply.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -622,10 +621,9 @@ fn a_stale_deletion_is_put_back_by_rollback_unless_something_new_took_its_place(
     )
     .unwrap();
 
-    let secrets = HashSet::new();
     let o = opts();
     let before = fs::read(&dropped).unwrap();
-    let mut tx = Tx::new(&f.paths, &o, &f.machine, KEY, &secrets);
+    let mut tx = Tx::new(&f.paths, &o, &f.machine, KEY);
     let mut report = install::Report::new("goose", false);
     let cleanup = super::super::prepare::Cleanup::Delete {
         path: dropped.clone(),
@@ -633,14 +631,14 @@ fn a_stale_deletion_is_put_back_by_rollback_unless_something_new_took_its_place(
     };
     tx.perform_cleanup(&cleanup, &mut report).unwrap();
     assert!(!dropped.exists());
-    assert!(tx.rollback().is_empty());
+    assert!(tx.rollback().problems.is_empty());
     assert_eq!(fs::read(&dropped).unwrap(), before, "put back as it was");
 
     // Now somebody creates a different file there before the rollback.
-    let mut tx = Tx::new(&f.paths, &o, &f.machine, KEY, &secrets);
+    let mut tx = Tx::new(&f.paths, &o, &f.machine, KEY);
     tx.perform_cleanup(&cleanup, &mut report).unwrap();
     fs::write(&dropped, "someone else's").unwrap();
-    let problems = tx.rollback();
+    let problems = tx.rollback().problems;
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].contains("left your version as it is"),
@@ -655,7 +653,6 @@ fn a_stale_rewrite_is_put_back_by_rollback_only_while_it_is_our_output() {
     let target = f.file("a.json");
     fs::create_dir_all(f.file("")).unwrap();
     fs::write(&target, "old contents").unwrap();
-    let secrets = HashSet::new();
     let o = opts();
     let mut report = install::Report::new("h", false);
     let cleanup = super::super::prepare::Cleanup::Rewrite {
@@ -663,16 +660,16 @@ fn a_stale_rewrite_is_put_back_by_rollback_only_while_it_is_our_output() {
         before: b"old contents".to_vec(),
         after: b"reverted".to_vec(),
     };
-    let mut tx = Tx::new(&f.paths, &o, &f.machine, KEY, &secrets);
+    let mut tx = Tx::new(&f.paths, &o, &f.machine, KEY);
     tx.perform_cleanup(&cleanup, &mut report).unwrap();
     assert_eq!(read(&target), "reverted");
-    assert!(tx.rollback().is_empty());
+    assert!(tx.rollback().problems.is_empty());
     assert_eq!(read(&target), "old contents");
 
-    let mut tx = Tx::new(&f.paths, &o, &f.machine, KEY, &secrets);
+    let mut tx = Tx::new(&f.paths, &o, &f.machine, KEY);
     tx.perform_cleanup(&cleanup, &mut report).unwrap();
     fs::write(&target, "edited after the cleanup").unwrap();
-    assert_eq!(tx.rollback().len(), 1);
+    assert_eq!(tx.rollback().problems.len(), 1);
     assert_eq!(read(&target), "edited after the cleanup");
 }
 
@@ -817,4 +814,343 @@ fn describe_install_previews_the_real_edit_and_writes_nothing() {
     );
     assert_eq!(read(&target), SETTINGS);
     assert!(!f.paths.manifest_file().exists());
+}
+
+// ---- round 2: rollback, the manifest and the key (R20, R21, R23, R26) ----
+
+fn manifest_json(f: &Fx) -> Value {
+    serde_json::from_str(&fs::read_to_string(f.paths.manifest_file()).unwrap()).unwrap()
+}
+
+/// A rollback leaves a file the app deleted deleted (R23, Astra A9): recreating it would
+/// bring back what the user or the app chose to remove.
+#[cfg(unix)]
+#[test]
+fn rollback_does_not_recreate_a_file_the_app_deleted_meanwhile() {
+    let f = fx();
+    let target = f.write("settings.jsonc", SETTINGS);
+    let script = format!("rm {}; exit 1", target.display());
+    let p = plan(vec![
+        jsonc(&target, kenari_edits()),
+        sh(&script, &[], vec![], None),
+    ]);
+    let err = install_real(&f, "zed", &p, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(!target.exists(), "rollback recreated a deleted file");
+    assert!(err.contains("These need your attention"), "{err}");
+    assert!(err.contains("deleted"), "{err}");
+    assert!(
+        !err.contains("put back everything"),
+        "it must not claim what it did not do: {err}"
+    );
+    assert!(
+        !store::list_backups(&f.paths, &target).is_empty(),
+        "the file from before kenari is in the backups"
+    );
+}
+
+/// A rollback that could not restore a file points the user to the copy from before
+/// kenari. When that copy holds a key it is still kept, and still tracked so that
+/// `logout` finds it (R23, R20).
+#[cfg(unix)]
+#[test]
+fn a_conflicted_rollback_keeps_the_key_bearing_backup_it_points_the_user_to() {
+    let f = fx();
+    let before = "{\n  \"providers\": { \"kenari\": { \"apiKey\": \"kn-OLDOLDOLD11111\" } }\n}\n";
+    let target = f.write("providers.json", before);
+    let script = format!(
+        "printf '{{\"app\": \"saved\"}}' > {}; exit 1",
+        target.display()
+    );
+    let mut p = key_plan(&target);
+    p.ops.push(sh(&script, &[], vec![], None));
+    let err = install_real(&f, "cline", &p, &key_opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("left your version as it is"), "{err}");
+    let kept: Vec<PathBuf> = store::list_backups(&f.paths, &target)
+        .into_iter()
+        .filter(|b| fs::read_to_string(b).is_ok_and(|t| t == before))
+        .collect();
+    assert_eq!(
+        kept.len(),
+        1,
+        "the before-image the error points to was deleted"
+    );
+    assert_eq!(read(&target), "{\"app\": \"saved\"}");
+    // It holds a key, so logout still finds it.
+    let purged = install::purge_key_backups(&f.paths, &opts()).unwrap();
+    assert_eq!(purged.removed, kept);
+    assert!(!kept[0].exists());
+}
+
+/// R20: a key the user's file already held is never in the manifest, not in `previous`,
+/// not in `previous_raw`, not in an element's id. Remove still gives the file back exactly.
+#[test]
+fn a_key_already_in_the_users_file_never_reaches_the_manifest_but_remove_restores_it() {
+    let f = fx();
+    let original = format!(
+        "{{\n  \"keys\": [{{ \"id\": \"{KEY}\", \"note\": \"mine\" }}],\n  \"providers\": {{ \"kenari\": {{ \"apiKey\": \"{KEY}\", \"baseUrl\": \"old\" }} }}\n}}\n"
+    );
+    let target = f.write("providers.json", &original);
+    let mut p = plan(vec![jsonc(
+        &target,
+        vec![
+            Edit::Merge {
+                pointer: "/providers/kenari".into(),
+                value: json!({"apiKey": KEY_PLACEHOLDER, "baseUrl": "https://kenari.id/v1"}),
+            },
+            Edit::Upsert {
+                pointer: "/keys".into(),
+                key: "id",
+                value: json!({"id": KEY_PLACEHOLDER, "note": "kenari"}),
+            },
+        ],
+    )]);
+    p.secret_copies = vec![secret(&target)];
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+    let manifest = fs::read_to_string(f.paths.manifest_file()).unwrap();
+    assert!(
+        !manifest.contains(KEY) && !manifest.contains("abcdef1234567890"),
+        "the key is in the manifest: {manifest}"
+    );
+    // An install again, with the key still in the file, keeps it out as well.
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+    let manifest = fs::read_to_string(f.paths.manifest_file()).unwrap();
+    assert!(!manifest.contains(KEY), "{manifest}");
+
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&target), original, "the user's own bytes come back");
+}
+
+/// R20: a backup that holds a key-shaped string is tracked whether or not the plan
+/// declared the file a secret destination.
+#[test]
+fn a_backup_of_a_file_that_holds_a_key_is_tracked_though_the_plan_declares_no_copy() {
+    let f = fx();
+    let target = f.write(
+        "settings.json",
+        &format!("{{\n  \"model\": \"a\",\n  \"token\": \"{KEY}\"\n}}\n"),
+    );
+    let p = plan(vec![jsonc(
+        &target,
+        vec![Edit::Set {
+            pointer: "/model".into(),
+            value: json!("kenari/glm-5"),
+        }],
+    )]);
+    install_real(&f, "zed", &p, &opts()).unwrap();
+    let recorded = backups_of_kind(&f, "zed", SecretKind::Backup);
+    assert_eq!(recorded.len(), 1, "an untracked key-bearing backup");
+    assert!(fs::read_to_string(&recorded[0]).unwrap().contains(KEY));
+    install::remove("zed", &f.paths, &opts()).unwrap();
+    assert!(!recorded[0].exists(), "remove purges it");
+}
+
+/// A recorded backup that cannot be deleted. kenari never deletes through a symlink, so
+/// one in its place is the failure. Returns where it is.
+#[cfg(unix)]
+fn stuck_backup(f: &Fx, target: &Path) -> PathBuf {
+    install_real(f, "cline", &key_plan(target), &key_opts()).unwrap();
+    install::sync(
+        "cline",
+        &key_plan(target),
+        "kn-ZZZZZZZZ99999999zzzz",
+        &f.paths,
+        &key_opts(),
+    )
+    .unwrap();
+    let recorded = backups_of_kind(f, "cline", SecretKind::Backup);
+    assert_eq!(recorded.len(), 1);
+    let hidden = f.dir.path().join("elsewhere.bak");
+    fs::rename(&recorded[0], &hidden).unwrap();
+    std::os::unix::fs::symlink(&hidden, &recorded[0]).unwrap();
+    recorded[0].clone()
+}
+
+#[cfg(unix)]
+fn unstick(backup: &Path) {
+    fs::remove_file(backup).unwrap();
+    fs::write(backup, "kn-ZZZZZZZZ99999999zzzz").unwrap();
+}
+
+/// R20 (Astra A12): the inventory of a backup that failed to purge survives the harness
+/// record, and logout retries it.
+#[cfg(unix)]
+#[test]
+fn a_backup_that_cannot_be_purged_stays_recorded_after_remove_and_logout_retries_it() {
+    let f = fx();
+    let target = f.write("providers.json", "{}\n");
+    let stuck = stuck_backup(&f, &target);
+
+    let report = install::remove("cline", &f.paths, &opts()).unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("could not delete") && w.contains(&stuck.display().to_string())),
+        "{:?}",
+        report.warnings
+    );
+    assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
+
+    let purged = install::purge_key_backups(&f.paths, &opts()).unwrap();
+    assert_eq!(
+        purged.failed.len(),
+        1,
+        "logout no longer knows the backup: {purged:?}"
+    );
+    assert_eq!(purged.failed[0].0, stuck);
+    assert!(purged.removed.is_empty());
+
+    unstick(&stuck);
+    let purged = install::purge_key_backups(&f.paths, &opts()).unwrap();
+    assert_eq!(purged.removed, vec![stuck.clone()]);
+    assert!(!stuck.exists());
+    assert!(install::purge_key_backups(&f.paths, &opts())
+        .unwrap()
+        .removed
+        .is_empty());
+    assert!(manifest_json(&f).get("pending_purge").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_retries_the_backups_an_earlier_remove_could_not_delete() {
+    let f = fx();
+    let target = f.write("providers.json", "{}\n");
+    let stuck = stuck_backup(&f, &target);
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert!(
+        fs::symlink_metadata(&stuck).is_ok(),
+        "still there after the failed purge"
+    );
+
+    unstick(&stuck);
+    // Any later remove, of any harness, finishes the job.
+    let other = f.file("other.json");
+    install_real(&f, "goose", &plan(vec![owned(&other, "x")]), &opts()).unwrap();
+    install::remove("goose", &f.paths, &opts()).unwrap();
+    assert!(!stuck.exists(), "the retry deleted it");
+    assert!(manifest_json(&f).get("pending_purge").is_none());
+}
+
+/// R21 (Astra N3): rotation is tolerated only where the recorded value held the
+/// placeholder. A key-shaped model id the user edited is drift.
+#[test]
+fn key_shaped_data_outside_the_placeholder_is_real_drift_but_a_rotated_key_is_not() {
+    let f = fx();
+    let target = f.write("providers.json", "{}\n");
+    let mut p = plan(vec![jsonc(
+        &target,
+        vec![
+            Edit::Merge {
+                pointer: "/providers/kenari".into(),
+                value: json!({"apiKey": KEY_PLACEHOLDER, "baseUrl": "https://kenari.id/v1"}),
+            },
+            Edit::Set {
+                pointer: "/model".into(),
+                value: json!("kn-original123"),
+            },
+        ],
+    )]);
+    p.secret_copies = vec![secret(&target)];
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+
+    let installed = read(&target);
+    let edited = installed.replace("kn-original123", "kn-modified456");
+    assert_ne!(edited, installed);
+    fs::write(&target, &edited).unwrap();
+    let err = install::remove("cline", &f.paths, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("/model") && err.contains("--force"), "{err}");
+    let err = install::sync("cline", &p, KEY, &f.paths, &key_opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("/model"), "{err}");
+    assert_eq!(read(&target), edited, "nothing was overwritten");
+
+    // Put the id back and rotate the key by hand: that is not drift.
+    fs::write(&target, installed.replace(KEY, "kn-0123456789abcdef0123")).unwrap();
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&target), "{}\n");
+}
+
+/// R26 (Astra N4): remove saves "removing" before it undoes anything and a checkpoint
+/// after each undo. A final save that fails after every file was changed leaves a
+/// consistent record, and running remove again finishes.
+#[test]
+fn a_failed_final_save_after_the_files_were_undone_leaves_a_removing_record_a_rerun_finishes() {
+    let f = fx();
+    let target = f.write("settings.jsonc", SETTINGS);
+    let owned_file = f.file("kenari.json");
+    let p = plan(vec![
+        owned(&owned_file, "{\"a\":1}\n"),
+        jsonc(&target, kenari_edits()),
+    ]);
+    install_real(&f, "zed", &p, &opts()).unwrap();
+
+    crate::manifest::fault::fail_saves_where(|m| !m.harnesses.contains_key("zed"));
+    let err = install::remove("zed", &f.paths, &opts());
+    crate::manifest::fault::clear();
+    let err = err.unwrap_err().to_string();
+    assert!(err.contains("injected"), "{err}");
+    assert!(
+        err.contains("kenari remove zed"),
+        "says how to finish: {err}"
+    );
+    assert_eq!(read(&target), SETTINGS, "the files were undone");
+    assert!(!owned_file.exists());
+
+    let record = &manifest_json(&f)["harnesses"]["zed"];
+    assert_eq!(record["removing"], json!(true), "{record}");
+    assert_eq!(
+        record["ops"],
+        json!([]),
+        "every undo was checkpointed: {record}"
+    );
+
+    // A plan cannot be applied over a half-removed harness.
+    let blocked = install_real(&f, "zed", &p, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(blocked.contains("kenari remove zed"), "{blocked}");
+
+    install::remove("zed", &f.paths, &opts()).unwrap();
+    assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
+    assert_eq!(read(&target), SETTINGS);
+}
+
+/// R26: an undo done but not checkpointed is found already done on the re-run, not
+/// reported as drift.
+#[test]
+fn a_remove_that_stopped_between_an_undo_and_its_checkpoint_resumes() {
+    let f = fx();
+    let target = f.write("settings.jsonc", SETTINGS);
+    let owned_file = f.file("kenari.json");
+    // The patch is undone first (reverse order), then the owned file.
+    let p = plan(vec![
+        owned(&owned_file, "{\"a\":1}\n"),
+        jsonc(&target, kenari_edits()),
+    ]);
+    install_real(&f, "zed", &p, &opts()).unwrap();
+
+    // The first checkpoint (one op left, still removing) cannot be saved.
+    crate::manifest::fault::fail_saves_where(|m| {
+        m.harnesses
+            .get("zed")
+            .is_some_and(|r| r.removing && r.ops.len() == 1)
+    });
+    let err = install::remove("zed", &f.paths, &opts());
+    crate::manifest::fault::clear();
+    assert!(err.is_err());
+    assert_eq!(read(&target), SETTINGS, "the patch was undone");
+    assert!(owned_file.exists(), "and it stopped there");
+
+    install::remove("zed", &f.paths, &opts()).unwrap();
+    assert!(!owned_file.exists());
+    assert_eq!(read(&target), SETTINGS);
+    assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
 }

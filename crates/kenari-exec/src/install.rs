@@ -10,8 +10,17 @@
 //! 2. **Apply**, under the manifest lock and a lock per file. Each write takes a backup
 //!    first. If an op fails, everything already done is put back, but only where the file
 //!    still holds what kenari wrote: a version the user or the app saved in the meantime
-//!    is left alone and reported (R12).
+//!    is left alone and reported (R12), and a file that was deleted meanwhile is not
+//!    recreated (R23). A backup that such a report points to is kept, even when it holds
+//!    the key, and tracked so `logout` still finds it.
 //! 3. **Record**: the manifest is saved only after every op succeeded.
+//!
+//! `remove` is the other way round (R26): write-ahead. The harness record is marked
+//! `removing` and saved before the first undo, and each completed undo is saved as it
+//! happens, so a failure at any point (an undo that fails, a manifest that cannot be
+//! saved at the end) leaves a record that says exactly what is left. Running `remove`
+//! again resumes it, and an undo that was done but not yet saved is recognised as done.
+//! `install` and `sync` refuse a harness in that state.
 //!
 //! Re-applying over an existing record (`sync`, or `install` run twice) first reverts
 //! the old patch against the file and applies the new one on top, so the recorded
@@ -19,9 +28,11 @@
 //! unchanged plan rewrites identical bytes (a no-op).
 //!
 //! The key is written only into files a plan declares as plain-text copies, which are
-//! always mode 0600. It is never on a command line or in a link (R1) and never in the
-//! manifest (R2), and backups that hold it are tracked as secret copies and purged by
-//! `kenari remove` and `kenari logout`.
+//! always mode 0600. It is never on a command line or in a link (R1, R22: not the
+//! placeholder, the literal key or anything key-shaped) and never in the manifest (R2,
+//! R20). Backups that hold a key-shaped string are tracked as secret copies, declared
+//! or not, and purged by `kenari remove` and `kenari logout`; one that cannot be deleted
+//! stays recorded (`pending_purge`) and is retried.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -278,6 +289,12 @@ enum Done {
     Undid { shown: String },
 }
 
+/// A backup that holds a key, and the file it was taken from.
+struct KeyBackup {
+    backup: PathBuf,
+    of: PathBuf,
+}
+
 /// Everything a run changes, with the means to put it back. Holds the locks' worth of
 /// context so each operation needs few arguments.
 struct Tx<'a> {
@@ -285,11 +302,10 @@ struct Tx<'a> {
     opts: &'a InstallOpts,
     machine: &'a Machine,
     key: &'a str,
-    /// Where the key may be: a backup of one of these that holds it is a secret copy.
-    secret_paths: &'a HashSet<PathBuf>,
     done: Vec<Done>,
-    /// Backups taken during this run that hold the key (R2).
-    key_backups: Vec<PathBuf>,
+    /// Backups taken during this run that hold a key-shaped string, whatever the plan
+    /// declared (R2, R20).
+    key_backups: Vec<KeyBackup>,
 }
 
 fn changed_meanwhile(path: &Path) -> Error {
@@ -299,31 +315,38 @@ fn changed_meanwhile(path: &Path) -> Error {
     )
 }
 
+/// What a rollback left behind.
+struct Rollback {
+    /// What it could not put back, for the user.
+    problems: Vec<String>,
+    /// Backups that hold a key and still exist: they are the copy a failed restore
+    /// points the user to, or they could not be deleted. They must be tracked (R20,
+    /// R23).
+    retained: Vec<PathBuf>,
+}
+
 impl<'a> Tx<'a> {
-    fn new(
-        paths: &'a Paths,
-        opts: &'a InstallOpts,
-        machine: &'a Machine,
-        key: &'a str,
-        secret_paths: &'a HashSet<PathBuf>,
-    ) -> Tx<'a> {
+    fn new(paths: &'a Paths, opts: &'a InstallOpts, machine: &'a Machine, key: &'a str) -> Tx<'a> {
         Tx {
             paths,
             opts,
             machine,
             key,
-            secret_paths,
             done: Vec::new(),
             key_backups: Vec::new(),
         }
     }
 
-    /// Copy `path` (which holds `content`) into the backups. One that holds the key goes
-    /// on the list `remove` and `logout` purge.
+    /// Copy `path` (which holds `content`) into the backups. One that holds a key goes
+    /// on the list `remove` and `logout` purge, whether or not the plan declared `path`
+    /// a place for the key: a file the user already had a key in is no less secret.
     fn backup(&mut self, path: &Path, content: &[u8]) -> Result<()> {
         if let Some(copy) = store::backup(self.paths, path)? {
-            if self.secret_paths.contains(path) && holds_key(content) {
-                self.key_backups.push(copy);
+            if holds_key(content) {
+                self.key_backups.push(KeyBackup {
+                    backup: copy,
+                    of: path.to_path_buf(),
+                });
             }
         }
         Ok(())
@@ -486,53 +509,82 @@ impl<'a> Tx<'a> {
     }
 
     /// Put back what was done, newest first, and give up the key-bearing backups taken
-    /// along the way (what they hold is on disk again). Returns what it could not fix.
-    fn rollback(&mut self) -> Vec<String> {
+    /// along the way (what they hold is on disk again). A file that could not be put
+    /// back keeps its backups: the error points the user to them (R23).
+    fn rollback(&mut self) -> Rollback {
         let mut problems = Vec::new();
+        let mut not_restored: HashSet<PathBuf> = HashSet::new();
         for item in std::mem::take(&mut self.done).into_iter().rev() {
-            let result = match item {
+            let (file, result) = match item {
                 Done::File {
                     path,
                     before,
                     before_mode,
                     after,
-                } => self.restore(&path, Expect::Hash(after), before.as_deref(), before_mode),
+                } => {
+                    let result =
+                        self.restore(&path, Expect::Hash(after), before.as_deref(), before_mode);
+                    (Some(path), result)
+                }
                 Done::Rewrote {
                     path,
                     before,
                     before_mode,
                     after,
-                } => self.restore(&path, Expect::Hash(after), Some(&before), before_mode),
+                } => {
+                    let result =
+                        self.restore(&path, Expect::Hash(after), Some(&before), before_mode);
+                    (Some(path), result)
+                }
                 Done::Deleted {
                     path,
                     before,
                     before_mode,
-                } => self.restore(&path, Expect::Absent, Some(&before), before_mode),
+                } => {
+                    let result = self.restore(&path, Expect::Absent, Some(&before), before_mode);
+                    (Some(path), result)
+                }
                 Done::Run {
                     shown,
                     undo: Some(undo),
-                } => run_checked(
-                    self.machine,
-                    &undo.program,
-                    &undo.args,
-                    &show_undo(&undo),
-                    self.key,
-                )
-                .map(|_| ())
-                .map_err(|e| format!("could not undo `{shown}`: {e}")),
-                Done::Run { shown, undo: None } => {
-                    Err(format!("`{shown}` has no undo, so it stays in effect"))
-                }
-                Done::Undid { shown } => Err(format!(
-                    "`{shown}` already ran and cannot be run again, so what it undid stays undone"
-                )),
+                } => (
+                    None,
+                    run_checked(
+                        self.machine,
+                        &undo.program,
+                        &undo.args,
+                        &show_undo(&undo),
+                        self.key,
+                    )
+                    .map(|_| ())
+                    .map_err(|e| format!("could not undo `{shown}`: {e}")),
+                ),
+                Done::Run { shown, undo: None } => (
+                    None,
+                    Err(format!("`{shown}` has no undo, so it stays in effect")),
+                ),
+                Done::Undid { shown } => (
+                    None,
+                    Err(format!(
+                        "`{shown}` already ran and cannot be run again, so what it undid stays undone"
+                    )),
+                ),
             };
             if let Err(problem) = result {
                 problems.push(problem);
+                not_restored.extend(file);
             }
         }
-        problems.extend(self.discard_key_backups());
-        problems
+        let mut retained = Vec::new();
+        for kept in std::mem::take(&mut self.key_backups) {
+            if not_restored.contains(&kept.of) {
+                retained.push(kept.backup);
+            } else if let Err(e) = store::remove_file(&kept.backup) {
+                problems.push(purge_failure(&kept.backup, &e));
+                retained.push(kept.backup);
+            }
+        }
+        Rollback { problems, retained }
     }
 
     /// Put `path` back to `before`, but only if it still is what this run left: a file
@@ -550,11 +602,20 @@ impl<'a> Tx<'a> {
         let diverged = match (&current, &expect) {
             (Some(now), Expect::Hash(hash)) => store::hash_bytes(now) != *hash,
             (Some(_), Expect::Absent) => true,
-            (None, _) => false,
+            // Deleted since kenari wrote it: putting the file back would undo the
+            // deletion (R23). A file kenari created and nobody wants is already as it
+            // was before.
+            (None, Expect::Hash(_)) => before.is_some(),
+            (None, Expect::Absent) => false,
         };
         if diverged {
+            let what = if current.is_none() {
+                "was deleted after kenari wrote it, so kenari did not put it back"
+            } else {
+                "was changed after kenari wrote it, so kenari left your version as it is"
+            };
             return Err(format!(
-                "{} was changed after kenari wrote it, so kenari left your version as it is. The copy from before kenari touched it is in {}",
+                "{} {what}. The copy from before kenari touched it is in {}",
                 path.display(),
                 self.paths.backups_dir().display()
             ));
@@ -570,11 +631,6 @@ impl<'a> Tx<'a> {
         }
         .map_err(describe)
     }
-
-    /// Delete the backups of this run that hold the key. Returns what failed.
-    fn discard_key_backups(&mut self) -> Vec<String> {
-        purge_files(std::mem::take(&mut self.key_backups))
-    }
 }
 
 enum Expect {
@@ -584,19 +640,59 @@ enum Expect {
     Absent,
 }
 
-/// Delete `files`, which hold the key. Missing ones are already done; the rest that
-/// could not go are returned as lines for the user.
-fn purge_files(files: Vec<PathBuf>) -> Vec<String> {
+/// The line for a backup that holds the key and could not be deleted.
+fn purge_failure(file: &Path, e: &Error) -> String {
+    format!(
+        "could not delete a backup that holds your key ({e}). Delete it by hand: {}",
+        file.display()
+    )
+}
+
+/// Delete `files`, which hold the key. Missing ones are already done. Returns the ones
+/// that could not go, with why.
+fn purge_files(files: &[PathBuf]) -> Vec<(PathBuf, Error)> {
     files
-        .into_iter()
-        .filter_map(|file| match store::remove_file(&file) {
-            Ok(_) => None,
-            Err(e) => Some(format!(
-                "could not delete a backup that holds your key ({e}). Delete it by hand: {}",
-                file.display()
-            )),
-        })
+        .iter()
+        .filter_map(|file| store::remove_file(file).err().map(|e| (file.clone(), e)))
         .collect()
+}
+
+fn backup_record(path: PathBuf, description: &str) -> SecretCopyRecord {
+    SecretCopyRecord {
+        path,
+        description: description.to_string(),
+        kind: SecretKind::Backup,
+    }
+}
+
+/// Track `paths` as backups that hold the key and are still to be purged. They outlive
+/// any harness record (R20).
+fn add_pending_purge(manifest: &mut Manifest, paths: impl IntoIterator<Item = PathBuf>) {
+    for path in paths {
+        if !manifest.pending_purge.iter().any(|c| c.path == path) {
+            manifest.pending_purge.push(backup_record(
+                path,
+                "a backup that holds your key and still has to be deleted",
+            ));
+        }
+    }
+}
+
+/// Retry the backups an earlier run could not delete. Returns what is gone and what
+/// still is not; the latter stay recorded.
+fn retry_pending_purge(manifest: &mut Manifest) -> (Vec<PathBuf>, Vec<(PathBuf, Error)>) {
+    let mut gone = Vec::new();
+    let mut failed = Vec::new();
+    for copy in std::mem::take(&mut manifest.pending_purge) {
+        match store::remove_file(&copy.path) {
+            Ok(_) => gone.push(copy.path),
+            Err(e) => {
+                failed.push((copy.path.clone(), e));
+                manifest.pending_purge.push(copy);
+            }
+        }
+    }
+    (gone, failed)
 }
 
 fn finish_failure(error: Error, problems: Vec<String>, had_work: bool) -> Error {
@@ -709,18 +805,21 @@ pub struct Purged {
     pub failed: Vec<(PathBuf, String)>,
 }
 
-/// Delete every backup kenari recorded as holding the key, for every harness, and drop
-/// the records. Run by `kenari logout`: the files a harness reads the key from are the
-/// user's to clear (they are listed on logout), but kenari's own copies of them are not.
+/// Delete every backup kenari recorded as holding the key, for every harness and the
+/// ones still pending from earlier runs, and drop the records. Run by `kenari logout`:
+/// the files a harness reads the key from are the user's to clear (they are listed on
+/// logout), but kenari's own copies of them are not.
 pub fn purge_key_backups(paths: &Paths, opts: &InstallOpts) -> Result<Purged> {
     // Nothing recorded, nothing to lock: a logout on a machine that never ran a setup
     // must not create kenari's state directory.
-    let has_backups = Manifest::read(paths)?.harnesses.values().any(|record| {
-        record
-            .secret_copies
-            .iter()
-            .any(|c| c.kind == SecretKind::Backup)
-    });
+    let manifest = Manifest::read(paths)?;
+    let has_backups = !manifest.pending_purge.is_empty()
+        || manifest.harnesses.values().any(|record| {
+            record
+                .secret_copies
+                .iter()
+                .any(|c| c.kind == SecretKind::Backup)
+        });
     if !has_backups {
         return Ok(Purged::default());
     }
@@ -743,6 +842,10 @@ pub fn purge_key_backups(paths: &Paths, opts: &InstallOpts) -> Result<Purged> {
         }
         record.secret_copies = kept;
     }
+    let (gone, failed) = retry_pending_purge(locked.manifest_mut());
+    out.removed.extend(gone);
+    out.failed
+        .extend(failed.into_iter().map(|(path, e)| (path, e.to_string())));
     if !out.removed.is_empty() {
         locked.save(paths)?;
     }
@@ -765,6 +868,7 @@ pub(crate) fn preview(
         force: false,
         enforce_ownership: false,
         secret_paths: secret_paths(&copies, None),
+        resuming: false,
     };
     plan.ops
         .iter()
@@ -808,6 +912,35 @@ fn describe_step(step: &Step, key: &str, report: &mut Report) {
     }
 }
 
+/// A transaction failed: put back what can be put back, and make sure the backups that
+/// hold a key and had to stay (R23) are tracked, in the manifest as it was before the
+/// run, so `remove` and `logout` still find them.
+fn fail_and_roll_back(
+    tx: &mut Tx<'_>,
+    locked: &mut LockedManifest,
+    before_run: &Manifest,
+    paths: &Paths,
+    error: Error,
+    had_work: bool,
+) -> Error {
+    let Rollback {
+        mut problems,
+        retained,
+    } = tx.rollback();
+    if !retained.is_empty() {
+        *locked.manifest_mut() = before_run.clone();
+        add_pending_purge(locked.manifest_mut(), retained.iter().cloned());
+        if let Err(e) = locked.save(paths) {
+            let list: Vec<String> = retained.iter().map(|p| p.display().to_string()).collect();
+            problems.push(format!(
+                "could not record the backups that hold your key ({e}). `kenari logout` will not find them, so delete them by hand when you no longer need them: {}",
+                list.join(", ")
+            ));
+        }
+    }
+    finish_failure(error, problems, had_work)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_plan(
     editor: &dyn Editor,
@@ -838,6 +971,15 @@ fn apply_plan(
             "{harness_id} has no setup recorded by kenari, so there is nothing to sync. Run: kenari setup --persist {harness_id}"
         )));
     }
+    if manifest
+        .harnesses
+        .get(harness_id)
+        .is_some_and(|record| record.removing)
+    {
+        return Err(Error::msg(format!(
+            "an earlier `kenari remove {harness_id}` stopped before it finished, so {harness_id} is half removed. Run `kenari remove {harness_id}` again to finish it, then run this again"
+        )));
+    }
     let declared: Vec<PathBuf> = plan.secret_copies.iter().map(|c| c.path.clone()).collect();
     let previous = manifest.harnesses.get(harness_id);
     let secrets = secret_paths(&declared, previous);
@@ -849,6 +991,7 @@ fn apply_plan(
         force: opts.force,
         enforce_ownership: true,
         secret_paths: secrets.clone(),
+        resuming: false,
     };
     let steps = prepare_steps(&prep, plan)?;
     let records: Vec<OpRecord> = steps.iter().map(Step::record).collect();
@@ -880,11 +1023,12 @@ fn apply_plan(
     }
     let locked = locked.as_mut().expect("a real run holds the manifest lock");
 
-    let mut tx = Tx::new(paths, opts, machine, key, &secrets);
+    let mut tx = Tx::new(paths, opts, machine, key);
     if let Err(error) = tx.apply_steps(&steps, &mut report) {
         let had_work = !tx.done.is_empty();
-        let problems = tx.rollback();
-        return Err(finish_failure(error, problems, had_work));
+        return Err(fail_and_roll_back(
+            &mut tx, locked, &manifest, paths, error, had_work,
+        ));
     }
 
     // Stale cleanups that fail are warnings: the record is kept so a later `remove` or
@@ -929,10 +1073,11 @@ fn apply_plan(
                 .cloned(),
         );
     }
-    secret_copies.extend(tx.key_backups.iter().map(|path| SecretCopyRecord {
-        path: path.clone(),
-        description: "a backup taken while the file held your key".to_string(),
-        kind: SecretKind::Backup,
+    secret_copies.extend(tx.key_backups.iter().map(|kept| {
+        backup_record(
+            kept.backup.clone(),
+            "a backup taken while the file held your key",
+        )
     }));
     let mut ops = records;
     ops.extend(retained);
@@ -943,11 +1088,13 @@ fn apply_plan(
             updated_at: now,
             ops,
             secret_copies,
+            removing: false,
         },
     );
     if let Err(error) = locked.save(paths) {
-        let problems = tx.rollback();
-        return Err(finish_failure(error, problems, true));
+        return Err(fail_and_roll_back(
+            &mut tx, locked, &manifest, paths, error, true,
+        ));
     }
 
     // Browsers are not undoable, so links open last, once everything else is saved. An
@@ -976,6 +1123,10 @@ fn apply_plan(
     Ok(report)
 }
 
+/// Undo `harness_id`, write-ahead (R26). The record is saved as `removing` before the
+/// first undo and shrinks as each undo completes, so whatever stops this (a failed undo,
+/// a full disk, a killed process) leaves a record that says exactly what is left, and
+/// running remove again resumes it.
 fn remove_with(
     editor: &dyn Editor,
     machine: &Machine,
@@ -989,6 +1140,18 @@ fn remove_with(
     } else {
         Some(LockedManifest::open(paths, opts.lock_timeout)?)
     };
+    // Backups an earlier run could not delete are tried again first (R20).
+    if let Some(l) = locked.as_mut() {
+        if !l.manifest().pending_purge.is_empty() {
+            let (gone, failed) = retry_pending_purge(l.manifest_mut());
+            report
+                .warnings
+                .extend(failed.iter().map(|(path, e)| purge_failure(path, e)));
+            if !gone.is_empty() {
+                l.save(paths)?;
+            }
+        }
+    }
     let manifest = match &locked {
         Some(l) => l.manifest().clone(),
         None => Manifest::read(paths)?,
@@ -1007,60 +1170,89 @@ fn remove_with(
         editor,
         force: opts.force,
         enforce_ownership: true,
-        secret_paths: secrets.clone(),
+        secret_paths: secrets,
+        resuming: record.removing,
     };
     // Every drift check happens before the first change, so a stop leaves things as
     // they were.
-    let cleanups: Vec<(&OpRecord, Cleanup)> = record
+    let cleanups: Vec<Cleanup> = record
         .ops
         .iter()
         .rev()
-        .map(|op| prepare_undo(&prep, op, true).map(|c| (op, c)))
+        .map(|op| prepare_undo(&prep, op, true))
         .collect::<Result<_>>()?;
 
     if opts.dry_run {
-        for (_, cleanup) in &cleanups {
+        for cleanup in &cleanups {
             preview_cleanup("", cleanup, &mut report);
         }
         return Ok(report);
     }
     let locked = locked.as_mut().expect("a real run holds the manifest lock");
-    let mut tx = Tx::new(paths, opts, machine, "", &secrets);
-    for (index, (_, cleanup)) in cleanups.iter().enumerate() {
-        if let Err(error) = tx.perform_cleanup(cleanup, &mut report) {
-            // Keep the ops not yet undone (this one included) so a retry finishes the
-            // job, and keep telling where the key is.
-            let remaining: Vec<OpRecord> = cleanups[index..]
-                .iter()
-                .rev()
-                .map(|(op, _)| (*op).clone())
-                .collect();
-            if let Some(rec) = locked.manifest_mut().harnesses.get_mut(harness_id) {
-                rec.ops = remaining;
-                rec.secret_copies
-                    .extend(tx.key_backups.iter().map(|path| SecretCopyRecord {
-                        path: path.clone(),
-                        description: "a backup taken while the file held your key".to_string(),
-                        kind: SecretKind::Backup,
-                    }));
-            }
+    let finish = format!("run `kenari remove {harness_id}` again to finish");
+
+    // Write ahead: from here on the record says the removal is under way. If this save
+    // fails, nothing has been touched.
+    if let Some(rec) = locked.manifest_mut().harnesses.get_mut(harness_id) {
+        rec.removing = true;
+    }
+    locked.save(paths)?;
+
+    let mut tx = Tx::new(paths, opts, machine, "");
+    let mut recorded_backups = 0;
+    for cleanup in &cleanups {
+        let outcome = tx.perform_cleanup(cleanup, &mut report);
+        let rec = locked
+            .manifest_mut()
+            .harnesses
+            .get_mut(harness_id)
+            .expect("the record is being removed by this run");
+        // Keep telling where the key is, whatever happened.
+        for kept in &tx.key_backups[recorded_backups..] {
+            rec.secret_copies.push(backup_record(
+                kept.backup.clone(),
+                "a backup taken while the file held your key",
+            ));
+        }
+        recorded_backups = tx.key_backups.len();
+        if let Err(error) = outcome {
+            // The op that failed, and the ones before it, stay recorded.
             let _ = locked.save(paths);
             return Err(Error::Message(format!(
-                "{error}\nkenari stopped part way. What was already undone stays undone; run `kenari remove {harness_id}` again to finish"
+                "{error}\nkenari stopped part way. What was already undone stays undone; {finish}"
+            )));
+        }
+        // Checkpoint: this undo is done, and the last op is the one it undid.
+        rec.ops.pop();
+        if let Err(error) = locked.save(paths) {
+            return Err(Error::Message(format!(
+                "{error}\nkenari undid that but could not save its progress. {finish}"
             )));
         }
     }
+
     // The setup is gone, and so are the copies of the key it left in kenari's backups.
-    let mut backups: Vec<PathBuf> = record
+    // One that cannot be deleted stays recorded, beyond the harness (R20).
+    let backups: Vec<PathBuf> = locked.manifest().harnesses[harness_id]
         .secret_copies
         .iter()
         .filter(|c| c.kind == SecretKind::Backup)
         .map(|c| c.path.clone())
         .collect();
-    backups.append(&mut tx.key_backups);
-    report.warnings.extend(purge_files(backups));
+    let failed = purge_files(&backups);
+    report
+        .warnings
+        .extend(failed.iter().map(|(path, e)| purge_failure(path, e)));
     locked.manifest_mut().harnesses.remove(harness_id);
-    locked.save(paths)?;
+    add_pending_purge(
+        locked.manifest_mut(),
+        failed.into_iter().map(|(path, _)| path),
+    );
+    if let Err(error) = locked.save(paths) {
+        return Err(Error::Message(format!(
+            "{error}\neverything {harness_id} had changed is undone, but kenari could not save that. {finish}"
+        )));
+    }
     Ok(report)
 }
 
