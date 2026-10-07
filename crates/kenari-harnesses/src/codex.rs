@@ -354,12 +354,15 @@ fn reject_unsafe_overrides(args: &[String]) -> Result<(), PlanError> {
         if arg == "--oss" || arg == "--local-provider" || arg.starts_with("--local-provider=") {
             return Err(unsafe_override(arg));
         }
-        // `--config=k=v` and `-ck=v` carry the override in the argument itself; `-c k=v`
-        // and `--config k=v` carry it in the next one. clap accepts the attached short
-        // form, which the Node CLI did not look for.
+        // `--config=k=v`, `-ck=v` and `-c=k=v` carry the override in the argument itself;
+        // `-c k=v` and `--config k=v` carry it in the next one. clap accepts the attached
+        // short form, which the Node CLI did not look for, and drops the optional `=`
+        // after a short option, so `-c=k=v` is the override `k=v` and not one with an
+        // empty key.
         let inline = arg.strip_prefix("--config=").or_else(|| {
             arg.strip_prefix("-c")
                 .filter(|rest| !rest.is_empty() && !arg.starts_with("--"))
+                .map(|rest| rest.strip_prefix('=').unwrap_or(rest))
         });
         let value = match inline {
             Some(value) => value,
@@ -371,7 +374,15 @@ fn reject_unsafe_overrides(args: &[String]) -> Result<(), PlanError> {
                 continue;
             }
         };
-        let key = value.split('=').next().unwrap_or("").trim();
+        // A TOML key may be quoted or spaced (`"model_provider" = ...`) and is the same key.
+        let key: String = value
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
+            .collect();
+        let key = key.as_str();
         if matches!(
             key,
             "model_provider"
@@ -429,10 +440,9 @@ pub(crate) fn kenari_entries(
     models: &[&ModelSpec],
     native: &[Value],
 ) -> Result<Vec<Value>, PlanError> {
+    // No native entry to copy means no catalog to write, with Kenari models to add or
+    // not: `{"models":[]}` would tell Codex it has no models at all (R42).
     let Some(fallback) = native.first() else {
-        if models.is_empty() {
-            return Ok(Vec::new());
-        }
         return Err(PlanError::Invalid(
             "cannot read the Codex native model catalog. Run: codex debug models".into(),
         ));

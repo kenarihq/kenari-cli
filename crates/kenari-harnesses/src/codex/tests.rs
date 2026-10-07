@@ -326,7 +326,8 @@ fn a_catalog_with_kenari_models_needs_a_native_model_to_copy() {
         err.contains("cannot read the Codex native model catalog"),
         "{err}"
     );
-    assert!(kenari_entries(&[], &[]).unwrap().is_empty());
+    // Nothing to add changes nothing: without a native entry there is no catalog (R42).
+    assert!(kenari_entries(&[], &[]).is_err());
     // Through a launch: the picker needs the catalog, so no native models is an error.
     let w = World::new(vec![model("glm-5-2", None)])
         .roles(json!({"main": "picker"}))
@@ -638,4 +639,61 @@ fn guide_and_errors_never_suggest_logging_codex_in_with_a_kenari_key() {
     let error = no_login.launch(&Codex, &[]).unwrap_err().to_string();
     assert!(error.contains("codex login"), "{error}");
     assert!(error.contains("not a Kenari key"), "{error}");
+}
+
+// R42: clap strips the optional `=` after a short option, so `-c=key=value` is the
+// override `key=value`. The guard kept the leading `=` and read an empty key.
+#[test]
+fn the_equals_spellings_of_the_short_and_long_config_flags_are_refused_too() {
+    let w = world(vec![], json!({}));
+    for args in [
+        &["-c=model_providers.kenari_router.base_url=\"https://other.example/v1\""][..],
+        &["-c=features.enable_request_compression=true"],
+        &["-c=model_provider=\"openai\""],
+        &["-c=openai_base_url=\"https://x\""],
+        &["-c=model_catalog_json=\"/x\""],
+        &["-c= model_provider =\"openai\""],
+        &["exec", "-c=model_provider=\"openai\""],
+        &["--config=model_providers.kenari_router.base_url=\"u\""],
+        &["--config= features.enable_request_compression=true"],
+        // A quoted TOML key is the same key.
+        &["-c", "\"model_provider\"=\"openai\""],
+        &["--config=model_providers.\"kenari_router\".base_url=\"u\""],
+    ] {
+        let err = match w.launch(&Codex, args) {
+            Ok(_) => panic!("{args:?} was accepted"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.contains("unsafe Codex routing override"),
+            "{args:?}: {err}"
+        );
+    }
+    // Ordinary settings still pass in the same spellings.
+    for args in [
+        &["-c=sandbox_mode=\"read-only\""][..],
+        &["--config=sandbox_mode=\"read-only\""],
+        &["-c=model_reasoning_effort=\"high\""],
+    ] {
+        w.launch(&Codex, args)
+            .unwrap_or_else(|e| panic!("{args:?}: {e}"));
+    }
+}
+
+// R42: a picker or fixed slot needs the native catalog to clone entries from. With no
+// Kenari model to add and no native entry, the generated file was `{"models":[]}`,
+// which Codex then reads as "no models at all". The Node CLI refused.
+#[test]
+fn a_picker_with_no_native_catalog_fails_closed_even_when_there_is_nothing_to_add() {
+    let w = World::new(vec![])
+        .roles(json!({"main": "picker"}))
+        .extra(json!({"native_base": CHATGPT_BASE_URL, "login": "chatgpt", "models": []}));
+    let err = w
+        .launch(&Codex, &[])
+        .expect_err("an empty catalog must not launch")
+        .to_string();
+    assert!(
+        err.contains("cannot read the Codex native model catalog. Run: codex debug models"),
+        "{err}"
+    );
 }
