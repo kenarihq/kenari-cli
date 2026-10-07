@@ -69,9 +69,6 @@ expression: "launch(&w, &[])"
           "model": "kenari/grok-4-7",
           "effort": "high"
         }
-      },
-      "effort_pins": {
-        "grok-4-7": "high"
       }
     },
     "capability_token": false,

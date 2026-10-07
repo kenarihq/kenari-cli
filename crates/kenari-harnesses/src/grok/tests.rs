@@ -311,7 +311,8 @@ fn grok_pins_effort_on_main_and_follows_it_for_subagents() {
         None,
     );
     let config = launch(&w, &[]).router.unwrap().hooks_config;
-    assert_eq!(config["effort_pins"], json!({"glm-5-2": "xhigh"}));
+    assert_eq!(config["roles"]["main"]["effort"], "xhigh");
+    assert_eq!(config["roles"]["subagents"]["effort"], "xhigh");
 }
 
 #[test]
@@ -472,4 +473,18 @@ fn quick_detection_runs_only_the_version_command_and_looks_at_no_login() {
     assert!(detection.extra.is_null());
     assert_eq!(*p.asked.borrow(), ["which grok", "run grok --version"]);
     assert!(!Grok.detect(&p, Depth::Full).extra.is_null());
+}
+
+// R46: see the Claude test of the same name.
+#[test]
+fn hooks_config_carries_pins_in_roles_and_has_no_effort_pins() {
+    let w = world(
+        &["glm-5-2"],
+        json!({"main": {"model": "glm-5-2", "effort": "xhigh"}}),
+        None,
+    );
+    let config = launch(&w, &[]).router.unwrap().hooks_config;
+    assert_eq!(config["roles"]["main"]["effort"], "xhigh");
+    assert_eq!(config["roles"]["subagents"]["effort"], "xhigh");
+    assert!(config.get("effort_pins").is_none(), "{config}");
 }

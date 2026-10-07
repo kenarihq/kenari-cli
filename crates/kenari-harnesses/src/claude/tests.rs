@@ -577,10 +577,6 @@ fn configure_pins_effort_per_slot_and_refuses_it_on_a_native_slot() {
     let plan = launch(&w, &[]);
     let spec = plan.router.unwrap();
     assert_eq!(
-        spec.hooks_config["effort_pins"],
-        json!({"glm-5-2": "xhigh"})
-    );
-    assert_eq!(
         spec.hooks_config["roles"]["sonnet"],
         json!({"mode": "fixed", "model": "kenari/glm-5-2", "effort": "xhigh"})
     );
@@ -779,4 +775,17 @@ fn quick_detection_runs_only_the_version_command_and_reads_nothing() {
         ["which claude", "run claude --version"]
     );
     assert!(!Claude.detect(&probe, Depth::Full).extra.is_null());
+}
+
+// R46: the router derives pins from roles only, so a second, redundant copy in the hooks
+// configuration is a place for the two to disagree.
+#[test]
+fn hooks_config_carries_pins_in_roles_and_has_no_effort_pins() {
+    let w = world(
+        &["glm-5-2"],
+        json!({"sonnet": {"model": "glm-5-2", "effort": "max"}}),
+    );
+    let config = launch(&w, &[]).router.unwrap().hooks_config;
+    assert_eq!(config["roles"]["sonnet"]["effort"], "max");
+    assert!(config.get("effort_pins").is_none(), "{config}");
 }

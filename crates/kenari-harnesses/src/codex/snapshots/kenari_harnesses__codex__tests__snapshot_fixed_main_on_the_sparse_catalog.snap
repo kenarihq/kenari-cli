@@ -151,8 +151,7 @@ expression: "launch(&w, &[\"exec\", \"hi\"])"
         "subagents": {
           "mode": "inherit"
         }
-      },
-      "effort_pins": {}
+      }
     },
     "capability_token": false,
     "trace": false

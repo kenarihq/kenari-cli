@@ -155,29 +155,18 @@ impl Roles {
         Ok(())
     }
 
-    /// `{ "<model id>": "<effort>" }` for every fixed slot that pins a level. When two
-    /// slots share a model the later slot's pin wins, as in the Node CLI.
-    pub(crate) fn effort_pins(&self) -> Value {
-        let mut pins = Map::new();
-        for fixed in self.fixed_slots() {
-            if let Some(effort) = fixed.effort {
-                pins.insert(fixed.model.to_string(), json!(effort));
-            }
-        }
-        Value::Object(pins)
-    }
-
     /// The configuration a router hook set is built from, in the shape the Node CLI's
     /// config used so the router port is mechanical:
     ///
     /// ```json
     /// { "roles": { "main": {"mode": "native"},
-    ///              "sonnet": {"mode": "fixed", "model": "kenari/glm-5-2", "effort": "max"} },
-    ///   "effort_pins": { "glm-5-2": "max" } }
+    ///              "sonnet": {"mode": "fixed", "model": "kenari/glm-5-2", "effort": "max"} } }
     /// ```
     ///
     /// A fixed role's `model` keeps the `kenari/` prefix, because that prefix is what
-    /// marks a request as Kenari's. `effort_pins` is keyed by the bare model id.
+    /// marks a request as Kenari's. Effort pins live on the roles and nowhere else: the
+    /// router derives its per-model pins from them (R46). When two slots share a model
+    /// the later slot's pin wins, as in the Node CLI.
     pub(crate) fn hooks_config(&self) -> Value {
         let mut roles = Map::new();
         for (slot, role) in &self.slots {
@@ -195,7 +184,7 @@ impl Roles {
             };
             roles.insert((*slot).to_string(), value);
         }
-        json!({ "roles": roles, "effort_pins": self.effort_pins() })
+        json!({ "roles": roles })
     }
 }
 

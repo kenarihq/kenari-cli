@@ -19,7 +19,7 @@
 //!   "models_error": null | "<why the catalog could not be read whole>" }
 //! ```
 //!
-//! Router hooks `"codex"` get `{ "roles": ..., "effort_pins": ... }`, see [`crate::claude`].
+//! Router hooks `"codex"` get `{ "roles": ... }`, see [`crate::claude`].
 
 use kenari_core::config::Role;
 use kenari_core::{ModelSpec, Protocol, UrlStyle};

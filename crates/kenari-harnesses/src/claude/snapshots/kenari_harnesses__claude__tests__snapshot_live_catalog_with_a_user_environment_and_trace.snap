@@ -147,9 +147,6 @@ expression: "launch(&w, &[])"
         "subagents": {
           "mode": "native"
         }
-      },
-      "effort_pins": {
-        "glm-5-2": "xhigh"
       }
     },
     "capability_token": true,

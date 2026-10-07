@@ -14,9 +14,10 @@
 //! ```json
 //! { "roles": { "main": {"mode": "native"},
 //!              "sonnet": {"mode": "fixed", "model": "kenari/glm-5-2", "effort": "max"},
-//!              "opus": ..., "haiku": ..., "fable": ..., "subagents": ... },
-//!   "effort_pins": { "glm-5-2": "max" } }
+//!              "opus": ..., "haiku": ..., "fable": ..., "subagents": ... } }
 //! ```
+//!
+//! Effort pins are on the roles only; the router derives its per-model pins from them.
 
 use kenari_core::config::Role;
 use kenari_core::{Protocol, UrlStyle};

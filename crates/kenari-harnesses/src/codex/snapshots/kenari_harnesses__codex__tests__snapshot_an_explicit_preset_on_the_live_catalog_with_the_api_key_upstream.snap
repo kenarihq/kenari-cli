@@ -144,9 +144,6 @@ expression: "launch(&w, &[])"
         "subagents": {
           "mode": "inherit"
         }
-      },
-      "effort_pins": {
-        "gpt-6-sol": "high"
       }
     },
     "capability_token": false,

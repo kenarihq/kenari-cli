@@ -767,3 +767,15 @@ fn quick_detection_runs_only_the_version_command() {
     // Full still fills it.
     assert!(!Codex.detect(&p, Depth::Full).extra.is_null());
 }
+
+// R46: see the Claude test of the same name.
+#[test]
+fn hooks_config_carries_pins_in_roles_and_has_no_effort_pins() {
+    let w = world(
+        catalog("rich"),
+        json!({"main": {"model": "agnes-2-0-flash:free", "effort": "low"}}),
+    );
+    let config = launch(&w, &[]).router.unwrap().hooks_config;
+    assert_eq!(config["roles"]["main"]["effort"], "low");
+    assert!(config.get("effort_pins").is_none(), "{config}");
+}

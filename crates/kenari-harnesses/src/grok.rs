@@ -13,7 +13,7 @@
 //!   "native_base": "https://cli-chat-proxy.grok.com" | "https://api.x.ai" | ... | null }
 //! ```
 //!
-//! Router hooks `"grok"` get `{ "roles": ..., "effort_pins": ... }`, see [`crate::claude`].
+//! Router hooks `"grok"` get `{ "roles": ... }`, see [`crate::claude`].
 //! They derive the rest: Kenari web search (`kenari:web_search`) is added to Kenari
 //! requests, and when every slot is fixed the router serves the model list itself.
 
