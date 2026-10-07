@@ -1,0 +1,668 @@
+//! The first of an install's three steps: look at the machine, decide, and change
+//! nothing. Every refusal (a file kenari does not own, a value the user changed, a key
+//! where it must not go) happens here, before the first write.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use kenari_core::fsx::Mode;
+use kenari_core::{Error, Result};
+use kenari_edit::{Applied, Drift};
+use kenari_plan::{Arg, Edit, Format, InstallPlan, Op, Program, KEY_PLACEHOLDER};
+use serde_json::Value;
+
+use super::run::program_name;
+use super::secret::{
+    only_the_key_differs, op_has_placeholder, placeholderize, redact, substitute, substitute_edit,
+    KEY_MASK,
+};
+use super::{edit_err, Editor, InstallOpts};
+use crate::manifest::{
+    HarnessRecord, Manifest, OpRecord, ProgramRecord, SecretCopyRecord, SecretKind, UndoRecord,
+};
+use crate::store::{self, file_err, PRIVATE_FILE_MODE};
+
+/// The mode of a file kenari creates in someone else's directory and did not ask to
+/// be private.
+const NEW_FILE_MODE: u32 = 0o644;
+
+pub(super) struct FileStep {
+    pub path: PathBuf,
+    /// The bytes on disk when prepared, `None` when the file did not exist.
+    pub before: Option<Vec<u8>>,
+    /// Its mode then, so a rollback puts that back too.
+    pub before_mode: Option<u32>,
+    pub after: Vec<u8>,
+    /// How it is written: exactly 0600 for a place the key goes (even into an existing
+    /// 0644 file), the plan's own mode when it names one, otherwise the file keeps what
+    /// it has.
+    pub mode: Mode,
+    /// A declared plain-text key copy: its mode is repaired even when its content is
+    /// already right.
+    pub secret: bool,
+    pub record: OpRecord,
+}
+
+pub(super) struct RunStep {
+    pub program: ProgramRecord,
+    pub args: Vec<String>,
+    pub display: String,
+    pub undo: Option<UndoRecord>,
+}
+
+pub(super) enum Step {
+    File(FileStep),
+    Run(RunStep),
+    Open { url: String, shown: String },
+    Instruct(Vec<String>),
+}
+
+impl Step {
+    pub fn record(&self) -> OpRecord {
+        match self {
+            Step::File(f) => f.record.clone(),
+            Step::Run(r) => OpRecord::Run {
+                command: r.display.clone(),
+                undo: r.undo.clone(),
+            },
+            Step::Open { shown, .. } => OpRecord::OpenUrl { url: shown.clone() },
+            Step::Instruct(steps) => OpRecord::Instruct {
+                steps: steps.clone(),
+            },
+        }
+    }
+}
+
+/// Undoing one recorded op.
+pub(super) enum Cleanup {
+    Delete {
+        path: PathBuf,
+        before: Vec<u8>,
+    },
+    Rewrite {
+        path: PathBuf,
+        before: Vec<u8>,
+        after: Vec<u8>,
+    },
+    Undo {
+        command: UndoRecord,
+    },
+    /// Left alone because the user changed it. The record stays in the manifest.
+    Keep {
+        record: OpRecord,
+        warning: String,
+    },
+    /// Nothing to do on disk. The record goes.
+    Forget {
+        warning: Option<String>,
+    },
+}
+
+pub(super) struct Prep<'a> {
+    pub harness: &'a str,
+    pub key: &'a str,
+    pub manifest: &'a Manifest,
+    pub editor: &'a dyn Editor,
+    pub force: bool,
+    /// Plans that only get described do not know the manifest, so ownership is not
+    /// enforced there: the real install enforces it.
+    pub enforce_ownership: bool,
+    /// Places the key goes: what the plan declares, and what the previous install of
+    /// this harness declared (a file it still owns may hold the key).
+    pub secret_paths: HashSet<PathBuf>,
+}
+
+impl Prep<'_> {
+    pub fn previous(&self) -> Option<&HarnessRecord> {
+        self.manifest.harnesses.get(self.harness)
+    }
+
+    fn previous_op_for(&self, path: &Path, patch: bool) -> Option<&OpRecord> {
+        self.previous()?.ops.iter().find(|op| match op {
+            OpRecord::Patch { path: p, .. } => patch && p == path,
+            OpRecord::OwnedFile { path: p, .. } => !patch && p == path,
+            _ => false,
+        })
+    }
+}
+
+/// The places the key goes: every declared copy of this plan and every file copy the
+/// previous install recorded.
+pub(super) fn secret_paths(
+    plan_copies: &[PathBuf],
+    previous: Option<&HarnessRecord>,
+) -> HashSet<PathBuf> {
+    let mut set: HashSet<PathBuf> = plan_copies.iter().cloned().collect();
+    if let Some(record) = previous {
+        set.extend(
+            record
+                .secret_copies
+                .iter()
+                .filter(|c| c.kind == SecretKind::File)
+                .map(|c| c.path.clone()),
+        );
+    }
+    set
+}
+
+fn unsafe_arg(program: &str) -> Error {
+    Error::msg(format!(
+        "the plan for {program} passes a temp or shadow path to a persistent command, which only exists while a launch runs. This is a bug in the harness module"
+    ))
+}
+
+fn key_on_a_command_line(what: &str) -> Error {
+    Error::msg(format!(
+        "the plan puts the Kenari key on {what}, where any program on this machine can read it (`ps`, browser history), so kenari refuses. A harness whose own CLI only takes the key as a flag must have the key written into its private file instead. This is a bug in the harness module"
+    ))
+}
+
+/// R1: the key is never part of a command line or a link. Checked wherever a plan is
+/// looked at, so a preview says what an install would refuse.
+pub(super) fn reject_key_in_command(op: &Op) -> Result<()> {
+    if !op_has_placeholder(op) {
+        return Ok(());
+    }
+    match op {
+        Op::Run { .. } => Err(key_on_a_command_line("a command line")),
+        Op::OpenUrl { .. } => Err(key_on_a_command_line("a link")),
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn validate_plan(
+    plan: &InstallPlan,
+    key: &str,
+    opts: &InstallOpts,
+) -> Result<Vec<String>> {
+    let mut seen = HashSet::new();
+    let declared: HashSet<&Path> = plan
+        .secret_copies
+        .iter()
+        .map(|c| c.path.as_path())
+        .collect();
+    let mut needs_key = false;
+    for op in &plan.ops {
+        let path = match op {
+            Op::WriteOwnedFile { path, .. } | Op::Patch { path, .. } => Some(path),
+            _ => None,
+        };
+        if let Some(path) = path {
+            if !path.is_absolute() {
+                return Err(Error::File {
+                    path: path.clone(),
+                    message: "is not an absolute path. This is a bug in the harness module".into(),
+                });
+            }
+            if !seen.insert(path.clone()) {
+                return Err(Error::File {
+                    path: path.clone(),
+                    message: "appears in two ops of one plan. Combine them into one op. This is a bug in the harness module"
+                        .into(),
+                });
+            }
+        }
+        if let Op::WriteOwnedFile {
+            path,
+            mode: Some(mode),
+            ..
+        } = op
+        {
+            if declared.contains(path.as_path()) && mode & 0o077 != 0 {
+                return Err(Error::File {
+                    path: path.clone(),
+                    message: format!(
+                        "is a plain-text key copy but the plan asks for mode {mode:o}, which other users could read. This is a bug in the harness module"
+                    ),
+                });
+            }
+        }
+        if let Op::Run { args, undo, .. } = op {
+            if args.iter().any(|a| !matches!(a, Arg::Lit(_))) {
+                return Err(unsafe_arg("a command"));
+            }
+            match undo.as_deref() {
+                None => {}
+                Some(Op::Run { args, .. }) if args.iter().all(|a| matches!(a, Arg::Lit(_))) => {}
+                Some(_) => return Err(Error::msg(
+                    "a command's undo must be another command. This is a bug in the harness module",
+                )),
+            }
+        }
+        reject_key_in_command(op)?;
+        if op_has_placeholder(op) {
+            match op {
+                Op::Run { .. } | Op::OpenUrl { .. } => unreachable!("refused above"),
+                Op::Instruct { .. } => {
+                    return Err(Error::msg(
+                        "a manual step contains the key placeholder. kenari never prints the key. This is a bug in the harness module",
+                    ))
+                }
+                Op::WriteOwnedFile { path, .. } | Op::Patch { path, .. } => {
+                    needs_key = true;
+                    if !declared.contains(path.as_path()) {
+                        return Err(Error::msg(format!(
+                            "the plan would write the Kenari key into {} without declaring a plain-text copy there, so kenari refuses. This is a bug in the harness module",
+                            path.display()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    let mut warnings = Vec::new();
+    if needs_key && key.is_empty() {
+        return Err(Error::LoginRequired);
+    }
+    if !plan.secret_copies.is_empty() {
+        let places: Vec<String> = plan
+            .secret_copies
+            .iter()
+            .map(|c| c.path.display().to_string())
+            .collect();
+        if opts.dry_run {
+            warnings.push(format!(
+                "this would store your key in plain text at {}",
+                places.join(", ")
+            ));
+        } else if !opts.allow_literal_key {
+            return Err(Error::msg(format!(
+                "this setup stores your key in plain text at {}. Nothing was changed. Run it again and accept the plain-text copy (kenari setup asks first)",
+                places.join(", ")
+            )));
+        }
+    }
+    Ok(warnings)
+}
+
+pub(super) fn prepare_steps(prep: &Prep<'_>, plan: &InstallPlan) -> Result<Vec<Step>> {
+    plan.ops.iter().map(|op| prepare_step(prep, op)).collect()
+}
+
+pub(super) fn prepare_step(prep: &Prep<'_>, op: &Op) -> Result<Step> {
+    reject_key_in_command(op)?;
+    match op {
+        Op::WriteOwnedFile {
+            path,
+            contents,
+            mode,
+        } => prepare_owned(prep, path, contents, *mode),
+        Op::Patch {
+            path,
+            format,
+            edits,
+            create_if_missing,
+        } => prepare_patch(prep, path, *format, edits, *create_if_missing),
+        Op::Run {
+            program,
+            args,
+            redact,
+            undo,
+        } => Ok(Step::Run(prepare_run(
+            program,
+            args,
+            redact,
+            undo.as_deref(),
+        ))),
+        Op::OpenUrl { url } => {
+            if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(Error::msg(format!(
+                    "{url:?} is not a valid link. This is a bug in the harness module"
+                )));
+            }
+            Ok(Step::Open {
+                url: url.clone(),
+                shown: redact(url, prep.key),
+            })
+        }
+        Op::Instruct { steps } => Ok(Step::Instruct(steps.clone())),
+    }
+}
+
+fn write_mode(prep: &Prep<'_>, path: &Path, explicit: Option<u32>) -> Mode {
+    if prep.secret_paths.contains(path) {
+        Mode::Exact(PRIVATE_FILE_MODE)
+    } else if let Some(mode) = explicit {
+        Mode::Exact(mode)
+    } else {
+        Mode::Keep { new: NEW_FILE_MODE }
+    }
+}
+
+fn prepare_owned(prep: &Prep<'_>, path: &Path, contents: &str, mode: Option<u32>) -> Result<Step> {
+    let after = substitute(contents, prep.key).into_bytes();
+    let before = store::read_optional(path)?;
+    // Ownership first, whatever is on disk: a file that already holds exactly what we
+    // would write is no more ours for that (Fable exec 8, Astra exec 8). Equal bytes
+    // only mean there is nothing to write once ownership is settled.
+    if prep.enforce_ownership {
+        match prep.manifest.owner_of_file(path) {
+            Some(owner) if owner != prep.harness => {
+                return Err(file_err(
+                    path,
+                    format!("belongs to the {owner} setup. Run `kenari remove {owner}` first, then run kenari again"),
+                ))
+            }
+            None if before.is_some() => {
+                return Err(file_err(
+                    path,
+                    "already exists and kenari did not create it, so kenari will not overwrite it. Move it aside or delete it, then run kenari again",
+                ))
+            }
+            _ => {}
+        }
+        if let (Some(current), Some(OpRecord::OwnedFile { sha256, .. })) =
+            (&before, prep.previous_op_for(path, false))
+        {
+            if *sha256 != store::hash_bytes(current) && *current != after && !prep.force {
+                return Err(file_err(
+                    path,
+                    "was edited after kenari wrote it. kenari will not overwrite your edits. Run again with --force to replace it (a backup is kept), or move it aside",
+                ));
+            }
+        }
+    }
+    let record = OpRecord::OwnedFile {
+        path: path.to_path_buf(),
+        sha256: store::hash_bytes(&after),
+        mode,
+    };
+    Ok(Step::File(FileStep {
+        path: path.to_path_buf(),
+        before_mode: before.as_ref().and_then(|_| store::existing_mode(path)),
+        before,
+        after,
+        mode: write_mode(prep, path, mode),
+        secret: prep.secret_paths.contains(path),
+        record,
+    }))
+}
+
+fn prepare_patch(
+    prep: &Prep<'_>,
+    path: &Path,
+    format: Format,
+    edits: &[Edit],
+    create_if_missing: bool,
+) -> Result<Step> {
+    let current_bytes = store::read_optional(path)?;
+    let current = store::read_optional_string(path)?;
+    if prep.enforce_ownership {
+        if let Some(owner) = prep.manifest.owner_of_file(path) {
+            return Err(file_err(
+                path,
+                format!("is a file kenari owns outright (the {owner} setup), not one to patch. This is a bug in the harness module"),
+            ));
+        }
+    }
+    // Where the edits start from: the user's original file, rebuilt from our old record
+    // when this is a re-apply.
+    let (base, created, pre_sha256) = match (prep.previous_op_for(path, true), &current) {
+        (
+            Some(OpRecord::Patch {
+                applied,
+                created,
+                pre_sha256,
+                format: recorded,
+                ..
+            }),
+            Some(text),
+        ) => {
+            let drifts = real_drifts(prep.editor, *recorded, text, applied, path)?;
+            if !drifts.is_empty() && !prep.force {
+                return Err(drift_error(path, applied, &drifts));
+            }
+            let base = prep
+                .editor
+                .revert(*recorded, text, applied)
+                .map_err(|e| edit_err(path, e))?;
+            (base, *created, pre_sha256.clone())
+        }
+        // The file we patched is gone: start over as if new.
+        (Some(_), None) | (None, None) => {
+            if !create_if_missing {
+                return Err(file_err(
+                    path,
+                    "does not exist, and kenari does not create it for this harness. Start the app once so it writes its settings, then run kenari again",
+                ));
+            }
+            (String::new(), true, None)
+        }
+        (None, Some(text)) => (
+            text.clone(),
+            false,
+            Some(store::hash_bytes(text.as_bytes())),
+        ),
+        (Some(_), Some(_)) => unreachable!("a patch record is always an OpRecord::Patch"),
+    };
+    let edits: Vec<Edit> = edits.iter().map(|e| substitute_edit(e, prep.key)).collect();
+    let (after, applied) = prep
+        .editor
+        .apply(format, &base, &edits)
+        .map_err(|e| edit_err(path, e))?;
+    let post_sha256 = store::hash_bytes(after.as_bytes());
+    let record = OpRecord::Patch {
+        path: path.to_path_buf(),
+        format,
+        // R2: what is recorded never holds the key.
+        applied: placeholderize(&applied, prep.key),
+        pre_sha256,
+        post_sha256,
+        created,
+    };
+    Ok(Step::File(FileStep {
+        path: path.to_path_buf(),
+        before_mode: current_bytes
+            .as_ref()
+            .and_then(|_| store::existing_mode(path)),
+        before: current_bytes,
+        after: after.into_bytes(),
+        mode: write_mode(prep, path, None),
+        secret: prep.secret_paths.contains(path),
+        record,
+    }))
+}
+
+/// What the user changed after kenari wrote it. A value that differs only where the key
+/// goes was not changed by the user: the key was rotated since.
+pub(super) fn real_drifts(
+    editor: &dyn Editor,
+    format: Format,
+    text: &str,
+    applied: &Applied,
+    path: &Path,
+) -> Result<Vec<Drift>> {
+    let mut drifts = editor
+        .drifted(format, text, applied)
+        .map_err(|e| edit_err(path, e))?;
+    drifts.retain(|d| !only_the_key_differs(d));
+    Ok(drifts)
+}
+
+fn literal_args(args: &[Arg]) -> Vec<String> {
+    args.iter()
+        .map(|a| match a {
+            Arg::Lit(s) => s.clone(),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+fn program_record(program: &Program) -> ProgramRecord {
+    match program {
+        Program::Path(p) => ProgramRecord::Path(p.clone()),
+        Program::Name(n) => ProgramRecord::Name((*n).to_string()),
+    }
+}
+
+/// The command as shown to people: arguments the plan marked sensitive become `***`, and
+/// anything key-shaped is hidden.
+fn display_command(program: &ProgramRecord, raw_args: &[Arg], redact_idx: &[usize]) -> String {
+    let mut parts = vec![program_name(program)];
+    for (i, arg) in raw_args.iter().enumerate() {
+        let Arg::Lit(s) = arg else { continue };
+        parts.push(if redact_idx.contains(&i) {
+            "***".to_string()
+        } else {
+            s.clone()
+        });
+    }
+    redact(&parts.join(" "), "")
+}
+
+fn prepare_run(
+    program: &Program,
+    args: &[Arg],
+    redact_idx: &[usize],
+    undo: Option<&Op>,
+) -> RunStep {
+    let program = program_record(program);
+    let undo = undo.and_then(|op| match op {
+        Op::Run {
+            program,
+            args,
+            redact,
+            ..
+        } => Some(UndoRecord {
+            program: program_record(program),
+            args: literal_args(args),
+            redact: redact.clone(),
+        }),
+        _ => None,
+    });
+    RunStep {
+        display: display_command(&program, args, redact_idx),
+        args: literal_args(args),
+        program,
+        undo,
+    }
+}
+
+/// How a changed key is named when it is shown: a JSON pointer, or for an upserted array
+/// element `<array>[<key>=<id>]`, the same spelling `kenari_edit::Drift` uses.
+fn change_name(change: &kenari_edit::Change) -> String {
+    match &change.element {
+        None => change.pointer.clone(),
+        Some(el) => format!("{}[{}={}]", change.pointer, el.key, el.id),
+    }
+}
+
+pub(super) fn drift_error(path: &Path, applied: &Applied, drifts: &[Drift]) -> Error {
+    let show = |v: &Option<Value>| match v {
+        // The record holds a placeholder where the key was: show it as the mask.
+        Some(v) => redact(&v.to_string().replace(KEY_PLACEHOLDER, KEY_MASK), ""),
+        None => "(not set)".to_string(),
+    };
+    let mut text = format!(
+        "{} has values you changed after kenari wrote them, so kenari stopped and changed nothing:\n",
+        path.display()
+    );
+    for drift in drifts {
+        let previous = applied
+            .changes
+            .iter()
+            .find(|c| change_name(c) == drift.pointer)
+            .and_then(|c| c.previous.clone());
+        text.push_str(&format!(
+            "  {}\n    before kenari: {}\n    kenari wrote:  {}\n    now:           {}\n",
+            drift.pointer,
+            show(&previous),
+            show(&Some(drift.written.clone())),
+            show(&drift.current),
+        ));
+    }
+    text.push_str("Put your changes elsewhere, or run again with --force to overwrite them (a backup is kept).");
+    Error::Message(text)
+}
+
+/// Work out how to undo `record`. `strict`: drift is an error unless forced (remove, and
+/// re-applying the same file). Otherwise the item is kept and reported (stale ops
+/// dropped by a new plan).
+pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> Result<Cleanup> {
+    match record {
+        OpRecord::OwnedFile { path, sha256, .. } => {
+            let Some(current) = store::read_optional(path)? else {
+                return Ok(Cleanup::Forget { warning: Some(format!("{} was already gone", path.display())) });
+            };
+            if store::hash_bytes(&current) == *sha256 || prep.force {
+                return Ok(Cleanup::Delete { path: path.clone(), before: current });
+            }
+            let message = format!(
+                "{} was edited after kenari wrote it, so kenari will not delete it",
+                path.display()
+            );
+            if strict {
+                Err(Error::Message(format!(
+                    "{message}. Delete it yourself, or run again with --force to delete it anyway (a backup is kept)."
+                )))
+            } else {
+                Ok(Cleanup::Keep { record: record.clone(), warning: format!("{message}; it is yours now") })
+            }
+        }
+        OpRecord::Patch { path, format, applied, post_sha256, created, .. } => {
+            let Some(current) = store::read_optional_string(path)? else {
+                return Ok(Cleanup::Forget { warning: Some(format!("{} was already gone", path.display())) });
+            };
+            if store::hash_bytes(current.as_bytes()) != *post_sha256 {
+                let drifts = real_drifts(prep.editor, *format, &current, applied, path)?;
+                if !drifts.is_empty() && !prep.force {
+                    return if strict {
+                        Err(drift_error(path, applied, &drifts))
+                    } else {
+                        Ok(Cleanup::Keep {
+                            record: record.clone(),
+                            warning: format!("{} has values you changed after kenari wrote them, so kenari left it alone", path.display()),
+                        })
+                    };
+                }
+            }
+            let reverted = prep.editor.revert(*format, &current, applied).map_err(|e| edit_err(path, e))?;
+            let nothing_left = match prep.editor.parse(*format, &reverted) {
+                Ok(Value::Null) => true,
+                Ok(Value::Object(map)) => map.is_empty(),
+                _ => false,
+            };
+            if *created && nothing_left {
+                Ok(Cleanup::Delete { path: path.clone(), before: current.into_bytes() })
+            } else {
+                Ok(Cleanup::Rewrite { path: path.clone(), before: current.into_bytes(), after: reverted.into_bytes() })
+            }
+        }
+        OpRecord::Run { command, undo } => Ok(match undo {
+            Some(undo) => Cleanup::Undo { command: undo.clone() },
+            None => Cleanup::Forget {
+                warning: Some(format!("`{command}` has no undo. If it changed the harness's own settings, reverse it there")),
+            },
+        }),
+        OpRecord::OpenUrl { .. } | OpRecord::Instruct { .. } => Ok(Cleanup::Forget { warning: None }),
+    }
+}
+
+/// The copies a record keeps for the ops it still has: the new plan's declarations, and
+/// those of the previous record whose file a retained op still owns or edits (Astra exec
+/// 12). A declaration goes only once the place it names has been cleared.
+pub(super) fn secret_copies_for(
+    plan_copies: &[SecretCopyRecord],
+    previous: Option<&HarnessRecord>,
+    retained: &[OpRecord],
+) -> Vec<SecretCopyRecord> {
+    let mut out: Vec<SecretCopyRecord> = plan_copies.to_vec();
+    let Some(previous) = previous else { return out };
+    let held = |path: &Path| {
+        retained.iter().any(|op| match op {
+            OpRecord::OwnedFile { path: p, .. } | OpRecord::Patch { path: p, .. } => p == path,
+            _ => false,
+        })
+    };
+    for copy in &previous.secret_copies {
+        if copy.kind == SecretKind::File
+            && held(&copy.path)
+            && !out
+                .iter()
+                .any(|c| c.kind == SecretKind::File && c.path == copy.path)
+        {
+            out.push(copy.clone());
+        }
+    }
+    out
+}

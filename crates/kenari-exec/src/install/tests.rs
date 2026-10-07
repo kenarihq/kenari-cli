@@ -1,20 +1,29 @@
-//! Temp-HOME end-to-end tests for the executor. The format editors are a separate
-//! slice, so these run against [`FakeEditor`]: a JSON-only stand-in that honours the
-//! `kenari_edit` contract (`Set` only, previous values recorded, revert in reverse).
-//! The executor's behaviour (ownership, drift, rollback, locking, secrets) is what is
-//! under test, not byte preservation in comments, which `kenari-edit` owns.
+//! Temp-HOME end-to-end tests for the executor, in two halves.
+//!
+//! This file runs against [`FakeEditor`]: a JSON-only stand-in that honours the
+//! `kenari_edit` contract (`Set` only, previous values recorded, revert in reverse). It
+//! keeps the executor's own behaviour (ownership, drift, rollback, locking, secrets)
+//! apart from the editors, and is where a failure the real editor never produces can
+//! be injected. `real.rs` runs the same paths through the real `KenariEdit`, which is
+//! the boundary that decides whether install and remove preserve a user's config.
+
+// Some of these tests run `/bin/sh`; on Windows only the pure ones apply.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kenari_edit::Change as EditChange;
-use kenari_plan::{Notice, NoticeLevel, SecretCopy, TempId};
+use kenari_plan::{Arg, Notice, NoticeLevel, Op, Program, SecretCopy, TempId, KEY_PLACEHOLDER};
 use serde_json::json;
 
+use super::run::{run_command, RUN_TIMEOUT};
 use super::*;
-use crate::manifest::LockedManifest;
+use crate::manifest::{LockedManifest, ProgramRecord};
 use crate::store::test_paths;
+
+mod real;
 
 pub(crate) const KEY: &str = "kn-abcdef1234567890abcd";
 
@@ -97,7 +106,8 @@ impl Editor for FakeEditor {
                 previous,
                 previous_raw: None,
                 written: value.clone(),
-                removed: false,
+                created_parent: false,
+                element: None,
             });
         }
         Ok((render_doc(&doc), Applied { changes }))
@@ -140,15 +150,21 @@ impl Editor for FakeEditor {
     }
 }
 
-struct Fx {
-    dir: tempfile::TempDir,
-    paths: Paths,
+pub(crate) struct Fx {
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) paths: Paths,
+    pub(crate) machine: Machine,
 }
 
-fn fx() -> Fx {
+pub(crate) fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let paths = test_paths(dir.path());
-    Fx { dir, paths }
+    let machine = Machine::process(&paths);
+    Fx {
+        dir,
+        paths,
+        machine,
+    }
 }
 
 impl Fx {
@@ -165,19 +181,38 @@ impl Fx {
         Manifest::read(&self.paths).unwrap()
     }
     fn install(&self, id: &str, plan: &InstallPlan) -> Result<Report> {
-        apply_plan(&FakeEditor, id, plan, KEY, &self.paths, &opts(), false)
+        self.install_with(id, plan, &opts())
     }
     fn install_with(&self, id: &str, plan: &InstallPlan, o: &InstallOpts) -> Result<Report> {
-        apply_plan(&FakeEditor, id, plan, KEY, &self.paths, o, false)
+        self.apply(id, plan, KEY, o, false)
+    }
+    fn apply(
+        &self,
+        id: &str,
+        plan: &InstallPlan,
+        key: &str,
+        o: &InstallOpts,
+        sync: bool,
+    ) -> Result<Report> {
+        apply_plan(
+            &FakeEditor,
+            &self.machine,
+            id,
+            plan,
+            key,
+            &self.paths,
+            o,
+            sync,
+        )
     }
     fn sync(&self, id: &str, plan: &InstallPlan) -> Result<Report> {
-        apply_plan(&FakeEditor, id, plan, KEY, &self.paths, &opts(), true)
+        self.apply(id, plan, KEY, &opts(), true)
     }
     fn remove(&self, id: &str) -> Result<Report> {
-        remove_with(&FakeEditor, id, &self.paths, &opts())
+        self.remove_with(id, &opts())
     }
     fn remove_with(&self, id: &str, o: &InstallOpts) -> Result<Report> {
-        remove_with(&FakeEditor, id, &self.paths, o)
+        remove_with(&FakeEditor, &self.machine, id, &self.paths, o)
     }
 }
 
@@ -251,26 +286,6 @@ fn read(path: &Path) -> String {
 
 fn backups(fx: &Fx, path: &Path) -> usize {
     store::list_backups(&fx.paths, path).len()
-}
-
-// ---- mask_keys ----------------------------------------------------------------------
-
-#[test]
-fn mask_keys_hides_keys_and_nothing_else() {
-    assert_eq!(
-        mask_keys(&format!("Bearer {KEY} ok")),
-        "Bearer kn-******** ok"
-    );
-    assert_eq!(mask_keys("kn-short and kn-"), "kn-short and kn-");
-    assert_eq!(
-        mask_keys("xkn-12345678abc"),
-        "xkn-12345678abc",
-        "a longer word is not a key"
-    );
-    assert_eq!(
-        mask_keys("{\"k\":\"kn-12345678abc\"}"),
-        "{\"k\":\"kn-********\"}"
-    );
 }
 
 // ---- owned files --------------------------------------------------------------------
@@ -361,15 +376,61 @@ fn write_owned_file_refuses_to_overwrite_a_file_kenari_did_not_create() {
     assert!(f.manifest().harnesses.is_empty());
 }
 
+// Fable exec 8, Astra exec 8: equal bytes are no proof of ownership. Adopting such a file
+// meant that removing this setup deleted the user's file, or another harness's.
 #[test]
-fn write_owned_file_accepts_a_file_that_already_has_the_exact_contents() {
-    // A crash between write and manifest save must not strand the user: the retry sees
-    // identical bytes and adopts the file.
+fn a_file_that_already_has_the_exact_contents_is_still_not_ours() {
     let f = fx();
     let target = f.write("kenari.json", "same");
-    f.install("goose", &plan(vec![owned(&target, "same")]))
+    let err = f
+        .install("goose", &plan(vec![owned(&target, "same")]))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("kenari did not create it"), "{err}");
+    assert_eq!(read(&target), "same");
+    assert!(f.manifest().harnesses.is_empty());
+}
+
+#[test]
+fn a_file_another_harness_owns_is_refused_even_with_identical_contents() {
+    let f = fx();
+    let target = f.file("shared.json");
+    f.install("a", &plan(vec![owned(&target, "same")])).unwrap();
+    let err = f
+        .install("b", &plan(vec![owned(&target, "same")]))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("belongs to the a setup"), "{err}");
+    // And removing `b` could never have touched a's file.
+    assert!(!f.manifest().harnesses.contains_key("b"));
+    assert_eq!(f.manifest().owner_of_file(&target), Some("a"));
+}
+
+#[test]
+fn a_file_another_harness_recorded_is_refused_even_after_the_user_deleted_it() {
+    let f = fx();
+    let target = f.file("shared.json");
+    f.install("a", &plan(vec![owned(&target, "a")])).unwrap();
+    fs::remove_file(&target).unwrap();
+    let err = f
+        .install("b", &plan(vec![owned(&target, "b")]))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("belongs to the a setup"), "{err}");
+    assert!(!target.exists());
+}
+
+#[test]
+fn reinstalling_over_our_own_file_that_already_has_the_new_contents_is_fine() {
+    // The user edited it to exactly what the new plan writes: nothing to protect.
+    let f = fx();
+    let target = f.file("kenari.json");
+    f.install("goose", &plan(vec![owned(&target, "v1")]))
         .unwrap();
-    assert_eq!(f.manifest().owner_of_file(&target), Some("goose"));
+    fs::write(&target, "v2").unwrap();
+    f.install("goose", &plan(vec![owned(&target, "v2")]))
+        .unwrap();
+    assert_eq!(read(&target), "v2");
 }
 
 #[test]
@@ -768,16 +829,7 @@ fn sync_rotates_a_key_copy() {
     p.secret_copies = vec![secret(&target)];
     f.install_with("cline", &p, &key_opts()).unwrap();
     let new_key = "kn-ZZZZZZZZ99999999zzzz";
-    apply_plan(
-        &FakeEditor,
-        "cline",
-        &p,
-        new_key,
-        &f.paths,
-        &key_opts(),
-        true,
-    )
-    .unwrap();
+    f.apply("cline", &p, new_key, &key_opts(), true).unwrap();
     let text = read(&target);
     assert!(text.contains(new_key) && !text.contains(KEY), "{text}");
 }
@@ -802,13 +854,14 @@ fn key_placeholder_is_substituted_where_a_copy_is_declared() {
             !shown.contains(KEY),
             "the report never carries the key: {shown}"
         );
-        assert!(change.detail.as_ref().unwrap().contains("kn-********"));
+        assert!(change.detail.as_ref().unwrap().contains("kn-****"));
     }
     assert_eq!(
         f.manifest().harnesses["cline"].secret_copies,
         vec![SecretCopyRecord {
             path: target.clone(),
-            description: "Kenari key".into()
+            description: "Kenari key".into(),
+            kind: SecretKind::File,
         }]
     );
     #[cfg(unix)]
@@ -866,7 +919,8 @@ fn a_placeholder_with_no_key_asks_for_login() {
     let target = f.file("providers.json");
     let mut p = plan(vec![owned(&target, KEY_PLACEHOLDER)]);
     p.secret_copies = vec![secret(&target)];
-    let err = apply_plan(&FakeEditor, "cline", &p, "", &f.paths, &key_opts(), false)
+    let err = f
+        .apply("cline", &p, "", &key_opts(), false)
         .unwrap_err()
         .to_string();
     assert!(err.contains("kenari login"), "{err}");
@@ -927,7 +981,7 @@ fn dry_run_reports_diffs_and_changes_nothing() {
         .iter()
         .filter_map(|c| c.detail.clone())
         .collect::<String>();
-    assert!(all.contains("+key=kn-********"), "{all}");
+    assert!(all.contains("+key=kn-****"), "{all}");
     assert!(all.contains("+  \"b\": 2"), "{all}");
     assert!(!all.contains(KEY));
     assert!(
@@ -967,24 +1021,78 @@ fn run_executes_records_its_undo_and_remove_runs_it() {
     assert!(f.manifest().harnesses.is_empty());
 }
 
-#[cfg(unix)]
+// R1: a command line is readable by every process on the machine.
 #[test]
-fn run_output_and_command_line_never_show_the_key() {
+fn the_key_placeholder_is_refused_in_a_command_a_link_and_an_undo() {
     let f = fx();
     let target = f.file("providers.json");
-    // The tool echoes its argument back, as `cline auth` prints what it stored.
-    let op = sh("echo \"stored $0\"", &[lit(KEY_PLACEHOLDER)], vec![2], None);
-    let mut p = plan(vec![op]);
-    p.secret_copies = vec![secret(&target)];
-    let report = f.install_with("cline", &p, &key_opts()).unwrap();
-    let change = &report.changes[0];
-    assert!(change.target.ends_with("***"), "{}", change.target);
-    assert_eq!(change.detail.as_deref(), Some("stored kn-********"));
-    let manifest_text = fs::read_to_string(f.paths.manifest_file()).unwrap();
-    assert!(
-        !manifest_text.contains(KEY),
-        "the recorded command is the redacted form"
+    let marker = f.file("ran.txt");
+    let touch = sh(
+        "echo x > \"$0\"",
+        &[lit(marker.to_str().unwrap())],
+        vec![],
+        None,
     );
+    let cases: Vec<(Op, &str)> = vec![
+        (
+            sh("echo \"stored $0\"", &[lit(KEY_PLACEHOLDER)], vec![2], None),
+            "command line",
+        ),
+        (
+            sh(
+                "true",
+                &[lit("--key"), lit(&format!("--api-key={KEY_PLACEHOLDER}"))],
+                vec![],
+                None,
+            ),
+            "command line",
+        ),
+        (
+            sh(
+                "true",
+                &[],
+                vec![],
+                Some(sh("true", &[lit(KEY_PLACEHOLDER)], vec![], None)),
+            ),
+            "command line",
+        ),
+        (
+            Op::OpenUrl {
+                url: format!("ccr://provider?key={KEY_PLACEHOLDER}"),
+            },
+            "link",
+        ),
+    ];
+    for (bad, what) in cases {
+        let mut p = plan(vec![owned(&f.file("first.json"), "x"), touch.clone(), bad]);
+        p.secret_copies = vec![secret(&target)];
+        let err = f
+            .install_with("cline", &p, &key_opts())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(what) && err.contains("harness module"),
+            "{what}: {err}"
+        );
+        assert!(!err.contains(KEY));
+    }
+    assert!(
+        !f.file("first.json").exists() && !marker.exists(),
+        "refused before anything ran or was written"
+    );
+    assert!(!f.paths.manifest_file().exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn command_output_that_echoes_a_key_is_redacted_in_the_report() {
+    let f = fx();
+    // A harness CLI that prints what it was given, as `cline auth` does.
+    let op = sh(&format!("echo \"stored {KEY}\""), &[], vec![], None);
+    let report = f.install("cline", &plan(vec![op])).unwrap();
+    let change = &report.changes[0];
+    assert_eq!(change.detail.as_deref(), Some("stored kn-****"));
+    assert!(!change.target.contains(KEY));
 }
 
 #[cfg(unix)]
@@ -1031,13 +1139,25 @@ fn launch_only_arguments_are_rejected_in_a_persistent_command() {
 #[cfg(unix)]
 #[test]
 fn a_command_that_hangs_is_stopped() {
+    let f = fx();
+    let started = std::time::Instant::now();
     let ran = run_command(
+        &f.machine,
         &ProgramRecord::Name("sh".into()),
         &["-c".into(), "sleep 30".into()],
         "",
         Duration::from_millis(150),
     );
-    assert!(ran.unwrap_err().to_string().contains("did not finish"));
+    let err = ran.unwrap_err().to_string();
+    assert!(
+        err.contains("did not finish") && err.contains("run kenari again"),
+        "{err}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        RUN_TIMEOUT >= Duration::from_secs(60),
+        "the real limit is generous"
+    );
 }
 
 // ---- links and manual steps ---------------------------------------------------------
@@ -1061,20 +1181,6 @@ fn open_url_is_reported_once_and_recorded() {
         Action::Unchanged,
         "a link already shown is not opened again"
     );
-}
-
-#[test]
-fn open_url_with_the_key_shows_and_records_only_the_redacted_link() {
-    let f = fx();
-    let mut p = plan(vec![Op::OpenUrl {
-        url: format!("ccr://provider?key={KEY_PLACEHOLDER}"),
-    }]);
-    p.secret_copies = vec![secret(&f.file("somewhere"))];
-    let report = f.install_with("ccr", &p, &key_opts()).unwrap();
-    assert_eq!(report.changes[0].target, "ccr://provider?key=kn-********");
-    assert!(!fs::read_to_string(f.paths.manifest_file())
-        .unwrap()
-        .contains(KEY));
 }
 
 #[test]
@@ -1207,16 +1313,20 @@ fn a_file_changed_between_prepare_and_write_aborts_the_install() {
     let step = FileStep {
         path: target.clone(),
         before: Some(b"stale".to_vec()),
+        before_mode: Some(0o644),
         after: b"new".to_vec(),
-        new_mode: 0o644,
-        explicit_mode: None,
+        mode: Mode::Keep { new: 0o644 },
+        secret: false,
         record: OpRecord::OwnedFile {
             path: target.clone(),
             sha256: String::new(),
             mode: None,
         },
     };
-    let err = write_file(&f.paths, &opts(), &step)
+    let secrets = HashSet::new();
+    let o = opts();
+    let err = Tx::new(&f.paths, &o, &f.machine, KEY, &secrets)
+        .write_file(&step)
         .unwrap_err()
         .to_string();
     assert!(err.contains("changed while kenari was working"), "{err}");
@@ -1281,16 +1391,8 @@ fn concurrent_installs_of_different_harnesses_both_land_in_the_manifest() {
                     lock_timeout: Duration::from_secs(20),
                     ..opts()
                 };
-                apply_plan(
-                    &FakeEditor,
-                    &format!("h{i}"),
-                    &plan(vec![owned(&target, "x")]),
-                    KEY,
-                    &f.paths,
-                    &o,
-                    false,
-                )
-                .unwrap();
+                f.install_with(&format!("h{i}"), &plan(vec![owned(&target, "x")]), &o)
+                    .unwrap();
             })
         })
         .collect();

@@ -1,14 +1,12 @@
 //! See the crate docs and DESIGN.md.
 
-// Install half. The launch half (`describe`) is a separate slice.
-
 use kenari_plan::{InstallPlan, NoticeLevel};
 
 use crate::install::{self, Action, Editor, KenariEdit};
 
 /// Human rendering of an install plan: one numbered line per op, with a unified diff
 /// for every file change, computed against what is on disk now. The key never appears:
-/// it is shown as `kn-********` wherever the plan would write it.
+/// it is shown as `kn-****` wherever the plan would write it.
 ///
 /// Never fails. An op that cannot be previewed (a file that is not valid JSON, say)
 /// says why on its own line, and `install` reports the same problem as an error.
@@ -36,7 +34,6 @@ pub(crate) fn describe_install_with(editor: &dyn Editor, plan: &InstallPlan) -> 
                 Action::Printed | Action::Opened => "Open:",
                 Action::Removed => "Remove",
                 Action::Undone => "Undo:",
-                Action::Skipped => "Skip",
             };
             out.push_str(&format!("{n}. {verb} {}\n", change.target));
             for line in change.detail.iter().flat_map(|d| d.lines()) {
@@ -67,7 +64,7 @@ pub(crate) fn describe_install_with(editor: &dyn Editor, plan: &InstallPlan) -> 
     if out.is_empty() {
         out.push_str("Nothing to do.\n");
     }
-    install::mask_keys(&out)
+    kenari_core::redact::redact(&out)
 }
 
 #[cfg(test)]
@@ -139,7 +136,8 @@ mod tests {
                 args: vec![
                     Arg::Lit("auth".into()),
                     Arg::Lit("-k".into()),
-                    Arg::Lit(KEY_PLACEHOLDER.into()),
+                    Arg::Lit("a-token-the-plan-marks-sensitive".into()),
+                    Arg::Lit(format!("--echo={KEY}")),
                 ],
                 redact: vec![2],
                 undo: None,
@@ -150,9 +148,15 @@ mod tests {
             description: "Cline reads it from here".into(),
         }];
         let text = describe_install_with(&FakeEditor, &p);
-        assert!(text.contains("kn-********"), "{text}");
-        assert!(!text.contains(KEY_PLACEHOLDER), "{text}");
-        assert!(text.contains("2. Run: cline auth -k ***"), "{text}");
+        assert!(text.contains("kn-****"), "{text}");
+        assert!(
+            !text.contains(KEY_PLACEHOLDER) && !text.contains(KEY),
+            "{text}"
+        );
+        assert!(
+            text.contains("2. Run: cline auth -k *** --echo=kn-****"),
+            "{text}"
+        );
         assert!(
             text.contains("Your key is stored in plain text at"),
             "{text}"
@@ -167,7 +171,24 @@ mod tests {
         fs::write(&target, format!("{{\n  \"old\": \"{KEY}\"\n}}\n")).unwrap();
         let text = describe_install_with(&FakeEditor, &plan(vec![patch(&target, "/b", json!(1))]));
         assert!(!text.contains(KEY), "{text}");
-        assert!(text.contains("kn-********"), "{text}");
+        assert!(text.contains("kn-****"), "{text}");
+    }
+
+    // R1: a preview says what an install would refuse.
+    #[test]
+    fn a_key_on_a_command_line_is_previewed_as_the_refusal_it_is() {
+        let p = plan(vec![Op::Run {
+            program: Program::Name("cline"),
+            args: vec![Arg::Lit("-k".into()), Arg::Lit(KEY_PLACEHOLDER.into())],
+            redact: vec![],
+            undo: None,
+        }]);
+        let text = describe_install_with(&FakeEditor, &p);
+        assert!(
+            text.contains("Cannot preview") && text.contains("command line"),
+            "{text}"
+        );
+        assert!(!text.contains(KEY));
     }
 
     #[test]
