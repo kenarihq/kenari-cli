@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::credentials::{ApiKey, KEYS_URL};
 use crate::endpoint::Gateway;
 use crate::gateway::{CliGrant, Client};
-use crate::paths::Os;
+use crate::paths::{EnvSource, Os, RealEnv};
 use crate::{Error, Result};
 
 /// How long a person gets to approve in the browser.
@@ -31,6 +31,16 @@ pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 // ---------------------------------------------------------------------------
 // PKCE and URL
 // ---------------------------------------------------------------------------
+
+/// Context for an I/O failure inside the login flow, so the person sees which step
+/// failed rather than a bare OS message.
+fn io_context(what: &'static str) -> impl FnOnce(std::io::Error) -> Error {
+    move |e| {
+        Error::msg(format!(
+            "login: cannot {what}: {e}. Run `kenari login` again"
+        ))
+    }
+}
 
 fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut buf = [0u8; N];
@@ -136,20 +146,10 @@ pub fn browser_command(os: Os, url: &str) -> BrowserCommand {
     }
 }
 
-fn current_os() -> Os {
-    if cfg!(target_os = "macos") {
-        Os::MacOs
-    } else if cfg!(windows) {
-        Os::Windows
-    } else {
-        Os::Linux
-    }
-}
-
 /// Best effort: the URL is already printed, so a missing `xdg-open` (SSH, containers)
 /// is not an error.
 pub fn open_browser(url: &str) {
-    let command = browser_command(current_os(), url);
+    let command = browser_command(RealEnv.os(), url);
     let mut process = std::process::Command::new(command.file);
     process
         .args(&command.args)
@@ -272,7 +272,10 @@ impl CallbackServer {
         })?;
         // Read once at bind time, never per request: the Node CLI crashed when a
         // late `/favicon.ico` asked for the port after the server had closed.
-        let port = listener.local_addr()?.port();
+        let port = listener
+            .local_addr()
+            .map_err(io_context("read the local callback port"))?
+            .port();
         Ok(CallbackServer {
             listener,
             port,
@@ -288,7 +291,9 @@ impl CallbackServer {
     /// Each connection gets its own thread: browsers open idle speculative connections
     /// that would otherwise stall the real callback behind them.
     pub fn wait_for_code(&self, timeout: Duration, cancel: &AtomicBool) -> Result<Waited> {
-        self.listener.set_nonblocking(true)?;
+        self.listener
+            .set_nonblocking(true)
+            .map_err(io_context("listen for the browser callback"))?;
         let deadline = Instant::now() + timeout;
         let (tx, rx) = mpsc::channel();
         loop {
@@ -309,7 +314,7 @@ impl CallbackServer {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(io_context("accept the browser callback")(e)),
             }
         }
     }
@@ -377,7 +382,6 @@ fn serve_connection(mut stream: TcpStream, state: &str, port: u16, tx: &mpsc::Se
 // ---------------------------------------------------------------------------
 
 static CANCEL: AtomicBool = AtomicBool::new(false);
-static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HANDLER: Once = Once::new();
 
 /// Ask a running [`login_loopback`] to stop with "login cancelled". Called by our own
@@ -387,35 +391,18 @@ pub fn cancel_login() {
     CANCEL.store(true, Ordering::SeqCst);
 }
 
-/// Ctrl-C during login cancels the login. Outside a login it keeps its normal meaning
-/// (exit, 130), since a process-wide handler replaces the default for good.
+/// Ctrl-C during login cancels the login: the handler does nothing but set the cancel
+/// flag, which [`CallbackServer::wait_for_code`] polls and [`run_login`] checks again
+/// after the token exchange. It never exits the process: a process-wide handler
+/// replaces the default Ctrl-C action for good, so exiting from it would be the
+/// default's job taken over by code that cannot know what else is running (a harness
+/// launched after login, say). Callers that do long work after login install their own
+/// signal handling.
 fn install_interrupt_handler() {
     HANDLER.call_once(|| {
         // Err means the CLI already installed a handler; it then calls `cancel_login`.
-        let _ = ctrlc::set_handler(|| {
-            if ACTIVE.load(Ordering::SeqCst) {
-                cancel_login();
-            } else {
-                std::process::exit(130);
-            }
-        });
+        let _ = ctrlc::set_handler(cancel_login);
     });
-}
-
-struct ActiveGuard;
-
-impl ActiveGuard {
-    fn enter() -> ActiveGuard {
-        CANCEL.store(false, Ordering::SeqCst);
-        ACTIVE.store(true, Ordering::SeqCst);
-        ActiveGuard
-    }
-}
-
-impl Drop for ActiveGuard {
-    fn drop(&mut self) {
-        ACTIVE.store(false, Ordering::SeqCst);
-    }
 }
 
 /// Browser login. Prints the approval URL to `out` (always, so a headless machine can
@@ -430,7 +417,7 @@ pub fn login_loopback(
     out: &mut dyn Write,
 ) -> Result<ApiKey> {
     install_interrupt_handler();
-    let _active = ActiveGuard::enter();
+    CANCEL.store(false, Ordering::SeqCst);
     let client = Client::new(gateway.clone(), None);
     let opener = |url: &str| {
         if open_browser_flag {
@@ -465,14 +452,31 @@ fn run_login(
     let state = gen_state()?;
     let server = CallbackServer::bind(&state)?;
     let url = build_loopback_url(base, &pkce.challenge, &state, server.port(), host_label);
-    writeln!(out, "Open this URL to approve:")?;
-    writeln!(out, "{url}")?;
-    out.flush()?;
+    let shown = writeln!(out, "Open this URL to approve:")
+        .and_then(|()| writeln!(out, "{url}"))
+        .and_then(|()| out.flush());
+    shown.map_err(io_context("print the approval URL"))?;
     opener(&url);
     match server.wait_for_code(timeout, cancel)? {
         Waited::TimedOut => Err(Error::msg("login timed out, run `kenari login` again")),
         Waited::Cancelled => Err(Error::msg("login cancelled")),
-        Waited::Code(code) => exchange(&code, &pkce.verifier),
+        Waited::Code(code) => {
+            let grant = exchange(&code, &pkce.verifier);
+            // Ctrl-C during the exchange is only seen now, because the exchange itself
+            // is a blocking request. A cancelled login never hands a key to the caller,
+            // so it cannot be stored by accident (Astra core R3).
+            if cancel.load(Ordering::SeqCst) {
+                return Err(Error::msg(if grant.is_ok() {
+                    format!(
+                        "login cancelled. The key that was just created was not stored; \
+                         delete it at {KEYS_URL} if you do not want it"
+                    )
+                } else {
+                    "login cancelled".to_owned()
+                }));
+            }
+            grant
+        }
     }
 }
 
@@ -493,7 +497,7 @@ pub fn read_api_key(stdin_is_tty: bool) -> Result<ApiKey> {
         return read_key_line(&mut std::io::stdin().lock());
     }
     let mut err = std::io::stderr();
-    writeln!(err, "Create a key at {KEYS_URL}")?;
+    writeln!(err, "Create a key at {KEYS_URL}").map_err(io_context("write the key prompt"))?;
     let line = prompt_masked("Paste your kenari API key: ", &mut err)?;
     key_from_input(&line)
 }
@@ -510,7 +514,9 @@ fn key_from_input(line: &str) -> Result<ApiKey> {
 /// command fails instead of storing nothing and exiting 0.
 fn read_key_line(reader: &mut dyn BufRead) -> Result<ApiKey> {
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    reader
+        .read_line(&mut line)
+        .map_err(io_context("read the key from stdin"))?;
     key_from_input(&line)
 }
 
@@ -558,15 +564,16 @@ fn read_masked(
     echo: bool,
 ) -> Result<String> {
     let mut line = String::new();
-    write!(out, "{prompt}")?;
-    out.flush()?;
+    write!(out, "{prompt}")
+        .and_then(|()| out.flush())
+        .map_err(io_context("write the key prompt"))?;
     loop {
         match next()? {
             Press::Enter => break,
             Press::Eof if line.is_empty() => break,
             Press::Eof => {}
             Press::Interrupt => {
-                writeln!(out)?;
+                let _ = writeln!(out);
                 return Err(Error::msg("login cancelled"));
             }
             Press::Backspace => {
@@ -579,10 +586,11 @@ fn read_masked(
         // Masking needs a terminal to redraw. With stderr redirected, stay silent
         // rather than write escape codes into whatever is capturing the output.
         if echo {
-            render_masked(out, prompt, line.chars().count())?;
+            render_masked(out, prompt, line.chars().count())
+                .map_err(io_context("redraw the key prompt"))?;
         }
     }
-    writeln!(out)?;
+    writeln!(out).map_err(io_context("write the key prompt"))?;
     Ok(line)
 }
 

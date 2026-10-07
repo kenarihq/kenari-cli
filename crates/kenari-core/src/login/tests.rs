@@ -493,7 +493,145 @@ fn login_flow_surfaces_the_gateways_reason_when_the_exchange_fails() {
         &|code, verifier| client.exchange_cli_code(code, verifier),
     )
     .unwrap_err();
-    assert_eq!(err.to_string(), "code expired");
+    assert_eq!(
+        err.to_string(),
+        "login failed (HTTP 400): code expired. Run: kenari login to start over"
+    );
+}
+
+#[test]
+fn cancelling_during_the_exchange_never_returns_a_key() {
+    // Astra core R3: the exchange is a blocking request, so Ctrl-C during it used to
+    // be ignored and the grant came back as Ok.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let approve = browser_that_approves("the-code");
+    let grant = CliGrant {
+        key: ApiKey::parse(KEY).unwrap(),
+        prefix: None,
+    };
+    let err = run_login(
+        "https://kenari.id",
+        "h",
+        &mut Vec::new(),
+        &approve,
+        Duration::from_secs(10),
+        &cancel,
+        &move |_, _| {
+            // The callback was received; Ctrl-C lands while the request is in flight.
+            flag.store(true, Ordering::SeqCst);
+            Ok(grant.clone())
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.starts_with("login cancelled"), "{err}");
+    assert!(
+        err.contains("not stored") && err.contains(KEYS_URL),
+        "{err}"
+    );
+    assert!(!err.contains("f4kef4ke"), "{err}");
+}
+
+#[test]
+fn cancelling_during_a_slow_real_exchange_is_not_a_success() {
+    let body = format!(r#"{{"key":"{KEY}"}}"#);
+    let gateway_server = TestServer::start(move |_| {
+        let mut reply = Reply::json(200, &body);
+        reply.delay = Duration::from_millis(400);
+        reply
+    });
+    let gateway = Gateway::parse(&gateway_server.origin(), true).unwrap();
+    let client = Client::direct(gateway.clone(), None);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let approve = browser_that_approves("the-code");
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let result = run_login(
+        &gateway.origin(),
+        "h",
+        &mut Vec::new(),
+        &approve,
+        Duration::from_secs(10),
+        &cancel,
+        &|code, verifier| {
+            // The request goes out only once the callback has landed, so the cancel
+            // arrives mid-request or just before it; both must end as cancelled.
+            client.exchange_cli_code(code, verifier)
+        },
+    );
+    canceller.join().unwrap();
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .starts_with("login cancelled"));
+}
+
+#[test]
+fn a_failed_exchange_after_cancel_still_reads_as_cancelled() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let approve = browser_that_approves("the-code");
+    let err = run_login(
+        "https://kenari.id",
+        "h",
+        &mut Vec::new(),
+        &approve,
+        Duration::from_secs(10),
+        &cancel,
+        &move |_, _| {
+            flag.store(true, Ordering::SeqCst);
+            Err(Error::msg("cannot reach"))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), "login cancelled");
+}
+
+#[test]
+fn io_errors_in_the_flow_say_which_step_failed() {
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("pipe closed"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let err = run_login(
+        "https://kenari.id",
+        "h",
+        &mut Broken,
+        &|_| {},
+        Duration::from_millis(50),
+        &AtomicBool::new(false),
+        &|_, _| unreachable!(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.starts_with("login: cannot print the approval URL: pipe closed"),
+        "{err}"
+    );
+    assert!(err.contains("kenari login"), "{err}");
+
+    struct BrokenRead;
+    impl std::io::Read for BrokenRead {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("stdin gone"))
+        }
+    }
+    let err = read_key_line(&mut std::io::BufReader::new(BrokenRead))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.starts_with("login: cannot read the key from stdin: stdin gone"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -554,7 +692,6 @@ fn login_loopback_stops_on_cancel_login_and_resets_for_the_next_run() {
     assert_eq!(err.to_string(), "login cancelled");
     assert!(String::from_utf8(out).unwrap().contains("/cli-auth?"));
     canceller.join().unwrap();
-    assert!(!ACTIVE.load(Ordering::SeqCst));
 }
 
 // ----- --api-key -----
