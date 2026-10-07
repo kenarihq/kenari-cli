@@ -10,6 +10,15 @@
 //! `KENARI_API_KEY`, which the providers name in `api_key_env` (re-read on every
 //! request). The key is never written to disk.
 //!
+//! Inherited state (R64, R71). Kimi's environment overlay makes a model of its own out of
+//! `KIMI_MODEL_NAME` and its family and replaces `default_model` with it, so that family is
+//! removed from the child (with a notice) whenever a Kenari model is chosen. `[thinking]
+//! enabled = false` in the person's file wins over any effort, so a usable effort also
+//! writes `enabled = true`. The other files Kimi links from its data directory (`tui.toml`,
+//! credentials, sessions) carry nothing that routes a request: the per-model and
+//! per-provider tables the plan writes replace whole tables, so a stale `api_key` or
+//! `oauth` in a `kenari*` table goes with the table (audited against 2.1.1).
+//!
 //! The renderer ([`render_model`]) maps one `ModelSpec` to a Kimi `[models."<alias>"]`
 //! table, following the rules Kimi's own models.dev importer uses
 //! (`kosong/src/catalog.ts`), so a model looks the same here as after
