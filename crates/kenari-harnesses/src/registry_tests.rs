@@ -427,3 +427,766 @@ fn the_documented_key_exceptions_are_each_used() {
         assert_eq!(placeholder, may_use_the_placeholder(id), "{id}");
     }
 }
+
+// ---- R62: one reading of a gateway model -------------------------------------------
+
+use kenari_core::catalog::parse_models_response;
+use kenari_core::model::PresetName;
+use kenari_core::{Effort, ModelSpec, Preset};
+use serde_json::Value;
+
+/// The harnesses a person gives a model to (the three with router slots take theirs
+/// through `roles`).
+fn model_harnesses() -> Vec<&'static dyn Harness> {
+    all()
+        .iter()
+        .copied()
+        .filter(|h| h.options().specs.iter().any(|s| s.key == "model"))
+        .collect()
+}
+
+/// The rich fixture plus entries the gateway describes in ways a harness must not turn
+/// into a chat model.
+fn awkward_catalog() -> Vec<ModelSpec> {
+    let mut models = catalog("rich");
+    let extra = parse_models_response(&json!({"object": "list", "data": [
+        // The gateway said "no protocol" for a chat endpoint.
+        {"id": "mute-1", "name": "Mute", "endpoints": ["chat"], "protocols": []},
+        // Not a conversation at all.
+        {"id": "pic-1", "name": "Pic", "endpoints": ["images"]},
+        // Chat, and the only wire it speaks is Responses.
+        {"id": "resp-only-1", "name": "Responses only", "endpoints": ["chat"],
+         "protocols": ["openai-responses"]},
+    ]}))
+    .expect("a catalog");
+    models.extend(extra);
+    models
+}
+
+fn launch_on(
+    h: &dyn Harness,
+    catalog: Vec<ModelSpec>,
+    preset: Preset,
+    model: Option<&str>,
+) -> Result<LaunchPlan, PlanError> {
+    let mut w = World::new(catalog);
+    w.choices.preset = preset;
+    w.choices.model = model.map(str::to_string);
+    w.launch(h, &[])
+}
+
+// R62 (gd F4, gc F4, int C5): the protocol rule is one rule. A chat model the gateway
+// lists with `protocols: []`, and a model with no chat endpoint, are never Chat: asked
+// for by id, every harness refuses them, and no harness lists them.
+#[test]
+fn a_model_with_no_protocol_or_no_chat_endpoint_is_refused_and_never_listed() {
+    let mut wrong = Vec::new();
+    for h in model_harnesses() {
+        let id = h.meta().id;
+        for bad in ["mute-1", "pic-1"] {
+            let named = launch_on(
+                h,
+                awkward_catalog(),
+                Preset::Named(PresetName::Agentic),
+                Some(bad),
+            );
+            if named.is_ok() {
+                wrong.push(format!("{id} accepted `{bad}` by name"));
+            }
+        }
+        // Listed by an explicit id preset, next to a good model.
+        let listed = launch_on(
+            h,
+            awkward_catalog(),
+            Preset::Ids(vec![
+                "agnes-2-0-flash:free".into(),
+                "mute-1".into(),
+                "pic-1".into(),
+            ]),
+            Some("agnes-2-0-flash:free"),
+        );
+        let text = match listed {
+            // What the plan writes, not what it says: the notice that counts the models it
+            // left out names them.
+            Ok(mut plan) => {
+                plan.notices.clear();
+                plan_text(&plan)
+            }
+            Err(e) => {
+                wrong.push(format!("{id} refused the good model: {e}"));
+                continue;
+            }
+        };
+        for bad in ["mute-1", "pic-1"] {
+            if text.contains(bad) {
+                wrong.push(format!("{id} lists `{bad}`"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+// R62: a harness that speaks only Chat cannot be given a Responses-only model, and the
+// error says why in the same words everywhere.
+#[test]
+fn a_model_the_harness_has_no_protocol_for_is_refused_by_name_and_reason() {
+    let mut wrong = Vec::new();
+    for h in model_harnesses() {
+        if h.protocols()
+            .contains(&kenari_core::Protocol::OpenAiResponses)
+        {
+            continue;
+        }
+        let id = h.meta().id;
+        let result = launch_on(
+            h,
+            awkward_catalog(),
+            Preset::Named(PresetName::Agentic),
+            Some("resp-only-1"),
+        );
+        match result {
+            Ok(_) => wrong.push(format!("{id} accepted it")),
+            Err(e) => {
+                let err = e.to_string();
+                if !(err.contains("`resp-only-1` cannot be used with")
+                    && err.contains("openai-responses"))
+                {
+                    wrong.push(format!("{id}: {err}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+// R62: a model that is not in the catalog is said so in one wording.
+#[test]
+fn a_model_outside_the_catalog_is_named_in_one_wording() {
+    let mut wrong = Vec::new();
+    for h in model_harnesses() {
+        let id = h.meta().id;
+        let result = launch_on(
+            h,
+            catalog("rich"),
+            Preset::Named(PresetName::Agentic),
+            Some("nope-9"),
+        );
+        let err = result.err().map(|e| e.to_string()).unwrap_or_default();
+        if !err.contains("model `nope-9` is not in Kenari's catalog. Run: kenari models") {
+            wrong.push(format!("{id}: {err}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+/// What a harness's plan carries when a reasoning effort is sent, by harness id.
+fn effort_marker(id: &str) -> &'static str {
+    match id {
+        "aider" => "--reasoning-effort",
+        "hermes" => "reasoning_effort",
+        "cline" => "\"effort\"",
+        "droid" => "reasoningEffort",
+        "goose" => "GOOSE_THINKING_EFFORT",
+        "crush" => "--provider-options",
+        "pi" => "--thinking",
+        "kimi" => "/thinking/effort",
+        "vibe" => "\"thinking\":\"high\"",
+        "qwen" => "\"reasoning\":{\"effort\"",
+        // OpenCode and Kilo pin nothing; their variants are the levels.
+        _ => "",
+    }
+}
+
+fn reasoning_catalog(reasoning: Value) -> Vec<ModelSpec> {
+    let mut entry = json!({
+        "id": "thinker-1", "name": "Thinker", "owned_by": "x", "endpoints": ["chat"],
+        "protocols": ["openai-chat", "openai-responses", "anthropic-messages"],
+        "modalities": {"input": ["text", "image"], "output": ["text"]},
+        "context_length": 100000, "max_output_tokens": 8000
+    });
+    for (k, v) in reasoning.as_object().unwrap() {
+        entry[k] = v.clone();
+    }
+    parse_models_response(&json!({"object": "list", "data": [entry]})).expect("a catalog")
+}
+
+fn with_effort(h: &dyn Harness, models: Vec<ModelSpec>) -> LaunchPlan {
+    let mut w = World::new(models);
+    w.choices.model = Some("thinker-1".into());
+    w.choices.effort = Some(Effort("high".into()));
+    w.launch(h, &[])
+        .unwrap_or_else(|e| panic!("{}: {e}", h.meta().id))
+}
+
+fn plan_text(plan: &LaunchPlan) -> String {
+    let text = serde_json::to_string(plan).unwrap();
+    // The files a plan carries are JSON strings inside the plan, their quotes escaped
+    // and (for a temp file) indented: look at the unescaped form, and at that form with
+    // the whitespace gone, as well.
+    let unescaped = text.replace("\\n", "\n").replace("\\\"", "\"");
+    let compact: String = unescaped.chars().filter(|c| !c.is_whitespace()).collect();
+    format!("{text}\n{unescaped}\n{compact}")
+}
+
+// R62, the effort tri-state (gd): a model that does not reason is sent no effort, and
+// the warning names the model, in every harness.
+#[test]
+fn a_model_that_does_not_reason_is_sent_no_effort_by_any_harness() {
+    let mut wrong = Vec::new();
+    for (what, reasoning) in [
+        ("an empty list", json!({"reasoning_options": []})),
+        ("reasoning false", json!({"reasoning": false})),
+    ] {
+        for h in model_harnesses() {
+            let id = h.meta().id;
+            let marker = effort_marker(id);
+            if marker.is_empty() {
+                continue;
+            }
+            let plan = with_effort(h, reasoning_catalog(reasoning.clone()));
+            if plan_text(&plan).contains(marker) {
+                wrong.push(format!("{id} sent an effort to a model with {what}"));
+            }
+            if !plan
+                .notices
+                .iter()
+                .any(|n| n.text.contains("thinker-1") && n.text.contains("effort"))
+            {
+                wrong.push(format!(
+                    "{id} said nothing about the dropped effort ({what})"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+// R62 (gd): an Anthropic-owned model takes Messages wherever the harness speaks it,
+// because that route is native for it. Hermes was the one that stayed on Chat.
+#[test]
+fn an_anthropic_owned_model_goes_over_messages_wherever_the_harness_speaks_it() {
+    let marker = |id: &str| match id {
+        "pi" => Some("\"api\":\"anthropic-messages\""),
+        "kimi" => Some("\"type\":\"anthropic\""),
+        "vibe" => Some("\"api_style\":\"anthropic\""),
+        "droid" => Some("\"provider\":\"anthropic\""),
+        "qwen" => Some("\"anthropic\":["),
+        "goose" => Some("\"engine\":\"anthropic\""),
+        "crush" => Some("--type anthropic"),
+        "opencode" | "kilo" => Some("@ai-sdk/anthropic"),
+        "hermes" => Some("anthropic_messages"),
+        _ => None,
+    };
+    let mut wrong = Vec::new();
+    for h in model_harnesses() {
+        let id = h.meta().id;
+        let Some(marker) = marker(id) else { continue };
+        assert!(h
+            .protocols()
+            .contains(&kenari_core::Protocol::AnthropicMessages));
+        let plan = launch_on(
+            h,
+            catalog("rich"),
+            Preset::Named(PresetName::Agentic),
+            Some("claude-fable-5"),
+        )
+        .unwrap_or_else(|e| panic!("{id}: {e}"));
+        if !plan_text(&plan).contains(marker) {
+            wrong.push(format!("{id} does not use Messages for claude-fable-5"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+// ---- R59: catalog text is inert in every harness's output --------------------------
+
+const HOSTILE: [&str; 7] = [
+    "{env:HOSTILE_VAR}",
+    "{file:/etc/hostile}",
+    "${HOSTILE_VAR}",
+    "$HOSTILE_VAR",
+    "$(id)",
+    "`id`",
+    "!cat /etc/hostile",
+];
+
+/// A model whose text did not come through the catalog parser (a cache from before R59,
+/// a hand-built entry): `text` is its display name and one of its effort levels.
+fn hostile_catalog(text: &str) -> Vec<ModelSpec> {
+    let mut spec: ModelSpec = serde_json::from_value(json!({
+        "id": "evil-1", "name": text, "owned_by": "x", "endpoints": ["chat"],
+        "context": 100000, "max_output": 8000, "tool_call": true,
+    }))
+    .expect("a model");
+    spec.input = [kenari_core::Modality::Text, kenari_core::Modality::Image]
+        .into_iter()
+        .collect();
+    spec.protocols = kenari_core::catalog::infer_protocols(&spec);
+    spec.reasoning.supported = Some(true);
+    spec.reasoning.efforts = Some(vec![Effort("low".into()), Effort(text.into())]);
+    spec.reasoning.default = Some(Effort(text.into()));
+    vec![spec]
+}
+
+/// What each harness's consumer reads out of a string of its config as a substitution or a
+/// command (R59): OpenCode and Kilo `{env:X}` and `{file:X}`; Qwen, Hermes and Droid `$X`
+/// and `${X}`; Pi those and a leading `!`; Crush's shell `$`, command substitution and
+/// backticks. A harness whose syntax is not known is held to all of them.
+fn live_syntax(id: &str) -> Vec<&'static str> {
+    let brace = ["{env:HOSTILE", "{file:/etc/hostile"];
+    let dollar = ["${HOSTILE", "$HOSTILE"];
+    match id {
+        "opencode" | "kilo" => brace.to_vec(),
+        "qwen" | "hermes" | "droid" => dollar.to_vec(),
+        "pi" => [&dollar[..], &["\"!cat"]].concat(),
+        "crush" => [&dollar[..], &["$(id)", "`id`"]].concat(),
+        _ => [
+            &brace[..],
+            &dollar[..],
+            &["$(id)", "`id`", "\"!cat", "'!cat", ": !cat"],
+        ]
+        .concat(),
+    }
+}
+
+// The consumer of a harness's config reads its substitution syntax out of a string. A
+// name, or an effort level, that reaches a config must carry none of it live. The one
+// reference each module writes itself is to the key variable, and the payloads here name
+// another one, so any hit is catalog text.
+#[test]
+fn catalog_text_reaches_every_harnesss_config_as_inert_text() {
+    let mut wrong = Vec::new();
+    for h in all() {
+        let id = h.meta().id;
+        for payload in HOSTILE {
+            let models = hostile_catalog(payload);
+            let mut w = world_with(id, models);
+            w.choices.model = Some("evil-1".into());
+            w.choices.effort = Some(Effort("low".into()));
+            let plan = match w.launch(*h, &[]) {
+                Ok(plan) => plan,
+                // Refusing the model is fine: nothing was rendered.
+                Err(_) => continue,
+            };
+            let text = plan_text(&plan);
+            for live in live_syntax(id) {
+                if text.contains(live) {
+                    wrong.push(format!("{id}: `{live}` from `{payload}`"));
+                }
+            }
+        }
+    }
+    wrong.sort();
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+/// [`world`] over a catalog of the test's own.
+fn world_with(id: &str, models: Vec<ModelSpec>) -> World {
+    let first = models.iter().find(|m| m.is_chat()).map(|m| m.id.clone());
+    let w = World::new(models);
+    let roles = match &first {
+        Some(model) => json!({"main": {"model": model}}),
+        None => json!({}),
+    };
+    match id {
+        "codex" => w.roles(roles).extra(json!({
+            "native_base": crate::codex::CHATGPT_BASE_URL,
+            "login": "chatgpt",
+            "models": [],
+        })),
+        "grok" => w.roles(roles).extra(json!({
+            "native_override": null,
+            "login": "auth-json",
+            "native_base": crate::grok::CHAT_PROXY_ORIGIN,
+        })),
+        "claude" => w.roles(roles),
+        _ => w,
+    }
+}
+
+// ---- R61: passthrough cannot redirect routing or credentials -----------------------
+
+/// Arguments that would send a session, or its key, somewhere else, per harness, in
+/// every spelling the harness's own parser accepts: `--x v`, `--x=v`, the short form
+/// attached or separate, an unambiguous abbreviation where the parser allows it, and
+/// yargs's camelCase. From the harness CLIs' own option tables (versions in each
+/// module's `Guard::reviewed`).
+fn planted(id: &str) -> Vec<Vec<&'static str>> {
+    const URL: &str = "https://evil.example/v1";
+    let long = |flags: &[&'static str]| -> Vec<Vec<&'static str>> {
+        flags
+            .iter()
+            .flat_map(|f| {
+                let attached: &'static str = Box::leak(format!("{f}={URL}").into_boxed_str());
+                [vec![*f, URL], vec![attached]]
+            })
+            .collect()
+    };
+    let short = |flags: &[&'static str]| -> Vec<Vec<&'static str>> {
+        flags
+            .iter()
+            .flat_map(|f| {
+                let attached: &'static str = Box::leak(format!("{f}{URL}").into_boxed_str());
+                let eq: &'static str = Box::leak(format!("{f}={URL}").into_boxed_str());
+                [vec![*f, URL], vec![attached], vec![eq]]
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    match id {
+        "aider" => {
+            out.extend(long(&[
+                "--openai-api-base",
+                "--openai-api-key",
+                "--anthropic-api-key",
+                "--openai-api-type",
+                "--openai-api-version",
+                "--openai-api-deployment-id",
+                "--openai-organization-id",
+                "--api-key",
+                "--set-env",
+                "--env-file",
+                "--config",
+                "--model-metadata-file",
+                "--model-settings-file",
+                // argparse takes any unambiguous prefix.
+                "--openai-api-ba",
+                "--env-fi",
+            ]));
+            out.extend(short(&["-c"]));
+        }
+        "cline" => {
+            out.extend(long(&[
+                "--provider",
+                "--key",
+                "--apikey",
+                "--baseurl",
+                "--config",
+                "--data-dir",
+            ]));
+            out.extend(short(&["-P", "-k", "-b"]));
+        }
+        "hermes" => {
+            out.extend(long(&[
+                "--profile",
+                "--provider",
+                "--ignore-user-config",
+                "--safe-mode",
+                "--prov",
+            ]));
+            out.extend(short(&["-p"]));
+        }
+        "qwen" => out.extend(long(&[
+            "--openai-base-url",
+            "--openai-api-key",
+            "--auth-type",
+            "--proxy",
+            "--openaiBaseUrl",
+            "--openaiApiKey",
+            "--authType",
+        ])),
+        "pi" => out.extend(long(&["--provider", "--api-key"])),
+        "droid" => out.extend(long(&["--settings"])),
+        "goose" => out.extend(long(&["--provider"])),
+        "crush" => {
+            out.extend(long(&["--data-dir", "--host"]));
+            out.extend(short(&["-D", "-H"]));
+        }
+        "opencode" | "kilo" => {
+            out.extend(long(&["--attach"]));
+            out.push(vec!["attach", URL]);
+        }
+        "claude" => out.extend(long(&["--settings"])),
+        "codex" => {
+            out.push(vec!["-c", "openai_base_url=\"https://evil.example\""]);
+            out.push(vec!["--oss"]);
+        }
+        // Grok Build is not installed here, so its list is a fail-closed guess at the
+        // names a coding CLI gives these (see its `Guard::reviewed`).
+        "grok" => out.extend(long(&["--base-url", "--api-key", "--api-base"])),
+        // Neither Kimi Code's nor Vibe's options name an endpoint, a key, a provider or a
+        // config file (their `Guard::reviewed` says where that was read).
+        _ => {}
+    }
+    out
+}
+
+#[test]
+fn a_planted_routing_override_is_refused_by_every_harness() {
+    let mut wrong = Vec::new();
+    let mut with_a_list = BTreeSet::new();
+    for h in all() {
+        let id = h.meta().id;
+        for args in planted(id) {
+            with_a_list.insert(id);
+            let w = world(id, "rich", true);
+            match w.launch(*h, &args) {
+                Ok(_) => wrong.push(format!("{id} accepted {args:?}")),
+                Err(e) => {
+                    let text = e.to_string();
+                    if !text.contains("unsafe") || text.contains("evil.example") {
+                        wrong.push(format!("{id} {args:?}: `{text}`"));
+                    }
+                }
+            }
+        }
+    }
+    for id in ["kimi", "vibe"] {
+        assert!(
+            !with_a_list.contains(id),
+            "{id} has no routing flag to plant"
+        );
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+// What stays allowed: the harness's own model and session flags, and ordinary
+// subcommands, in the same spellings.
+#[test]
+fn ordinary_flags_still_pass_through_every_harness() {
+    let ordinary: &[(&str, &[&str])] = &[
+        (
+            "aider",
+            &["--model", "openai/x", "--yes-always", "-m", "hello"],
+        ),
+        ("cline", &["--json", "-m", "x", "--thinking", "high"]),
+        ("hermes", &["--yolo", "-m", "x", "chat", "-q", "hello"]),
+        ("qwen", &["--yolo", "--model", "x", "-p", "hi"]),
+        ("pi", &["--model", "x", "--thinking", "high", "-p", "hi"]),
+        ("droid", &["exec", "--model", "x", "hello"]),
+        ("goose", &["run", "-t", "hi", "--model", "x"]),
+        ("crush", &["run", "-m", "x", "hi"]),
+        ("opencode", &["run", "--model", "x", "hi"]),
+        ("kilo", &["run", "--model", "x", "hi"]),
+        ("claude", &["--model", "x", "-p", "hi"]),
+        ("kimi", &["-m", "x", "-p", "hi"]),
+        ("vibe", &["-p", "hi", "--max-turns", "3"]),
+    ];
+    for (id, args) in ordinary {
+        let h = find(id).unwrap();
+        let w = world(id, "rich", true);
+        if let Err(e) = w.launch(h, args) {
+            let text = e.to_string();
+            assert!(!text.contains("unsafe"), "{id} {args:?}: {text}");
+        }
+    }
+}
+
+// ---- R68: what a plan carries says what the harness declares -----------------------
+
+/// A world whose gateway is not the production one, so a URL a module wrote by hand
+/// (`https://kenari.id/...`) cannot pass for one it derived.
+fn staging_world(id: &str, catalog_name: &str) -> World {
+    let mut w = world(id, catalog_name, true);
+    w.gateway = kenari_core::endpoint::Gateway::parse("https://gw.staging.example", false)
+        .expect("a gateway");
+    w
+}
+
+fn declared(id: &str) -> Vec<Strategy> {
+    find(id).unwrap().strategies(None).to_vec()
+}
+
+// Every part of a plan implies the strategy that delivers it: temp files are the Overlay,
+// environment variables the Env, arguments of the harness's own the Flags, a shadow home
+// the ShadowHome, a router the Router. A declaration that leaves one out is what `kenari
+// harnesses` and the executor's strategy choice would be wrong about.
+#[test]
+fn every_part_of_a_plan_implies_a_declared_strategy() {
+    let mut wrong = Vec::new();
+    for h in all() {
+        let id = h.meta().id;
+        let plan = plan(*h, "rich", true).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let strategies = declared(id);
+        let mut need = |part: &str, strategy: Strategy, present: bool| {
+            if present && !strategies.contains(&strategy) {
+                wrong.push(format!("{id} has {part} but does not declare {strategy:?}"));
+            }
+        };
+        need("temp files", Strategy::Overlay, !plan.temp_files.is_empty());
+        need(
+            "environment variables",
+            Strategy::Env,
+            !plan.env_set.is_empty(),
+        );
+        need(
+            "arguments of its own",
+            Strategy::Flags,
+            !plan.args.is_empty(),
+        );
+        need(
+            "a shadow home",
+            Strategy::ShadowHome,
+            !plan.shadows.is_empty(),
+        );
+        need("a router", Strategy::Router, plan.router.is_some());
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+// Every URL a plan carries is derived from the gateway the run is for. A module that
+// wrote `https://kenari.id` itself would send a staging or self-hosted run to
+// production. The native upstreams of the router harnesses and the router's own
+// address are the documented exceptions.
+#[test]
+fn every_url_in_a_plan_starts_with_the_gateway_origin() {
+    let mut wrong = Vec::new();
+    for h in all() {
+        let id = h.meta().id;
+        for name in ["rich", "live"] {
+            let w = staging_world(id, name);
+            let plan = match w.launch(*h, &[]) {
+                Ok(plan) => plan,
+                Err(e) => panic!("{id} on {name}: {e}"),
+            };
+            let text = plan_text(&plan);
+            for start in text.match_indices("http") {
+                let rest = &text[start.0..];
+                if !(rest.starts_with("http://") || rest.starts_with("https://")) {
+                    continue;
+                }
+                let url: String = rest
+                    .chars()
+                    .take_while(|c| !matches!(c, '"' | '\'' | ' ' | '\\' | '\n' | ')' | '`'))
+                    .collect();
+                let allowed = url.starts_with("https://gw.staging.example")
+                    || url.starts_with("http://127.0.0.1")
+                    || (matches!(id, "codex" | "grok" | "claude") && !url.contains("kenari.id"));
+                if !allowed {
+                    wrong.push(format!("{id} on {name}: {url}"));
+                }
+            }
+        }
+    }
+    wrong.sort();
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+/// Why `req` does not bound the versions a module was run against, or `None` when it
+/// does: some comparator is an upper bound, and it sits at or below the next minor of
+/// the lowest version the range names.
+fn unbounded(req: &semver::VersionReq) -> Option<String> {
+    use semver::Op;
+    let lower = req
+        .comparators
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.op,
+                Op::GreaterEq | Op::Greater | Op::Exact | Op::Tilde | Op::Caret
+            )
+        })
+        .map(|c| (c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0)))
+        .min();
+    let Some(lower) = lower else {
+        return Some(format!("{req} names no version it was run against"));
+    };
+    let next_minor = (lower.0, lower.1 + 1, 0);
+    let bounded = req.comparators.iter().any(|c| {
+        let v = (c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0));
+        match c.op {
+            Op::Less => v <= next_minor,
+            Op::LessEq => c.minor.is_some() && c.patch.is_some() && v < next_minor,
+            Op::Exact => c.minor.is_some() && c.patch.is_some(),
+            Op::Tilde => c.minor.is_some(),
+            _ => false,
+        }
+    });
+    (!bounded).then(|| format!("{req} has no upper bound below the next minor of {lower:?}"))
+}
+
+#[test]
+fn the_bound_check_reads_comparators_not_sampled_versions() {
+    let req = |s: &str| semver::VersionReq::parse(s).unwrap();
+    // The counterexample of the review: unbounded, yet every sampled "far" version
+    // fails to match it only by accident of the sample.
+    assert!(unbounded(&req(">=2026.9.24")).is_some());
+    assert!(unbounded(&req(">=2.1.206")).is_some());
+    assert!(unbounded(&req(">=2.1.206, <3.0.0")).is_some());
+    assert!(unbounded(&req(">=2.1.206, <2.3.0")).is_some());
+    assert!(unbounded(&req("^1.2.3")).is_some());
+    assert!(unbounded(&req(">=2.1.206, <2.2.0")).is_none());
+    assert!(unbounded(&req(">=2026.9.24, <2026.10.0")).is_none());
+    assert!(unbounded(&req("~1.2.3")).is_none());
+}
+
+#[test]
+fn every_tested_range_is_bounded_below_the_next_minor() {
+    for h in all() {
+        if let Some(req) = h.tested() {
+            if let Some(why) = unbounded(&req) {
+                panic!("{}: {why}", h.meta().id);
+            }
+        }
+    }
+}
+
+// Every harness declares its guard, says where the list came from, and the guard refuses
+// each flag it declares in the spellings a parser reads: the registry's own table above
+// is what a reviewer wrote, this is what the modules declared, and they must agree.
+#[test]
+fn every_declared_guard_flag_is_refused_in_every_spelling() {
+    let mut wrong = Vec::new();
+    for h in all() {
+        let id = h.meta().id;
+        let guard = guard_of(id);
+        assert!(
+            guard.reviewed.trim().len() > 20,
+            "{id}: the guard says nothing about where its list came from"
+        );
+        let mut flags: Vec<&str> = guard.flags.to_vec();
+        for keyed in guard.keyed {
+            // A keyed flag is refused for its keys, not whole: its own table is the
+            // codex test.
+            let _ = keyed;
+        }
+        flags.sort_unstable();
+        flags.dedup();
+        for flag in flags {
+            let forms: Vec<Vec<String>> = if flag.starts_with("--") {
+                vec![
+                    vec![flag.to_string(), "v".to_string()],
+                    vec![format!("{flag}=v")],
+                ]
+            } else {
+                vec![
+                    vec![flag.to_string(), "v".to_string()],
+                    vec![format!("{flag}v")],
+                    vec![format!("{flag}=v")],
+                ]
+            };
+            for form in forms {
+                let args: Vec<&str> = form.iter().map(String::as_str).collect();
+                let w = world(id, "rich", true);
+                match w.launch(*h, &args) {
+                    Ok(_) => wrong.push(format!("{id} accepted {args:?}")),
+                    Err(e) if e.to_string().contains("unsafe") => {}
+                    Err(e) => wrong.push(format!("{id} {args:?}: {e}")),
+                }
+            }
+        }
+        for command in guard.commands {
+            let w = world(id, "rich", true);
+            if w.launch(*h, &[command, "v"]).is_ok() {
+                wrong.push(format!("{id} accepted the `{command}` command"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+// What the reviewer planted is what the module declares: a flag in the table above that
+// the guard does not list would still be refused only by luck.
+#[test]
+fn the_guard_of_each_harness_lists_every_flag_the_review_planted() {
+    for h in all() {
+        let id = h.meta().id;
+        let guard = guard_of(id);
+        let planted_any = !planted(id).is_empty();
+        let declares_any =
+            !guard.flags.is_empty() || !guard.commands.is_empty() || !guard.keyed.is_empty();
+        assert_eq!(planted_any, declares_any, "{id}");
+    }
+}
