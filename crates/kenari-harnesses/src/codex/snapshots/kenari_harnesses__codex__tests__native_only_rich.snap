@@ -1,0 +1,125 @@
+---
+source: crates/kenari-harnesses/src/codex/tests.rs
+expression: "launch(&w, &[\"exec\", \"hi\"])"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "codex"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "-c"
+    },
+    {
+      "kind": "lit",
+      "value": "model_provider=\"kenari_router\""
+    },
+    {
+      "kind": "lit",
+      "value": "-c"
+    },
+    {
+      "kind": "lit",
+      "value": "model_providers.kenari_router.name=\"OpenAI\""
+    },
+    {
+      "kind": "lit",
+      "value": "-c"
+    },
+    {
+      "kind": "concat",
+      "value": [
+        {
+          "kind": "lit",
+          "value": "model_providers.kenari_router.base_url=\""
+        },
+        {
+          "kind": "router-url",
+          "value": {
+            "suffix": ""
+          }
+        },
+        {
+          "kind": "lit",
+          "value": "\""
+        }
+      ]
+    },
+    {
+      "kind": "lit",
+      "value": "-c"
+    },
+    {
+      "kind": "lit",
+      "value": "model_providers.kenari_router.wire_api=\"responses\""
+    },
+    {
+      "kind": "lit",
+      "value": "-c"
+    },
+    {
+      "kind": "lit",
+      "value": "model_providers.kenari_router.requires_openai_auth=true"
+    },
+    {
+      "kind": "lit",
+      "value": "-c"
+    },
+    {
+      "kind": "lit",
+      "value": "model_providers.kenari_router.supports_websockets=false"
+    },
+    {
+      "kind": "lit",
+      "value": "-c"
+    },
+    {
+      "kind": "lit",
+      "value": "model_providers.kenari_router.supports_standalone_web_search=true"
+    },
+    {
+      "kind": "lit",
+      "value": "-c"
+    },
+    {
+      "kind": "lit",
+      "value": "features.enable_request_compression=false"
+    },
+    {
+      "kind": "lit",
+      "value": "exec"
+    },
+    {
+      "kind": "lit",
+      "value": "hi"
+    }
+  ],
+  "env_set": [],
+  "env_remove": [],
+  "temp_files": [],
+  "shadow_home": null,
+  "router": {
+    "native_base": "https://chatgpt.com/backend-api/codex",
+    "kenari_base": "https://kenari.id/v1",
+    "hooks": "codex",
+    "hooks_config": {
+      "roles": {
+        "main": {
+          "mode": "native"
+        },
+        "review": {
+          "mode": "inherit"
+        },
+        "subagents": {
+          "mode": "inherit"
+        }
+      },
+      "effort_pins": {}
+    },
+    "capability_token": false,
+    "trace": false
+  },
+  "notices": []
+}

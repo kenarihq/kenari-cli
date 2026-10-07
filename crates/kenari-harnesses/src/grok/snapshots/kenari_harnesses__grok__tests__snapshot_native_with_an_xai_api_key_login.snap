@@ -1,0 +1,53 @@
+---
+source: crates/kenari-harnesses/src/grok/tests.rs
+expression: "launch(&w, &[])"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "grok"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "GROK_CLI_CHAT_PROXY_BASE_URL",
+      {
+        "kind": "router-url",
+        "value": {
+          "suffix": "/v1"
+        }
+      }
+    ],
+    [
+      "GROK_XAI_API_BASE_URL",
+      {
+        "kind": "router-url",
+        "value": {
+          "suffix": "/v1"
+        }
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadow_home": null,
+  "router": {
+    "native_base": "https://api.x.ai",
+    "kenari_base": "https://kenari.id",
+    "hooks": "grok",
+    "hooks_config": {
+      "roles": {
+        "main": {
+          "mode": "native"
+        },
+        "subagents": {
+          "mode": "native"
+        }
+      },
+      "effort_pins": {}
+    },
+    "capability_token": false,
+    "trace": false
+  },
+  "notices": []
+}

@@ -286,8 +286,8 @@ pub trait Harness: Sync {
 
 pub struct LaunchPlan {
     pub program: Program,                 // resolved by the launcher (PATH, Windows shims)
-    pub args: Vec<Arg>,                   // Arg::Literal | Arg::TempPath(id)
-    pub env_set: Vec<(String, EnvValue)>, // EnvValue::Literal | Key (the Kenari key) | TempPath(id)
+    pub args: Vec<Arg>,                   // Arg::Lit | Arg::TempPath(id) | Arg::Concat(parts)
+    pub env_set: Vec<(String, EnvValue)>, // EnvValue::Lit | Key (the Kenari key) | TempPath(id) | StandIn | RouterUrl | Concat(parts)
     pub env_remove: Vec<String>,          // e.g. ANTHROPIC_API_KEY when every slot is Kenari
     pub temp_files: Vec<TempFile>,        // id, relative name, contents, mode
     pub shadow_home: Option<ShadowSpec>,  // real dir, owned files, writeback policy

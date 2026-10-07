@@ -507,13 +507,80 @@ fn a_plan_that_needs_the_router_is_refused_before_anything_is_created() {
     with_spec.router = Some(router);
     let with_url = sh("exit 0").env("U", EnvValue::RouterUrl { suffix: "/v1" });
     let with_token = sh("exit 0").env("T", EnvValue::RouterToken);
-    for plan in [with_spec, with_url, with_token] {
+    // Inside a composite value, in an argument or in the environment.
+    let in_env = sh("exit 0").env(
+        "H",
+        EnvValue::Concat(vec![Part::Lit("a: ".into()), Part::RouterToken]),
+    );
+    let mut in_arg = sh("exit 0");
+    in_arg.args.push(Arg::Concat(vec![
+        Part::Lit("base_url=".into()),
+        Part::RouterUrl { suffix: "" },
+    ]));
+    for plan in [with_spec, with_url, with_token, in_env, in_arg] {
         let (result, diag) = sb.run(plan, Some("kn-x"));
         let err = result.unwrap_err().to_string();
         assert!(err.contains("the router arrives in M2"), "{err}");
         assert!(diag.is_empty());
     }
     assert!(!sb.runtime.exists());
+}
+
+// Codex's `-c model_catalog_json="<path>"` and Claude's `ANTHROPIC_CUSTOM_HEADERS` put a
+// path or a token inside a larger string, so an argument or a variable can be several
+// pieces. The path form is escaped for a TOML basic string: on Windows every
+// backslash would otherwise be an escape sequence.
+#[cfg(unix)]
+#[test]
+fn composite_values_join_their_pieces_and_escape_a_toml_path() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("c.out");
+    let mut plan = sh(&format!(
+        "printf '%s\\n' \"$1\" \"$2\" \"$V\" > {}",
+        out.display()
+    ))
+    .arg("sh")
+    .temp(TempId("cat"), "models.json", "{}")
+    .env(
+        "V",
+        EnvValue::Concat(vec![
+            Part::Lit("a=".into()),
+            Part::TempPath(TempId("cat")),
+            Part::Lit(";".into()),
+        ]),
+    );
+    plan.args.push(Arg::Concat(vec![
+        Part::Lit("model_catalog_json=\"".into()),
+        Part::TempPathToml(TempId("cat")),
+        Part::Lit("\"".into()),
+    ]));
+    plan.args.push(Arg::Concat(vec![]));
+    assert_eq!(sb.run_ok(plan, None), 0);
+    let text = fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let path = lines[0]
+        .strip_prefix("model_catalog_json=\"")
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or_else(|| panic!("{}", lines[0]));
+    assert!(path.ends_with("/models.json"), "{path}");
+    assert_eq!(lines[1], "");
+    assert_eq!(lines[2], format!("a={path};"));
+}
+
+#[test]
+fn a_toml_path_escapes_backslashes_and_quotes() {
+    let resolver = Resolver {
+        temp_paths: &BTreeMap::from([("p", PathBuf::from("C:\\Users\\a \"b\"\\m.json"))]),
+        shadow: None,
+    };
+    let toml = resolver.concat(&[Part::TempPathToml(TempId("p"))]).unwrap();
+    assert_eq!(toml, "C:\\\\Users\\\\a \\\"b\\\"\\\\m.json");
+    let plain = resolver.concat(&[Part::TempPath(TempId("p"))]).unwrap();
+    assert_eq!(plain, "C:\\Users\\a \"b\"\\m.json");
+    assert!(resolver
+        .concat(&[Part::TempPath(TempId("missing"))])
+        .is_err());
 }
 
 #[test]

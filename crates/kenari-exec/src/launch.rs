@@ -19,7 +19,7 @@ use kenari_core::credentials::ApiKey;
 use kenari_core::fsx::{self, Mode};
 use kenari_core::paths::{Os, Paths};
 use kenari_core::{Error, Result};
-use kenari_plan::{Arg, EnvValue, LaunchPlan, NoticeLevel, TempId, KEY_PLACEHOLDER};
+use kenari_plan::{Arg, EnvValue, LaunchPlan, NoticeLevel, Part, TempId, KEY_PLACEHOLDER};
 
 use crate::probe::{host_os, own_exclusions, process_env, resolve_program, Env};
 use crate::shadow::Shadow;
@@ -105,6 +105,7 @@ pub(crate) fn launch_with(
             Arg::Lit(s) => OsString::from(s),
             Arg::TempPath(id) => resolver.temp(*id)?.into(),
             Arg::ShadowHome => resolver.shadow()?.into(),
+            Arg::Concat(parts) => resolver.concat(parts)?.into(),
         });
     }
     // One stand-in per launch, so two variables that must agree do.
@@ -120,6 +121,7 @@ pub(crate) fn launch_with(
                 Some(s) => s.clone(),
                 None => stand_in.insert(new_stand_in()?).clone(),
             },
+            EnvValue::Concat(parts) => resolver.concat(parts)?,
             EnvValue::RouterUrl { .. } | EnvValue::RouterToken => {
                 unreachable!("rejected by reject_router")
             }
@@ -211,16 +213,24 @@ fn spawn_error(program: &Path, e: &io::Error) -> Error {
 }
 
 fn reject_router(plan: &LaunchPlan) -> Result<()> {
-    let uses_url = plan
-        .env_set
-        .iter()
-        .any(|(_, v)| matches!(v, EnvValue::RouterUrl { .. } | EnvValue::RouterToken));
+    let uses_url = plan.env_set.iter().any(|(_, v)| match v {
+        EnvValue::RouterUrl { .. } | EnvValue::RouterToken => true,
+        EnvValue::Concat(parts) => parts.iter().any(is_router_part),
+        _ => false,
+    }) || plan.args.iter().any(|a| match a {
+        Arg::Concat(parts) => parts.iter().any(is_router_part),
+        _ => false,
+    });
     if plan.router.is_some() || uses_url {
         return Err(Error::msg(
             "the router arrives in M2: this launch needs it (mixed routing, catalog rewriting or --trace), so it cannot run yet",
         ));
     }
     Ok(())
+}
+
+fn is_router_part(part: &Part) -> bool {
+    matches!(part, Part::RouterUrl { .. } | Part::RouterToken)
 }
 
 /// Temp file names are files directly inside the run dir; ids are unique.
@@ -265,6 +275,25 @@ impl Resolver<'_> {
             ))
         })?;
         utf8(path)
+    }
+
+    /// Join the pieces of a composite value. Router pieces never get here: a plan that
+    /// has any is refused up front by `reject_router`.
+    fn concat(&self, parts: &[Part]) -> Result<String> {
+        let mut text = String::new();
+        for part in parts {
+            match part {
+                Part::Lit(s) => text.push_str(s),
+                Part::TempPath(id) => text.push_str(&self.temp(*id)?),
+                Part::TempPathToml(id) => {
+                    text.push_str(&self.temp(*id)?.replace('\\', "\\\\").replace('"', "\\\""))
+                }
+                Part::RouterUrl { .. } | Part::RouterToken => {
+                    unreachable!("rejected by reject_router")
+                }
+            }
+        }
+        Ok(text)
     }
 
     fn shadow(&self) -> Result<String> {

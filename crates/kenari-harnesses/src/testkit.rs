@@ -1,0 +1,268 @@
+//! Test support: a fake probe, catalog fixtures, and a way to build a launch context
+//! and read a plan back the way the executor would apply it. Tests only.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use kenari_core::catalog::parse_models_response;
+use kenari_core::endpoint::Gateway;
+use kenari_core::paths::Os;
+use kenari_core::{Effort, ModelSpec};
+use kenari_plan::{
+    Arg, Choices, Detection, EnvValue, Harness, LaunchCx, LaunchPlan, Notice, NoticeLevel, Part,
+    PlanError, Probe, SharedCx,
+};
+use serde_json::{json, Value};
+
+/// Epoch seconds the tests run at, so sunset windows are the same on every day.
+pub const NOW: i64 = 1_790_900_000;
+
+const RICH: &str = include_str!("../../kenari-core/fixtures/catalog/rich.json");
+const SPARSE: &str = include_str!("../../kenari-core/fixtures/catalog/sparse.json");
+const LIVE: &str = include_str!("../../kenari-core/fixtures/catalog/live-2026-10-07.json");
+
+/// `rich`, `sparse`, `live` or `empty`, from the shared catalog fixtures.
+pub fn catalog(name: &str) -> Vec<ModelSpec> {
+    let text = match name {
+        "rich" => RICH,
+        "sparse" => SPARSE,
+        "live" => LIVE,
+        "empty" => return Vec::new(),
+        other => panic!("no catalog fixture named {other}"),
+    };
+    let body: Value = serde_json::from_str(text).expect("fixture is JSON");
+    parse_models_response(&body).expect("fixture is a catalog")
+}
+
+/// A model with only the fields a test cares about.
+pub fn model(id: &str, efforts: Option<&[&str]>) -> ModelSpec {
+    let mut spec: ModelSpec =
+        serde_json::from_value(json!({"id": id, "endpoints": ["chat"]})).expect("a model");
+    spec.reasoning.efforts =
+        efforts.map(|list| list.iter().map(|e| Effort((*e).to_string())).collect());
+    spec
+}
+
+/// A machine as the probe sees it.
+#[derive(Default)]
+pub struct FakeProbe {
+    pub home: PathBuf,
+    pub env: BTreeMap<String, String>,
+    pub binaries: BTreeMap<String, PathBuf>,
+    pub files: BTreeMap<PathBuf, String>,
+    /// `(program file name, args joined by a space)` to its output.
+    pub outputs: BTreeMap<(String, String), String>,
+    /// Every question asked, so a test can see what detection ran.
+    pub asked: RefCell<Vec<String>>,
+}
+
+impl FakeProbe {
+    pub fn new() -> FakeProbe {
+        FakeProbe {
+            home: PathBuf::from("/home/u"),
+            ..FakeProbe::default()
+        }
+    }
+
+    pub fn with_binary(mut self, name: &str) -> FakeProbe {
+        self.binaries
+            .insert(name.to_string(), PathBuf::from(format!("/usr/bin/{name}")));
+        self
+    }
+
+    pub fn with_env(mut self, name: &str, value: &str) -> FakeProbe {
+        self.env.insert(name.to_string(), value.to_string());
+        self
+    }
+
+    pub fn with_file(mut self, path: &str, text: &str) -> FakeProbe {
+        self.files.insert(PathBuf::from(path), text.to_string());
+        self
+    }
+
+    pub fn with_output(mut self, program: &str, args: &str, output: &str) -> FakeProbe {
+        self.outputs
+            .insert((program.to_string(), args.to_string()), output.to_string());
+        self
+    }
+}
+
+impl Probe for FakeProbe {
+    fn which(&self, name: &str) -> Option<PathBuf> {
+        self.asked.borrow_mut().push(format!("which {name}"));
+        self.binaries.get(name).cloned()
+    }
+
+    fn output(&self, binary: &Path, args: &[&str]) -> Option<String> {
+        let name = binary.file_name()?.to_string_lossy().into_owned();
+        let line = args.join(" ");
+        self.asked.borrow_mut().push(format!("run {name} {line}"));
+        self.outputs.get(&(name, line)).cloned()
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+
+    fn read_to_string(&self, path: &Path) -> Option<String> {
+        self.files.get(path).cloned()
+    }
+
+    fn home(&self) -> &Path {
+        &self.home
+    }
+
+    fn env(&self, name: &str) -> Option<String> {
+        self.env.get(name).cloned().filter(|v| !v.is_empty())
+    }
+
+    fn os(&self) -> Os {
+        Os::Linux
+    }
+}
+
+/// Everything a launch context borrows from, owned in one place.
+pub struct World {
+    pub gateway: Gateway,
+    pub catalog: Vec<ModelSpec>,
+    pub home: PathBuf,
+    pub env: BTreeMap<String, String>,
+    pub choices: Choices,
+    pub detection: Detection,
+    pub trace: bool,
+}
+
+impl World {
+    pub fn new(catalog: Vec<ModelSpec>) -> World {
+        World {
+            gateway: Gateway::default_gateway(),
+            catalog,
+            home: PathBuf::from("/home/u"),
+            env: BTreeMap::new(),
+            choices: Choices::default(),
+            detection: Detection {
+                installed: true,
+                binary: None,
+                ..Detection::default()
+            },
+            trace: false,
+        }
+    }
+
+    /// `[harness.<id>.roles]` as the CLI hands it over.
+    pub fn roles(mut self, roles: Value) -> World {
+        self.choices.options.insert("roles".to_string(), roles);
+        self
+    }
+
+    pub fn env(mut self, name: &str, value: &str) -> World {
+        self.env.insert(name.to_string(), value.to_string());
+        self
+    }
+
+    pub fn detection(mut self, detection: Detection) -> World {
+        self.detection = detection;
+        self
+    }
+
+    pub fn extra(mut self, extra: Value) -> World {
+        self.detection.extra = extra;
+        self
+    }
+
+    pub fn shared(&self) -> SharedCx<'_> {
+        SharedCx {
+            gateway: &self.gateway,
+            catalog: &self.catalog,
+            now: NOW,
+            os: Os::Linux,
+            home: &self.home,
+            env: &self.env,
+            choices: &self.choices,
+            client: "kenari/0.1.0",
+            attribution: true,
+        }
+    }
+
+    pub fn launch(&self, harness: &dyn Harness, args: &[&str]) -> Result<LaunchPlan, PlanError> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+        harness.launch(&LaunchCx {
+            shared: self.shared(),
+            detection: &self.detection,
+            args: &args,
+            trace: self.trace,
+        })
+    }
+
+    /// The environment the harness would start with: this world's environment, the
+    /// plan's removals, then its assignments, in the order the executor applies them.
+    pub fn resolved_env(&self, plan: &LaunchPlan) -> BTreeMap<String, String> {
+        let mut env = self.env.clone();
+        for name in &plan.env_remove {
+            env.remove(name);
+        }
+        for (name, value) in &plan.env_set {
+            env.insert(name.clone(), render_env(value));
+        }
+        env
+    }
+}
+
+/// Stand-ins for the values only the executor knows, readable in assertions.
+pub const ROUTER: &str = "http://127.0.0.1:9";
+pub const TOKEN: &str = "capability";
+pub const STAND_IN: &str = "stand-in-token";
+pub const RUN_DIR: &str = "/run/kenari/1-ab";
+
+fn render_part(part: &Part) -> String {
+    match part {
+        Part::Lit(text) => text.clone(),
+        Part::TempPath(id) => format!("{RUN_DIR}/{}", id.0),
+        Part::TempPathToml(id) => format!("{RUN_DIR}/{}", id.0),
+        Part::RouterUrl { suffix } => format!("{ROUTER}{suffix}"),
+        Part::RouterToken => TOKEN.to_string(),
+    }
+}
+
+pub fn render_env(value: &EnvValue) -> String {
+    match value {
+        EnvValue::Lit(text) => text.clone(),
+        EnvValue::Key => "<key>".to_string(),
+        EnvValue::TempPath(id) => format!("{RUN_DIR}/{}", id.0),
+        EnvValue::ShadowHome => "<shadow>".to_string(),
+        EnvValue::RouterUrl { suffix } => format!("{ROUTER}{suffix}"),
+        EnvValue::RouterToken => TOKEN.to_string(),
+        EnvValue::StandIn => STAND_IN.to_string(),
+        EnvValue::Concat(parts) => parts.iter().map(render_part).collect(),
+    }
+}
+
+/// The arguments as the harness would receive them.
+pub fn render_args(plan: &LaunchPlan) -> Vec<String> {
+    plan.args
+        .iter()
+        .map(|arg| match arg {
+            Arg::Lit(text) => text.clone(),
+            Arg::TempPath(id) => format!("{RUN_DIR}/{}", id.0),
+            Arg::ShadowHome => "<shadow>".to_string(),
+            Arg::Concat(parts) => parts.iter().map(render_part).collect(),
+        })
+        .collect()
+}
+
+pub fn notice_texts(plan: &LaunchPlan, level: NoticeLevel) -> Vec<&str> {
+    plan.notices
+        .iter()
+        .filter(|n: &&Notice| n.level == level)
+        .map(|n| n.text.as_str())
+        .collect()
+}
+
+pub fn all_notice_text(plan: &LaunchPlan) -> String {
+    plan.notices
+        .iter()
+        .map(|n| n.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
