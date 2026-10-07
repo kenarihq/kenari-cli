@@ -24,7 +24,11 @@
 //! harness created fresh (a first login, a new session log) follow the same rule against
 //! a missing real file. Owned
 //! files are never written back: they hold the Kenari block, which must not leak into
-//! the user's own config.
+//! the user's own config. The one exception is an owned merge that only *removes* values
+//! (Pi's `auth.json`, Vibe's and Hermes's `.env`): it holds no Kenari block, it is the
+//! harness's own state with one stale entry hidden for the session, so what the session
+//! saved there (a new login, a refreshed token) is written back by the same rules, with
+//! the hidden values put back unless the session wrote them again.
 //!
 //! Write-back follows a destination symlink, deliberately (R19, DESIGN.md §5.4). A real
 //! file that is a symlink (dotfile managers keep `auth.json` that way) is written through,
@@ -210,6 +214,24 @@ pub struct Shadow {
     /// excluded), because an owned file lives below them.
     real_dirs: BTreeSet<PathBuf>,
     links: BTreeMap<PathBuf, LinkRecord>,
+    /// Owned files that only had values removed: they are the harness's own state and are
+    /// written back (see the module documentation).
+    kept: BTreeMap<PathBuf, Kept>,
+}
+
+/// An owned file made by removing values from the user's: what is needed to write the
+/// session's version back with those values restored.
+#[derive(Debug)]
+struct Kept {
+    format: Format,
+    /// The user's document at launch, `Null` when there was no file.
+    original: Value,
+    /// The values the plan removed, by pointer, as they were.
+    removed: Vec<(String, Value)>,
+    /// The real file at launch.
+    real: Stamp,
+    /// The shadow's file as it was built.
+    built: Stamp,
 }
 
 impl Shadow {
@@ -278,6 +300,9 @@ impl Shadow {
         for name in names {
             let rel = rel_dir.join(&name);
             if self.owned.contains(&rel) {
+                if let Some(done) = self.write_back_kept(&shadow_dir.join(&name), &rel, recovery) {
+                    out.push(done);
+                }
                 continue;
             }
             let path = shadow_dir.join(&name);
@@ -347,6 +372,70 @@ impl Shadow {
                 },
             });
         }
+    }
+}
+
+impl Shadow {
+    /// The write-back of an owned file that only had values removed, `None` when there is
+    /// nothing to save: the file is not one of those, the session did not touch it, or what
+    /// it wrote says the same as the user's file once the hidden values are back.
+    fn write_back_kept(&self, path: &Path, rel: &Path, recovery: &Path) -> Option<Writeback> {
+        let kept = self.kept.get(rel)?;
+        let meta = fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() || stamp(path) == kept.built {
+            return None;
+        }
+        let real = self.real.join(rel);
+        let failed = |message: String| Writeback::Failed {
+            recovery: recover(path, rel, recovery),
+            rel: rel.to_path_buf(),
+            real: real.clone(),
+            shadow: path.to_path_buf(),
+            message,
+        };
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => return Some(failed(io_err(path, "read it", &e).to_string())),
+        };
+        // Only a document that parses can have values put back into it; anything else is
+        // what the harness wrote, and what it would have left there natively.
+        if let Ok(mut doc) = kenari_edit::parse(kept.format, &text) {
+            let restore: Vec<Edit> = kept
+                .removed
+                .iter()
+                .filter(|(pointer, _)| doc.pointer(pointer).is_none())
+                .map(|(pointer, value)| Edit::Set {
+                    pointer: pointer.clone(),
+                    value: value.clone(),
+                })
+                .collect();
+            if !restore.is_empty() && kenari_edit::apply_value(&mut doc, &restore).is_err() {
+                return Some(failed(
+                    "the hidden values could not be put back into the session's version".into(),
+                ));
+            }
+            if doc == kept.original {
+                return None;
+            }
+            if !restore.is_empty() {
+                let put = kenari_edit::render(kept.format, &doc)
+                    .map_err(|e| Error::msg(e.to_string()))
+                    .and_then(|text| fsx::write_atomic(path, text.as_bytes(), Mode::Private));
+                if let Err(e) = put {
+                    return Some(failed(e.to_string()));
+                }
+            }
+        }
+        let outcome = match kept.real {
+            // Nothing was there at launch: a new file is only that while it still is.
+            Stamp::Missing if fs::symlink_metadata(&real).is_err() => create(path, &real, rel),
+            _ if stamp(&real) == kept.real => restore(path, &real, rel),
+            _ => conflict(path, &real, rel),
+        };
+        Some(match outcome {
+            Outcome::Done(done) => done,
+            Outcome::Failed(message) => failed(message),
+        })
     }
 }
 
@@ -613,6 +702,7 @@ pub(crate) fn build_with(
         owned,
         real_dirs: BTreeSet::new(),
         links: BTreeMap::new(),
+        kept: BTreeMap::new(),
     };
     mirror(&mut shadow, &real, root, Path::new(""), &owned_list, mode)?;
 
@@ -629,14 +719,46 @@ pub(crate) fn build_with(
         // text of a merge or an append contains the user's own file (or the path of
         // it), and a `{{kenari:api-key}}` that is already there is theirs to keep
         // literal, not something to turn into their key.
+        let mut original = None;
+        let real_at_launch = stamp(&user_file);
         let text = match &file.content {
             ShadowContent::Replace { contents } => substitute_key(contents, key)?,
-            ShadowContent::Merge { format, edits } => merged_text(*format, &user_file, edits)?,
+            ShadowContent::Merge { format, edits } => {
+                let (text, doc) = merged_text(*format, &user_file, edits)?;
+                original = Some((*format, edits, doc));
+                text
+            }
             ShadowContent::ShellAppend { append } => shell_append(&user_file, append),
         };
         // Private, and the directories on the way too: they are kenari's, inside the
         // private run directory.
         fsx::write_atomic(&dest, text.as_bytes(), Mode::Private)?;
+        // A merge that only removes values is the harness's own state, written back.
+        if let Some((format, edits, original)) = original {
+            let removes_only =
+                !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::Remove { .. }));
+            if removes_only {
+                let removed = edits
+                    .iter()
+                    .filter_map(|e| match e {
+                        Edit::Remove { pointer } => original
+                            .pointer(pointer)
+                            .map(|value| (pointer.clone(), value.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                shadow.kept.insert(
+                    rel,
+                    Kept {
+                        format,
+                        original,
+                        removed,
+                        real: real_at_launch,
+                        built: stamp(&dest),
+                    },
+                );
+            }
+        }
     }
     Ok(shadow)
 }
@@ -753,7 +875,9 @@ fn shell_append(user_file: &Path, append: &str) -> String {
     text
 }
 
-fn merged_text(format: Format, user_file: &Path, edits: &[Edit]) -> Result<String> {
+/// The user's file with `edits` applied, and the user's document as it was (an empty object
+/// for a missing or blank file).
+fn merged_text(format: Format, user_file: &Path, edits: &[Edit]) -> Result<(String, Value)> {
     let from_edit = |what: &str, e: kenari_edit::EditError| {
         file_err(
             user_file,
@@ -769,9 +893,11 @@ fn merged_text(format: Format, user_file: &Path, edits: &[Edit]) -> Result<Strin
         Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Object(Map::new()),
         Err(e) => return Err(io_err(user_file, "read it", &e)),
     };
+    let original = doc.clone();
     kenari_edit::apply_value(&mut doc, edits)
         .map_err(|e| from_edit("apply the Kenari settings to it", e))?;
-    kenari_edit::render(format, &doc).map_err(|e| from_edit("write it", e))
+    let text = kenari_edit::render(format, &doc).map_err(|e| from_edit("write it", e))?;
+    Ok((text, original))
 }
 
 #[cfg(test)]

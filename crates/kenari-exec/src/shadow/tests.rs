@@ -1352,3 +1352,239 @@ fn files_are_symlinks_or_copies_and_a_changed_copy_is_written_back() {
     ));
     assert_eq!(read(&f.real.join("auth.json")), "new");
 }
+
+// ---- an owned file that only had values removed (R10, R64, R71) ----
+//
+// Pi's `auth.json` and Vibe's and Hermes's `.env` are owned so that one stale entry
+// cannot beat the plan, but they are the harness's own state (a login, a refreshed token,
+// a saved key), not a Kenari block, so what the session writes to them is the person's.
+
+fn without(rel: &str, format: Format, pointers: &[&str]) -> ShadowFile {
+    owned(
+        rel,
+        ShadowContent::Merge {
+            format,
+            edits: pointers
+                .iter()
+                .map(|p| Edit::Remove {
+                    pointer: (*p).to_string(),
+                })
+                .collect(),
+        },
+    )
+}
+
+fn json_of(p: &Path) -> Value {
+    serde_json::from_str(&read(p)).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_login_saved_in_a_file_that_only_had_values_removed_reaches_the_real_home_with_them_restored() {
+    let f = fixture();
+    fs::write(
+        f.real.join("auth.json"),
+        r#"{"openrouter": {"key": "sk-or-1"}, "kenari": {"key": "stale"}}"#,
+    )
+    .unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    // What the harness sees: the stale entry is gone.
+    assert_eq!(
+        json_of(&f.root.join("auth.json")),
+        json!({"openrouter": {"key": "sk-or-1"}})
+    );
+    // It saves a new login the way programs do, over the file.
+    atomic_save(
+        &f.root.join("auth.json"),
+        r#"{"openrouter": {"key": "sk-or-1"}, "anthropic": {"refresh": "r-new"}}"#,
+    );
+    assert_eq!(
+        write_back(&f, &shadow),
+        vec![Writeback::Restored {
+            rel: "auth.json".into()
+        }]
+    );
+    // The new login is kept, and so is the entry that was hidden for the session.
+    assert_eq!(
+        json_of(&f.real.join("auth.json")),
+        json!({
+            "openrouter": {"key": "sk-or-1"},
+            "anthropic": {"refresh": "r-new"},
+            "kenari": {"key": "stale"}
+        })
+    );
+    assert!(conflicts(&f.real, "auth.json").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removed_value_the_session_wrote_again_is_the_sessions() {
+    let f = fixture();
+    fs::write(f.real.join("auth.json"), r#"{"kenari": {"key": "stale"}}"#).unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    atomic_save(
+        &f.root.join("auth.json"),
+        r#"{"kenari": {"key": "logged-in-this-session"}}"#,
+    );
+    write_back(&f, &shadow);
+    assert_eq!(
+        json_of(&f.real.join("auth.json")),
+        json!({"kenari": {"key": "logged-in-this-session"}})
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_untouched_or_identically_rewritten_file_leaves_the_real_one_byte_for_byte_alone() {
+    let f = fixture();
+    let original =
+        "{\n  \"openrouter\": {\"key\": \"sk-or-1\"},\n  \"kenari\": {\"key\": \"stale\"}\n}\n";
+    fs::write(f.real.join("auth.json"), original).unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    assert!(write_back(&f, &shadow).is_empty());
+    // The harness saves the same content again, in its own formatting.
+    atomic_save(
+        &f.root.join("auth.json"),
+        r#"{"openrouter":{"key":"sk-or-1"}}"#,
+    );
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("auth.json")), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_real_file_that_changed_meanwhile_keeps_its_content_and_the_session_version_is_saved_beside_it()
+{
+    let f = fixture();
+    fs::write(f.real.join("auth.json"), r#"{"kenari": {"key": "stale"}}"#).unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    atomic_save(
+        &f.root.join("auth.json"),
+        r#"{"anthropic": {"refresh": "r"}}"#,
+    );
+    fs::write(f.real.join("auth.json"), r#"{"edited": "elsewhere"}"#).unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Conflict { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        read(&f.real.join("auth.json")),
+        r#"{"edited": "elsewhere"}"#
+    );
+    let saved = json_of(&the_conflict(&f.real, "auth.json"));
+    assert_eq!(saved["anthropic"]["refresh"], "r");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dotenv_file_keeps_what_the_session_added_and_gets_its_removed_lines_back() {
+    let f = fixture();
+    fs::write(
+        f.real.join(".env"),
+        "MISTRAL_API_KEY=m\nVIBE_ACTIVE_MODEL=devstral-2\nKENARI_API_KEY=kn-old\n",
+    )
+    .unwrap();
+    let shadow = build(
+        &f,
+        vec![without(
+            ".env",
+            Format::DotEnv,
+            &["/VIBE_ACTIVE_MODEL", "/KENARI_API_KEY"],
+        )],
+    );
+    assert_eq!(read(&f.root.join(".env")), "MISTRAL_API_KEY=m\n");
+    fs::write(
+        f.root.join(".env"),
+        "MISTRAL_API_KEY=m\nOPENAI_API_KEY=sk-new\n",
+    )
+    .unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    let doc = kenari_edit::parse(Format::DotEnv, &read(&f.real.join(".env"))).unwrap();
+    assert_eq!(
+        doc,
+        json!({
+            "MISTRAL_API_KEY": "m",
+            "OPENAI_API_KEY": "sk-new",
+            "VIBE_ACTIVE_MODEL": "devstral-2",
+            "KENARI_API_KEY": "kn-old"
+        })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_the_session_creates_where_there_was_none_is_saved_with_the_mode_it_was_given() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    assert_eq!(read(&f.root.join("auth.json")).trim(), "{}");
+    assert!(write_back(&f, &shadow).is_empty(), "nothing happened");
+    assert!(!f.real.join("auth.json").exists());
+    // A login file is private, and the harness saves it so (Pi writes 0600): the copy keeps
+    // the mode of the session's version.
+    let tmp = f.root.join("auth.json.tmp");
+    fs::write(&tmp, r#"{"anthropic": {"refresh": "r"}}"#).unwrap();
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&tmp, f.root.join("auth.json")).unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Created { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        json_of(&f.real.join("auth.json"))["anthropic"]["refresh"],
+        "r"
+    );
+    let mode = fs::metadata(f.real.join("auth.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_that_sets_something_is_a_kenari_block_and_is_still_never_written_back() {
+    let f = fixture();
+    fs::write(f.real.join("models.json"), r#"{"mine": 1}"#).unwrap();
+    let shadow = build(
+        &f,
+        vec![owned(
+            "models.json",
+            ShadowContent::Merge {
+                format: Format::Json,
+                edits: vec![
+                    Edit::Set {
+                        pointer: "/kenari".into(),
+                        value: json!({"baseUrl": "u"}),
+                    },
+                    Edit::Remove {
+                        pointer: "/mine".into(),
+                    },
+                ],
+            },
+        )],
+    );
+    atomic_save(
+        &f.root.join("models.json"),
+        r#"{"kenari": {"baseUrl": "u"}}"#,
+    );
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("models.json")), r#"{"mine": 1}"#);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unparsable_file_the_session_wrote_is_saved_as_it_is() {
+    let f = fixture();
+    fs::write(f.real.join("auth.json"), r#"{"kenari": 1, "x": 2}"#).unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    atomic_save(&f.root.join("auth.json"), "not json at all");
+    write_back(&f, &shadow);
+    assert_eq!(read(&f.real.join("auth.json")), "not json at all");
+}
