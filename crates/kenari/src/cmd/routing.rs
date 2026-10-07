@@ -285,6 +285,9 @@ mod tests {
             ) -> kenari_plan::Detection {
                 Default::default()
             }
+            fn protocols(&self) -> &'static [kenari_core::Protocol] {
+                &[]
+            }
             fn tested(&self) -> Option<semver::VersionReq> {
                 None
             }

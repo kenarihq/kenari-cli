@@ -168,6 +168,14 @@ impl Harness for Hermes {
         detection
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[
+            kenari_core::Protocol::OpenAiChat,
+            kenari_core::Protocol::AnthropicMessages,
+            kenari_core::Protocol::OpenAiResponses,
+        ]
+    }
+
     /// Hermes releases are dated (`2026.9.24`); the range is one calendar month of them,
     /// from the release the module was written and smoke-tested against
     /// (docs/smoke/hermes.md). The canary widens it.

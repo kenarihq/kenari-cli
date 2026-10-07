@@ -122,6 +122,10 @@ impl Harness for Grok {
         detection
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[kenari_core::Protocol::OpenAiChat]
+    }
+
     /// `None`: the Node CLI records no tested Grok version anywhere (commits,
     /// tests), so nothing was verified. Launch says "not yet verified by the canary"
     /// (DESIGN.md §10) until the canary has run and set an initial range.

@@ -165,6 +165,13 @@ impl Harness for Goose {
         detection
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[
+            kenari_core::Protocol::OpenAiChat,
+            kenari_core::Protocol::AnthropicMessages,
+        ]
+    }
+
     /// Initial range: 1.53.0, the release the module was run against
     /// (`docs/smoke/goose.md`), bounded below the next minor. Widened by the canary
     /// (DESIGN.md §10).

@@ -95,6 +95,10 @@ impl Harness for Aider {
         detection
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[kenari_core::Protocol::OpenAiChat]
+    }
+
     /// aider-chat 0.86.2 (PyPI, 2026-02-12) is the version the module was written and
     /// smoke-tested against (docs/smoke/aider.md). The canary widens the range.
     fn tested(&self) -> Option<VersionReq> {

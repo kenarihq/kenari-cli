@@ -93,6 +93,14 @@ impl Harness for Pi {
         )
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[
+            kenari_core::Protocol::OpenAiChat,
+            kenari_core::Protocol::AnthropicMessages,
+            kenari_core::Protocol::OpenAiResponses,
+        ]
+    }
+
     /// The release the smoke in `docs/smoke/pi.md` ran against, bounded below the next
     /// minor: an initial range, widened by the canary (DESIGN.md §10).
     fn tested(&self) -> Option<VersionReq> {

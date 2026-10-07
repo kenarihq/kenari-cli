@@ -55,6 +55,14 @@ impl Harness for Kilo {
         ocfamily::detect(&FLAVOR, probe, depth)
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[
+            kenari_core::Protocol::OpenAiChat,
+            kenari_core::Protocol::AnthropicMessages,
+            kenari_core::Protocol::OpenAiResponses,
+        ]
+    }
+
     /// 7.8.3 is the release the module and its smoke (docs/smoke/kilo.md) ran against.
     /// Initial range, widened by the canary (DESIGN.md §10).
     fn tested(&self) -> Option<VersionReq> {

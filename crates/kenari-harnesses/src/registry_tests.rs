@@ -153,6 +153,10 @@ fn meta_is_filled_in_for_every_harness() {
             sorted, strategies,
             "{id}: strategies are listed once each, in preference order"
         );
+        let protocols = h.protocols();
+        assert!(!protocols.is_empty(), "{id}: no protocols");
+        let unique: BTreeSet<_> = protocols.iter().collect();
+        assert_eq!(unique.len(), protocols.len(), "{id}: a protocol twice");
         let guide = h.guide(&world(id, "rich", true).shared());
         assert!(
             !guide.steps.is_empty() && !guide.links.is_empty(),

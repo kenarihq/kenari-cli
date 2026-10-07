@@ -59,6 +59,14 @@ impl Harness for OpenCode {
         ocfamily::detect(&FLAVOR, probe, depth)
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[
+            kenari_core::Protocol::OpenAiChat,
+            kenari_core::Protocol::AnthropicMessages,
+            kenari_core::Protocol::OpenAiResponses,
+        ]
+    }
+
     /// 1.18.35 is the release the module and its smoke (docs/smoke/opencode.md) ran against.
     /// Initial range, widened by the canary (DESIGN.md §10).
     fn tested(&self) -> Option<VersionReq> {

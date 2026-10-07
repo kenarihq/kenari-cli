@@ -115,6 +115,14 @@ impl Harness for Qwen {
         detection
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[
+            kenari_core::Protocol::OpenAiChat,
+            kenari_core::Protocol::AnthropicMessages,
+            kenari_core::Protocol::OpenAiResponses,
+        ]
+    }
+
     /// Initial range: 0.25.0, the release the module was run against
     /// (`docs/smoke/qwen.md`), bounded below the next minor. Widened by the canary
     /// (DESIGN.md §10).

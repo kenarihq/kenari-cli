@@ -99,6 +99,10 @@ impl Harness for Cline {
         detection
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[kenari_core::Protocol::OpenAiChat]
+    }
+
     /// The CLI release the module was written and smoke-tested against (npm `cline`
     /// 3.0.69, docs/smoke/cline.md). The canary widens the range.
     fn tested(&self) -> Option<VersionReq> {

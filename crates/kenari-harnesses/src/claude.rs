@@ -146,6 +146,10 @@ impl Harness for Claude {
         detection
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[kenari_core::Protocol::AnthropicMessages]
+    }
+
     /// 2.1.206 is the oldest version tested; 2.1.282 is the release the Node
     /// CLI's last Claude fix targeted (background requests carry built-in ids,
     /// `--bare` reads only `ANTHROPIC_API_KEY`). Bounded below the next minor: an

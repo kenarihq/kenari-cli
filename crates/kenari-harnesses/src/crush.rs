@@ -181,6 +181,13 @@ impl Harness for Crush {
         detection
     }
 
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[
+            kenari_core::Protocol::OpenAiChat,
+            kenari_core::Protocol::AnthropicMessages,
+        ]
+    }
+
     /// 0.97.1 is the release the module and its smoke (docs/smoke/crush.md) ran against.
     /// Initial range, widened by the canary (DESIGN.md §10).
     fn tested(&self) -> Option<VersionReq> {

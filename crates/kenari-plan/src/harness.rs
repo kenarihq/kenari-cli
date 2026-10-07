@@ -166,6 +166,11 @@ pub trait Harness: Sync {
     /// version has been verified yet, and launch says so.
     fn tested(&self) -> Option<VersionReq>;
 
+    /// The wire protocols this harness speaks to Kenari, most preferred first. Which one a
+    /// model gets is decided per model from `ModelSpec::protocols`; this is the set the
+    /// module can render, and what `docs/harnesses.md` lists.
+    fn protocols(&self) -> &'static [kenari_core::Protocol];
+
     /// Supported strategies for the detected version, in preference order.
     fn strategies(&self, version: Option<&Version>) -> &'static [Strategy];
 
