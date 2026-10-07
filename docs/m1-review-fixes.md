@@ -51,3 +51,26 @@ Runs after FX-core and FX-edit land.
 7. Install tests through the real `KenariEdit`: one per public function, with JSONC containing comments, a nested Merge, an Upsert, drift, rollback and a manifest reload (Fable exec 4, Astra exec 15). Shadow merge tests through the real codec for JSON and TOML.
 8. fakegw redacts `authorization` and `x-api-key` in recorded headers (Astra exec 19).
 9. The CLI uses `clear_all` for logout and `redact` in its error printer and `--json` errors.
+
+## Round 2 (after the Astra verification pass, `.review/verify.astra.md`)
+
+20 of the 34 Important findings were verified fixed. The rest, plus 4 new ones (N1 to N4), are decided here.
+
+| # | Decision |
+|---|---|
+| R15 | **MSRV 1.89** (`aes` 0.9.3 and `uuid` 1.27 need it on the default Linux keychain path). The parked CI gains a job on exactly 1.89 (A1). |
+| R16 | **Logout tries every store, always**, including the keychain when the file store is forced. `KENARI_CREDENTIAL_STORE=file` only selects where login writes and where resolution starts. Tests isolate the keychain with `KENARI_KEYCHAIN_SERVICE` (test-only override of the service name) (A2). |
+| R17 | **Credential migration retries on its own.** It runs whenever a legacy `credentials.json` exists and no key is stored, regardless of `config.toml`. A CLI-level test covers a failing save to prove archival never precedes persistence (A3). |
+| R18 | **kenari never chmods through a symlink.** `ensure_private_dir` on a symlinked dir checks the target's mode and warns instead of changing it (N1). |
+| R19 | **Shadow writeback follows destination symlinks, deliberately.** It mirrors what the harness would do saving natively (dotfile managers symlink these files). This is documented in DESIGN §5.4 and the module doc. The test pins it as intended (A8, policy). |
+| R20 | **The manifest may keep the user's own pre-existing values verbatim** (exact revert needs them). It is a private file (0600 in 0700). But **kenari's current key is replaced by `KEY_PLACEHOLDER` everywhere in the manifest**: `written`, `previous`, `previous_raw` and element ids. Any backup whose content holds a key-shaped string is tracked as `SecretKind::Backup`, declared or not. A backup that fails to purge stays recorded (`pending_purge`) even after the harness record goes, and `logout` and `remove` retry it (A12). |
+| R21 | **Rotation tolerance applies only at locations whose recorded `written` contained `KEY_PLACEHOLDER`.** Any other key-shaped change is real drift (N3). |
+| R22 | **The executor refuses the literal key or any key-shaped string** (`kn-` plus 8 or more `[A-Za-z0-9_-]`) in `Run` args, `undo` and `OpenUrl`, not only the placeholder (A6). |
+| R23 | **Rollback treats a deleted file as divergence** (never recreates it), and keeps every key-bearing backup that a conflicted rollback still points the user to (A9). |
+| R24 | **A run dir is never deleted once preservation was attempted.** `kept` is set before the rename. If the rename fails, the dir stays in place and its path is printed. A failed enumeration during writeback also preserves the run dir (A10). |
+| R25 | **Conflict names are reserved exclusively** (`create_new` for files, `create_dir` for dirs, retry with the next suffix on `AlreadyExists`) and content is written into the reserved path, never by rename-over (A11). |
+| R26 | **`remove` is write-ahead.** The harness record is marked `removing` and saved before any undo. Each completed undo is checkpointed. A re-run resumes idempotently. A final-save failure leaves a consistent "removing" record, not a stale "installed" one (N4). |
+| R27 | **fakegw redacts the whole value of any credential header**, and any key-shaped string anywhere in recorded headers, path and `body_json` (recursively) (N2). |
+| R28 | `Applied::merge` replaces a matching record in place **and drops superseded descendant records** under a re-written parent (A4). |
+| R29 | **JSONC inserts into an empty container record the container's original raw text**, and revert restores it byte for byte (`{\r\n}` stays `{\r\n}`). The test that pinned the normalization is changed to assert identity (A5). |
+| R30 | The Windows batch test asserts a successful launch and exact argument readback, including an empty argument, `&`, `>`, `%` and spaces in the path. It is still `cfg(windows)`, and CI runs it once the workflows are enabled (A7). |
