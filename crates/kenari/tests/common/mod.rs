@@ -78,6 +78,38 @@ impl Home {
         cmd
     }
 
+    /// `kenari <args>` that can find only the programs in `bin`. Detection looks for the
+    /// harnesses on PATH, so a test that is not about them must not depend on what the
+    /// machine running it happens to have installed.
+    pub fn kenari_with_path(&self, bin: &Path, args: &[&str]) -> Command {
+        let mut cmd = self.std_command(args);
+        cmd.env("PATH", bin);
+        Command::from_std(cmd)
+    }
+
+    /// A PATH directory with nothing in it.
+    pub fn empty_bin(&self) -> PathBuf {
+        let bin = self.path().join("empty-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        bin
+    }
+
+    /// A PATH directory holding one fake program: a shell script that answers
+    /// `--version` with `version_output` and exits 0 for anything else.
+    #[cfg(unix)]
+    pub fn bin_with_tool(&self, name: &str, version_output: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.path().join("tool-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '{version_output}'; fi\nexit 0\n"
+        );
+        let file = bin.join(name);
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
     pub fn login(&self) {
         self.kenari(&["login", "--api-key"])
             .write_stdin(format!("{KEY}\n"))

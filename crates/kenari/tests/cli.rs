@@ -219,11 +219,14 @@ fn logout_does_not_stop_at_a_corrupt_or_missing_file() {
 #[test]
 fn status_when_logged_out_points_at_login() {
     let home = Home::new();
-    let out = home.kenari(&["status"]).assert().success();
+    let out = home
+        .kenari_with_path(&home.empty_bin(), &["status"])
+        .assert()
+        .success();
     let text = stdout(&out);
     contains(&text, "not logged in. Run: kenari login");
     contains(&text, "https://kenari.id");
-    contains(&text, "no harness modules yet (M3)");
+    contains(&text, "3 supported, none installed");
     contains(&text, "config.toml (not created yet)");
 }
 
@@ -254,7 +257,10 @@ fn status_json_has_a_stable_shape() {
     let gateway = fake_gateway();
     let home = Home::with_gateway(&gateway.url());
     home.login();
-    let out = home.kenari(&["status", "--json"]).assert().success();
+    let out = home
+        .kenari_with_path(&home.empty_bin(), &["status", "--json"])
+        .assert()
+        .success();
     let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(v["login"]["logged_in"], true);
@@ -266,7 +272,18 @@ fn status_json_has_a_stable_shape() {
         .as_str()
         .unwrap()
         .ends_with("config.toml"));
-    assert_eq!(v["harnesses"], serde_json::json!([]));
+    let ids: Vec<&str> = v["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["claude", "codex", "grok"]);
+    assert!(v["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|h| h["installed"] == false));
     assert!(v.get("check").is_none(), "no probe without --check");
     lacks(&stdout(&out), KEY);
 
@@ -559,11 +576,62 @@ fn env_prints_only_non_secret_exports() {
 #[test]
 fn harnesses_lists_the_registry() {
     let home = Home::new();
-    let out = home.kenari(&["harnesses"]).assert().success();
-    contains(&stdout(&out), "no harness modules yet (M3)");
-    let json = home.kenari(&["harnesses", "--json"]).assert().success();
+    let bin = home.empty_bin();
+    let out = home
+        .kenari_with_path(&bin, &["harnesses"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    for row in [
+        "claude  Claude Code",
+        "codex   Codex CLI",
+        "grok    Grok Build",
+    ] {
+        contains(&text, row);
+    }
+    contains(&text, "not installed");
+    let json = home
+        .kenari_with_path(&bin, &["harnesses", "--json"])
+        .assert()
+        .success();
     let v: serde_json::Value = serde_json::from_str(&stdout(&json)).unwrap();
-    assert_eq!(v, serde_json::json!([]));
+    let rows = v.as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["id"], "claude");
+    assert_eq!(rows[0]["installed"], false);
+    assert!(rows[0]["config_paths"][0]
+        .as_str()
+        .unwrap()
+        .ends_with(".claude/settings.json"));
+}
+
+// Detection runs `<tool> --version` through the probe and compares it with the range
+// the harness module was tested with.
+#[cfg(unix)]
+#[test]
+fn harnesses_shows_the_installed_version_and_whether_it_was_tested() {
+    let home = Home::new();
+    let bin = home.bin_with_tool("claude", "2.1.290 (Claude Code)");
+    let out = home
+        .kenari_with_path(&bin, &["harnesses"])
+        .assert()
+        .success();
+    contains(&stdout(&out), "installed 2.1.290");
+    let json = home
+        .kenari_with_path(&bin, &["harnesses", "--json"])
+        .assert()
+        .success();
+    let v: serde_json::Value = serde_json::from_str(&stdout(&json)).unwrap();
+    assert_eq!(v[0]["version"], "2.1.290");
+    assert_eq!(v[0]["tested"], true);
+
+    let old = Home::new();
+    let bin = old.bin_with_tool("claude", "2.0.1 (Claude Code)");
+    let out = old
+        .kenari_with_path(&bin, &["harnesses"])
+        .assert()
+        .success();
+    contains(&stdout(&out), "installed 2.0.1 (outside the tested range)");
 }
 
 #[test]
