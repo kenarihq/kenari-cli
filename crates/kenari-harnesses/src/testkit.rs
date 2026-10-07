@@ -114,10 +114,16 @@ impl Probe for FakeProbe {
     }
 
     fn exists(&self, path: &Path) -> bool {
+        self.asked
+            .borrow_mut()
+            .push(format!("exists {}", path.display()));
         self.files.contains_key(path)
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {
+        self.asked
+            .borrow_mut()
+            .push(format!("read {}", path.display()));
         self.files.get(path).cloned()
     }
 

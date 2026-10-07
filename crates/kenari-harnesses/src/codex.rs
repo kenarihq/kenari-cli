@@ -15,7 +15,8 @@
 //! ```json
 //! { "native_base": "https://chatgpt.com/backend-api/codex" | null,
 //!   "login": "override" | "chatgpt" | "api-key" | "env-api-key" | null,
-//!   "models": [ ...entries of `codex debug models`... ] }
+//!   "models": [ ...entries of `codex debug models`... ],
+//!   "models_error": null | "<why the catalog could not be read whole>" }
 //! ```
 //!
 //! Router hooks `"codex"` get `{ "roles": ..., "effort_pins": ... }`, see [`crate::claude`].
@@ -84,7 +85,6 @@ impl Harness for Codex {
     }
 
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
-        let _ = depth;
         let home = state_dir(probe, "CODEX_HOME", ".codex");
         let mut detection = Detection {
             config_paths: vec![home.join("config.toml")],
@@ -100,13 +100,21 @@ impl Harness for Codex {
             (detection.version, detection.version_raw) = parse_version(&output);
         }
         detection.installed = true;
+        if depth == Depth::Quick {
+            detection.binary = Some(binary);
+            return detection;
+        }
 
         let (native_base, login) = native_base(probe, &binary);
-        let models = native_models(probe, &binary);
+        let (models, models_error) = match native_models(probe, &binary) {
+            Ok(models) => (models, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
         detection.extra = json!({
             "native_base": native_base,
             "login": login,
             "models": models,
+            "models_error": models_error,
         });
         detection.binary = Some(binary);
         detection
@@ -188,6 +196,14 @@ impl Harness for Codex {
         // model cache happened to exist, even for an all-native setup.
         if roles.routes_to_kenari() {
             let models = kenari_models(&roles, shared.models(), shared);
+            if let Some(reason) = cx
+                .detection
+                .extra
+                .get("models_error")
+                .and_then(Value::as_str)
+            {
+                return Err(PlanError::Invalid(reason.to_string()));
+            }
             let native_models = cx
                 .detection
                 .extra
@@ -314,23 +330,42 @@ fn native_base(
     (None, None)
 }
 
-/// Codex's own model catalog: `codex debug models`, else the one bundled in the
-/// binary. Empty when neither can be read.
-fn native_models(probe: &dyn Probe, binary: &std::path::Path) -> Vec<Value> {
+/// The most bytes of `codex debug models` kept. The catalog carries every model's base
+/// instructions, which is far more than a version banner: the live one is a few hundred
+/// KiB, and this leaves room to grow.
+const CATALOG_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Codex's own model catalog: `codex debug models`, else the one bundled in the binary.
+/// Empty when neither prints one. An error when a catalog was there but too large to
+/// read whole, which is a different fact from there being none, and the message says
+/// what to do about it.
+fn native_models(probe: &dyn Probe, binary: &std::path::Path) -> Result<Vec<Value>, String> {
+    let mut truncated = false;
     for args in [
         &["debug", "models"][..],
         &["debug", "models", "--bundled"][..],
     ] {
-        let Some(output) = probe.output(binary, args, SMALL_OUTPUT).map(|o| o.text) else {
+        let Some(output) = probe.output(binary, args, CATALOG_LIMIT) else {
             continue;
         };
-        if let Some(Value::Object(mut parsed)) = json_with_array(&output, "models") {
+        if output.truncated {
+            // Half a document parses as nothing, so reporting "no catalog" would send
+            // the person to rerun a command that already worked.
+            truncated = true;
+            continue;
+        }
+        if let Some(Value::Object(mut parsed)) = json_with_array(&output.text, "models") {
             if let Some(Value::Array(models)) = parsed.remove("models") {
-                return models;
+                return Ok(models);
             }
         }
     }
-    Vec::new()
+    if truncated {
+        return Err(
+            "the Codex native model catalog (codex debug models) is larger than 16 MiB or did not finish printing, so kenari could not read it whole. Run `codex debug models` yourself to see its size".into(),
+        );
+    }
+    Ok(Vec::new())
 }
 
 /// Flags that would let a session leave the router, or switch off what the router

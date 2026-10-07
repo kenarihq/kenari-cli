@@ -77,7 +77,6 @@ impl Harness for Grok {
     }
 
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
-        let _ = depth;
         let home = state_dir(probe, "GROK_HOME", ".grok");
         let auth = home.join("auth.json");
         let mut detection = Detection {
@@ -95,6 +94,9 @@ impl Harness for Grok {
         }
         detection.installed = true;
         detection.binary = Some(binary);
+        if depth == Depth::Quick {
+            return detection;
+        }
 
         let override_url = probe
             .env("KENARI_GROK_NATIVE_BASE_URL")

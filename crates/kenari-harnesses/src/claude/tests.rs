@@ -759,3 +759,24 @@ fn guide_warns_that_a_kenari_key_in_claude_settings_breaks_native_slots() {
         "{text}"
     );
 }
+
+// R45: Quick is the binary and the version; the settings file is read only for a launch.
+#[test]
+fn quick_detection_runs_only_the_version_command_and_reads_nothing() {
+    let probe = FakeProbe::new()
+        .with_binary("claude")
+        .with_output("claude", "--version", "2.1.290 (Claude Code)\n")
+        .with_file(
+            "/home/u/.claude/settings.json",
+            r#"{"env":{"ANTHROPIC_API_KEY":"x"}}"#,
+        );
+    let detection = Claude.detect(&probe, Depth::Quick);
+    assert!(detection.installed);
+    assert_eq!(detection.version.unwrap().to_string(), "2.1.290");
+    assert!(detection.extra.is_null());
+    assert_eq!(
+        *probe.asked.borrow(),
+        ["which claude", "run claude --version"]
+    );
+    assert!(!Claude.detect(&probe, Depth::Full).extra.is_null());
+}

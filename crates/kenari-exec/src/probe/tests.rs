@@ -498,3 +498,30 @@ fn a_cmd_shim_in_a_spaced_directory_gets_metacharacters_as_plain_text() {
         "`>` was text, not a redirection"
     );
 }
+
+// R45 / F5: the probe keeps what the caller's limit allows, not a fixed 256 KiB, and
+// says when it cut the output short, so a caller reading a large JSON document can tell
+// "the tool printed nothing useful" from "the tool printed more than I kept".
+#[cfg(unix)]
+#[test]
+fn probe_output_keeps_up_to_the_callers_limit_and_reports_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("tool");
+    write_exec(
+        &tool,
+        "#!/bin/sh\nPATH=/usr/bin:/bin\nhead -c 300000 /dev/zero | tr '\\0' 'x'\n",
+    );
+    let probe = probe_with_path(dir.path());
+
+    let whole = probe.output(&tool, &[], 1024 * 1024).unwrap();
+    assert_eq!(whole.text.len(), 300_000);
+    assert!(!whole.truncated);
+
+    let small = probe.output(&tool, &[], SMALL_OUTPUT).unwrap();
+    assert_eq!(small.text.len(), SMALL_OUTPUT);
+    assert!(small.truncated);
+
+    let tiny = probe.output(&tool, &[], 1000).unwrap();
+    assert_eq!(tiny.text.len(), 1000);
+    assert!(tiny.truncated);
+}

@@ -697,3 +697,73 @@ fn a_picker_with_no_native_catalog_fails_closed_even_when_there_is_nothing_to_ad
         "{err}"
     );
 }
+
+// R45: the catalog is far bigger than a version banner. The probe keeps only what the
+// limit allows, so asking for it with the small limit cut a valid document in half and
+// reported "no catalog".
+#[test]
+fn a_catalog_bigger_than_the_small_probe_limit_is_read_whole() {
+    let big = "x".repeat(300_000);
+    let models = json!([{
+        "slug": "gpt-5.5",
+        "base_instructions": big,
+        "default_reasoning_level": "low",
+        "supported_reasoning_levels": [{"effort": "low", "description": "Low"}],
+        "priority": 5
+    }]);
+    let text = format!("{{\"models\":{models}}}");
+    assert!(text.len() > 256 * 1024);
+    let p = probe().with_output("codex", "debug models", &text);
+    let detection = Codex.detect(&p, Depth::Full);
+    assert_eq!(detection.extra["models"].as_array().unwrap().len(), 1);
+    assert!(detection.extra["models_error"].is_null());
+}
+
+#[test]
+fn a_catalog_past_the_catalog_limit_is_an_error_that_says_so() {
+    let text = format!(
+        "{{\"models\":[{{\"slug\":\"a\",\"pad\":\"{}\"}}]}}",
+        "x".repeat(17 * 1024 * 1024)
+    );
+    let p = probe()
+        .with_env("OPENAI_API_KEY", "sk-test")
+        .with_output("codex", "debug models", &text)
+        .with_output("codex", "debug models --bundled", &text);
+    let detection = Codex.detect(&p, Depth::Full);
+    assert_eq!(detection.extra["models"], json!([]));
+    let reason = detection.extra["models_error"].as_str().expect("an error");
+    assert!(reason.contains("16 MiB"), "{reason}");
+
+    // The launch that needs the catalog repeats it instead of "no catalog".
+    let w = World::new(vec![model("glm-5-2", None)])
+        .roles(json!({"main": "picker"}))
+        .detection(detection);
+    let err = w.launch(&Codex, &[]).unwrap_err().to_string();
+    assert!(err.contains("16 MiB"), "{err}");
+    assert!(!err.contains("Run: codex debug models"), "{err}");
+}
+
+// R45: Quick is the binary and the version, with nothing else asked of the machine.
+#[test]
+fn quick_detection_runs_only_the_version_command() {
+    let p = probe()
+        .with_output("codex", "--version", "codex-cli 0.144.1\n")
+        .with_output("codex", "login status", "Logged in using ChatGPT")
+        .with_output(
+            "codex",
+            "debug models",
+            &format!("{{\"models\":{}}}", native_models()),
+        );
+    let detection = Codex.detect(&p, Depth::Quick);
+    assert!(detection.installed);
+    assert_eq!(detection.version.unwrap().to_string(), "0.144.1");
+    assert!(detection.binary.is_some());
+    assert!(detection.extra.is_null());
+    assert_eq!(
+        *p.asked.borrow(),
+        ["which codex", "run codex --version"],
+        "quick detection must not ask for the login or the catalog"
+    );
+    // Full still fills it.
+    assert!(!Codex.detect(&p, Depth::Full).extra.is_null());
+}

@@ -457,3 +457,19 @@ fn equal_slots_with_equal_efforts_say_nothing_and_a_different_model_is_still_ref
         .to_string();
     assert!(err.contains("inherit the parent model"), "{err}");
 }
+
+// R45: Quick is the binary and the version; the login method is decided for a launch.
+#[test]
+fn quick_detection_runs_only_the_version_command_and_looks_at_no_login() {
+    let p = FakeProbe::new()
+        .with_binary("grok")
+        .with_output("grok", "--version", "grok v0.9.2\n")
+        .with_file("/home/u/.grok/auth.json", "{}")
+        .with_env("XAI_API_KEY", "xai-x");
+    let detection = Grok.detect(&p, Depth::Quick);
+    assert!(detection.installed);
+    assert_eq!(detection.version.unwrap().to_string(), "0.9.2");
+    assert!(detection.extra.is_null());
+    assert_eq!(*p.asked.borrow(), ["which grok", "run grok --version"]);
+    assert!(!Grok.detect(&p, Depth::Full).extra.is_null());
+}

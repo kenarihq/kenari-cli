@@ -115,7 +115,6 @@ impl Harness for Claude {
     }
 
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
-        let _ = depth;
         let dir = state_dir(probe, "CLAUDE_CONFIG_DIR", ".claude");
         let settings = dir.join("settings.json");
         let mut detection = Detection {
@@ -133,6 +132,9 @@ impl Harness for Claude {
         }
         detection.installed = true;
         detection.binary = Some(binary);
+        if depth == Depth::Quick {
+            return detection;
+        }
         // Settings that name the variables kenari takes over are reported at launch,
         // so they are read here, where reading is allowed. Never written.
         let conflicts = probe
