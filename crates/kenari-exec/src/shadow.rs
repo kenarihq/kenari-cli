@@ -19,10 +19,18 @@
 //! only if the real file is unchanged since launch. If something else touched it in
 //! the meantime, nothing is overwritten and the session's version is kept beside it as
 //! `<name>.kenari-conflict-<utc time>` (a number is added when that name is taken, so a
-//! second conflict never replaces the first). Files the harness created fresh (a first
-//! login, a new session log) follow the same rule against a missing real file. Owned
+//! second conflict never replaces the first; the name is reserved by an exclusive
+//! create, so two sessions ending together cannot pick the same one, R25). Files the
+//! harness created fresh (a first login, a new session log) follow the same rule against
+//! a missing real file. Owned
 //! files are never written back: they hold the Kenari block, which must not leak into
 //! the user's own config.
+//!
+//! Write-back follows a destination symlink, deliberately (R19, DESIGN.md §5.4). A real
+//! file that is a symlink (dotfile managers keep `auth.json` that way) is written through,
+//! to what it points at, and stays a symlink: that is what the harness would have done
+//! saving natively. Conflict copies are different: they are new files kenari makes, and
+//! are never written through a link.
 //!
 //! Write-back never costs the user data (R10). A file that could not be written back is
 //! copied to a private recovery directory under kenari's state, and the warning says
@@ -240,10 +248,31 @@ impl Shadow {
         recovery: &Path,
         out: &mut Vec<Writeback>,
     ) {
-        let Ok(read) = fs::read_dir(shadow_dir) else {
-            return;
+        // Anything but "the directory is gone" may hide the session's only copy of
+        // something, so a listing that fails, in part or whole, is a failure the launch
+        // must keep the home for (R24), not "nothing to do".
+        let fail = |e: io::Error, out: &mut Vec<Writeback>| {
+            out.push(Writeback::Failed {
+                recovery: recover(shadow_dir, rel_dir, recovery),
+                rel: rel_dir.to_path_buf(),
+                real: self.real.join(rel_dir),
+                shadow: shadow_dir.to_path_buf(),
+                message: io_err(shadow_dir, "list it", &e).to_string(),
+            });
         };
-        let mut names: Vec<OsString> = read.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        let read = match fs::read_dir(shadow_dir) {
+            Ok(read) => read,
+            // The session removed the whole directory: nothing is left to save.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            Err(e) => return fail(e, out),
+        };
+        let mut names: Vec<OsString> = Vec::new();
+        for entry in read {
+            match entry {
+                Ok(entry) => names.push(entry.file_name()),
+                Err(e) => return fail(e, out),
+            }
+        }
         names.sort();
         for name in names {
             let rel = rel_dir.join(&name);
@@ -251,8 +280,19 @@ impl Shadow {
                 continue;
             }
             let path = shadow_dir.join(&name);
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    out.push(Writeback::Failed {
+                        recovery: recover(&path, &rel, recovery),
+                        real: self.real.join(&rel),
+                        message: io_err(&path, "inspect it", &e).to_string(),
+                        shadow: path,
+                        rel,
+                    });
+                    continue;
+                }
             };
             if is_link(&path, &meta) {
                 continue;
@@ -328,8 +368,11 @@ enum Outcome {
 }
 
 fn restore(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
-    // The user may keep their config as a symlink into a dotfiles repo. Replacing the
-    // link would sever it, so the write goes to what it points at.
+    // Intended (R19, DESIGN.md §5.4): the user may keep their config as a symlink into a
+    // dotfiles repo, and a native save by the harness would go through it. Replacing the
+    // link would sever it, so the write goes to what it points at. This is not an
+    // oversight of the symlink refusal that `fsx::write_atomic` makes: the destination is
+    // resolved here on purpose, and only here.
     let dest = dunce::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
     match put_file(shadow, &dest, CopyAs::Keep) {
         Ok(()) => Outcome::Done(Writeback::Restored {
@@ -363,19 +406,19 @@ fn create(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
 
 fn conflict(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
     let result = (|| {
-        let saved = unique_conflict_path(real);
-        if let Some(parent) = saved.parent() {
+        if let Some(parent) = real.parent() {
             fs::create_dir_all(parent).map_err(|e| io_err(parent, "create the directory", &e))?;
         }
         let is_dir = fs::symlink_metadata(shadow)
             .map_err(|e| io_err(shadow, "inspect it", &e))?
             .is_dir();
         if is_dir {
+            let saved = reserve_conflict_dir(real)?;
             copy_tree(shadow, &saved, CopyAs::Keep)?;
+            Ok::<PathBuf, Error>(saved)
         } else {
-            put_file(shadow, &saved, CopyAs::Keep)?;
+            save_conflict_file(shadow, real)
         }
-        Ok::<PathBuf, Error>(saved)
     })();
     match result {
         Ok(saved) => Outcome::Done(Writeback::Conflict {
@@ -387,28 +430,81 @@ fn conflict(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
     }
 }
 
-/// `<name>.kenari-conflict-<utc time>`, with a number added when that is taken. A
-/// conflict file already there is somebody's unresolved work (the user's, or an earlier
-/// session's), so a new one never takes its place (R10).
-fn unique_conflict_path(real: &Path) -> PathBuf {
+/// The names `<name>.kenari-conflict-<utc time>`, then the same with `-1`, `-2` and so
+/// on. Only candidates: whether one is free is decided by creating it (R25), never by
+/// looking first.
+fn conflict_candidates(real: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     let stamp = time::OffsetDateTime::now_utc()
         .format(time::macros::format_description!(
             "[year][month][day]T[hour][minute][second]Z"
         ))
         .unwrap_or_else(|_| "unknown-time".to_string());
     let name = real.file_name().map(OsString::from).unwrap_or_default();
-    let candidate = |n: u32| {
+    (0u32..).map(move |n| {
         let mut name = name.clone();
         name.push(format!("{CONFLICT_SUFFIX}-{stamp}"));
         if n > 0 {
             name.push(format!("-{n}"));
         }
         real.with_file_name(name)
-    };
-    (0u32..)
-        .map(candidate)
-        .find(|p| fs::symlink_metadata(p).is_err())
-        .expect("an unbounded range has an unused name")
+    })
+}
+
+/// Reserve a directory for a conflict copy of a directory. `create_dir` is exclusive: a
+/// name that is already there (somebody's unresolved work, an earlier session, or another
+/// session that chose it a moment ago) answers `AlreadyExists` and the next suffix is
+/// tried, so two writers can never merge into one directory (R10, R25).
+fn reserve_conflict_dir(real: &Path) -> Result<PathBuf> {
+    for candidate in conflict_candidates(real) {
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_err(&candidate, "create the directory", &e)),
+        }
+    }
+    unreachable!("an unbounded range has an unused name")
+}
+
+/// Save the session's file as a conflict copy of `real`. The name is reserved with
+/// `create_new` (an exclusive create, which also refuses a link left at the name) and the
+/// content is written into the file that was reserved, never renamed over a path that
+/// might have been taken since (R25).
+fn save_conflict_file(shadow: &Path, real: &Path) -> Result<PathBuf> {
+    use std::io::Write as _;
+    let bytes = fs::read(shadow).map_err(|e| io_err(shadow, "read it", &e))?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // The mode of the session's version, whatever the umask says.
+    #[cfg(unix)]
+    let mode = crate::store::existing_mode(shadow).map_or(0o644, |m| m & 0o777);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    for candidate in conflict_candidates(real) {
+        let mut file = match options.open(&candidate) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_err(&candidate, "create it", &e)),
+        };
+        // It is ours alone: a failed write must not leave a truncated copy that looks
+        // like the session's version.
+        #[cfg(unix)]
+        let exact = {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(mode))
+        };
+        #[cfg(not(unix))]
+        let exact = Ok(());
+        if let Err(e) = exact
+            .and_then(|()| file.write_all(&bytes))
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            let _ = fs::remove_file(&candidate);
+            return Err(io_err(&candidate, "write it", &e));
+        }
+        return Ok(candidate);
+    }
+    unreachable!("an unbounded range has an unused name")
 }
 
 /// Who may read what [`copy_tree`] and [`put_file`] write.

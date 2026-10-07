@@ -28,6 +28,11 @@ use super::random_hex;
 
 const LOCK_SUFFIX: &str = ".lock";
 
+/// Written into a directory that must outlive its launch. The sweep skips such a
+/// directory, because its lock file is gone with the launch even when the rename that
+/// should have hidden it from the sweep failed.
+const KEEP_MARKER: &str = ".kenari-keep";
+
 /// A lock file with no directory beside it is only cleaned up once it is this old: a
 /// launch that has made the lock and not yet the directory is alive.
 const ORPHAN_LOCK_AGE: Duration = Duration::from_secs(60);
@@ -122,16 +127,37 @@ impl RunDir {
 
     /// Stop this directory from being deleted, now or by a later sweep, and say where it
     /// is. Used when it holds the only copy of something.
-    pub fn keep(mut self) -> Result<PathBuf> {
+    ///
+    /// Protection comes first (R24): `kept` is set and a marker the sweep honours is
+    /// written before the rename is tried, so a failing rename cannot end in the
+    /// directory being deleted. When the rename fails the directory stays under its own
+    /// name and the error carries that path.
+    pub fn keep(mut self) -> std::result::Result<PathBuf, KeepFailed> {
+        self.kept = true;
+        // Best effort: without it a failed rename leaves a directory whose lock is gone.
+        let _ = fs::write(self.path.join(KEEP_MARKER), "kenari keeps this directory\n");
         let mut name = std::ffi::OsString::from("kept-");
         name.push(self.path.file_name().unwrap_or_default());
         let kept = self.path.with_file_name(name);
-        fs::rename(&self.path, &kept)
-            .map_err(|e| io_err(&self.path, "keep the run directory", &e))?;
-        self.path = kept.clone();
-        self.kept = true;
-        Ok(kept)
+        match fs::rename(&self.path, &kept) {
+            Ok(()) => {
+                self.path = kept.clone();
+                Ok(kept)
+            }
+            Err(e) => Err(KeepFailed {
+                path: self.path.clone(),
+                error: io_err(&self.path, "keep the run directory", &e),
+            }),
+        }
     }
+}
+
+/// [`RunDir::keep`] could not rename the directory. It was not deleted.
+#[derive(Debug)]
+pub(super) struct KeepFailed {
+    /// Where the directory still is.
+    pub path: PathBuf,
+    pub error: kenari_core::Error,
 }
 
 impl Drop for RunDir {
@@ -195,6 +221,9 @@ pub(super) fn parse_run_dir_name(name: &str) -> Option<u32> {
 /// Delete `dir` if its launch is dead. The lock, when there is one, is held until the
 /// deletion is done.
 fn sweep_dir(dir: &Path, pid: u32) -> bool {
+    if dir.join(KEEP_MARKER).exists() {
+        return false;
+    }
     let lock_path = lock_path_of(dir);
     match fs::OpenOptions::new()
         .read(true)

@@ -833,7 +833,7 @@ fn requests_records_method_path_headers_body_and_status_in_order() {
 
     assert_eq!(rec[1].path, "/v1/chat/completions");
     // R5: the credential is never recorded; the status says it was accepted.
-    assert_eq!(rec[1].header("authorization"), Some("Bearer kn-****"));
+    assert_eq!(rec[1].header("authorization"), Some("kn-****"));
     assert_eq!(rec[1].body_json["model"], "glm-5");
     assert_eq!(rec[1].status, 200);
 
@@ -989,16 +989,76 @@ fn credentials_are_redacted_in_the_log_and_the_record_file_but_the_request_is_ju
     assert_eq!(bad.status, 401, "still judged on what was sent");
 
     let rec = gw.requests();
-    assert_eq!(rec[0].header("authorization"), Some("Bearer kn-****"));
+    assert_eq!(
+        rec[0].header("authorization"),
+        Some("kn-****"),
+        "R27: the whole value, scheme word included"
+    );
     assert_eq!(rec[0].header("x-api-key"), Some("kn-****"));
     assert_eq!(rec[0].header("x-forwarded-note"), Some("seen kn-**** here"));
-    assert_eq!(rec[1].header("authorization"), Some("Bearer kn-****"));
+    assert_eq!(rec[1].header("authorization"), Some("kn-****"));
     let file = std::fs::read_to_string(&path).unwrap();
     assert!(
         !file.contains(real) && !file.contains("sk-not-ours"),
         "{file}"
     );
     assert!(!format!("{rec:?}").contains(real));
+    gw.shutdown();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// N2 / R27: a credential header is hidden whole, so a key-shaped scheme word or a
+/// trailing token cannot survive. A key anywhere in the path or the JSON body is hidden
+/// too, in the memory log and in the JSONL file.
+#[test]
+fn the_whole_credential_header_and_any_key_in_path_or_body_never_reach_the_log() {
+    let dir = std::env::temp_dir().join(format!("kenari-fakegw-n2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.jsonl");
+    let real = "kn-abcdefgh12345678";
+    let gw = FakeGateway::builder(Options {
+        models_fixture: fixture(),
+        script: Script::Echo,
+    })
+    .record_to(&path)
+    .spawn()
+    .unwrap();
+    let body = json!({
+        "model": "glm-5",
+        "messages": [{"role": "user", "content": format!("my key is {real}")}],
+        "metadata": {real: [format!("nested {real}")]},
+    })
+    .to_string();
+    let _ = request(
+        &gw,
+        "POST",
+        "/v1/chat/completions",
+        &[
+            ("x-api-key", &format!("{real} extra")),
+            ("proxy-authorization", &format!("{real} tail")),
+            ("x-goog-api-key", real),
+        ],
+        Some(&body),
+    );
+    let _ = request(
+        &gw,
+        "POST",
+        &format!("/v1/{real}/chat/completions"),
+        &[("Authorization", &format!("{real} Bearer other"))],
+        Some(&body),
+    );
+    let rec = gw.requests();
+    assert_eq!(rec[0].header("x-api-key"), Some("kn-****"));
+    assert_eq!(rec[0].header("proxy-authorization"), Some("kn-****"));
+    assert_eq!(rec[0].header("x-goog-api-key"), Some("kn-****"));
+    assert_eq!(rec[1].header("authorization"), Some("kn-****"));
+    let file = std::fs::read_to_string(&path).unwrap();
+    for (what, text) in [("file", file.clone()), ("memory", format!("{rec:?}"))] {
+        assert!(!text.contains(real), "key leaked in the {what}: {text}");
+        assert!(!text.contains("abcdefgh12345678"), "{what}: {text}");
+    }
+    assert!(rec[1].path.contains("kn-****"), "{}", rec[1].path);
+    assert!(rec[0].body_json.to_string().contains("my key is kn-****"));
     gw.shutdown();
     std::fs::remove_dir_all(&dir).unwrap();
 }

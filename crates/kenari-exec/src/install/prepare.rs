@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use super::run::program_name;
 use super::secret::{
-    only_the_key_differs, op_has_placeholder, placeholderize, redact, substitute, substitute_edit,
-    KEY_MASK,
+    holds_key, op_has_placeholder, placeholderize, redact, restorable, rotation, substitute,
+    substitute_edit, KEY_MASK,
 };
 use super::{edit_err, Editor, InstallOpts};
 use crate::manifest::{
@@ -110,6 +110,9 @@ pub(super) struct Prep<'a> {
     /// Places the key goes: what the plan declares, and what the previous install of
     /// this harness declared (a file it still owns may hold the key).
     pub secret_paths: HashSet<PathBuf>,
+    /// A `remove` that stopped half way is being finished (R26): an undo that already
+    /// happened is not drift.
+    pub resuming: bool,
 }
 
 impl Prep<'_> {
@@ -157,10 +160,31 @@ fn key_on_a_command_line(what: &str) -> Error {
     ))
 }
 
-/// R1: the key is never part of a command line or a link. Checked wherever a plan is
-/// looked at, so a preview says what an install would refuse.
-pub(super) fn reject_key_in_command(op: &Op) -> Result<()> {
-    if !op_has_placeholder(op) {
+/// Whether `text` carries the key: the exact key (it need not look like one), or
+/// anything key-shaped (`kn-` plus 8 or more key characters).
+fn text_carries_key(text: &str, key: &str) -> bool {
+    holds_key(text.as_bytes()) || (!key.is_empty() && key != KEY_MASK && text.contains(key))
+}
+
+/// Whether a command or link of `op` would carry the key: the placeholder that becomes
+/// it, the literal key, or any key-shaped string, in an argument, an undo or a URL.
+fn op_carries_key(op: &Op, key: &str) -> bool {
+    let carries = |text: &str| text.contains(KEY_PLACEHOLDER) || text_carries_key(text, key);
+    match op {
+        Op::Run { args, undo, .. } => {
+            args.iter().any(|a| matches!(a, Arg::Lit(s) if carries(s)))
+                || undo.as_deref().is_some_and(|u| op_carries_key(u, key))
+        }
+        Op::OpenUrl { url } => carries(url),
+        _ => false,
+    }
+}
+
+/// R1 and R22: the key is never part of a command line or a link, whether the plan
+/// spells it as the placeholder, as the literal key, or as any key-shaped string.
+/// Checked wherever a plan is looked at, so a preview says what an install would refuse.
+pub(super) fn reject_key_in_command(op: &Op, key: &str) -> Result<()> {
+    if !op_carries_key(op, key) {
         return Ok(());
     }
     match op {
@@ -229,7 +253,7 @@ pub(super) fn validate_plan(
                 )),
             }
         }
-        reject_key_in_command(op)?;
+        reject_key_in_command(op, key)?;
         if op_has_placeholder(op) {
             match op {
                 Op::Run { .. } | Op::OpenUrl { .. } => unreachable!("refused above"),
@@ -280,7 +304,7 @@ pub(super) fn prepare_steps(prep: &Prep<'_>, plan: &InstallPlan) -> Result<Vec<S
 }
 
 pub(super) fn prepare_step(prep: &Prep<'_>, op: &Op) -> Result<Step> {
-    reject_key_in_command(op)?;
+    reject_key_in_command(op, prep.key)?;
     match op {
         Op::WriteOwnedFile {
             path,
@@ -408,13 +432,14 @@ fn prepare_patch(
             }),
             Some(text),
         ) => {
-            let drifts = real_drifts(prep.editor, *recorded, text, applied, path)?;
-            if !drifts.is_empty() && !prep.force {
-                return Err(drift_error(path, applied, &drifts));
+            let scan = scan_drifts(prep, *recorded, text, applied, path)?;
+            if !scan.drifts.is_empty() && !prep.force {
+                return Err(drift_error(path, applied, &scan.drifts));
             }
+            let usable = scan.restorable.ok_or_else(|| key_needed(path))?;
             let base = prep
                 .editor
-                .revert(*recorded, text, applied)
+                .revert(*recorded, text, &usable)
                 .map_err(|e| edit_err(path, e))?;
             (base, *created, pre_sha256.clone())
         }
@@ -463,20 +488,56 @@ fn prepare_patch(
     }))
 }
 
-/// What the user changed after kenari wrote it. A value that differs only where the key
-/// goes was not changed by the user: the key was rotated since.
-pub(super) fn real_drifts(
-    editor: &dyn Editor,
+/// What looking at a patched file against its record found.
+pub(super) struct Scan {
+    /// What the user changed after kenari wrote it. A value that differs only where the
+    /// record has the key placeholder was not changed by the user: the key was rotated
+    /// since (R21).
+    pub drifts: Vec<Drift>,
+    /// The record as a revert needs it, with the key back in the user's own values
+    /// (R20). `None` when they hold the key and there is none to put back.
+    pub restorable: Option<Applied>,
+}
+
+/// Compare `text` with what kenari recorded. The key a revert puts back is the current
+/// one when kenari has it (install, sync), otherwise the one found in the file where
+/// kenari had put it (remove needs no login).
+pub(super) fn scan_drifts(
+    prep: &Prep<'_>,
     format: Format,
     text: &str,
     applied: &Applied,
     path: &Path,
-) -> Result<Vec<Drift>> {
-    let mut drifts = editor
-        .drifted(format, text, applied)
-        .map_err(|e| edit_err(path, e))?;
-    drifts.retain(|d| !only_the_key_differs(d));
-    Ok(drifts)
+) -> Result<Scan> {
+    let drifted = |applied: &Applied| {
+        prep.editor
+            .drifted(format, text, applied)
+            .map_err(|e| edit_err(path, e))
+    };
+    let mut found = drifted(applied)?;
+    let from_file = found.iter().find_map(|d| rotation(d).flatten());
+    let key = if prep.key.is_empty() {
+        from_file.as_deref()
+    } else {
+        Some(prep.key)
+    };
+    let restorable = restorable(applied, key);
+    // An element's identity may itself be the key: look it up under the real one.
+    if let Some(usable) = restorable.as_ref().filter(|u| *u != applied) {
+        found = drifted(usable)?;
+    }
+    found.retain(|d| rotation(d).is_none());
+    Ok(Scan {
+        drifts: found,
+        restorable,
+    })
+}
+
+fn key_needed(path: &Path) -> Error {
+    file_err(
+        path,
+        "held the Kenari key in a value you had before kenari, and kenari no longer has that key to put back. Restore the value by hand from the copy of the file in kenari's backups folder, then run kenari again",
+    )
 }
 
 fn literal_args(args: &[Arg]) -> Vec<String> {
@@ -599,24 +660,36 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
                 Ok(Cleanup::Keep { record: record.clone(), warning: format!("{message}; it is yours now") })
             }
         }
-        OpRecord::Patch { path, format, applied, post_sha256, created, .. } => {
+        OpRecord::Patch { path, format, applied, pre_sha256, post_sha256, created } => {
             let Some(current) = store::read_optional_string(path)? else {
                 return Ok(Cleanup::Forget { warning: Some(format!("{} was already gone", path.display())) });
             };
-            if store::hash_bytes(current.as_bytes()) != *post_sha256 {
-                let drifts = real_drifts(prep.editor, *format, &current, applied, path)?;
-                if !drifts.is_empty() && !prep.force {
-                    return if strict {
-                        Err(drift_error(path, applied, &drifts))
-                    } else {
-                        Ok(Cleanup::Keep {
-                            record: record.clone(),
-                            warning: format!("{} has values you changed after kenari wrote them, so kenari left it alone", path.display()),
-                        })
-                    };
-                }
+            // A remove that stopped after this undo and before saving that it was done.
+            if prep.resuming && pre_sha256.as_deref() == Some(store::hash_bytes(current.as_bytes()).as_str()) {
+                return Ok(Cleanup::Forget { warning: None });
             }
-            let reverted = prep.editor.revert(*format, &current, applied).map_err(|e| edit_err(path, e))?;
+            let scan = scan_drifts(prep, *format, &current, applied, path)?;
+            if store::hash_bytes(current.as_bytes()) != *post_sha256 && !scan.drifts.is_empty() && !prep.force {
+                return if strict {
+                    Err(drift_error(path, applied, &scan.drifts))
+                } else {
+                    Ok(Cleanup::Keep {
+                        record: record.clone(),
+                        warning: format!("{} has values you changed after kenari wrote them, so kenari left it alone", path.display()),
+                    })
+                };
+            }
+            let Some(usable) = scan.restorable else {
+                return if strict {
+                    Err(key_needed(path))
+                } else {
+                    Ok(Cleanup::Keep {
+                        record: record.clone(),
+                        warning: format!("{} holds a value that needs your key to be put back, so kenari left it alone", path.display()),
+                    })
+                };
+            };
+            let reverted = prep.editor.revert(*format, &current, &usable).map_err(|e| edit_err(path, e))?;
             let nothing_left = match prep.editor.parse(*format, &reverted) {
                 Ok(Value::Null) => true,
                 Ok(Value::Object(map)) => map.is_empty(),

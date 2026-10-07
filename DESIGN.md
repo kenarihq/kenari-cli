@@ -189,6 +189,8 @@ Some harnesses can only be redirected by moving their whole config or home dir. 
 4. Launch with the env var pointing at the shadow.
 5. On exit, if the harness replaced one of our symlinks with a real file (an atomic save), copy it back to the real home, but only if the real file hasn't changed since launch. Otherwise warn and keep both.
 
+**Write-back follows a destination symlink, on purpose (R19).** Dotfile managers keep files such as `auth.json` as symlinks into a repository, and a harness saving natively would write through that link (or its own rename would replace it, which the user would then have to repair). Write-back mirrors the native save: when the real file is a symlink, the session's version is written to what it points at, and the link itself stays. This differs from §5.6, which refuses symlinked targets, because §5.6 writes files kenari chose to edit, while here the file is one the harness itself owns and was already going to write. The exceptions stay strict: a conflict copy is never written through a link, and kenari never creates or replaces a link.
+
 This is a single primitive with tests for each OS. If a harness misbehaves under it (for example, it rejects symlinked dirs), its module can mark ShadowHome unsafe for that version range and fall back to an isolated home, which hides user state, with a warning.
 
 ### 5.5 Router as an add-on
@@ -207,6 +209,7 @@ In Rust it runs in-process on a tokio task. The forked Node child goes away alon
 - **ToolCommand is next:** the harness's own CLI is a more stable interface than its file format.
 - **PatchedFile is a last resort.** Each edit is a JSON pointer or TOML key path with a value. The manifest records the file's hash before and after. `remove` restores only our keys. If the user has since edited inside our keys, `remove` and `sync` stop and show a three-way diff instead of overwriting.
 - Edits are atomic (temp file plus rename, keeping the file mode). Symlinked targets are refused, as the current `writeFileAtomic` does. A per-file lock is taken, and a timestamped backup is written under `state/backups/` (the latest 10 per file are kept).
+- **`remove` is write-ahead (R26).** The harness record is marked `removing` and saved before the first undo, and each completed undo is saved as it happens, so a failed undo or a failed final save leaves a record that says exactly what is left. Running `remove` again resumes it. A deleted file is never recreated by a rollback (R23), and a backup that holds the key but could not be deleted stays recorded (`pending_purge`) until `remove` or `logout` has deleted it (R20).
 - Only JSONC/JSON and TOML are edited surgically. YAML targets are either owned files or read-only.
 - **The persistent editor's contract is deliberately narrow.** Ownership is per object key. Arrays are addressed only by `Upsert` keyed on an identity field. There are no index pointers and no `Remove` edits in persistent patches (`Remove` exists only for temporary ShadowHome merges). A `Set` over an existing TOML table kenari did not create is refused. Each restriction removes a class of revert ambiguity rather than handling it.
 

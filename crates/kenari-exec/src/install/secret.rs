@@ -3,22 +3,21 @@
 //!
 //! - The key reaches only the files a plan declares ([`substitute_edit`], `substitute`).
 //! - What is recorded and printed never has it: [`placeholderize`] turns the key back
-//!   into [`KEY_PLACEHOLDER`] before an [`Applied`] goes into the manifest, and
-//!   [`redact`] hides key-shaped text in anything shown.
-//! - A drift that differs from the record only in key-shaped text is a rotated key, not
-//!   an edit by the user ([`only_the_key_differs`]).
+//!   into [`KEY_PLACEHOLDER`] everywhere in an [`Applied`] before it goes into the
+//!   manifest (what kenari wrote, what the user had before, and element ids, R20), and
+//!   [`redact`] hides key-shaped text in anything shown. [`restorable`] puts a key back
+//!   in the user's own values when a revert needs them.
+//! - A drift that differs from the record only where the record has [`KEY_PLACEHOLDER`]
+//!   is a rotated key, not an edit by the user ([`rotation`], R21). A
+//!   key-shaped value anywhere else is ordinary data and is compared as such.
 
 use kenari_core::redact::{self, REDACTED};
-use kenari_edit::{Applied, Change, Drift};
+use kenari_edit::{Applied, Change, Drift, Element};
 use kenari_plan::{Arg, Edit, Op, KEY_PLACEHOLDER};
 use serde_json::Value;
 
 /// What shows in place of the key in every diff, command line and log.
 pub const KEY_MASK: &str = REDACTED;
-
-/// A key-shaped string that stands in for [`KEY_PLACEHOLDER`] when two values are
-/// compared by shape.
-const SHAPE_OF_A_KEY: &str = "kn-00000000";
 
 /// Hide the key, whether or not the caller knows which one it is: the exact `key` first
 /// (a test key may not look like a real one), then anything shaped like a Kenari key.
@@ -117,9 +116,11 @@ pub(crate) fn op_has_placeholder(op: &Op) -> bool {
     }
 }
 
-/// `applied` as it goes into the manifest: the values kenari wrote have the key replaced
-/// by [`KEY_PLACEHOLDER`]. `previous` and `previous_raw` stay as they were. They are the
-/// user's own bytes, and replacing them would make a revert give back something else.
+/// `applied` as it goes into the manifest (R2, R20): the current key is replaced by
+/// [`KEY_PLACEHOLDER`] everywhere, in what kenari wrote, in the user's own previous
+/// values (`previous`, `previous_raw`) and in element identities. Any other text of the
+/// user's stays as it was: that is what makes a revert exact, and the manifest is a
+/// private file. [`restorable`] is the way back.
 pub(crate) fn placeholderize(applied: &Applied, key: &str) -> Applied {
     if key.is_empty() {
         return applied.clone();
@@ -130,29 +131,127 @@ pub(crate) fn placeholderize(applied: &Applied, key: &str) -> Applied {
             .changes
             .iter()
             .map(|c| Change {
+                previous: c.previous.as_ref().map(|v| map_strings(v, &hide)),
+                previous_raw: c.previous_raw.as_deref().map(hide),
                 written: map_strings(&c.written, &hide),
+                element: c.element.as_ref().map(|e| Element {
+                    key: e.key.clone(),
+                    id: map_strings(&e.id, &hide),
+                }),
                 ..c.clone()
             })
             .collect(),
     }
 }
 
-/// A value as compared by shape: the placeholder and every key-shaped run both become
-/// `kn-****`.
-fn shape(value: &Value) -> Value {
-    map_strings(value, &|s| {
-        redact::redact(&s.replace(KEY_PLACEHOLDER, SHAPE_OF_A_KEY))
+/// Whether what a revert writes back, or finds an element by, holds the placeholder.
+fn restore_data_has_placeholder(applied: &Applied) -> bool {
+    applied.changes.iter().any(|c| {
+        c.previous.as_ref().is_some_and(value_has_placeholder)
+            || c.previous_raw
+                .as_deref()
+                .is_some_and(|r| r.contains(KEY_PLACEHOLDER))
+            || c.element
+                .as_ref()
+                .is_some_and(|e| value_has_placeholder(&e.id))
     })
 }
 
-/// True when the current value differs from what kenari recorded only where a key goes:
-/// the key was rotated (or logged out and in again) since. That is not the user's edit
-/// and must not block a sync or a remove.
-pub(crate) fn only_the_key_differs(drift: &Drift) -> bool {
-    match &drift.current {
-        Some(current) => shape(&drift.written) == shape(current),
-        None => false,
+/// `applied` as a revert needs it: the placeholder in the user's own values (what comes
+/// back, and the identity of an element) is the key again. `None` when there is such a
+/// placeholder and no key to put back: kenari must not write the placeholder into the
+/// user's file.
+pub(crate) fn restorable(applied: &Applied, key: Option<&str>) -> Option<Applied> {
+    if !restore_data_has_placeholder(applied) {
+        return Some(applied.clone());
     }
+    let key = key.filter(|k| !k.is_empty())?;
+    let put = |s: &str| s.replace(KEY_PLACEHOLDER, key);
+    Some(Applied {
+        changes: applied
+            .changes
+            .iter()
+            .map(|c| Change {
+                previous: c.previous.as_ref().map(|v| map_strings(v, &put)),
+                previous_raw: c.previous_raw.as_deref().map(put),
+                element: c.element.as_ref().map(|e| Element {
+                    key: e.key.clone(),
+                    id: map_strings(&e.id, &put),
+                }),
+                ..c.clone()
+            })
+            .collect(),
+    })
+}
+
+/// A Kenari key starts like this, and has at least [`MIN_KEY_BODY`] more characters of
+/// [`is_key_byte`] (the shape `kenari_core::redact` hides).
+const KEY_PREFIX: &str = "kn-";
+const MIN_KEY_BODY: usize = 8;
+
+fn is_key_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// Whether `current` is `written` with a key-shaped string wherever `written` has
+/// [`KEY_PLACEHOLDER`], and equal everywhere else. The keys found are pushed to
+/// `captured`.
+fn matches_rotated(written: &Value, current: &Value, captured: &mut Vec<String>) -> bool {
+    match (written, current) {
+        (Value::String(w), Value::String(c)) => text_matches_rotated(w, c, captured),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| matches_rotated(x, y, captured))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, x)| b.get(k).is_some_and(|y| matches_rotated(x, y, captured)))
+        }
+        (w, c) => w == c,
+    }
+}
+
+fn text_matches_rotated(written: &str, current: &str, captured: &mut Vec<String>) -> bool {
+    if !written.contains(KEY_PLACEHOLDER) {
+        return written == current;
+    }
+    let segments: Vec<&str> = written.split(KEY_PLACEHOLDER).collect();
+    segments_match(&segments, current, captured)
+}
+
+/// `segments` are the literal pieces of the written text around each placeholder. A key
+/// can run into the literal text after it, so every length is tried.
+fn segments_match(segments: &[&str], text: &str, captured: &mut Vec<String>) -> bool {
+    let Some(rest) = text.strip_prefix(segments[0]) else {
+        return false;
+    };
+    if segments.len() == 1 {
+        return rest.is_empty();
+    }
+    let Some(body) = rest.strip_prefix(KEY_PREFIX) else {
+        return false;
+    };
+    let run = body.bytes().take_while(|b| is_key_byte(*b)).count();
+    for len in (MIN_KEY_BODY..=run).rev() {
+        if segments_match(&segments[1..], &body[len..], captured) {
+            captured.push(format!("{KEY_PREFIX}{}", &body[..len]));
+            return true;
+        }
+    }
+    false
+}
+
+/// `Some(key found)` when the current value differs from what kenari recorded only
+/// where the record has [`KEY_PLACEHOLDER`]: the key was rotated (or logged out and in
+/// again) since. That is not the user's edit and must not block a sync or a remove.
+/// `None` when it is a real difference, a deleted value included.
+pub(crate) fn rotation(drift: &Drift) -> Option<Option<String>> {
+    let current = drift.current.as_ref()?;
+    let mut captured = Vec::new();
+    matches_rotated(&drift.written, current, &mut captured).then(|| captured.into_iter().next())
 }
 
 /// Whether `bytes` hold key-shaped text.
@@ -166,6 +265,10 @@ mod tests {
     use serde_json::json;
 
     const KEY: &str = "kn-abcdef1234567890abcd";
+
+    fn only_the_key_differs(drift: &Drift) -> bool {
+        rotation(drift).is_some()
+    }
 
     #[test]
     fn redact_hides_the_given_key_and_anything_shaped_like_one() {
@@ -183,28 +286,68 @@ mod tests {
     }
 
     #[test]
-    fn placeholderize_hides_the_key_in_what_kenari_wrote_and_nowhere_else() {
+    fn placeholderize_hides_the_key_everywhere_in_the_record_and_restorable_puts_it_back() {
         let applied = Applied {
-            changes: vec![Change {
-                pointer: "/p".into(),
-                previous: Some(json!({"theirs": KEY})),
-                previous_raw: Some(format!("{{\"theirs\": \"{KEY}\"}}")),
-                written: json!({"apiKey": KEY, "n": [KEY, 1], "url": "x"}),
-                created_parent: false,
-                element: None,
-                parent_raw: None,
-            }],
+            changes: vec![
+                Change {
+                    pointer: "/p".into(),
+                    previous: Some(json!({"theirs": KEY, "other": "kn-ffffffffffffffff"})),
+                    previous_raw: Some(format!("{{\"theirs\": \"{KEY}\"}}")),
+                    written: json!({"apiKey": KEY, "n": [KEY, 1], "url": "x"}),
+                    created_parent: false,
+                    element: None,
+                    parent_raw: None,
+                },
+                Change {
+                    pointer: "/keys".into(),
+                    previous: Some(json!({"id": KEY})),
+                    previous_raw: None,
+                    written: json!({"id": KEY, "note": "kenari"}),
+                    created_parent: false,
+                    element: Some(Element {
+                        key: "id".into(),
+                        id: json!(KEY),
+                    }),
+                    parent_raw: None,
+                },
+            ],
         };
         let hidden = placeholderize(&applied, KEY);
-        let text = serde_json::to_string(&hidden.changes[0].written).unwrap();
+        let text = serde_json::to_string(&hidden).unwrap();
         assert!(!text.contains(KEY), "{text}");
         assert!(text.contains(KEY_PLACEHOLDER), "{text}");
-        assert_eq!(hidden.changes[0].previous, applied.changes[0].previous);
         assert_eq!(
-            hidden.changes[0].previous_raw, applied.changes[0].previous_raw,
-            "the user's own text is kept exactly, so a revert restores it"
+            hidden.changes[0].previous.as_ref().unwrap()["other"],
+            "kn-ffffffffffffffff",
+            "the user's other text is theirs and stays as it was"
+        );
+        assert_eq!(
+            hidden.changes[1].element.as_ref().unwrap().id,
+            json!(KEY_PLACEHOLDER)
         );
         assert_eq!(placeholderize(&applied, ""), applied, "no key, no change");
+
+        // The way back: the user's own values, byte for byte, once there is a key.
+        let back = restorable(&hidden, Some(KEY)).unwrap();
+        assert_eq!(back.changes[0].previous, applied.changes[0].previous);
+        assert_eq!(
+            back.changes[0].previous_raw,
+            applied.changes[0].previous_raw
+        );
+        assert_eq!(back.changes[1].element, applied.changes[1].element);
+        assert_eq!(
+            back.changes[0].written, hidden.changes[0].written,
+            "what kenari wrote is not needed by a revert and stays a record"
+        );
+        assert!(restorable(&hidden, None).is_none(), "no key, no guess");
+        assert!(restorable(&hidden, Some("")).is_none());
+        let plain = Applied {
+            changes: vec![hidden.changes[0].clone()],
+        };
+        let mut no_placeholder = plain.clone();
+        no_placeholder.changes[0].previous = Some(json!("x"));
+        no_placeholder.changes[0].previous_raw = None;
+        assert_eq!(restorable(&no_placeholder, None), Some(no_placeholder));
     }
 
     #[test]
@@ -216,7 +359,11 @@ mod tests {
             written: written.clone(),
             current,
         };
-        assert!(only_the_key_differs(&drift(Some(rotated))));
+        assert_eq!(
+            rotation(&drift(Some(rotated))),
+            Some(Some("kn-ffffffffffffffffffff".to_string())),
+            "and the key that is there is found"
+        );
         let edited = json!({"apiKey": KEY, "model": "other"});
         assert!(!only_the_key_differs(&drift(Some(edited))));
         assert!(
@@ -228,6 +375,57 @@ mod tests {
             !only_the_key_differs(&drift(Some(swapped))),
             "something that is not a key is the user's"
         );
+    }
+
+    // R21 (N3): tolerance is for the placeholder's own positions.
+    #[test]
+    fn key_shaped_text_elsewhere_in_a_value_is_compared_as_it_is() {
+        let drift = |written: Value, current: Value| Drift {
+            pointer: "/p".into(),
+            written,
+            current: Some(current),
+        };
+        // A model id that happens to look like a key.
+        assert!(!only_the_key_differs(&drift(
+            json!("kn-original123"),
+            json!("kn-modified456")
+        )));
+        assert!(only_the_key_differs(&drift(
+            json!("kn-original123"),
+            json!("kn-original123")
+        )));
+        // The placeholder's place is rotated; the neighbour is edited.
+        assert!(!only_the_key_differs(&drift(
+            json!({"apiKey": KEY_PLACEHOLDER, "model": "kn-original123"}),
+            json!({"apiKey": "kn-ffffffffffffffff", "model": "kn-modified456"}),
+        )));
+        assert!(only_the_key_differs(&drift(
+            json!({"apiKey": KEY_PLACEHOLDER, "model": "kn-original123"}),
+            json!({"apiKey": "kn-ffffffffffffffff", "model": "kn-original123"}),
+        )));
+        // Text around the placeholder must match too, and a key runs into what follows.
+        let written = json!(format!("Bearer {KEY_PLACEHOLDER}-v2"));
+        assert!(only_the_key_differs(&drift(
+            written.clone(),
+            json!("Bearer kn-ffffffffffffffff-v2")
+        )));
+        assert!(!only_the_key_differs(&drift(
+            written.clone(),
+            json!("Token kn-ffffffffffffffff-v2")
+        )));
+        assert!(!only_the_key_differs(&drift(
+            written,
+            json!("Bearer kn-ffffffffffffffff-v3")
+        )));
+        // Short or missing: not a key.
+        assert!(!only_the_key_differs(&drift(
+            json!(KEY_PLACEHOLDER),
+            json!("kn-short")
+        )));
+        assert!(!only_the_key_differs(&drift(
+            json!({"a": KEY_PLACEHOLDER}),
+            json!({"a": "kn-ffffffffffffffff", "b": 1})
+        )));
     }
 
     #[test]
