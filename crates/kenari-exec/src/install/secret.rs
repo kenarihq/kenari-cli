@@ -133,6 +133,9 @@ pub(crate) fn placeholderize(applied: &Applied, key: &str) -> Applied {
             .changes
             .iter()
             .map(|c| Change {
+                // R48: a key that is a member name is part of the pointer of what the
+                // editor changed, and the pointer is recorded like the names in `written`.
+                pointer: hide(&c.pointer),
                 previous: c.previous.as_ref().map(|v| map_strings(v, &hide)),
                 previous_raw: c.previous_raw.as_deref().map(hide),
                 written: map_strings(&c.written, &hide),
@@ -149,7 +152,8 @@ pub(crate) fn placeholderize(applied: &Applied, key: &str) -> Applied {
 /// Whether what a revert writes back, or finds an element by, holds the placeholder.
 fn restore_data_has_placeholder(applied: &Applied) -> bool {
     applied.changes.iter().any(|c| {
-        c.previous.as_ref().is_some_and(value_has_placeholder)
+        c.pointer.contains(KEY_PLACEHOLDER)
+            || c.previous.as_ref().is_some_and(value_has_placeholder)
             || c.previous_raw
                 .as_deref()
                 .is_some_and(|r| r.contains(KEY_PLACEHOLDER))
@@ -174,6 +178,7 @@ pub(crate) fn restorable(applied: &Applied, key: Option<&str>) -> Option<Applied
             .changes
             .iter()
             .map(|c| Change {
+                pointer: put(&c.pointer),
                 previous: c.previous.as_ref().map(|v| map_strings(v, &put)),
                 previous_raw: c.previous_raw.as_deref().map(put),
                 element: c.element.as_ref().map(|e| Element {
@@ -335,6 +340,43 @@ pub(crate) fn key_from_identity(applied: &Applied, doc: &Value) -> Option<String
     None
 }
 
+/// The key a file holds where a recorded pointer has the placeholder (R48): a member
+/// named by the key is looked up by the names the container has now, so a pointer
+/// recorded under one key still finds its member under the next. As with
+/// [`key_from_identity`], nothing else in the file may show the key.
+pub(crate) fn key_from_pointers(applied: &Applied, doc: &Value) -> Option<String> {
+    for change in applied
+        .changes
+        .iter()
+        .filter(|c| c.pointer.contains(KEY_PLACEHOLDER))
+    {
+        let mut at = doc;
+        let mut found: Vec<String> = Vec::new();
+        let walked = change.pointer.split('/').skip(1).all(|raw| {
+            let segment = raw.replace("~1", "/").replace("~0", "~");
+            let next = match at {
+                Value::Object(map) if segment.contains(KEY_PLACEHOLDER) => {
+                    map.iter().find_map(|(name, value)| {
+                        let mut captured = Vec::new();
+                        text_matches_rotated(&segment, name, &mut captured).then(|| {
+                            found.extend(captured);
+                            value
+                        })
+                    })
+                }
+                Value::Object(map) => map.get(&segment),
+                Value::Array(items) => segment.parse::<usize>().ok().and_then(|i| items.get(i)),
+                _ => None,
+            };
+            next.map(|value| at = value).is_some()
+        });
+        if let (true, Some(key)) = (walked, found.into_iter().next()) {
+            return Some(key);
+        }
+    }
+    None
+}
+
 /// Whether `bytes` hold key-shaped text.
 pub(crate) fn holds_key(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes).is_ok_and(|t| redact::redact(t) != t)
@@ -349,6 +391,36 @@ mod tests {
 
     fn only_the_key_differs(drift: &Drift) -> bool {
         rotation(drift).is_some()
+    }
+
+    // R48: the pointer of a change made inside a member named by the key.
+    #[test]
+    fn a_pointer_through_a_member_named_by_the_key_is_recorded_and_restored_as_a_placeholder() {
+        let applied = Applied {
+            changes: vec![Change {
+                pointer: format!("/providers/{KEY}/enabled"),
+                previous: None,
+                previous_raw: None,
+                written: json!(true),
+                created_parent: false,
+                element: None,
+                parent_raw: None,
+            }],
+        };
+        let recorded = placeholderize(&applied, KEY);
+        assert_eq!(
+            recorded.changes[0].pointer,
+            format!("/providers/{KEY_PLACEHOLDER}/enabled")
+        );
+        assert!(!format!("{recorded:?}").contains(KEY));
+        assert_eq!(restorable(&recorded, Some(KEY)), Some(applied.clone()));
+        assert_eq!(restorable(&recorded, None), None, "no key, no real pointer");
+        let doc = json!({"providers": {KEY: {"enabled": true}}});
+        assert_eq!(key_from_pointers(&recorded, &doc).as_deref(), Some(KEY));
+        assert_eq!(
+            key_from_pointers(&recorded, &json!({"providers": {}})),
+            None
+        );
     }
 
     #[test]

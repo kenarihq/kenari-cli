@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use super::run::program_name;
 use super::secret::{
-    holds_key, key_from_identity, op_has_placeholder, placeholderize, redact, restorable, rotation,
-    same_up_to_key, substitute, substitute_edit, KEY_MASK,
+    holds_key, key_from_identity, key_from_pointers, op_has_placeholder, placeholderize, redact,
+    restorable, rotation, same_up_to_key, substitute, substitute_edit, KEY_MASK,
 };
 use super::{edit_err, Editor, InstallOpts};
 use crate::manifest::{
@@ -522,7 +522,7 @@ pub(super) fn scan_drifts(
         .find_map(|d| rotation(d).flatten())
         .or_else(|| {
             let doc = prep.editor.parse(format, text).ok()?;
-            key_from_identity(applied, &doc)
+            key_from_identity(applied, &doc).or_else(|| key_from_pointers(applied, &doc))
         });
     // A sync under a new key must not put the new key into what the user had: their
     // value held the key that was current when kenari installed.
@@ -535,6 +535,13 @@ pub(super) fn scan_drifts(
         found = drifted(usable)?;
     }
     found.retain(|d| rotation(d).is_none());
+    // Drifts were found under the real key, and are named and matched against the record
+    // under the placeholder (R48), so a key in a member name is never shown either.
+    if let Some(key) = key.filter(|k| !k.is_empty()) {
+        for drift in &mut found {
+            drift.pointer = drift.pointer.replace(key, KEY_PLACEHOLDER);
+        }
+    }
     Ok(Scan {
         drifts: found,
         restorable,
@@ -634,7 +641,7 @@ pub(super) fn drift_error(path: &Path, applied: &Applied, drifts: &[Drift]) -> E
             .and_then(|c| c.previous.clone());
         text.push_str(&format!(
             "  {}\n    before kenari: {}\n    kenari wrote:  {}\n    now:           {}\n",
-            drift.pointer,
+            drift.pointer.replace(KEY_PLACEHOLDER, KEY_MASK),
             show(&previous),
             show(&Some(drift.written.clone())),
             show(&drift.current),

@@ -1468,6 +1468,91 @@ fn the_key_as_a_member_name_never_reaches_the_manifest_and_remove_restores_it() 
     assert_eq!(read(&target), original, "the user's own bytes come back");
 }
 
+/// R48 / F3: the key as a member name written by `Edit::Merge`. The editor turns the
+/// name into the ownership pointers of its changes (`/providers/<key>/enabled`), so the
+/// pointer must be placeholderized like the names in `written`, or the manifest holds the
+/// key.
+fn member_name_plan(target: &Path) -> InstallPlan {
+    let mut p = plan(vec![jsonc(
+        target,
+        vec![Edit::Merge {
+            pointer: "/providers".into(),
+            value: json!({KEY_PLACEHOLDER: {"enabled": true, "url": "https://kenari.id/v1"}}),
+        }],
+    )]);
+    p.secret_copies = vec![secret(target)];
+    p
+}
+
+const MEMBER_ORIGINAL: &str = "{\n  \"providers\": { \"mine\": { \"enabled\": false } }\n}\n";
+
+#[test]
+fn a_key_as_a_member_name_made_by_a_merge_never_reaches_a_manifest_pointer() {
+    let f = fx();
+    let target = f.write("providers.json", MEMBER_ORIGINAL);
+    install_real(&f, "cline", &member_name_plan(&target), &key_opts()).unwrap();
+    assert!(
+        read(&target).contains(KEY),
+        "the file holds the key it was given"
+    );
+    let manifest = fs::read_to_string(f.paths.manifest_file()).unwrap();
+    assert!(
+        !manifest.contains(KEY) && !manifest.contains("abcdef1234567890"),
+        "the key is in the manifest as a pointer: {manifest}"
+    );
+    let reloaded = Manifest::read(&f.paths).unwrap();
+    assert!(!format!("{reloaded:?}").contains("abcdef1234567890"));
+
+    // Installing again with the same key changes nothing, and remove needs no key.
+    install_real(&f, "cline", &member_name_plan(&target), &key_opts()).unwrap();
+    assert!(!fs::read_to_string(f.paths.manifest_file())
+        .unwrap()
+        .contains(KEY));
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(
+        read(&target),
+        MEMBER_ORIGINAL,
+        "the user's own bytes come back"
+    );
+}
+
+#[test]
+fn a_member_named_by_the_key_follows_a_rotation_and_a_real_edit_inside_it_is_still_drift() {
+    let f = fx();
+    let target = f.write("providers.json", MEMBER_ORIGINAL);
+    let p = member_name_plan(&target);
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+
+    let rotated = "kn-ZZZZZZZZ99999999zzzz";
+    install::sync("cline", &p, rotated, &f.paths, &key_opts())
+        .expect("the member the old key names is found under the new one");
+    let text = read(&target);
+    assert!(text.contains(rotated) && !text.contains(KEY), "{text}");
+    assert!(!fs::read_to_string(f.paths.manifest_file())
+        .unwrap()
+        .contains(rotated));
+
+    let edited = read(&target).replace("https://kenari.id/v1", "https://elsewhere.example/v1");
+    fs::write(&target, &edited).unwrap();
+    let err = install::remove("cline", &f.paths, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("elsewhere.example"), "{err}");
+    assert!(
+        !err.contains(KEY) && !err.contains(rotated),
+        "never echoes a key: {err}"
+    );
+
+    // Put it back, and remove (with no key) restores the user's file exactly.
+    fs::write(
+        &target,
+        edited.replace("https://elsewhere.example/v1", "https://kenari.id/v1"),
+    )
+    .unwrap();
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&target), MEMBER_ORIGINAL);
+}
+
 /// The plan of G3: its only trace of the key is an upserted element's identity.
 fn identity_only_plan(target: &Path) -> InstallPlan {
     let mut p = plan(vec![jsonc(
