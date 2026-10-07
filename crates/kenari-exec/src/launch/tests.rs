@@ -1,0 +1,1093 @@
+// Most tests run `/bin/sh`; on Windows only the pure ones apply.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use kenari_plan::Program;
+
+use super::rundir::parse_run_dir_name;
+use super::*;
+use kenari_core::paths::Os;
+use kenari_plan::{NoticeLevel, ShadowContent, ShadowFile, ShadowSpec};
+use std::sync::{Mutex, MutexGuard};
+
+/// A launch registers process-wide signal handlers, and the signal tests send
+/// signals to the test process. Run launch tests one at a time so one test's
+/// signal is never forwarded into another test's harness.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+struct Sandbox {
+    dir: tempfile::TempDir,
+    runtime: PathBuf,
+    recovery: PathBuf,
+    env: Env,
+    exclude: Vec<PathBuf>,
+}
+
+impl Sandbox {
+    fn new() -> Sandbox {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("run");
+        let recovery = dir.path().join("state").join("recovery");
+        let mut env = Env::new();
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        env.insert("KEEP".into(), "kept".into());
+        env.insert("DROP".into(), "dropped".into());
+        Sandbox {
+            dir,
+            runtime,
+            recovery,
+            env,
+            exclude: Vec::new(),
+        }
+    }
+
+    fn host(&self) -> Host<'_> {
+        Host {
+            env: &self.env,
+            os: host_os(),
+            runtime: &self.runtime,
+            recovery: &self.recovery,
+            exclude: &self.exclude,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn run(&self, plan: LaunchPlan, key: Option<&str>) -> (Result<i32>, String) {
+        let mut diag = Vec::new();
+        let result = launch_with(&plan, key, &self.host(), &mut diag);
+        (result, String::from_utf8(diag).unwrap())
+    }
+
+    fn run_ok(&self, plan: LaunchPlan, key: Option<&str>) -> i32 {
+        let (result, diag) = self.run(plan, key);
+        result.unwrap_or_else(|e| panic!("launch failed: {e}\n{diag}"))
+    }
+
+    /// Everything in the runtime directory: run directories and their locks.
+    fn leftovers(&self) -> Vec<String> {
+        match fs::read_dir(&self.runtime) {
+            Ok(read) => read
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+fn sh(script: &str) -> LaunchPlan {
+    LaunchPlan::new(Program::Path("/bin/sh".into()))
+        .arg("-c")
+        .arg(script)
+}
+
+// ---- signals and exit codes ----
+
+// A resize has to reach the TUI on POSIX so it can redraw, and must not be
+// forwarded on Windows, where kill terminates rather than signals. The other three
+// mean termination on both, so they are forwarded everywhere.
+#[test]
+fn a_resize_is_forwarded_on_posix_and_withheld_on_windows() {
+    let names = |os| {
+        forwarded_signals(os)
+            .into_iter()
+            .map(ForwardedSignal::name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(Os::MacOs),
+        ["SIGINT", "SIGTERM", "SIGHUP", "SIGWINCH"]
+    );
+    assert_eq!(
+        names(Os::Linux),
+        ["SIGINT", "SIGTERM", "SIGHUP", "SIGWINCH"]
+    );
+    assert_eq!(names(Os::Windows), ["SIGINT", "SIGTERM", "SIGHUP"]);
+}
+
+#[cfg(unix)]
+fn send_to_self(signal: rustix::process::Signal) {
+    let pid = rustix::process::Pid::from_raw(std::process::id() as i32).unwrap();
+    rustix::process::kill_process(pid, signal).unwrap();
+}
+
+#[cfg(unix)]
+fn wait_for(path: &Path) {
+    for _ in 0..400 {
+        if path.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("{} never appeared", path.display());
+}
+
+/// A harness that reports the first signal it gets by exiting with `code`, and
+/// gives up with 99 after about ten seconds, so a signal that never arrives fails
+/// the test instead of hanging it.
+#[cfg(unix)]
+fn trap_script(ready: &Path, out: &Path, signal: &str, code: i32) -> String {
+    format!(
+        "trap 'echo {signal} > {out}; exit {code}' {signal}; touch {ready}; i=0; while [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; exit 99",
+        out = out.display(),
+        ready = ready.display()
+    )
+}
+
+// The justification for the split above, kept as a live check rather than a
+// comment: a child that listens for a resize is sent one, and on POSIX it must
+// arrive, and must not end the child by itself.
+#[cfg(unix)]
+#[test]
+fn a_resize_reaches_a_posix_child() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let (ready, out) = (sb.path("ready"), sb.path("out"));
+    // Report the resize, keep running, and only exit on a later TERM: a resize
+    // that terminated the child would show as the wrong exit code.
+    let script = format!(
+        "trap 'echo RESIZED > {out}' WINCH; trap 'exit 5' TERM; touch {ready}; i=0; while [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; exit 99",
+        out = out.display(),
+        ready = ready.display()
+    );
+    let plan = sh(&script);
+    let sender = std::thread::spawn({
+        let (ready, out) = (ready.clone(), out.clone());
+        move || {
+            wait_for(&ready);
+            send_to_self(rustix::process::Signal::WINCH);
+            wait_for(&out);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            send_to_self(rustix::process::Signal::TERM);
+        }
+    });
+    assert_eq!(sb.run_ok(plan, None), 5);
+    sender.join().unwrap();
+    assert_eq!(fs::read_to_string(&out).unwrap().trim(), "RESIZED");
+}
+
+#[cfg(unix)]
+#[test]
+fn termination_signals_are_forwarded_to_the_harness() {
+    let _guard = serial();
+    use rustix::process::Signal;
+    for (name, signal, code) in [
+        ("TERM", Signal::TERM, 11),
+        ("INT", Signal::INT, 12),
+        ("HUP", Signal::HUP, 13),
+    ] {
+        let sb = Sandbox::new();
+        let (ready, out) = (sb.path("ready"), sb.path("out"));
+        let plan = sh(&trap_script(&ready, &out, name, code));
+        let sender = std::thread::spawn({
+            let ready = ready.clone();
+            move || {
+                wait_for(&ready);
+                send_to_self(signal);
+            }
+        });
+        assert_eq!(sb.run_ok(plan, None), code, "{name}");
+        sender.join().unwrap();
+        assert_eq!(fs::read_to_string(&out).unwrap().trim(), name);
+    }
+}
+
+// Port of "supervisor returns child exit code".
+#[cfg(unix)]
+#[test]
+fn the_supervisor_returns_the_childs_exit_code() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    assert_eq!(sb.run_ok(sh("exit 7"), None), 7);
+    assert_eq!(sb.run_ok(sh("exit 0"), None), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_harness_killed_by_a_signal_maps_to_128_plus_the_signal() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    assert_eq!(sb.run_ok(sh("kill -TERM $$"), None), 128 + 15);
+    assert_eq!(sb.run_ok(sh("kill -KILL $$"), None), 128 + 9);
+}
+
+// ---- environment ----
+
+#[cfg(unix)]
+#[test]
+fn env_is_inherited_then_removed_then_set() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("env.out");
+    let plan = sh(&format!(
+        "echo \"$KEEP|${{DROP-unset}}|$NEW|$OVERRIDDEN\" > {}",
+        out.display()
+    ))
+    .unset("DROP")
+    .unset("OVERRIDDEN")
+    .env_lit("NEW", "n")
+    .env_lit("OVERRIDDEN", "set wins");
+    assert_eq!(sb.run_ok(plan, None), 0);
+    assert_eq!(fs::read_to_string(&out).unwrap(), "kept|unset|n|set wins\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_key_stand_in_and_paths_resolve_into_the_env() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("env.out");
+    let plan = sh(&format!(
+        "printf '%s\\n' \"$K\" \"$S1\" \"$S2\" \"$T\" \"$H\" > {}",
+        out.display()
+    ))
+    .env("K", EnvValue::Key)
+    .env("S1", EnvValue::StandIn)
+    .env("S2", EnvValue::StandIn)
+    .env("T", EnvValue::TempPath(TempId("cfg")))
+    .env("H", EnvValue::ShadowHome)
+    .temp(
+        TempId("cfg"),
+        "cfg.json",
+        "{\"key\":\"{{kenari:api-key}}\"}",
+    );
+    let mut plan = plan;
+    plan.shadow_home = Some(ShadowSpec {
+        real: sb.path("nohome"),
+        files: vec![],
+    });
+    plan.args.push(Arg::TempPath(TempId("cfg")));
+    plan.args.push(Arg::ShadowHome);
+    assert_eq!(sb.run_ok(plan, Some("kn-test-key")), 0);
+    let text = fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "kn-test-key");
+    // 48 hex characters after the prefix, never the key, one per launch.
+    let hex = lines[1].strip_prefix("kenari-router-").unwrap();
+    assert_eq!(hex.len(), 48);
+    assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(lines[1], "kn-test-key");
+    assert_eq!(lines[1], lines[2], "two uses in one launch agree");
+    assert!(
+        lines[3].ends_with("/cfg.json") && lines[3].contains(&std::process::id().to_string()),
+        "{}",
+        lines[3]
+    );
+    assert!(lines[4].ends_with("/home"), "{}", lines[4]);
+}
+
+#[cfg(unix)]
+#[test]
+fn stand_ins_differ_between_launches() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("s.out");
+    let plan = || sh(&format!("echo \"$S\" >> {}", out.display())).env("S", EnvValue::StandIn);
+    sb.run_ok(plan(), None);
+    sb.run_ok(plan(), None);
+    let text = fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert_ne!(lines[0], lines[1]);
+}
+
+#[cfg(unix)]
+#[test]
+fn args_reach_the_harness_untouched_in_order() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("args.out");
+    let plan = LaunchPlan::new(Program::Path("/bin/sh".into())).args([
+        "-c",
+        &format!("printf '%s|' \"$@\" > {}", out.display()),
+        "argv0",
+        "a b",
+        "--flag=\"x\"",
+        "$HOME",
+        "",
+    ]);
+    sb.run_ok(plan, None);
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        "a b|--flag=\"x\"|$HOME||"
+    );
+}
+
+// ---- temp files and the run dir ----
+
+#[cfg(unix)]
+#[test]
+fn temp_files_are_private_substituted_and_gone_after_exit() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("report");
+    let plan = sh(&format!(
+        "d=\"$(dirname \"$CFG\")\"; printf '%s\\n%s\\n%s\\n' \"$(cat \"$CFG\")\" \"$(ls -ld \"$CFG\" | cut -c1-10)\" \"$(ls -ld \"$d\" | cut -c1-10)\" > {}",
+        out.display()
+    ))
+    .env("CFG", EnvValue::TempPath(TempId("cfg")))
+    .temp(TempId("cfg"), "settings.json", "{\"apiKey\":\"{{kenari:api-key}}\"}");
+    assert_eq!(sb.run_ok(plan, Some("kn-secret")), 0);
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        "{\"apiKey\":\"kn-secret\"}\n-rw-------\ndrwx------\n"
+    );
+    assert!(sb.leftovers().is_empty(), "{:?}", sb.leftovers());
+    let _ = fs::metadata(&sb.runtime).unwrap().permissions().mode();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_run_dir_is_removed_when_the_harness_fails_or_cannot_start() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    assert_eq!(sb.run_ok(sh("exit 3").temp(TempId("a"), "a", "x"), None), 3);
+    assert!(sb.leftovers().is_empty());
+    let (result, _) = sb.run(
+        LaunchPlan::new(Program::Path(sb.path("does-not-exist"))).temp(TempId("a"), "a", "x"),
+        None,
+    );
+    let err = result.unwrap_err().to_string();
+    assert!(
+        err.contains("does-not-exist") && err.contains("kenari doctor"),
+        "{err}"
+    );
+    assert!(sb.leftovers().is_empty(), "{:?}", sb.leftovers());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_dir_is_named_pid_dash_random() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("d");
+    sb.run_ok(
+        sh(&format!(
+            "basename \"$(dirname \"$F\")\" > {}",
+            out.display()
+        ))
+        .env("F", EnvValue::TempPath(TempId("f")))
+        .temp(TempId("f"), "f", ""),
+        None,
+    );
+    let name = fs::read_to_string(&out).unwrap();
+    let name = name.trim();
+    assert_eq!(parse_run_dir_name(name), Some(std::process::id()), "{name}");
+    assert_eq!(name.split_once('-').unwrap().1.len(), 16);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shadow_home_is_built_run_against_written_back_and_removed() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let real = sb.path("real-home");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("auth.json"), "old").unwrap();
+    fs::write(real.join("models.json"), "user models").unwrap();
+    let out = sb.path("seen");
+    // The harness reads its login through the link, atomically saves a new one,
+    // and sees only the Kenari file where the user's models file would be.
+    let script = format!(
+        "cat \"$H/auth.json\" > {out}; cat \"$H/models.json\" >> {out}; echo new > \"$H/tmp\"; mv \"$H/tmp\" \"$H/auth.json\"",
+        out = out.display()
+    );
+    let mut plan = sh(&script).env("H", EnvValue::ShadowHome);
+    plan.shadow_home = Some(ShadowSpec {
+        real: real.clone(),
+        files: vec![ShadowFile {
+            rel: "models.json".into(),
+            content: ShadowContent::Replace {
+                contents: "kenari".into(),
+            },
+        }],
+    });
+    assert_eq!(sb.run_ok(plan, None), 0);
+    assert_eq!(fs::read_to_string(&out).unwrap(), "oldkenari");
+    assert_eq!(fs::read_to_string(real.join("auth.json")).unwrap(), "new\n");
+    assert_eq!(
+        fs::read_to_string(real.join("models.json")).unwrap(),
+        "user models"
+    );
+    assert!(sb.leftovers().is_empty());
+}
+
+// Removing the run dir must delete the links, not what they point at.
+#[cfg(unix)]
+#[test]
+fn cleanup_never_follows_shadow_links_into_the_real_home() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let real = sb.path("real-home");
+    fs::create_dir_all(real.join("sessions")).unwrap();
+    fs::write(real.join("sessions/s"), "precious").unwrap();
+    let mut plan = sh("exit 0");
+    plan.shadow_home = Some(ShadowSpec {
+        real: real.clone(),
+        files: vec![],
+    });
+    sb.run_ok(plan, None);
+    assert_eq!(
+        fs::read_to_string(real.join("sessions/s")).unwrap(),
+        "precious"
+    );
+    assert!(sb.leftovers().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_back_conflict_is_reported_on_stderr_before_launch_returns() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let real = sb.path("real-home");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("a"), "old").unwrap();
+    let script = format!(
+        "echo s > \"$H/t\"; mv \"$H/t\" \"$H/a\"; echo other > {}/a",
+        real.display()
+    );
+    let mut plan = sh(&script).env("H", EnvValue::ShadowHome);
+    plan.shadow_home = Some(ShadowSpec {
+        real: real.clone(),
+        files: vec![],
+    });
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    assert!(
+        diag.contains("warning:") && diag.contains("a.kenari-conflict"),
+        "{diag}"
+    );
+    assert_eq!(fs::read_to_string(real.join("a")).unwrap(), "other\n");
+}
+
+// ---- notices ----
+
+#[cfg(unix)]
+#[test]
+fn notices_are_printed_to_the_diagnostic_stream_before_the_harness_runs() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let plan = sh(&format!("touch {}", marker.display()))
+        .notice(NoticeLevel::Info, "using the Kenari model glm-5-2")
+        .notice(NoticeLevel::Warning, "opencode 2.0 is newer than tested");
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(
+        diag,
+        "note: using the Kenari model glm-5-2\nwarning: opencode 2.0 is newer than tested\n"
+    );
+}
+
+// ---- refusals ----
+
+#[test]
+fn a_plan_that_needs_the_router_is_refused_before_anything_is_created() {
+    let sb = Sandbox::new();
+    let router = kenari_plan::RouterSpec {
+        native_base: None,
+        kenari_base: "https://kenari.id".into(),
+        hooks: "passthrough",
+        hooks_config: serde_json::Value::Null,
+        capability_token: false,
+        trace: false,
+    };
+    let mut with_spec = sh("exit 0");
+    with_spec.router = Some(router);
+    let with_url = sh("exit 0").env("U", EnvValue::RouterUrl { suffix: "/v1" });
+    let with_token = sh("exit 0").env("T", EnvValue::RouterToken);
+    for plan in [with_spec, with_url, with_token] {
+        let (result, diag) = sb.run(plan, Some("kn-x"));
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("the router arrives in M2"), "{err}");
+        assert!(diag.is_empty());
+    }
+    assert!(!sb.runtime.exists());
+}
+
+#[test]
+fn a_plan_that_needs_the_key_without_one_asks_for_login() {
+    let sb = Sandbox::new();
+    let (result, _) = sb.run(sh("exit 0").env("K", EnvValue::Key), None);
+    assert!(matches!(result.unwrap_err(), Error::LoginRequired));
+    let (result, _) = sb.run(
+        sh("exit 0").temp(TempId("c"), "c", "{{kenari:api-key}}"),
+        None,
+    );
+    assert!(matches!(result.unwrap_err(), Error::LoginRequired));
+    assert!(sb.leftovers().is_empty());
+}
+
+#[test]
+fn a_plan_with_a_dangling_reference_or_bad_temp_name_is_rejected() {
+    let sb = Sandbox::new();
+    let cases: Vec<(LaunchPlan, &str)> = vec![
+        (
+            sh("x").env("T", EnvValue::TempPath(TempId("nope"))),
+            "does not define it",
+        ),
+        (
+            sh("x").env("H", EnvValue::ShadowHome),
+            "does not define one",
+        ),
+        (
+            sh("x").temp(TempId("a"), "../escape", ""),
+            "not a plain file name",
+        ),
+        (
+            sh("x").temp(TempId("a"), "dir/file", ""),
+            "not a plain file name",
+        ),
+        (sh("x").temp(TempId("a"), "", ""), "not a plain file name"),
+        (
+            sh("x").temp(TempId("a"), "home", ""),
+            "not a plain file name",
+        ),
+        (
+            sh("x")
+                .temp(TempId("a"), "one", "")
+                .temp(TempId("a"), "two", ""),
+            "twice",
+        ),
+        (
+            sh("x")
+                .temp(TempId("a"), "same", "")
+                .temp(TempId("b"), "same", ""),
+            "twice",
+        ),
+    ];
+    for (plan, expect) in cases {
+        let (result, _) = sb.run(plan, Some("kn-x"));
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains(expect), "{expect}: {err}");
+    }
+    assert!(sb.leftovers().is_empty());
+}
+
+// ---- program resolution ----
+
+#[cfg(unix)]
+#[test]
+fn a_named_program_is_found_on_the_path_skipping_excluded_shims() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    let shims = sb.path("shims");
+    let bin = sb.path("bin");
+    fs::create_dir(&shims).unwrap();
+    fs::create_dir(&bin).unwrap();
+    let out = sb.path("who");
+    for (dir, who) in [(&shims, "shim"), (&bin, "real")] {
+        let file = dir.join("tool");
+        fs::write(
+            &file,
+            format!("#!/bin/sh\necho {who} > {}\n", out.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::join_paths([&shims, &bin]).unwrap();
+    sb.env.insert("PATH".into(), path);
+    sb.exclude = vec![shims.clone()];
+    assert_eq!(sb.run_ok(LaunchPlan::new(Program::Name("tool")), None), 0);
+    assert_eq!(fs::read_to_string(&out).unwrap(), "real\n");
+}
+
+#[test]
+fn a_named_program_that_is_missing_says_where_it_looked() {
+    let sb = Sandbox::new();
+    let (result, _) = sb.run(LaunchPlan::new(Program::Name("no-such-harness-xyz")), None);
+    let err = result.unwrap_err().to_string();
+    assert!(
+        err.contains("no-such-harness-xyz") && err.contains("not found on PATH"),
+        "{err}"
+    );
+    assert!(sb.leftovers().is_empty());
+}
+
+// ---- sweeping ----
+
+#[test]
+fn run_dir_names_are_recognised_strictly() {
+    assert_eq!(parse_run_dir_name("123-abcdef0123456789"), Some(123));
+    assert_eq!(parse_run_dir_name("1-a"), Some(1));
+    for bad in [
+        "",
+        "-abc",
+        "123-",
+        "123",
+        "abc-def0",
+        "123-xyz",
+        "12 3-ab",
+        "123-ab-cd",
+        "router.sock",
+        ".lock",
+    ] {
+        assert_eq!(parse_run_dir_name(bad), None, "{bad:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn sweep_removes_dirs_of_dead_pids_and_nothing_else() {
+    let root = tempfile::tempdir().unwrap();
+    let dead = root.path().join("2147483000-aaaaaaaaaaaaaaaa");
+    fs::create_dir(&dead).unwrap();
+    fs::write(dead.join("settings.json"), "x").unwrap();
+    let mine = root
+        .path()
+        .join(format!("{}-bbbbbbbbbbbbbbbb", std::process::id()));
+    fs::create_dir(&mine).unwrap();
+    // pid 1 is alive and not ours.
+    let alive = root.path().join("1-cccccccccccccccc");
+    fs::create_dir(&alive).unwrap();
+    let stranger_dir = root.path().join("not-a-run-dir");
+    fs::create_dir(&stranger_dir).unwrap();
+    let stranger_file = root.path().join("2147483000-dddddddddddddddd");
+    fs::write(&stranger_file, "a file, not a directory").unwrap();
+
+    assert_eq!(sweep_stale(root.path()), vec![dead.clone()]);
+    assert!(!dead.exists());
+    for kept in [&mine, &alive, &stranger_dir, &stranger_file] {
+        assert!(kept.exists(), "{}", kept.display());
+    }
+}
+
+#[test]
+fn sweep_of_a_missing_root_is_a_no_op() {
+    assert!(sweep_stale(Path::new("/definitely/not/here")).is_empty());
+}
+
+// A held lock is what proves the launch is alive, even when the pid in the name
+// is long gone or has been reused by something unrelated.
+#[test]
+fn sweep_keeps_a_dir_whose_lock_is_held_and_removes_it_once_released() {
+    let root = tempfile::tempdir().unwrap();
+    // Another process's run: a pid that is long gone, but its lock is held.
+    let name = "2147483000-eeeeeeeeeeeeeeee";
+    let run = RunDir::create_with_id(root.path(), name).unwrap();
+    assert!(sweep_stale(root.path()).is_empty(), "locked, so alive");
+    assert!(run.path().exists());
+    let path = run.path().to_path_buf();
+    drop(run);
+    assert!(!path.exists(), "dropping removes the directory");
+    assert!(
+        fs::read_dir(root.path()).unwrap().next().is_none(),
+        "and its lock file"
+    );
+}
+
+#[test]
+fn a_dead_runs_directory_and_lock_are_both_swept() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("2147483000-aaaaaaaaaaaaaaaa");
+    fs::create_dir(&dir).unwrap();
+    let lock = root.path().join("2147483000-aaaaaaaaaaaaaaaa.lock");
+    fs::write(&lock, "").unwrap();
+    assert_eq!(sweep_stale(root.path()), vec![dir.clone()]);
+    assert!(!dir.exists() && !lock.exists());
+}
+
+// Astra exec 9: a run directory used to be visible before its lock was taken, so a
+// sweep could find it free and delete it under a live launch. The lock is taken first
+// now. A launch that creates run directories while another thread sweeps hard must
+// never have one deleted under it.
+#[test]
+fn a_sweep_never_deletes_a_run_directory_that_is_being_created() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let root = tempfile::tempdir().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let sweeper = {
+        let (root, stop) = (root.path().to_path_buf(), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                sweep_stale(&root);
+            }
+        })
+    };
+    for i in 0..300 {
+        // A pid that is long dead, so only the lock says the run is alive.
+        let run = RunDir::create_with_id(root.path(), &format!("2147483000-{i:016x}")).unwrap();
+        let marker = run.path().join("state");
+        fs::write(&marker, "live").unwrap();
+        assert!(marker.exists(), "run {i} was swept while it was alive");
+        drop(run);
+    }
+    stop.store(true, Ordering::SeqCst);
+    sweeper.join().unwrap();
+}
+
+// A lock file with no directory is a launch that died between the two, or a sweep that
+// could not remove it. Young ones may belong to a launch about to make its directory.
+#[test]
+fn a_lock_file_without_a_directory_is_only_swept_when_it_is_old() {
+    let root = tempfile::tempdir().unwrap();
+    let lock = root.path().join("2147483000-bbbbbbbbbbbbbbbb.lock");
+    fs::write(&lock, "").unwrap();
+    sweep_stale(root.path());
+    assert!(
+        lock.exists(),
+        "fresh: its launch may be about to make the directory"
+    );
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&lock)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    sweep_stale(root.path());
+    assert!(!lock.exists(), "old and unlocked: gone");
+}
+
+#[cfg(unix)]
+#[test]
+fn launching_sweeps_the_dead_runs_of_earlier_crashes() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let dead = sb.runtime.join("2147483000-ffffffffffffffff");
+    fs::create_dir_all(&dead).unwrap();
+    fs::write(dead.join("settings.json"), "left by a crash").unwrap();
+    assert_eq!(sb.run_ok(sh("exit 0"), None), 0);
+    assert!(!dead.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let (ready, out) = (sb.path("ready"), sb.path("who"));
+    let first = sh(&format!(
+        "touch {ready}; i=0; while [ ! -e {out} ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ -e {out} ]",
+        ready = ready.display(),
+        out = out.display()
+    ));
+    let runtime = sb.runtime.clone();
+    let env = sb.env.clone();
+    let recovery = sb.recovery.clone();
+    let handle = std::thread::spawn(move || {
+        let host = Host {
+            env: &env,
+            os: host_os(),
+            runtime: &runtime,
+            recovery: &recovery,
+            exclude: &[],
+        };
+        launch_with(&first, None, &host, &mut io::sink())
+    });
+    wait_for(&ready);
+    // The second launch sweeps while the first is mid-flight and must leave it alone.
+    let live_before = sb.leftovers();
+    assert_eq!(
+        live_before.len(),
+        2,
+        "the run directory and its lock: {live_before:?}"
+    );
+    assert_eq!(sb.run_ok(sh(&format!("touch {}", out.display())), None), 0);
+    assert_eq!(handle.join().unwrap().unwrap(), 0);
+    assert!(sb.leftovers().is_empty());
+}
+
+// ---- helpers ----
+
+#[test]
+fn substitute_key_only_needs_a_key_when_the_placeholder_is_present() {
+    assert_eq!(substitute_key("plain", None).unwrap(), "plain");
+    assert_eq!(
+        substitute_key("a {{kenari:api-key}} b {{kenari:api-key}}", Some("kn-1")).unwrap(),
+        "a kn-1 b kn-1"
+    );
+    assert!(matches!(
+        substitute_key("{{kenari:api-key}}", None),
+        Err(Error::LoginRequired)
+    ));
+}
+
+#[test]
+fn random_hex_has_the_requested_length_and_is_not_constant() {
+    assert_eq!(random_hex(24).unwrap().len(), 48);
+    assert_ne!(random_hex(16).unwrap(), random_hex(16).unwrap());
+}
+
+// The public entry point reads the real environment and Paths.
+#[cfg(unix)]
+#[test]
+fn launch_runs_under_paths_runtime_with_the_process_environment() {
+    let _guard = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        config: dir.path().join("config"),
+        state: dir.path().join("state"),
+        cache: dir.path().join("cache"),
+        runtime: dir.path().join("run"),
+        legacy_home: dir.path().join(".kenari"),
+    };
+    let out = dir.path().join("out");
+    let plan = sh(&format!(
+        "echo \"$(dirname \"$F\")\" > {}; exit 4",
+        out.display()
+    ))
+    .env("F", EnvValue::TempPath(TempId("f")))
+    .temp(TempId("f"), "f", "");
+    assert_eq!(launch(&plan, None, &paths).unwrap(), 4);
+    let used = fs::read_to_string(&out).unwrap();
+    assert!(Path::new(used.trim()).starts_with(&paths.runtime), "{used}");
+    assert_eq!(fs::read_dir(&paths.runtime).unwrap().count(), 0);
+}
+
+// ---- R10: a failed write-back never costs the user their data ----
+
+/// A real home that cannot be written: it lives below a regular file, so creating it
+/// fails for root as for anyone.
+#[cfg(unix)]
+fn unwritable_home(sb: &Sandbox) -> PathBuf {
+    let blocker = sb.path("blocker");
+    fs::write(&blocker, "a file where a directory is needed").unwrap();
+    blocker.join("home")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_back_keeps_the_sessions_file_in_the_recovery_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let mut plan = sh("echo refreshed-login > \"$H/auth.json\"").env("H", EnvValue::ShadowHome);
+    plan.shadow_home = Some(ShadowSpec {
+        real: unwritable_home(&sb),
+        files: vec![],
+    });
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    assert!(
+        diag.contains("could not save the session's changes"),
+        "{diag}"
+    );
+    // One run directory under recovery, holding the file the session made.
+    let runs: Vec<_> = fs::read_dir(&sb.recovery).unwrap().collect();
+    assert_eq!(runs.len(), 1);
+    let kept = runs[0].as_ref().unwrap().path().join("auth.json");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "refreshed-login\n");
+    assert!(
+        diag.contains(&kept.display().to_string()),
+        "the warning says where: {diag}"
+    );
+    assert_eq!(
+        fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "it may hold a login"
+    );
+    assert_eq!(
+        fs::metadata(kept.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert!(
+        sb.leftovers().is_empty(),
+        "the temporary home itself is gone"
+    );
+    // And a later launch, which sweeps, leaves it alone.
+    sb.run_ok(sh("exit 0"), None);
+    assert!(kept.exists(), "recovery data is never swept");
+}
+
+#[cfg(unix)]
+#[test]
+fn when_even_the_recovery_copy_fails_the_temporary_home_is_kept() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    // Recovery below a file: not writable either.
+    let blocker = sb.path("blocker2");
+    fs::write(&blocker, "x").unwrap();
+    sb.recovery = blocker.join("recovery");
+    let mut plan = sh("echo only-copy > \"$H/session.log\"").env("H", EnvValue::ShadowHome);
+    plan.shadow_home = Some(ShadowSpec {
+        real: unwritable_home(&sb),
+        files: vec![],
+    });
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    let left = sb.leftovers();
+    let kept: Vec<_> = left.iter().filter(|n| n.starts_with("kept-")).collect();
+    assert_eq!(kept.len(), 1, "{left:?}");
+    let home = sb.runtime.join(kept[0]).join("home");
+    assert_eq!(
+        fs::read_to_string(home.join("session.log")).unwrap(),
+        "only-copy\n"
+    );
+    assert!(
+        diag.contains("kept at") && diag.contains(kept[0].as_str()),
+        "{diag}"
+    );
+    assert!(
+        !left.iter().any(|n| n.ends_with(".lock")),
+        "no lock is left behind: {left:?}"
+    );
+    // The sweep never touches a kept directory.
+    sweep_stale(&sb.runtime);
+    assert!(sb.runtime.join(kept[0]).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_that_writes_back_cleanly_leaves_no_recovery_directory() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let real = sb.path("real-home");
+    fs::create_dir(&real).unwrap();
+    let mut plan = sh("echo fine > \"$H/new.json\"").env("H", EnvValue::ShadowHome);
+    plan.shadow_home = Some(ShadowSpec {
+        real: real.clone(),
+        files: vec![],
+    });
+    sb.run_ok(plan, None);
+    assert_eq!(fs::read_to_string(real.join("new.json")).unwrap(), "fine\n");
+    assert!(!sb.recovery.exists());
+}
+
+// ---- environment and errors ----
+
+// Astra exec 18: a value that is not UTF-8 is legal on Unix and has to reach the harness.
+#[cfg(unix)]
+#[test]
+fn an_inherited_value_that_is_not_utf8_reaches_the_harness_unchanged() {
+    use std::os::unix::ffi::OsStringExt;
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    let odd = vec![b'/', b't', 0xff, 0xfe, b'/', b'x'];
+    sb.env
+        .insert("ODD_PATH".into(), OsString::from_vec(odd.clone()));
+    let out = sb.path("odd.out");
+    let plan = sh(&format!("printf '%s' \"$ODD_PATH\" > {}", out.display()));
+    assert_eq!(sb.run_ok(plan, None), 0);
+    assert_eq!(fs::read(&out).unwrap(), odd);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_harness_that_is_not_executable_says_how_to_fix_it() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let file = sb.path("harness");
+    fs::write(&file, "#!/bin/sh\n").unwrap();
+    let (result, _) = sb.run(LaunchPlan::new(Program::Path(file.clone())), None);
+    let err = result.unwrap_err().to_string();
+    assert!(
+        err.contains("chmod +x") && err.contains("kenari doctor"),
+        "{err}"
+    );
+    assert!(sb.leftovers().is_empty());
+}
+
+// ---- Fable exec 6: a terminal's Ctrl-C reaches the harness once ----
+
+/// What a harness that counts its SIGINTs reports.
+#[cfg(unix)]
+fn counting_harness(count_file: &Path, ready: &Path) -> String {
+    format!(
+        "trap 'echo INT >> {count}' INT; touch {ready}; i=0; while [ $i -lt 60 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
+        count = count_file.display(),
+        ready = ready.display()
+    )
+}
+
+// The child body for the test below. It only runs inside the pseudo-terminal that the
+// parent test starts it in, where the line discipline turns a typed Ctrl-C into a real
+// terminal-generated SIGINT for the whole foreground group.
+#[cfg(unix)]
+#[test]
+fn pty_child_launch_and_count_sigints() {
+    let Some(dir) = std::env::var_os("KENARI_PTY_CHILD") else {
+        return; // not the child: nothing to do
+    };
+    let dir = PathBuf::from(dir);
+    let sb = Sandbox::new();
+    let plan = sh(&counting_harness(&dir.join("count"), &dir.join("ready")));
+    let code = sb.run_ok(plan, None);
+    fs::write(dir.join("exit"), code.to_string()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_ctrl_c_typed_at_the_terminal_reaches_the_harness_once_not_twice() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let _guard = serial();
+    // `script` gives the command a pseudo-terminal as its controlling terminal, and
+    // forwards what we write to it, so a Ctrl-C byte becomes a real SIGINT from the
+    // kernel to the foreground group.
+    let has_script = std::process::Command::new("script")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !has_script {
+        eprintln!("skipped: `script` (util-linux) is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let command = format!(
+        "{} --exact launch::tests::pty_child_launch_and_count_sigints --nocapture --test-threads=1",
+        exe.display()
+    );
+    let mut child = std::process::Command::new("script")
+        .args(["-qec", &command, "/dev/null"])
+        .env("KENARI_PTY_CHILD", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for(&dir.path().join("ready"));
+    child.stdin.as_mut().unwrap().write_all(&[0x03]).unwrap();
+    child.stdin.as_mut().unwrap().flush().unwrap();
+    wait_for(&dir.path().join("exit"));
+    drop(child.stdin.take());
+    let _ = child.wait();
+    let counted = fs::read_to_string(dir.path().join("count")).unwrap_or_default();
+    assert_eq!(
+        counted.lines().count(),
+        1,
+        "the harness saw {} SIGINTs: {counted:?}",
+        counted.lines().count()
+    );
+}
+
+// A `kill -INT` from another process is not delivered by the terminal, so it is
+// forwarded: this is the existing termination test, repeated for the count.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_sent_by_another_process_is_forwarded_once() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let (ready, count) = (sb.path("ready"), sb.path("count"));
+    let plan = sh(&counting_harness(&count, &ready));
+    let sender = std::thread::spawn({
+        let ready = ready.clone();
+        move || {
+            wait_for(&ready);
+            send_to_self(rustix::process::Signal::INT);
+        }
+    });
+    assert_eq!(sb.run_ok(plan, None), 0);
+    sender.join().unwrap();
+    assert_eq!(fs::read_to_string(&count).unwrap().lines().count(), 1);
+}

@@ -1,0 +1,1098 @@
+// Some of these tests run `/bin/sh`; on Windows only the pure ones apply.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
+use super::*;
+use kenari_plan::ShadowFile;
+use serde_json::json;
+
+fn owned(rel: &str, content: ShadowContent) -> ShadowFile {
+    ShadowFile {
+        rel: rel.into(),
+        content,
+    }
+}
+
+fn replace(rel: &str, text: &str) -> ShadowFile {
+    owned(
+        rel,
+        ShadowContent::Replace {
+            contents: text.into(),
+        },
+    )
+}
+
+fn spec(real: &Path, files: Vec<ShadowFile>) -> ShadowSpec {
+    ShadowSpec {
+        real: real.to_path_buf(),
+        files,
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    real: PathBuf,
+    root: PathBuf,
+    recovery: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    fs::create_dir(&real).unwrap();
+    let root = dir.path().join("run").join("home");
+    fs::create_dir(dir.path().join("run")).unwrap();
+    let recovery = dir.path().join("state").join("recovery").join("run-1");
+    Fixture {
+        real,
+        root,
+        recovery,
+        _dir: dir,
+    }
+}
+
+fn write_back(f: &Fixture, shadow: &Shadow) -> Vec<Writeback> {
+    shadow.write_back(&f.recovery)
+}
+
+/// The conflict copies of `name` that sit beside it in `dir`, sorted.
+fn conflicts(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let prefix = format!("{name}{CONFLICT_SUFFIX}-");
+    let mut found: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&prefix)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The one conflict copy of `name` in `dir`.
+fn the_conflict(dir: &Path, name: &str) -> PathBuf {
+    let mut all = conflicts(dir, name);
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+fn build(f: &Fixture, files: Vec<ShadowFile>) -> Shadow {
+    build_with(&spec(&f.real, files), &f.root, None, LinkMode::Auto).unwrap()
+}
+
+fn read(p: &Path) -> String {
+    fs::read_to_string(p).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn every_real_entry_is_linked_except_the_owned_file() {
+    let f = fixture();
+    fs::write(f.real.join("auth.json"), "secret").unwrap();
+    fs::write(f.real.join("models.json"), "user models").unwrap();
+    fs::create_dir(f.real.join("sessions")).unwrap();
+    fs::write(f.real.join("sessions/one.jsonl"), "s1").unwrap();
+    let shadow = build(&f, vec![replace("models.json", "{\"kenari\":true}")]);
+
+    let auth = f.root.join("auth.json");
+    assert!(fs::symlink_metadata(&auth)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read_link(&auth).unwrap(), f.real.join("auth.json"));
+    assert_eq!(read(&auth), "secret");
+    let sessions = f.root.join("sessions");
+    assert!(fs::symlink_metadata(&sessions)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(read(&sessions.join("one.jsonl")), "s1");
+    // The owned file is a regular file with the plan's content; the user's file is
+    // not touched.
+    let models = f.root.join("models.json");
+    assert!(fs::symlink_metadata(&models).unwrap().file_type().is_file());
+    assert_eq!(read(&models), "{\"kenari\":true}");
+    assert_eq!(read(&f.real.join("models.json")), "user models");
+    assert_eq!(shadow.path(), f.root);
+}
+
+#[cfg(unix)]
+#[test]
+fn owned_files_and_the_home_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    build(
+        &f,
+        vec![replace("a.json", "{}"), replace("deep/er/b.json", "{}")],
+    );
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&f.root), 0o700);
+    assert_eq!(mode(&f.root.join("a.json")), 0o600);
+    assert_eq!(mode(&f.root.join("deep/er/b.json")), 0o600);
+}
+
+#[test]
+fn a_missing_real_home_gives_a_shadow_with_only_the_owned_files() {
+    let f = fixture();
+    let real = f.real.join("not-yet");
+    let shadow = build_with(
+        &spec(&real, vec![replace("a/b.json", "x")]),
+        &f.root,
+        None,
+        LinkMode::Auto,
+    )
+    .unwrap();
+    assert_eq!(read(&f.root.join("a/b.json")), "x");
+    assert!(write_back(&f, &shadow).is_empty());
+    assert!(!real.exists(), "nothing to save, so nothing is created");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_nested_owned_file_keeps_the_rest_of_the_users_directory_visible() {
+    let f = fixture();
+    let providers = f.real.join("config/custom_providers");
+    fs::create_dir_all(&providers).unwrap();
+    fs::write(providers.join("mine.json"), "mine").unwrap();
+    fs::write(providers.join("kenari.json"), "old kenari").unwrap();
+    fs::write(f.real.join("config/other.yaml"), "o").unwrap();
+    fs::write(f.real.join("top.txt"), "t").unwrap();
+    build(
+        &f,
+        vec![replace("config/custom_providers/kenari.json", "new kenari")],
+    );
+
+    // `config` and `custom_providers` are real directories in the shadow ...
+    for dir in ["config", "config/custom_providers"] {
+        let meta = fs::symlink_metadata(f.root.join(dir)).unwrap();
+        assert!(meta.is_dir() && !meta.file_type().is_symlink(), "{dir}");
+    }
+    // ... holding links to everything else the user has there.
+    assert_eq!(read(&f.root.join("config/other.yaml")), "o");
+    assert_eq!(
+        read(&f.root.join("config/custom_providers/mine.json")),
+        "mine"
+    );
+    assert!(
+        fs::symlink_metadata(f.root.join("config/custom_providers/mine.json"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        read(&f.root.join("config/custom_providers/kenari.json")),
+        "new kenari"
+    );
+    assert_eq!(read(&providers.join("kenari.json")), "old kenari");
+    assert!(fs::symlink_metadata(f.root.join("top.txt"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_nested_owned_file_works_when_the_user_has_no_such_directory() {
+    let f = fixture();
+    fs::write(f.real.join("x"), "x").unwrap();
+    build(&f, vec![replace("config/k.json", "k")]);
+    assert_eq!(read(&f.root.join("config/k.json")), "k");
+    assert_eq!(read(&f.root.join("x")), "x");
+}
+
+// A file sitting where the plan needs a directory would otherwise be linked in
+// and make the owned file's parent a symlink to a file.
+#[cfg(unix)]
+#[test]
+fn an_owned_file_wins_over_a_user_file_that_blocks_its_directory() {
+    let f = fixture();
+    fs::write(f.real.join("config"), "i am a file").unwrap();
+    build(&f, vec![replace("config/k.json", "k")]);
+    assert_eq!(read(&f.root.join("config/k.json")), "k");
+    assert_eq!(read(&f.real.join("config")), "i am a file");
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_applies_edits_to_the_users_file_and_leaves_that_file_alone() {
+    let f = fixture();
+    fs::write(
+        f.real.join("models.json"),
+        r#"{"providers":{"mine":{"u":1}},"theme":"dark"}"#,
+    )
+    .unwrap();
+    build(
+        &f,
+        vec![owned(
+            "models.json",
+            ShadowContent::Merge {
+                format: Format::Json,
+                edits: vec![Edit::Set {
+                    pointer: "/providers/kenari".into(),
+                    value: json!({"u": 2}),
+                }],
+            },
+        )],
+    );
+    let merged: Value = serde_json::from_str(&read(&f.root.join("models.json"))).unwrap();
+    assert_eq!(
+        merged,
+        json!({"providers": {"mine": {"u": 1}, "kenari": {"u": 2}}, "theme": "dark"})
+    );
+    assert_eq!(
+        read(&f.real.join("models.json")),
+        r#"{"providers":{"mine":{"u":1}},"theme":"dark"}"#
+    );
+}
+
+#[test]
+fn merge_starts_from_an_empty_document_when_the_file_is_missing_or_blank() {
+    let f = fixture();
+    fs::write(f.real.join("blank.json"), "  \n").unwrap();
+    let edit = |p: &str| ShadowContent::Merge {
+        format: Format::Json,
+        edits: vec![Edit::Set {
+            pointer: p.into(),
+            value: json!(1),
+        }],
+    };
+    build(
+        &f,
+        vec![
+            owned("missing.json", edit("/a")),
+            owned("blank.json", edit("/b")),
+        ],
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&read(&f.root.join("missing.json"))).unwrap(),
+        json!({"a": 1})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&read(&f.root.join("blank.json"))).unwrap(),
+        json!({"b": 1})
+    );
+}
+
+#[test]
+fn merge_refuses_a_file_it_cannot_parse_and_says_what_to_do() {
+    let f = fixture();
+    fs::write(f.real.join("models.json"), "{ not json").unwrap();
+    let content = ShadowContent::Merge {
+        format: Format::Json,
+        edits: vec![],
+    };
+    let err = build_with(
+        &spec(&f.real, vec![owned("models.json", content)]),
+        &f.root,
+        None,
+        LinkMode::Auto,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("models.json") && err.contains("Fix or move"),
+        "{err}"
+    );
+    assert_eq!(read(&f.real.join("models.json")), "{ not json");
+}
+
+#[test]
+fn shell_append_sources_the_real_file_when_it_exists() {
+    let f = fixture();
+    fs::write(f.real.join("crushrc"), "export A=1\n").unwrap();
+    build(
+        &f,
+        vec![
+            owned(
+                "crushrc",
+                ShadowContent::ShellAppend {
+                    append: "export KENARI=1".into(),
+                },
+            ),
+            owned(
+                "fresh",
+                ShadowContent::ShellAppend {
+                    append: "export KENARI=2\n".into(),
+                },
+            ),
+        ],
+    );
+    assert_eq!(
+        read(&f.root.join("crushrc")),
+        format!(
+            "source '{}'\nexport KENARI=1\n",
+            f.real.join("crushrc").display()
+        )
+    );
+    assert_eq!(read(&f.root.join("fresh")), "export KENARI=2\n");
+}
+
+#[test]
+fn shell_append_quotes_a_path_with_a_single_quote() {
+    let dir = tempfile::tempdir().unwrap();
+    let odd = dir.path().join("it's here");
+    fs::create_dir(&odd).unwrap();
+    fs::write(odd.join("rc"), "").unwrap();
+    let text = shell_append(&odd.join("rc"), "x\n");
+    assert!(
+        text.starts_with(&format!(
+            "source '{}/it'\\''s here/rc'\n",
+            dir.path().display()
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_key_placeholder_is_filled_in_owned_files_and_needs_a_key() {
+    let f = fixture();
+    let files = || {
+        vec![replace(
+            "a.json",
+            &format!("{{\"k\":\"{}\"}}", kenari_plan::KEY_PLACEHOLDER),
+        )]
+    };
+    let err = build_with(&spec(&f.real, files()), &f.root, None, LinkMode::Auto).unwrap_err();
+    assert!(matches!(err, Error::LoginRequired), "{err}");
+    fs::remove_dir_all(&f.root).ok();
+    build_with(
+        &spec(&f.real, files()),
+        &f.root,
+        Some("kn-abcdefghijklmnop"),
+        LinkMode::Auto,
+    )
+    .unwrap();
+    assert_eq!(
+        read(&f.root.join("a.json")),
+        "{\"k\":\"kn-abcdefghijklmnop\"}"
+    );
+}
+
+#[test]
+fn bad_owned_paths_are_rejected_before_anything_is_created() {
+    let f = fixture();
+    for rel in ["", "/etc/passwd", "../escape", "a/../../b", "./"] {
+        let err = build_with(
+            &spec(&f.real, vec![replace(rel, "x")]),
+            &f.root,
+            None,
+            LinkMode::Auto,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("not a path inside"), "{rel:?}: {err}");
+    }
+    let dup = build_with(
+        &spec(&f.real, vec![replace("a", "1"), replace("a", "2")]),
+        &f.root,
+        None,
+        LinkMode::Auto,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(dup.contains("twice"), "{dup}");
+    let both = build_with(
+        &spec(&f.real, vec![replace("a", "1"), replace("a/b", "2")]),
+        &f.root,
+        None,
+        LinkMode::Auto,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(both.contains("both as a file and as a directory"), "{both}");
+    assert!(!f.root.exists());
+}
+
+// ---- write-back ----
+
+/// What an atomic save does: write a temp file, rename it over the link.
+#[cfg(unix)]
+fn atomic_save(shadow_file: &Path, content: &str) {
+    let tmp = shadow_file.with_extension("tmp");
+    fs::write(&tmp, content).unwrap();
+    fs::rename(&tmp, shadow_file).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_replaced_by_a_file_is_copied_back_when_the_real_file_is_unchanged() {
+    let f = fixture();
+    fs::write(f.real.join("auth.json"), "old").unwrap();
+    let shadow = build(&f, vec![]);
+    atomic_save(&f.root.join("auth.json"), "refreshed token");
+    let outcome = write_back(&f, &shadow);
+    assert_eq!(
+        outcome,
+        vec![Writeback::Restored {
+            rel: "auth.json".into()
+        }]
+    );
+    assert_eq!(read(&f.real.join("auth.json")), "refreshed token");
+    assert!(conflicts(&f.real, "auth.json").is_empty());
+    // No temp file is left behind in the user's directory.
+    let names: Vec<_> = fs::read_dir(&f.real)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![OsString::from("auth.json")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_real_file_is_kept_and_the_session_version_saved_beside_it() {
+    let f = fixture();
+    fs::write(f.real.join("auth.json"), "old").unwrap();
+    let shadow = build(&f, vec![]);
+    atomic_save(&f.root.join("auth.json"), "session");
+    fs::write(f.real.join("auth.json"), "edited meanwhile").unwrap();
+    let outcome = write_back(&f, &shadow);
+    let saved = the_conflict(&f.real, "auth.json");
+    assert_eq!(
+        outcome,
+        vec![Writeback::Conflict {
+            rel: "auth.json".into(),
+            real: f.real.join("auth.json"),
+            saved: saved.clone(),
+        }]
+    );
+    assert_eq!(read(&f.real.join("auth.json")), "edited meanwhile");
+    assert_eq!(read(&saved), "session");
+    let warning = outcome[0].warning().unwrap();
+    assert!(warning.contains(&saved.display().to_string()), "{warning}");
+    // `<name>.kenari-conflict-<utc time>`, so a second conflict has a name of its own.
+    let name = saved.file_name().unwrap().to_string_lossy().into_owned();
+    let stamp = name.strip_prefix("auth.json.kenari-conflict-").unwrap();
+    assert!(
+        stamp.len() == 16 && stamp.ends_with('Z') && stamp.as_bytes()[8] == b'T',
+        "{stamp}"
+    );
+}
+
+// The content hash is what catches an edit that keeps the length and lands inside
+// the filesystem's timestamp granularity.
+#[cfg(unix)]
+#[test]
+fn a_same_length_edit_in_the_same_tick_still_counts_as_changed() {
+    let f = fixture();
+    let real = f.real.join("a.json");
+    fs::write(&real, "aaaa").unwrap();
+    let shadow = build(&f, vec![]);
+    let mtime = fs::metadata(&real).unwrap().modified().unwrap();
+    atomic_save(&f.root.join("a.json"), "session");
+    fs::write(&real, "bbbb").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&real)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    assert!(matches!(
+        write_back(&f, &shadow)[0],
+        Writeback::Conflict { .. }
+    ));
+    assert_eq!(read(&real), "bbbb");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_real_file_deleted_during_the_session_is_not_resurrected_over_the_users_choice() {
+    let f = fixture();
+    fs::write(f.real.join("a.json"), "old").unwrap();
+    let shadow = build(&f, vec![]);
+    atomic_save(&f.root.join("a.json"), "session");
+    fs::remove_file(f.real.join("a.json")).unwrap();
+    assert!(matches!(
+        write_back(&f, &shadow)[0],
+        Writeback::Conflict { .. }
+    ));
+    assert!(!f.real.join("a.json").exists());
+    assert_eq!(read(&the_conflict(&f.real, "a.json")), "session");
+}
+
+#[cfg(unix)]
+#[test]
+fn writing_through_the_link_needs_no_write_back() {
+    let f = fixture();
+    fs::write(f.real.join("a.json"), "old").unwrap();
+    let shadow = build(&f, vec![]);
+    fs::write(f.root.join("a.json"), "in place").unwrap();
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("a.json")), "in place");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unchanged_session_writes_nothing_back() {
+    let f = fixture();
+    fs::write(f.real.join("a.json"), "old").unwrap();
+    fs::create_dir(f.real.join("dir")).unwrap();
+    let shadow = build(&f, vec![replace("owned.json", "x")]);
+    assert!(write_back(&f, &shadow).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn owned_files_are_never_written_back_even_when_the_session_rewrites_them() {
+    let f = fixture();
+    fs::write(f.real.join("models.json"), "user").unwrap();
+    let shadow = build(&f, vec![replace("models.json", "kenari block")]);
+    fs::write(f.root.join("models.json"), "session rewrote it").unwrap();
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("models.json")), "user");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_the_session_creates_is_saved_to_the_real_home() {
+    let f = fixture();
+    fs::write(f.real.join("x"), "x").unwrap();
+    let shadow = build(&f, vec![]);
+    fs::write(f.root.join("auth.json"), "first login").unwrap();
+    fs::create_dir(f.root.join("sessions")).unwrap();
+    fs::write(f.root.join("sessions/s1.jsonl"), "line").unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert_eq!(
+        outcome,
+        vec![
+            Writeback::Created {
+                rel: "auth.json".into()
+            },
+            Writeback::Created {
+                rel: "sessions".into()
+            }
+        ]
+    );
+    assert_eq!(read(&f.real.join("auth.json")), "first login");
+    assert_eq!(read(&f.real.join("sessions/s1.jsonl")), "line");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_file_is_a_conflict_when_the_real_home_grew_the_same_name_meanwhile() {
+    let f = fixture();
+    let shadow = build(&f, vec![]);
+    fs::write(f.root.join("auth.json"), "session").unwrap();
+    fs::write(f.real.join("auth.json"), "other process").unwrap();
+    assert!(matches!(
+        write_back(&f, &shadow)[0],
+        Writeback::Conflict { .. }
+    ));
+    assert_eq!(read(&f.real.join("auth.json")), "other process");
+    assert_eq!(read(&the_conflict(&f.real, "auth.json")), "session");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_real_home_is_created_when_the_session_made_something_to_keep() {
+    let f = fixture();
+    let real = f.real.join("later");
+    let shadow = build_with(
+        &spec(&real, vec![replace("models.json", "k")]),
+        &f.root,
+        None,
+        LinkMode::Auto,
+    )
+    .unwrap();
+    fs::write(f.root.join("auth.json"), "login").unwrap();
+    assert_eq!(
+        write_back(&f, &shadow),
+        vec![Writeback::Created {
+            rel: "auth.json".into()
+        }]
+    );
+    assert_eq!(read(&real.join("auth.json")), "login");
+    assert!(
+        !real.join("models.json").exists(),
+        "owned files stay in the shadow"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn write_back_reaches_into_directories_made_for_nested_owned_files() {
+    let f = fixture();
+    fs::create_dir_all(f.real.join("config")).unwrap();
+    fs::write(f.real.join("config/settings.toml"), "old").unwrap();
+    let shadow = build(&f, vec![replace("config/providers/kenari.json", "k")]);
+    atomic_save(&f.root.join("config/settings.toml"), "saved by harness");
+    fs::write(f.root.join("config/new.txt"), "n").unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert_eq!(
+        outcome,
+        vec![
+            Writeback::Created {
+                rel: "config/new.txt".into()
+            },
+            Writeback::Restored {
+                rel: "config/settings.toml".into()
+            },
+        ]
+    );
+    assert_eq!(
+        read(&f.real.join("config/settings.toml")),
+        "saved by harness"
+    );
+    assert_eq!(read(&f.real.join("config/new.txt")), "n");
+    assert!(
+        !f.real.join("config/providers").exists(),
+        "an empty directory made for an owned file is not saved"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_directory_replaced_by_a_real_one_is_never_merged_silently() {
+    let f = fixture();
+    fs::create_dir(f.real.join("sessions")).unwrap();
+    fs::write(f.real.join("sessions/old"), "old").unwrap();
+    let shadow = build(&f, vec![]);
+    fs::remove_file(f.root.join("sessions")).unwrap();
+    fs::create_dir(f.root.join("sessions")).unwrap();
+    fs::write(f.root.join("sessions/new"), "new").unwrap();
+    assert!(matches!(
+        write_back(&f, &shadow)[0],
+        Writeback::Conflict { .. }
+    ));
+    assert_eq!(read(&f.real.join("sessions/old")), "old");
+    assert!(!f.real.join("sessions/new").exists());
+    assert_eq!(read(&the_conflict(&f.real, "sessions").join("new")), "new");
+}
+
+// A dotfiles setup keeps the real file as a link into a repository. Replacing the
+// link would quietly detach it.
+#[cfg(unix)]
+#[test]
+fn write_back_goes_through_a_symlink_the_user_keeps_in_their_home() {
+    let f = fixture();
+    let repo = f.real.parent().unwrap().join("dotfiles");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("auth.json"), "old").unwrap();
+    std::os::unix::fs::symlink(repo.join("auth.json"), f.real.join("auth.json")).unwrap();
+    let shadow = build(&f, vec![]);
+    atomic_save(&f.root.join("auth.json"), "new");
+    assert!(matches!(
+        write_back(&f, &shadow)[0],
+        Writeback::Restored { .. }
+    ));
+    assert!(fs::symlink_metadata(f.real.join("auth.json"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(read(&repo.join("auth.json")), "new");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_back_is_reported_not_swallowed() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    fs::write(f.real.join("a.json"), "old").unwrap();
+    let shadow = build(&f, vec![]);
+    atomic_save(&f.root.join("a.json"), "session");
+    fs::set_permissions(&f.real, fs::Permissions::from_mode(0o500)).unwrap();
+    let outcome = write_back(&f, &shadow);
+    fs::set_permissions(&f.real, fs::Permissions::from_mode(0o700)).unwrap();
+    if let Writeback::Failed { .. } = &outcome[0] {
+        assert!(outcome[0].warning().unwrap().contains("could not save"));
+    } else {
+        // Running as root ignores directory permissions.
+        assert!(
+            matches!(outcome[0], Writeback::Restored { .. }),
+            "{outcome:?}"
+        );
+    }
+}
+
+// What Windows does when symlinks are refused: files are copies, so "replaced by
+// a file" is not the signal. A copy that differs from what was copied is.
+#[cfg(unix)]
+#[test]
+fn copied_files_are_written_back_only_when_the_session_changed_them() {
+    let f = fixture();
+    fs::write(f.real.join("same.json"), "same").unwrap();
+    fs::write(f.real.join("edited.json"), "old").unwrap();
+    fs::write(f.real.join("raced.json"), "old").unwrap();
+    fs::create_dir(f.real.join("dir")).unwrap();
+    let shadow = build_with(&spec(&f.real, vec![]), &f.root, None, LinkMode::CopyFiles).unwrap();
+    assert!(fs::symlink_metadata(f.root.join("same.json"))
+        .unwrap()
+        .file_type()
+        .is_file());
+    assert!(
+        fs::symlink_metadata(f.root.join("dir"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "directories stay links"
+    );
+    fs::write(f.root.join("edited.json"), "new").unwrap();
+    fs::write(f.root.join("raced.json"), "session").unwrap();
+    fs::write(f.real.join("raced.json"), "meanwhile").unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert_eq!(read(&f.real.join("same.json")), "same");
+    assert_eq!(read(&f.real.join("edited.json")), "new");
+    assert_eq!(read(&f.real.join("raced.json")), "meanwhile");
+    assert_eq!(read(&the_conflict(&f.real, "raced.json")), "session");
+    assert_eq!(outcome.len(), 2, "{outcome:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_directory_replaced_by_a_file_is_a_conflict_not_a_failed_rename() {
+    let f = fixture();
+    fs::create_dir(f.real.join("sessions")).unwrap();
+    let shadow = build(&f, vec![]);
+    fs::remove_file(f.root.join("sessions")).unwrap();
+    fs::write(f.root.join("sessions"), "now a file").unwrap();
+    assert!(matches!(
+        write_back(&f, &shadow)[0],
+        Writeback::Conflict { .. }
+    ));
+    assert!(f.real.join("sessions").is_dir());
+    assert_eq!(read(&the_conflict(&f.real, "sessions")), "now a file");
+}
+
+// Copying a fifo would block forever, and a socket is not state.
+#[cfg(unix)]
+#[test]
+fn special_files_the_session_creates_are_ignored() {
+    let f = fixture();
+    let shadow = build(&f, vec![]);
+    let made = std::process::Command::new("mkfifo")
+        .arg(f.root.join("pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert!(write_back(&f, &shadow).is_empty());
+    assert!(!f.real.join("pipe").exists());
+}
+
+// R10 (Astra exec 7): a second conflict used to delete the first one, which could be
+// unresolved work. Existing conflict files and directories are the user's data now.
+#[cfg(unix)]
+#[test]
+fn an_existing_conflict_file_is_never_replaced_by_a_newer_one() {
+    let f = fixture();
+    fs::write(f.real.join("a"), "old").unwrap();
+    let earlier = f.real.join("a.kenari-conflict");
+    fs::write(&earlier, "from an earlier kenari").unwrap();
+    // A conflict of this very second, as two sessions ending together would make.
+    let stamp = time::OffsetDateTime::now_utc()
+        .format(time::macros::format_description!(
+            "[year][month][day]T[hour][minute][second]Z"
+        ))
+        .unwrap();
+    let same_second = f.real.join(format!("a.kenari-conflict-{stamp}"));
+    fs::write(&same_second, "an unresolved session").unwrap();
+    let shadow = build(&f, vec![]);
+    atomic_save(&f.root.join("a"), "this session");
+    fs::write(f.real.join("a"), "edited").unwrap();
+    assert!(matches!(
+        write_back(&f, &shadow)[0],
+        Writeback::Conflict { .. }
+    ));
+    assert_eq!(read(&earlier), "from an earlier kenari");
+    assert_eq!(read(&same_second), "an unresolved session");
+    let ours: Vec<PathBuf> = conflicts(&f.real, "a")
+        .into_iter()
+        .filter(|p| *p != same_second)
+        .collect();
+    assert_eq!(ours.len(), 1, "{ours:?}");
+    assert_eq!(read(&ours[0]), "this session");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_existing_conflict_directory_is_never_replaced_either() {
+    let f = fixture();
+    fs::create_dir(f.real.join("sessions")).unwrap();
+    let earlier = f.real.join("sessions.kenari-conflict");
+    fs::create_dir(&earlier).unwrap();
+    fs::write(earlier.join("precious"), "kept").unwrap();
+    let shadow = build(&f, vec![]);
+    fs::remove_file(f.root.join("sessions")).unwrap();
+    fs::create_dir(f.root.join("sessions")).unwrap();
+    fs::write(f.root.join("sessions/new"), "new").unwrap();
+    assert!(matches!(
+        write_back(&f, &shadow)[0],
+        Writeback::Conflict { .. }
+    ));
+    assert_eq!(read(&earlier.join("precious")), "kept");
+    assert_eq!(read(&the_conflict(&f.real, "sessions").join("new")), "new");
+}
+
+// ---- R10: what cannot be written back is recovered ----
+
+/// A real home that cannot be created: below a regular file.
+#[cfg(unix)]
+fn home_below_a_file(f: &Fixture) -> PathBuf {
+    let blocker = f.real.parent().unwrap().join("blocker");
+    fs::write(&blocker, "x").unwrap();
+    blocker.join("home")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_back_copies_the_session_file_to_the_recovery_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    let real = home_below_a_file(&f);
+    let shadow = build_with(&spec(&real, vec![]), &f.root, None, LinkMode::Auto).unwrap();
+    fs::write(f.root.join("auth.json"), "refreshed login").unwrap();
+    fs::create_dir(f.root.join("sessions")).unwrap();
+    fs::write(f.root.join("sessions/s1.jsonl"), "work").unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert_eq!(outcome.len(), 2, "{outcome:?}");
+    for one in &outcome {
+        let Writeback::Failed {
+            recovery: Recovery::Copied(copy),
+            ..
+        } = one
+        else {
+            panic!("{one:?}")
+        };
+        assert!(copy.starts_with(&f.recovery), "{copy:?}");
+        assert!(!one.needs_the_home_kept());
+        let warning = one.warning().unwrap();
+        assert!(warning.contains(&copy.display().to_string()), "{warning}");
+    }
+    assert_eq!(read(&f.recovery.join("auth.json")), "refreshed login");
+    assert_eq!(read(&f.recovery.join("sessions/s1.jsonl")), "work");
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&f.recovery.join("auth.json")), 0o600);
+    assert_eq!(mode(&f.recovery), 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn when_the_recovery_copy_fails_too_the_outcome_says_the_home_must_be_kept() {
+    let f = fixture();
+    let real = home_below_a_file(&f);
+    let shadow = build_with(&spec(&real, vec![]), &f.root, None, LinkMode::Auto).unwrap();
+    fs::write(f.root.join("auth.json"), "login").unwrap();
+    let blocked = f.real.parent().unwrap().join("blocker").join("recovery");
+    let outcome = shadow.write_back(&blocked);
+    assert!(outcome[0].needs_the_home_kept(), "{outcome:?}");
+    let warning = outcome[0].warning().unwrap();
+    assert!(warning.contains("temporary home is kept"), "{warning}");
+    assert!(
+        warning.contains(&f.root.join("auth.json").display().to_string()),
+        "{warning}"
+    );
+}
+
+#[test]
+fn warnings_exist_only_for_outcomes_that_need_attention() {
+    assert_eq!(Writeback::Restored { rel: "a".into() }.warning(), None);
+    assert_eq!(Writeback::Created { rel: "a".into() }.warning(), None);
+    let failed = Writeback::Failed {
+        rel: "a".into(),
+        real: "/r/a".into(),
+        shadow: "/run/home/a".into(),
+        message: "disk full".into(),
+        recovery: Recovery::Copied("/state/recovery/x/a".into()),
+    };
+    let text = failed.warning().unwrap();
+    assert!(
+        text.contains("/r/a") && text.contains("disk full") && text.contains("/state/recovery/x/a"),
+        "{text}"
+    );
+    assert!(text.contains("copy it over"), "it says what to do: {text}");
+}
+
+// ---- merges through the real editors ----
+
+#[test]
+fn a_json_merge_keeps_the_users_keys_and_adds_ours() {
+    let f = fixture();
+    fs::write(
+        f.real.join("models.json"),
+        r#"{"providers": {"mine": {"url": "u"}}, "theme": "dark"}"#,
+    )
+    .unwrap();
+    build(
+        &f,
+        vec![owned(
+            "models.json",
+            ShadowContent::Merge {
+                format: Format::Json,
+                edits: vec![Edit::Merge {
+                    pointer: "/providers".into(),
+                    value: json!({"kenari": {"baseUrl": "https://kenari.id/v1"}}),
+                }],
+            },
+        )],
+    );
+    let doc: Value = serde_json::from_str(&read(&f.root.join("models.json"))).unwrap();
+    assert_eq!(
+        doc,
+        json!({"providers": {"mine": {"url": "u"}, "kenari": {"baseUrl": "https://kenari.id/v1"}}, "theme": "dark"})
+    );
+    assert_eq!(
+        read(&f.real.join("models.json")),
+        r#"{"providers": {"mine": {"url": "u"}}, "theme": "dark"}"#,
+        "the user's file is not touched"
+    );
+}
+
+#[test]
+fn a_jsonc_merge_reads_comments_and_trailing_commas() {
+    let f = fixture();
+    fs::write(
+        f.real.join("opencode.jsonc"),
+        "{\n  // my editor settings\n  \"theme\": \"dark\",\n}\n",
+    )
+    .unwrap();
+    build(
+        &f,
+        vec![owned(
+            "opencode.jsonc",
+            ShadowContent::Merge {
+                format: Format::Jsonc,
+                edits: vec![Edit::Set {
+                    pointer: "/provider/kenari".into(),
+                    value: json!({"name": "Kenari"}),
+                }],
+            },
+        )],
+    );
+    let doc = kenari_edit::parse(Format::Jsonc, &read(&f.root.join("opencode.jsonc"))).unwrap();
+    assert_eq!(
+        doc,
+        json!({"theme": "dark", "provider": {"kenari": {"name": "Kenari"}}})
+    );
+}
+
+#[test]
+fn a_toml_merge_goes_through_the_toml_codec() {
+    let f = fixture();
+    fs::write(
+        f.real.join("config.toml"),
+        "model = \"gpt\"\n[projects.\"/x\"]\ntrust_level = \"trusted\"\n",
+    )
+    .unwrap();
+    build(
+        &f,
+        vec![owned(
+            "config.toml",
+            ShadowContent::Merge {
+                format: Format::Toml,
+                edits: vec![
+                    Edit::Set {
+                        pointer: "/model".into(),
+                        value: json!("glm-5"),
+                    },
+                    Edit::Merge {
+                        pointer: "/model_providers/kenari".into(),
+                        value: json!({"name": "Kenari", "base_url": "https://kenari.id/v1"}),
+                    },
+                ],
+            },
+        )],
+    );
+    let text = read(&f.root.join("config.toml"));
+    let doc = kenari_edit::parse(Format::Toml, &text).unwrap();
+    assert_eq!(doc["model"], "glm-5");
+    assert_eq!(
+        doc["model_providers"]["kenari"]["base_url"],
+        "https://kenari.id/v1"
+    );
+    assert_eq!(doc["projects"]["/x"]["trust_level"], "trusted", "{text}");
+    assert!(
+        text.contains("[model_providers.kenari]") || text.contains("model_providers"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_merge_edit_that_cannot_apply_names_the_file_and_the_pointer() {
+    let f = fixture();
+    fs::write(f.real.join("c.json"), r#"{"a": 5}"#).unwrap();
+    let err = build_with(
+        &spec(
+            &f.real,
+            vec![owned(
+                "c.json",
+                ShadowContent::Merge {
+                    format: Format::Json,
+                    edits: vec![Edit::Merge {
+                        pointer: "/a".into(),
+                        value: json!(5),
+                    }],
+                },
+            )],
+        ),
+        &f.root,
+        None,
+        LinkMode::Auto,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("c.json") && err.contains("/a"), "{err}");
+    assert!(err.contains("run the command again"), "{err}");
+}
+
+#[test]
+fn a_parse_error_in_a_merged_file_never_echoes_a_key() {
+    let f = fixture();
+    let key = "kn-abcdef1234567890abcd";
+    fs::write(f.real.join("c.toml"), format!("token = {key}\n")).unwrap();
+    let err = build_with(
+        &spec(
+            &f.real,
+            vec![owned(
+                "c.toml",
+                ShadowContent::Merge {
+                    format: Format::Toml,
+                    edits: vec![],
+                },
+            )],
+        ),
+        &f.root,
+        None,
+        LinkMode::Auto,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(!err.contains(key), "{err}");
+}
+
+// ---- Windows: directories are junctions, which need no privilege (Fable exec, minor) ----
+//
+// These run on the Windows runner once CI is live; nothing here can be exercised on
+// Linux or macOS.
+
+#[cfg(windows)]
+#[test]
+fn a_directory_is_mirrored_as_a_junction_and_the_write_back_leaves_it_alone() {
+    let f = fixture();
+    fs::create_dir(f.real.join("sessions")).unwrap();
+    fs::write(f.real.join("sessions").join("one.jsonl"), "1").unwrap();
+    let shadow = build(&f, vec![replace("models.json", "k")]);
+    let linked = f.root.join("sessions");
+    assert!(
+        junction::exists(&linked).unwrap(),
+        "a directory is a junction"
+    );
+    // Writing through the junction lands in the real directory, so there is nothing to
+    // write back, and the junction itself is not mistaken for a new directory.
+    fs::write(linked.join("two.jsonl"), "2").unwrap();
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("sessions").join("two.jsonl")), "2");
+}
+
+#[cfg(windows)]
+#[test]
+fn files_are_symlinks_or_copies_and_a_changed_copy_is_written_back() {
+    let f = fixture();
+    fs::write(f.real.join("auth.json"), "old").unwrap();
+    let shadow = build_with(&spec(&f.real, vec![]), &f.root, None, LinkMode::CopyFiles).unwrap();
+    fs::write(f.root.join("auth.json"), "new").unwrap();
+    assert!(matches!(
+        write_back(&f, &shadow)[0],
+        Writeback::Restored { .. }
+    ));
+    assert_eq!(read(&f.real.join("auth.json")), "new");
+}
