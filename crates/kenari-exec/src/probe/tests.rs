@@ -436,9 +436,13 @@ fn a_missing_program_is_a_spawn_failure_naming_the_io_error() {
     }
 }
 
-// Fable exec 1, Astra exec 2: only Windows can show that std quotes batch arguments
-// itself, so this runs on the Windows runner. The path has a space, and the arguments
-// carry `&`, `>`, a percent expansion and an empty string.
+// Fable exec 1, Astra exec 2, R30 (A7): only Windows can show that std quotes batch
+// arguments itself, so this runs on the Windows runner (still `cfg(windows)`; CI runs it
+// once the workflows are enabled). It asserts what the earlier version of this test did
+// not: the launch succeeds (an error is a failure, not an excuse), the script exits 0,
+// and every argument is read back exactly, including an empty one, `&`, `>`, `%` and a
+// path with spaces. The script copies each argument into a quoted `set` and prints it
+// through delayed expansion, so the script's own parsing cannot hide or add a problem.
 #[cfg(windows)]
 #[test]
 fn a_cmd_shim_in_a_spaced_directory_gets_metacharacters_as_plain_text() {
@@ -448,20 +452,42 @@ fn a_cmd_shim_in_a_spaced_directory_gets_metacharacters_as_plain_text() {
     let script = spaced.join("probe.cmd");
     std::fs::write(
         &script,
-        "@echo off\r\necho GOT [%1] [%2] [%3]\r\nexit /b 7\r\n",
+        concat!(
+            "@echo off\r\n",
+            "setlocal EnableDelayedExpansion\r\n",
+            "set \"a1=%~1\"\r\n",
+            "set \"a2=%~2\"\r\n",
+            "set \"a3=%~3\"\r\n",
+            "set \"a4=%~4\"\r\n",
+            "set \"a5=%~5\"\r\n",
+            "echo [!a1!]\r\n",
+            "echo [!a2!]\r\n",
+            "echo [!a3!]\r\n",
+            "echo [!a4!]\r\n",
+            "echo [!a5!]\r\n",
+            "exit /b 0\r\n",
+        ),
     )
     .unwrap();
     let marker = dir.path().join("marker");
     let injected = format!("x&echo hacked>{}", marker.display());
-    let target = SpawnTarget::new(
-        &script,
-        [injected, "50%".to_string(), "a b".to_string()].map(OsString::from),
-    );
-    let out = run_with_timeout(&target, &process_env(), Duration::from_secs(20));
-    // std refuses batch arguments it cannot make safe, which is also fine: what must
-    // not happen is the second command running.
+    let args = [injected.as_str(), ">redirected.txt", "50%", "", "a b"];
+    let target = SpawnTarget::new(&script, args.map(OsString::from));
+    let out = run_with_timeout(&target, &process_env(), Duration::from_secs(20))
+        .expect("the batch file must launch: a spaced path and these arguments are valid");
     assert!(!marker.exists(), "an argument ran as a command");
-    if let Ok(out) = out {
-        assert_eq!(out.status.code(), Some(7));
-    }
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().map(str::trim_end).collect();
+    let expected: Vec<String> = args.iter().map(|a| format!("[{a}]")).collect();
+    assert_eq!(lines, expected, "arguments read back exactly");
+    assert!(
+        !std::path::Path::new("redirected.txt").exists(),
+        "`>` was text, not a redirection"
+    );
 }
