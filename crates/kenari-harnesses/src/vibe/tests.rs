@@ -42,8 +42,7 @@ fn render(model: Value, protocol: Protocol) -> Value {
 }
 
 fn edits(plan: &LaunchPlan) -> Vec<Edit> {
-    let ShadowContent::Merge { format, edits } =
-        &plan.shadow_home.as_ref().unwrap().files[0].content
+    let ShadowContent::Merge { format, edits } = &plan.shadows.first().unwrap().files[0].content
     else {
         panic!("config.toml is merged");
     };
@@ -129,14 +128,17 @@ fn the_plan_gives_vibe_a_shadow_home_the_key_by_name_and_the_active_model_in_the
         plan.env_set,
         [
             ("KENARI_API_KEY".to_string(), EnvValue::Key),
-            ("VIBE_HOME".to_string(), EnvValue::ShadowHome),
+            (
+                "VIBE_HOME".to_string(),
+                EnvValue::ShadowPath(ShadowId("home"))
+            ),
         ]
     );
     assert_eq!(
         set_at(&plan, "/active_model"),
         Some(json!("kenari/claude-fable-5"))
     );
-    let shadow = plan.shadow_home.as_ref().unwrap();
+    let shadow = plan.shadows.first().unwrap();
     assert_eq!(shadow.real, PathBuf::from("/home/u/.vibe"));
     assert_eq!(shadow.files[0].rel, PathBuf::from("config.toml"));
     assert!(render_args(&plan).is_empty());
@@ -147,7 +149,7 @@ fn the_plan_gives_vibe_a_shadow_home_the_key_by_name_and_the_active_model_in_the
 fn the_real_home_follows_the_users_override() {
     let w = with_model(world("rich"), "claude-fable-5").env("VIBE_HOME", "/data/vibe");
     assert_eq!(
-        launch(&w).shadow_home.unwrap().real,
+        launch(&w).shadows.remove(0).real,
         PathBuf::from("/data/vibe")
     );
 }

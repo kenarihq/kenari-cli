@@ -291,7 +291,7 @@ fn the_key_is_in_the_environment_by_name_and_nowhere_else() {
             overlay["provider"]["kenari"]["env"],
             json!(["KENARI_API_KEY"])
         );
-        assert!(plan.temp_files.is_empty() && plan.shadow_home.is_none() && plan.router.is_none());
+        assert!(plan.temp_files.is_empty() && plan.shadows.is_empty() && plan.router.is_none());
         assert!(plan.env_remove.is_empty());
     }
 }

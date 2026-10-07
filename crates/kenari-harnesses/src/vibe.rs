@@ -39,7 +39,7 @@ use serde_json::{json, Map, Value};
 use kenari_plan::{
     Depth, Detection, Edit, EnvValue, Format, Guide, Harness, Kind, LaunchCx, LaunchPlan,
     Lifecycle, Meta, NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe,
-    ShadowContent, ShadowFile, ShadowSpec, SharedCx, Strategy, Tier,
+    ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
 use crate::common::{notice, override_notice, program};
@@ -171,7 +171,7 @@ impl Harness for Vibe {
 
         let mut plan = LaunchPlan::new(program(cx.detection, "vibe"))
             .env(KEY_ENV, EnvValue::Key)
-            .env(HOME_VAR, EnvValue::ShadowHome);
+            .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
         match shared.chosen_model() {
             Some(model) => {
                 // In the shadow config, not the environment: Vibe's environment layer sits
@@ -202,7 +202,8 @@ impl Harness for Vibe {
                 }
             }
         }
-        plan.shadow_home = Some(ShadowSpec {
+        plan.shadows.push(ShadowSpec {
+            id: ShadowId("home"),
             real: real_home(shared, HOME_VAR, HOME_DEFAULT),
             files: vec![ShadowFile {
                 rel: "config.toml".into(),

@@ -36,7 +36,7 @@ use serde_json::{json, Map, Value};
 use kenari_plan::{
     Depth, Detection, Edit, EnvValue, Format, Guide, Harness, Kind, LaunchCx, LaunchPlan,
     Lifecycle, Meta, NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe,
-    ShadowContent, ShadowFile, ShadowSpec, SharedCx, Strategy, Tier,
+    ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
 use crate::common::{notice, program};
@@ -143,8 +143,9 @@ impl Harness for Pi {
             // The only place the key is named: `apiKey` in models.json says
             // `$KENARI_API_KEY`, and the executor fills the variable in.
             .env(KEY_ENV, EnvValue::Key)
-            .env(HOME_VAR, EnvValue::ShadowHome);
-        plan.shadow_home = Some(ShadowSpec {
+            .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
+        plan.shadows.push(ShadowSpec {
+            id: ShadowId("home"),
             real: real_home(shared, HOME_VAR, HOME_DEFAULT),
             files: vec![ShadowFile {
                 rel: "models.json".into(),

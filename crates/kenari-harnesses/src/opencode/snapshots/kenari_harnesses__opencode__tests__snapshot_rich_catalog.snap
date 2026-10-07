@@ -139,7 +139,7 @@ expression: "view(&launch(&w, &[\"run\", \"hi\"]))"
   ],
   "env_remove": [],
   "temp_files": [],
-  "shadow_home": null,
+  "shadows": [],
   "router": null,
   "notices": []
 }

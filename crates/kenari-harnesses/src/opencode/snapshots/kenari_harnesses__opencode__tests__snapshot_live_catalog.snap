@@ -337,7 +337,7 @@ expression: "trimmed(view(&launch(&w, &[])))"
   ],
   "env_remove": [],
   "temp_files": [],
-  "shadow_home": null,
+  "shadows": [],
   "router": null,
   "notices": []
 }

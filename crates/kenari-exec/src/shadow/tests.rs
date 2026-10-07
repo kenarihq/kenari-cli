@@ -23,6 +23,7 @@ fn replace(rel: &str, text: &str) -> ShadowFile {
 
 fn spec(real: &Path, files: Vec<ShadowFile>) -> ShadowSpec {
     ShadowSpec {
+        id: kenari_plan::ShadowId("home"),
         real: real.to_path_buf(),
         files,
     }
@@ -367,6 +368,115 @@ fn the_key_placeholder_is_filled_in_owned_files_and_needs_a_key() {
     assert_eq!(
         read(&f.root.join("a.json")),
         "{\"k\":\"kn-abcdefghijklmnop\"}"
+    );
+}
+
+// R72: only text kenari owns is filled in. A placeholder that is already in the user's own
+// file, or that reaches a Merge or a ShellAppend, stays exactly as written: the executor
+// must never turn somebody's literal text into their key, nor demand a login for it.
+#[test]
+fn a_placeholder_in_the_users_own_file_stays_literal_through_a_merge() {
+    let f = fixture();
+    let placeholder = kenari_plan::KEY_PLACEHOLDER;
+    fs::write(
+        f.real.join("settings.json"),
+        format!("{{\"note\":\"{placeholder}\",\"theme\":\"dark\"}}"),
+    )
+    .unwrap();
+    let merge = || {
+        vec![owned(
+            "settings.json",
+            ShadowContent::Merge {
+                format: Format::Json,
+                edits: vec![Edit::Set {
+                    pointer: "/kenari".into(),
+                    value: json!({"u": 2}),
+                }],
+            },
+        )]
+    };
+    for key in [Some("kn-abcdefghijklmnop"), None] {
+        fs::remove_dir_all(&f.root).ok();
+        build_with(&spec(&f.real, merge()), &f.root, key, LinkMode::Auto)
+            .unwrap_or_else(|e| panic!("key {key:?}: {e}"));
+        let merged: Value = serde_json::from_str(&read(&f.root.join("settings.json"))).unwrap();
+        assert_eq!(merged["note"], placeholder, "key {key:?}");
+        assert_eq!(merged["kenari"], json!({"u": 2}));
+        assert!(
+            !read(&f.root.join("settings.json")).contains("kn-"),
+            "key {key:?}"
+        );
+    }
+}
+
+#[test]
+fn a_placeholder_in_a_merge_edit_or_a_shell_append_is_not_filled_in_either() {
+    let f = fixture();
+    let placeholder = kenari_plan::KEY_PLACEHOLDER;
+    build_with(
+        &spec(
+            &f.real,
+            vec![
+                owned(
+                    "settings.json",
+                    ShadowContent::Merge {
+                        format: Format::Json,
+                        edits: vec![Edit::Set {
+                            pointer: "/k".into(),
+                            value: json!(placeholder),
+                        }],
+                    },
+                ),
+                owned(
+                    "rc",
+                    ShadowContent::ShellAppend {
+                        append: format!("echo {placeholder}"),
+                    },
+                ),
+            ],
+        ),
+        &f.root,
+        Some("kn-abcdefghijklmnop"),
+        LinkMode::Auto,
+    )
+    .unwrap();
+    assert!(read(&f.root.join("settings.json")).contains(placeholder));
+    assert!(read(&f.root.join("rc")).contains(placeholder));
+    for name in ["settings.json", "rc"] {
+        assert!(
+            !read(&f.root.join(name)).contains("kn-abcdefghijklmnop"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_placeholder_in_the_path_a_shell_append_sources_stays_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let placeholder = kenari_plan::KEY_PLACEHOLDER;
+    let real = dir.path().join(format!("home-{placeholder}"));
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("rc"), "export A=1\n").unwrap();
+    let root = dir.path().join("shadow");
+    build_with(
+        &spec(
+            &real,
+            vec![owned(
+                "rc",
+                ShadowContent::ShellAppend {
+                    append: "export K=1".into(),
+                },
+            )],
+        ),
+        &root,
+        Some("kn-abcdefghijklmnop"),
+        LinkMode::Auto,
+    )
+    .unwrap();
+    let text = read(&root.join("rc"));
+    assert!(
+        text.contains(placeholder) && !text.contains("kn-"),
+        "{text}"
     );
 }
 

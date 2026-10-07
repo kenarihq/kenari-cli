@@ -233,11 +233,21 @@ pub const TOKEN: &str = "capability";
 pub const STAND_IN: &str = "stand-in-token";
 pub const RUN_DIR: &str = "/run/kenari/1-ab";
 
+/// A shadow home as assertions read it: `<shadow>` for the single one every harness had
+/// before R63 (id `home`), `<shadow:ID>` for any other.
+fn render_shadow(id: kenari_plan::ShadowId) -> String {
+    match id.0 {
+        "home" => "<shadow>".to_string(),
+        other => format!("<shadow:{other}>"),
+    }
+}
+
 fn render_part(part: &Part) -> String {
     match part {
         Part::Lit(text) => text.clone(),
         Part::TempPath(id) => format!("{RUN_DIR}/{}", id.0),
         Part::TempPathToml(id) => format!("{RUN_DIR}/{}", id.0),
+        Part::ShadowPath(id) => render_shadow(*id),
         Part::RouterUrl { suffix } => format!("{ROUTER}{suffix}"),
         Part::RouterToken => TOKEN.to_string(),
     }
@@ -248,7 +258,7 @@ pub fn render_env(value: &EnvValue) -> String {
         EnvValue::Lit(text) => text.clone(),
         EnvValue::Key => "<key>".to_string(),
         EnvValue::TempPath(id) => format!("{RUN_DIR}/{}", id.0),
-        EnvValue::ShadowHome => "<shadow>".to_string(),
+        EnvValue::ShadowPath(id) => render_shadow(*id),
         EnvValue::RouterUrl { suffix } => format!("{ROUTER}{suffix}"),
         EnvValue::RouterToken => TOKEN.to_string(),
         EnvValue::StandIn => STAND_IN.to_string(),
@@ -263,7 +273,7 @@ pub fn render_args(plan: &LaunchPlan) -> Vec<String> {
         .map(|arg| match arg {
             Arg::Lit(text) => text.clone(),
             Arg::TempPath(id) => format!("{RUN_DIR}/{}", id.0),
-            Arg::ShadowHome => "<shadow>".to_string(),
+            Arg::ShadowPath(id) => render_shadow(*id),
             Arg::Concat(parts) => parts.iter().map(render_part).collect(),
         })
         .collect()

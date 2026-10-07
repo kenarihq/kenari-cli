@@ -40,7 +40,7 @@ use serde_json::{json, Map, Value};
 use kenari_plan::{
     Arg, Depth, Detection, Edit, EnvValue, Format, Guide, Harness, Kind, LaunchCx, LaunchPlan,
     Lifecycle, Meta, NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe,
-    ShadowContent, ShadowFile, ShadowSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
+    ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
 };
 
 use crate::common::{notice, override_notice, parse_version, program};
@@ -255,7 +255,8 @@ impl Harness for Hermes {
         }
 
         let env = |name: &str| shared.env(name).map(str::to_string);
-        plan.shadow_home = Some(ShadowSpec {
+        plan.shadows.push(ShadowSpec {
+            id: ShadowId("home"),
             real: hermes_home(&env, shared.home, shared.os),
             files: vec![ShadowFile {
                 rel: PathBuf::from("config.yaml"),
@@ -267,7 +268,7 @@ impl Harness for Hermes {
         });
         plan = plan
             .env(KEY_ENV, EnvValue::Key)
-            .env("HERMES_HOME", EnvValue::ShadowHome);
+            .env("HERMES_HOME", EnvValue::ShadowPath(ShadowId("home")));
         for name in OVERRIDES {
             plan = plan.unset(name);
         }

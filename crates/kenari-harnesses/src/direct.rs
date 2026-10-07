@@ -247,12 +247,11 @@ pub(crate) mod testing {
         for file in value["temp_files"].as_array_mut().into_iter().flatten() {
             parse(&mut file["contents"]);
         }
-        let files = value
-            .get_mut("shadow_home")
-            .and_then(|shadow| shadow.get_mut("files"))
-            .and_then(Value::as_array_mut);
-        for file in files.into_iter().flatten() {
-            parse(&mut file["content"]["contents"]);
+        for shadow in value["shadows"].as_array_mut().into_iter().flatten() {
+            let files = shadow.get_mut("files").and_then(Value::as_array_mut);
+            for file in files.into_iter().flatten() {
+                parse(&mut file["content"]["contents"]);
+            }
         }
         value
     }
@@ -273,7 +272,7 @@ pub(crate) mod testing {
             .iter()
             .map(|f| f.contents.as_str())
             .collect();
-        if let Some(shadow) = &plan.shadow_home {
+        for shadow in &plan.shadows {
             for file in &shadow.files {
                 if let ShadowContent::Replace { contents } = &file.content {
                     texts.push(contents);

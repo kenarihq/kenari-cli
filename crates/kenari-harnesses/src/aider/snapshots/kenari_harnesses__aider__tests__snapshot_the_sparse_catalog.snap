@@ -99,7 +99,7 @@ expression: "readable(&launch(&world(\"sparse\", Some(\"glm-5-2\")), &[]))"
         "contents": "[\n  {\n    \"name\": \"aider/extra_params\",\n    \"extra_params\": {\n      \"extra_headers\": {\n        \"X-Kenari-Client\": \"kenari/0.1.0 aider\"\n      }\n    }\n  }\n]\n"
       }
     ],
-    "shadow_home": null,
+    "shadows": [],
     "router": null,
     "notices": []
   },

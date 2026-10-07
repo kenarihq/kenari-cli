@@ -202,7 +202,7 @@ expression: "view(&launch(&w, &[\"-c\"]))"
   ],
   "env_remove": [],
   "temp_files": [],
-  "shadow_home": null,
+  "shadows": [],
   "router": null,
   "notices": []
 }

@@ -22,7 +22,9 @@ use kenari_core::credentials::ApiKey;
 use kenari_core::fsx::{self, Mode};
 use kenari_core::paths::{Os, Paths};
 use kenari_core::{Error, Result};
-use kenari_plan::{Arg, EnvValue, LaunchPlan, NoticeLevel, Part, TempId, KEY_PLACEHOLDER};
+use kenari_plan::{
+    Arg, EnvValue, LaunchPlan, NoticeLevel, Part, ShadowId, TempId, KEY_PLACEHOLDER,
+};
 
 use crate::probe::{host_os, own_exclusions, process_env, resolve_program, without_key, Env};
 use crate::shadow::Shadow;
@@ -39,7 +41,9 @@ pub use router::{router_self_test, RouterInputs};
 pub use rundir::sweep_stale;
 use rundir::RunDir;
 
-const SHADOW_DIR: &str = "home";
+/// The run-dir entry of a shadow home is `shadow-<id>`; temp file names may not start
+/// with it, so the two never meet.
+const SHADOW_PREFIX: &str = "shadow-";
 
 /// Run the plan's harness to completion and return its exit code. `key` is required
 /// when the plan uses the Kenari key (`EnvValue::Key` or the key placeholder in a
@@ -92,6 +96,7 @@ pub(crate) fn launch_with(
         return Err(Error::LoginRequired);
     }
     let temp_names = temp_names(plan)?;
+    check_shadow_ids(plan)?;
     let program = resolve_program(&plan.program, host.env, host.os, host.exclude)?;
 
     let _ = sweep_stale(host.runtime);
@@ -104,14 +109,13 @@ pub(crate) fn launch_with(
         fsx::write_atomic(&path, text.as_bytes(), Mode::Private)?;
         temp_paths.insert(file.id.0, path);
     }
-    let shadow = match &plan.shadow_home {
-        Some(spec) => Some(Shadow::build_with_key(
-            spec,
-            &run.path().join(SHADOW_DIR),
-            key,
-        )?),
-        None => None,
-    };
+    // Every shadow is built before the router starts, in plan order. One that fails
+    // takes the run directory, and with it the ones already built, away on return.
+    let mut shadows: Vec<(ShadowId, Shadow)> = Vec::with_capacity(plan.shadows.len());
+    for spec in &plan.shadows {
+        let root = run.path().join(format!("{SHADOW_PREFIX}{}", spec.id.0));
+        shadows.push((spec.id, Shadow::build_with_key(spec, &root, key)?));
+    }
     // Declared after the run directory and the shadow home so that it is dropped
     // first: whatever happens from here on, the port is closed before they go.
     let mut router = match &plan.router {
@@ -120,7 +124,10 @@ pub(crate) fn launch_with(
     };
     let resolver = Resolver {
         temp_paths: &temp_paths,
-        shadow: shadow.as_ref().map(Shadow::path),
+        shadows: shadows
+            .iter()
+            .map(|(id, shadow)| (id.0, shadow.path()))
+            .collect(),
         router: router.as_ref().map(|r| (r.url(), r.token())),
     };
 
@@ -129,7 +136,7 @@ pub(crate) fn launch_with(
         args.push(match arg {
             Arg::Lit(s) => OsString::from(s),
             Arg::TempPath(id) => resolver.temp(*id)?.into(),
-            Arg::ShadowHome => resolver.shadow()?.into(),
+            Arg::ShadowPath(id) => resolver.shadow(*id)?.into(),
             Arg::Concat(parts) => resolver.concat(parts)?.into(),
         });
     }
@@ -141,7 +148,7 @@ pub(crate) fn launch_with(
             EnvValue::Lit(s) => s.clone(),
             EnvValue::Key => key.ok_or(Error::LoginRequired)?.to_string(),
             EnvValue::TempPath(id) => resolver.temp(*id)?,
-            EnvValue::ShadowHome => resolver.shadow()?,
+            EnvValue::ShadowPath(id) => resolver.shadow(*id)?,
             EnvValue::StandIn => match &stand_in {
                 Some(s) => s.clone(),
                 None => stand_in.insert(new_stand_in()?).clone(),
@@ -208,9 +215,12 @@ pub(crate) fn launch_with(
         ))
     })?;
 
+    // Each home is written back on its own: what one cannot save never stops another
+    // being saved, and its recovery copy sits under the home's own name, so two homes
+    // that both have an `auth.json` never share a recovery file.
     let mut keep_home = false;
-    if let Some(shadow) = &shadow {
-        let recovery = host.recovery.join(run.id());
+    for (id, shadow) in &shadows {
+        let recovery = host.recovery.join(run.id()).join(id.0);
         for outcome in shadow.write_back(&recovery) {
             if let Some(warning) = outcome.warning() {
                 let _ = writeln!(diag, "warning: {warning}");
@@ -302,7 +312,7 @@ fn temp_names(plan: &LaunchPlan) -> Result<BTreeMap<&'static str, String>> {
                 .name
                 .chars()
                 .any(|c| std::path::is_separator(c) || c == '\0');
-        if !simple || file.name == SHADOW_DIR {
+        if !simple || file.name.starts_with(SHADOW_PREFIX) {
             return Err(Error::msg(format!(
                 "the plan names a temp file `{}`, which is not a plain file name",
                 file.name
@@ -318,9 +328,32 @@ fn temp_names(plan: &LaunchPlan) -> Result<BTreeMap<&'static str, String>> {
     Ok(ids)
 }
 
+/// Shadow ids are `[a-z0-9-]`, 1 to 32 characters, and unique: each names a directory.
+fn check_shadow_ids(plan: &LaunchPlan) -> Result<()> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for spec in &plan.shadows {
+        let id = spec.id.0;
+        let plain = (1..=32).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !plain {
+            return Err(Error::msg(format!(
+                "the plan names a shadow home `{id}`, which is not a plain id (1 to 32 of a-z 0-9 -). This is a bug in the harness module: please report it"
+            )));
+        }
+        if !seen.insert(id) {
+            return Err(Error::msg(format!(
+                "the plan defines the shadow home `{id}` twice. This is a bug in the harness module: please report it"
+            )));
+        }
+    }
+    Ok(())
+}
+
 struct Resolver<'a> {
     temp_paths: &'a BTreeMap<&'static str, PathBuf>,
-    shadow: Option<&'a Path>,
+    shadows: BTreeMap<&'static str, &'a Path>,
     /// The running router's URL and capability token, when the plan has one.
     router: Option<(&'a str, Option<&'a str>)>,
 }
@@ -360,6 +393,7 @@ impl Resolver<'_> {
             match part {
                 Part::Lit(s) => text.push_str(s),
                 Part::TempPath(id) => text.push_str(&self.temp(*id)?),
+                Part::ShadowPath(id) => text.push_str(&self.shadow(*id)?),
                 Part::TempPathToml(id) => {
                     text.push_str(&self.temp(*id)?.replace('\\', "\\\\").replace('"', "\\\""))
                 }
@@ -370,12 +404,13 @@ impl Resolver<'_> {
         Ok(text)
     }
 
-    fn shadow(&self) -> Result<String> {
-        match self.shadow {
+    fn shadow(&self, id: ShadowId) -> Result<String> {
+        match self.shadows.get(id.0) {
             Some(path) => utf8(path),
-            None => Err(Error::msg(
-                "the plan refers to the shadow home but does not define one",
-            )),
+            None => Err(Error::msg(format!(
+                "the plan refers to the shadow home `{}` but does not define one",
+                id.0
+            ))),
         }
     }
 }

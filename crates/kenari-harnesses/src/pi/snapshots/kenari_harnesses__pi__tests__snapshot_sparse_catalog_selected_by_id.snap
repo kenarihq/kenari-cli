@@ -35,61 +35,65 @@ expression: launch(&w)
     [
       "PI_CODING_AGENT_DIR",
       {
-        "kind": "shadow-home"
+        "kind": "shadow-path",
+        "value": "home"
       }
     ]
   ],
   "env_remove": [],
   "temp_files": [],
-  "shadow_home": {
-    "real": "/home/u/.pi/agent",
-    "files": [
-      {
-        "rel": "models.json",
-        "content": {
-          "kind": "merge",
-          "format": "jsonc",
-          "edits": [
-            {
-              "op": "set",
-              "pointer": "/providers/kenari",
-              "value": {
-                "name": "Kenari",
-                "baseUrl": "https://kenari.id/v1",
-                "api": "openai-completions",
-                "apiKey": "$KENARI_API_KEY",
-                "headers": {
-                  "X-Kenari-Client": "kenari/0.1.0 pi/1.0.4"
-                },
-                "models": [
-                  {
-                    "id": "glm-5-2",
-                    "input": [
-                      "text"
-                    ],
-                    "compat": {
-                      "supportsDeveloperRole": false,
-                      "supportsStore": false
-                    }
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.pi/agent",
+      "files": [
+        {
+          "rel": "models.json",
+          "content": {
+            "kind": "merge",
+            "format": "jsonc",
+            "edits": [
+              {
+                "op": "set",
+                "pointer": "/providers/kenari",
+                "value": {
+                  "name": "Kenari",
+                  "baseUrl": "https://kenari.id/v1",
+                  "api": "openai-completions",
+                  "apiKey": "$KENARI_API_KEY",
+                  "headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 pi/1.0.4"
                   },
-                  {
-                    "id": "mystery",
-                    "input": [
-                      "text"
-                    ],
-                    "compat": {
-                      "supportsDeveloperRole": false,
-                      "supportsStore": false
+                  "models": [
+                    {
+                      "id": "glm-5-2",
+                      "input": [
+                        "text"
+                      ],
+                      "compat": {
+                        "supportsDeveloperRole": false,
+                        "supportsStore": false
+                      }
+                    },
+                    {
+                      "id": "mystery",
+                      "input": [
+                        "text"
+                      ],
+                      "compat": {
+                        "supportsDeveloperRole": false,
+                        "supportsStore": false
+                      }
                     }
-                  }
-                ]
+                  ]
+                }
               }
-            }
-          ]
+            ]
+          }
         }
-      }
-    ]
-  },
+      ]
+    }
+  ],
   "router": null,
   "notices": []
 }

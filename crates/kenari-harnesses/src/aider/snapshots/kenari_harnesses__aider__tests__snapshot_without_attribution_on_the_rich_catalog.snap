@@ -86,7 +86,7 @@ expression: readable(&plan)
         "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\n"
       }
     ],
-    "shadow_home": null,
+    "shadows": [],
     "router": null,
     "notices": []
   },

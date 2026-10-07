@@ -113,7 +113,7 @@ expression: "view(&launch(&w, &[\"-p\", \"hi\"]))"
       }
     }
   ],
-  "shadow_home": null,
+  "shadows": [],
   "router": null,
   "notices": []
 }

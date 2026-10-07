@@ -32,44 +32,48 @@ expression: "view(&launch(&w, &[]))"
     [
       "XDG_CONFIG_HOME",
       {
-        "kind": "shadow-home"
+        "kind": "shadow-path",
+        "value": "home"
       }
     ]
   ],
   "env_remove": [],
   "temp_files": [],
-  "shadow_home": {
-    "real": "/home/u/.config",
-    "files": [
-      {
-        "rel": "goose/custom_providers/kenari.json",
-        "content": {
-          "kind": "replace",
-          "contents": {
-            "name": "kenari",
-            "engine": "openai",
-            "display_name": "Kenari",
-            "api_key_env": "KENARI_API_KEY",
-            "base_url": "https://kenari.id/v1",
-            "requires_auth": true,
-            "supports_streaming": true,
-            "dynamic_models": false,
-            "headers": {
-              "X-Kenari-Client": "kenari/0.1.0 goose"
-            },
-            "models": [
-              {
-                "name": "glm-5-2"
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.config",
+      "files": [
+        {
+          "rel": "goose/custom_providers/kenari.json",
+          "content": {
+            "kind": "replace",
+            "contents": {
+              "name": "kenari",
+              "engine": "openai",
+              "display_name": "Kenari",
+              "api_key_env": "KENARI_API_KEY",
+              "base_url": "https://kenari.id/v1",
+              "requires_auth": true,
+              "supports_streaming": true,
+              "dynamic_models": false,
+              "headers": {
+                "X-Kenari-Client": "kenari/0.1.0 goose"
               },
-              {
-                "name": "mystery"
-              }
-            ]
+              "models": [
+                {
+                  "name": "glm-5-2"
+                },
+                {
+                  "name": "mystery"
+                }
+              ]
+            }
           }
         }
-      }
-    ]
-  },
+      ]
+    }
+  ],
   "router": null,
   "notices": []
 }

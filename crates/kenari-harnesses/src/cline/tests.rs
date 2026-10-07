@@ -156,7 +156,7 @@ fn the_plan_points_cline_at_a_temp_settings_file_and_runs_without_the_hub() {
     );
     assert_eq!(plan.temp_files.len(), 1);
     assert_eq!(plan.temp_files[0].name, "providers.json");
-    assert!(plan.shadow_home.is_none() && plan.router.is_none());
+    assert!(plan.shadows.is_empty() && plan.router.is_none());
 }
 
 // Cline stores the key literally: the settings file is the one place the plan carries it,

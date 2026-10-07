@@ -89,7 +89,7 @@ expression: "launch(&w, &[])"
     "ANTHROPIC_SMALL_FAST_MODEL"
   ],
   "temp_files": [],
-  "shadow_home": null,
+  "shadows": [],
   "router": {
     "native_base": "https://api.anthropic.com",
     "kenari_base": "https://kenari.id",

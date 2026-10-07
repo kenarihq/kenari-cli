@@ -214,7 +214,8 @@ pub struct Shadow {
 
 impl Shadow {
     /// Build the shadow at `root` (which must not exist yet). `key` fills
-    /// [`kenari_plan::KEY_PLACEHOLDER`] in owned files.
+    /// [`kenari_plan::KEY_PLACEHOLDER`] in files the plan owns whole
+    /// ([`ShadowContent::Replace`]) and nowhere else (R72).
     pub fn build(spec: &ShadowSpec, root: &Path, key: Option<&ApiKey>) -> Result<Shadow> {
         Shadow::build_with_key(spec, root, key.map(ApiKey::expose))
     }
@@ -227,7 +228,7 @@ impl Shadow {
         build_with(spec, root, key, LinkMode::Auto)
     }
 
-    /// The directory to hand to the harness (`EnvValue::ShadowHome`).
+    /// The directory to hand to the harness (`EnvValue::ShadowPath`).
     pub fn path(&self) -> &Path {
         &self.root
     }
@@ -624,12 +625,15 @@ pub(crate) fn build_with(
             ancestor = dir.parent();
         }
         let user_file = real.join(&rel);
+        // R72: the key placeholder is filled in only in a file kenari owns whole. The
+        // text of a merge or an append contains the user's own file (or the path of
+        // it), and a `{{kenari:api-key}}` that is already there is theirs to keep
+        // literal, not something to turn into their key.
         let text = match &file.content {
-            ShadowContent::Replace { contents } => contents.clone(),
+            ShadowContent::Replace { contents } => substitute_key(contents, key)?,
             ShadowContent::Merge { format, edits } => merged_text(*format, &user_file, edits)?,
             ShadowContent::ShellAppend { append } => shell_append(&user_file, append),
         };
-        let text = substitute_key(&text, key)?;
         // Private, and the directories on the way too: they are kenari's, inside the
         // private run directory.
         fsx::write_atomic(&dest, text.as_bytes(), Mode::Private)?;

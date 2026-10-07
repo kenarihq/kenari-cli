@@ -32,68 +32,72 @@ expression: "view(&launch(&w, &[]))"
     [
       "GOOSE_PATH_ROOT",
       {
-        "kind": "shadow-home"
+        "kind": "shadow-path",
+        "value": "home"
       }
     ]
   ],
   "env_remove": [],
   "temp_files": [],
-  "shadow_home": {
-    "real": "/data/goose",
-    "files": [
-      {
-        "rel": "config/custom_providers/kenari.json",
-        "content": {
-          "kind": "replace",
-          "contents": {
-            "name": "kenari",
-            "engine": "openai",
-            "display_name": "Kenari",
-            "api_key_env": "KENARI_API_KEY",
-            "base_url": "https://kenari.id/v1",
-            "requires_auth": true,
-            "supports_streaming": true,
-            "dynamic_models": false,
-            "headers": {
-              "X-Kenari-Client": "kenari/0.1.0 goose"
-            },
-            "models": [
-              {
-                "name": "agnes-2-0-flash:free",
-                "context_limit": 256000
-              }
-            ]
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/data/goose",
+      "files": [
+        {
+          "rel": "config/custom_providers/kenari.json",
+          "content": {
+            "kind": "replace",
+            "contents": {
+              "name": "kenari",
+              "engine": "openai",
+              "display_name": "Kenari",
+              "api_key_env": "KENARI_API_KEY",
+              "base_url": "https://kenari.id/v1",
+              "requires_auth": true,
+              "supports_streaming": true,
+              "dynamic_models": false,
+              "headers": {
+                "X-Kenari-Client": "kenari/0.1.0 goose"
+              },
+              "models": [
+                {
+                  "name": "agnes-2-0-flash:free",
+                  "context_limit": 256000
+                }
+              ]
+            }
+          }
+        },
+        {
+          "rel": "config/custom_providers/kenari-messages.json",
+          "content": {
+            "kind": "replace",
+            "contents": {
+              "name": "kenari-messages",
+              "engine": "anthropic",
+              "display_name": "Kenari (Messages)",
+              "api_key_env": "KENARI_API_KEY",
+              "base_url": "https://kenari.id",
+              "requires_auth": true,
+              "supports_streaming": true,
+              "dynamic_models": false,
+              "headers": {
+                "X-Kenari-Client": "kenari/0.1.0 goose"
+              },
+              "models": [
+                {
+                  "name": "claude-fable-5",
+                  "context_limit": 1000000,
+                  "reasoning": true
+                }
+              ]
+            }
           }
         }
-      },
-      {
-        "rel": "config/custom_providers/kenari-messages.json",
-        "content": {
-          "kind": "replace",
-          "contents": {
-            "name": "kenari-messages",
-            "engine": "anthropic",
-            "display_name": "Kenari (Messages)",
-            "api_key_env": "KENARI_API_KEY",
-            "base_url": "https://kenari.id",
-            "requires_auth": true,
-            "supports_streaming": true,
-            "dynamic_models": false,
-            "headers": {
-              "X-Kenari-Client": "kenari/0.1.0 goose"
-            },
-            "models": [
-              {
-                "name": "claude-fable-5",
-                "context_limit": 1000000,
-                "reasoning": true
-              }
-            ]
-          }
-        }
-      }
-    ]
-  },
+      ]
+    }
+  ],
   "router": null,
   "notices": []
 }

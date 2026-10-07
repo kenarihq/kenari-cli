@@ -183,9 +183,9 @@ An overlay file is generated into a per-process runtime dir (`$XDG_RUNTIME_DIR/k
 
 Some harnesses can only be redirected by moving their whole config or home dir. Pointing them at an empty temp dir would hide the user's sessions, skills, MCP config and auth, so instead:
 
-1. Create `runtime/<id>/home/`.
+1. Create `runtime/<id>/shadow-<shadow id>/`. A launch may have several shadows (R63): each is built, written back and removed on its own, and a plan points at one with `Arg::ShadowPath(id)`, `EnvValue::ShadowPath(id)` or `Part::ShadowPath(id)`. A file that cannot be written back is recovered under `recovery/<run>/<shadow id>/`.
 2. For every entry in the real home, add a symlink to it (a junction for directories on Windows, a copy for files on Windows when symlinks aren't available), **except** the files the plan owns.
-3. Write each owned file as the user's file (parsed) merged with the Kenari block. Comments are lost only in the temporary copy.
+3. Write each owned file as the user's file (parsed) merged with the Kenari block. Comments are lost only in the temporary copy. The key placeholder is filled in only in a file the plan owns whole (`ShadowContent::Replace`, like a temp file), never in the merged text of a user's own file (R72).
 4. Launch with the env var pointing at the shadow.
 5. On exit, if the harness replaced one of our symlinks with a real file (an atomic save), copy it back to the real home, but only if the real file hasn't changed since launch. Otherwise warn and keep both.
 
@@ -290,7 +290,7 @@ pub struct LaunchPlan {
     pub env_set: Vec<(String, EnvValue)>, // EnvValue::Lit | Key (the Kenari key) | TempPath(id) | StandIn | RouterUrl | Concat(parts)
     pub env_remove: Vec<String>,          // e.g. ANTHROPIC_API_KEY when every slot is Kenari
     pub temp_files: Vec<TempFile>,        // id, relative name, contents, mode
-    pub shadow_home: Option<ShadowSpec>,  // real dir, owned files, writeback policy
+    pub shadows: Vec<ShadowSpec>,         // id, real dir, owned files; Arg/EnvValue/Part::ShadowPath(id)
     pub router: Option<RouterSpec>,       // native base, kenari base, hooks, capability token
     pub notices: Vec<Notice>,             // warnings to print before handing over the terminal
 }

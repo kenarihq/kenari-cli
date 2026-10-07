@@ -302,7 +302,7 @@ fn check_plan(id: &str, catalog_name: &str, plan: &LaunchPlan) {
     }
 
     // The placeholder is the executor's to fill, and only where documented.
-    let shadow = serde_json::to_string(&plan.shadow_home).unwrap();
+    let shadow = serde_json::to_string(&plan.shadows).unwrap();
     let in_temp = plan
         .temp_files
         .iter()
@@ -324,7 +324,7 @@ fn check_plan(id: &str, catalog_name: &str, plan: &LaunchPlan) {
         let h = find(id).unwrap();
         h.strategies(None)
     };
-    if plan.shadow_home.is_some() {
+    if !plan.shadows.is_empty() {
         assert!(
             strategies.contains(&Strategy::ShadowHome),
             "{at}: shadow home"

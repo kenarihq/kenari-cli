@@ -59,7 +59,7 @@ expression: "view(&launch(&w, &[]))"
       }
     }
   ],
-  "shadow_home": null,
+  "shadows": [],
   "router": null,
   "notices": [
     {

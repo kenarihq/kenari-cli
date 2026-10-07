@@ -43,8 +43,7 @@ fn render(model: Value, protocol: Protocol) -> Value {
 
 /// The `models` array of the plan's provider.
 fn provider_of(plan: &LaunchPlan) -> Value {
-    let ShadowContent::Merge { edits, .. } = &plan.shadow_home.as_ref().unwrap().files[0].content
-    else {
+    let ShadowContent::Merge { edits, .. } = &plan.shadows.first().unwrap().files[0].content else {
         panic!("models.json is merged");
     };
     match &edits[0] {
@@ -132,10 +131,13 @@ fn the_plan_points_pi_at_a_shadow_of_its_agent_dir_and_passes_the_key_by_name() 
         plan.env_set,
         [
             ("KENARI_API_KEY".to_string(), EnvValue::Key),
-            ("PI_CODING_AGENT_DIR".to_string(), EnvValue::ShadowHome),
+            (
+                "PI_CODING_AGENT_DIR".to_string(),
+                EnvValue::ShadowPath(ShadowId("home"))
+            ),
         ]
     );
-    let shadow = plan.shadow_home.as_ref().unwrap();
+    let shadow = plan.shadows.first().unwrap();
     assert_eq!(shadow.real, PathBuf::from("/home/u/.pi/agent"));
     assert_eq!(shadow.files.len(), 1);
     assert_eq!(shadow.files[0].rel, PathBuf::from("models.json"));
@@ -151,14 +153,11 @@ fn the_plan_points_pi_at_a_shadow_of_its_agent_dir_and_passes_the_key_by_name() 
 fn the_real_agent_dir_follows_the_users_override() {
     let w = with_model(world("rich"), "claude-fable-5").env("PI_CODING_AGENT_DIR", "~/agents/work");
     assert_eq!(
-        launch(&w).shadow_home.unwrap().real,
+        launch(&w).shadows.remove(0).real,
         PathBuf::from("/home/u/agents/work")
     );
     let w = with_model(world("rich"), "claude-fable-5").env("PI_CODING_AGENT_DIR", "/srv/pi");
-    assert_eq!(
-        launch(&w).shadow_home.unwrap().real,
-        PathBuf::from("/srv/pi")
-    );
+    assert_eq!(launch(&w).shadows.remove(0).real, PathBuf::from("/srv/pi"));
 }
 
 #[test]

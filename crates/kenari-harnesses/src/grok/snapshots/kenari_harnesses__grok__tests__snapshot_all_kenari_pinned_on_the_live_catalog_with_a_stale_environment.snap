@@ -52,7 +52,7 @@ expression: "launch(&w, &[])"
   ],
   "env_remove": [],
   "temp_files": [],
-  "shadow_home": null,
+  "shadows": [],
   "router": {
     "native_base": "https://api.x.ai",
     "kenari_base": "https://kenari.id",

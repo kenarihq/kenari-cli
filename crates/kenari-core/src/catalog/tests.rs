@@ -144,7 +144,9 @@ fn an_id_outside_the_catalog_charset_is_dropped_with_a_warning_not_fatal() {
     );
     // A warning never carries a raw control character into the terminal.
     assert!(
-        out.warnings.iter().all(|w| !w.chars().any(char::is_control)),
+        out.warnings
+            .iter()
+            .all(|w| !w.chars().any(char::is_control)),
         "{:?}",
         out.warnings
     );
@@ -164,7 +166,9 @@ fn model_id_charset_is_ascii_alnum_and_dot_underscore_colon_plus_dash() {
     assert!(is_catalog_model_id("A.b_c:d+e-f"));
     assert!(is_catalog_model_id(&"a".repeat(128)));
     assert!(!is_catalog_model_id(&"a".repeat(129)));
-    for bad in ["", "a/b", "a b", "a{b", "a$b", "a`b", "a\\b", "a!b", "a\u{e9}", "a\n"] {
+    for bad in [
+        "", "a/b", "a b", "a{b", "a$b", "a`b", "a\\b", "a!b", "a\u{e9}", "a\n",
+    ] {
         assert!(!is_catalog_model_id(bad), "{bad:?}");
     }
 }
@@ -176,7 +180,10 @@ fn name_of(raw: &str) -> Option<String> {
 #[test]
 fn display_names_lose_substitution_syntax_and_control_text() {
     assert_eq!(name_of("GLM 5.2").as_deref(), Some("GLM 5.2"));
-    assert_eq!(name_of("Claude Sonnet 4.5 (new)").as_deref(), Some("Claude Sonnet 4.5 (new)"));
+    assert_eq!(
+        name_of("Claude Sonnet 4.5 (new)").as_deref(),
+        Some("Claude Sonnet 4.5 (new)")
+    );
     assert_eq!(name_of("caf\u{e9} Pro").as_deref(), Some("caf\u{e9} Pro"));
     for (raw, want) in [
         ("{env:KENARI_API_KEY}", "env:KENARI_API_KEY"),
@@ -216,7 +223,11 @@ fn a_cleaned_name_is_reported_but_a_clean_one_is_not() {
     ]));
     assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
     assert!(out.warnings[0].contains("`b`") && out.warnings[0].contains("name"));
-    assert!(!out.warnings[0].contains("KENARI_API_KEY"), "{:?}", out.warnings);
+    assert!(
+        !out.warnings[0].contains("KENARI_API_KEY"),
+        "{:?}",
+        out.warnings
+    );
 }
 
 #[test]
@@ -236,7 +247,10 @@ fn effort_levels_outside_the_charset_are_dropped_with_a_warning() {
         .iter()
         .map(Effort::as_str)
         .collect();
-    assert_eq!(efforts, ["low", "high", "x-high_2", "n".repeat(32).as_str()]);
+    assert_eq!(
+        efforts,
+        ["low", "high", "x-high_2", "n".repeat(32).as_str()]
+    );
     assert_eq!(spec.reasoning.default, None);
 
     let out = parsed(json!([

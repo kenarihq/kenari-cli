@@ -51,7 +51,7 @@ use serde_json::{json, Map, Value};
 use kenari_plan::{
     Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
     NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, ShadowContent,
-    ShadowFile, ShadowSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
+    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
 };
 
 use crate::common::{notice, override_notice, parse_version, program};
@@ -277,8 +277,9 @@ impl Harness for Goose {
             .env(KEY_ENV, EnvValue::Key)
             .env("GOOSE_PROVIDER", EnvValue::Lit(provider.into()))
             .env("GOOSE_MODEL", EnvValue::Lit(default.id.clone()))
-            .env(mode.env_name(), EnvValue::ShadowHome);
-        plan.shadow_home = Some(ShadowSpec {
+            .env(mode.env_name(), EnvValue::ShadowPath(ShadowId("home")));
+        plan.shadows.push(ShadowSpec {
+            id: ShadowId("home"),
             real: mode.real().to_path_buf(),
             files,
         });

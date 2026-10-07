@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use kenari_core::redact::redact;
 use kenari_plan::{
-    Arg, Edit, EnvValue, LaunchPlan, NoticeLevel, Part, Program, ShadowContent, TempId,
+    Arg, Edit, EnvValue, LaunchPlan, NoticeLevel, Part, Program, ShadowContent, ShadowId, TempId,
 };
 use serde_json::Value;
 
@@ -80,10 +80,11 @@ fn launch_text(plan: &LaunchPlan) -> String {
             indent_block(&mut out, &file.contents, "    | ");
         }
     }
-    if let Some(shadow) = &plan.shadow_home {
+    for shadow in &plan.shadows {
         let _ = writeln!(
             out,
-            "shadow home: a mirror of {} made of links",
+            "shadow home {}: a mirror of {} made of links",
+            shadow.id.0,
             shadow.real.display()
         );
         let _ = writeln!(
@@ -144,7 +145,7 @@ fn arg_text(arg: &Arg) -> String {
     match arg {
         Arg::Lit(text) => quote(text),
         Arg::TempPath(id) => temp_text(*id),
-        Arg::ShadowHome => "<shadow home>".to_string(),
+        Arg::ShadowPath(id) => shadow_text(*id),
         Arg::Concat(parts) => concat_text(parts),
     }
 }
@@ -157,6 +158,7 @@ fn concat_text(parts: &[Part]) -> String {
         .map(|part| match part {
             Part::Lit(text) => text.clone(),
             Part::TempPath(id) | Part::TempPathToml(id) => temp_text(*id),
+            Part::ShadowPath(id) => shadow_text(*id),
             Part::RouterUrl { suffix } => format!("<router url>{suffix}"),
             Part::RouterToken => "<router token>".to_string(),
         })
@@ -169,12 +171,16 @@ fn env_text(value: &EnvValue) -> String {
         EnvValue::Lit(text) => quote(text),
         EnvValue::Key => "<your Kenari key>".to_string(),
         EnvValue::TempPath(id) => temp_text(*id),
-        EnvValue::ShadowHome => "<shadow home>".to_string(),
+        EnvValue::ShadowPath(id) => shadow_text(*id),
         EnvValue::RouterUrl { suffix } => format!("<router url>{suffix}"),
         EnvValue::RouterToken => "<router token>".to_string(),
         EnvValue::StandIn => "<random stand-in credential>".to_string(),
         EnvValue::Concat(parts) => concat_text(parts),
     }
+}
+
+fn shadow_text(id: ShadowId) -> String {
+    format!("<shadow home {}>", id.0)
 }
 
 fn temp_text(id: TempId) -> String {
@@ -231,13 +237,14 @@ mod tests {
                 EnvValue::TempPath(TempId("overlay")),
             )
             .env("AUTH", EnvValue::StandIn)
-            .env("HOME_OVERRIDE", EnvValue::ShadowHome)
+            .env("HOME_OVERRIDE", EnvValue::ShadowPath(ShadowId("pi")))
             .env_lit("MODE", "kenari")
             .unset("ANTHROPIC_API_KEY")
             .temp(TempId("overlay"), "overlay.json", "{\n  \"provider\": 1\n}")
             .notice(NoticeLevel::Warning, "opencode 2.0 is newer than tested");
         plan.args.push(Arg::TempPath(TempId("overlay")));
-        plan.shadow_home = Some(ShadowSpec {
+        plan.shadows.push(ShadowSpec {
+            id: ShadowId("pi"),
             real: "/home/u/.pi/agent".into(),
             files: vec![
                 ShadowFile {
@@ -285,12 +292,12 @@ mod tests {
             "  KENARI_API_KEY=<your Kenari key>\n",
             "  OPENCODE_CONFIG_CONTENT=<temp file overlay>\n",
             "  AUTH=<random stand-in credential>\n",
-            "  HOME_OVERRIDE=<shadow home>\n",
+            "  HOME_OVERRIDE=<shadow home pi>\n",
             "  MODE=kenari\n",
             "environment removed: ANTHROPIC_API_KEY\n",
             "  <temp file overlay> -> overlay.json\n",
             "    |   \"provider\": 1\n",
-            "shadow home: a mirror of /home/u/.pi/agent made of links\n",
+            "shadow home pi: a mirror of /home/u/.pi/agent made of links\n",
             "  models.json is replaced with:\n",
             "  settings.json is your file with these Json edits applied:\n",
             "    set /a = 1\n",
@@ -397,7 +404,8 @@ mod tests {
             .notice(NoticeLevel::Warning, format!("your {LEAK} is in there"));
         plan.args
             .push(Arg::Concat(vec![Part::Lit(format!("a={LEAK}"))]));
-        plan.shadow_home = Some(ShadowSpec {
+        plan.shadows.push(ShadowSpec {
+            id: ShadowId("home"),
             real: "/home/u".into(),
             files: vec![ShadowFile {
                 rel: "s.json".into(),
@@ -428,7 +436,8 @@ mod tests {
             deep = json!([deep]);
         }
         let mut plan = LaunchPlan::new(Program::Name("claude"));
-        plan.shadow_home = Some(ShadowSpec {
+        plan.shadows.push(ShadowSpec {
+            id: ShadowId("home"),
             real: "/home/u".into(),
             files: vec![ShadowFile {
                 rel: "s.json".into(),
@@ -467,7 +476,7 @@ mod tests {
         );
         assert_eq!(json["args"][0], json!({"kind": "lit", "value": "-m"}));
         assert_eq!(json["temp_files"][0]["name"], "overlay.json");
-        assert_eq!(json["shadow_home"]["real"], "/home/u/.pi/agent");
+        assert_eq!(json["shadows"][0]["real"], "/home/u/.pi/agent");
         assert_eq!(json["notices"][0]["level"], "warning");
     }
 

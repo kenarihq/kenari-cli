@@ -11,7 +11,7 @@ use kenari_plan::Program;
 use super::rundir::parse_run_dir_name;
 use super::*;
 use kenari_core::paths::Os;
-use kenari_plan::{NoticeLevel, ShadowContent, ShadowFile, ShadowSpec};
+use kenari_plan::{NoticeLevel, ShadowContent, ShadowFile, ShadowId, ShadowSpec};
 use std::sync::{Mutex, MutexGuard};
 
 mod router;
@@ -337,19 +337,20 @@ fn the_key_stand_in_and_paths_resolve_into_the_env() {
     .env("S1", EnvValue::StandIn)
     .env("S2", EnvValue::StandIn)
     .env("T", EnvValue::TempPath(TempId("cfg")))
-    .env("H", EnvValue::ShadowHome)
+    .env("H", EnvValue::ShadowPath(ShadowId("home")))
     .temp(
         TempId("cfg"),
         "cfg.json",
         "{\"key\":\"{{kenari:api-key}}\"}",
     );
     let mut plan = plan;
-    plan.shadow_home = Some(ShadowSpec {
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: sb.path("nohome"),
         files: vec![],
     });
     plan.args.push(Arg::TempPath(TempId("cfg")));
-    plan.args.push(Arg::ShadowHome);
+    plan.args.push(Arg::ShadowPath(ShadowId("home")));
     assert_eq!(sb.run_ok(plan, Some("kn-test-key")), 0);
     let text = fs::read_to_string(&out).unwrap();
     let lines: Vec<&str> = text.lines().collect();
@@ -365,7 +366,7 @@ fn the_key_stand_in_and_paths_resolve_into_the_env() {
         "{}",
         lines[3]
     );
-    assert!(lines[4].ends_with("/home"), "{}", lines[4]);
+    assert!(lines[4].ends_with("/shadow-home"), "{}", lines[4]);
 }
 
 #[cfg(unix)]
@@ -485,8 +486,9 @@ fn a_shadow_home_is_built_run_against_written_back_and_removed() {
         "cat \"$H/auth.json\" > {out}; cat \"$H/models.json\" >> {out}; echo new > \"$H/tmp\"; mv \"$H/tmp\" \"$H/auth.json\"",
         out = out.display()
     );
-    let mut plan = sh(&script).env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    let mut plan = sh(&script).env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: real.clone(),
         files: vec![ShadowFile {
             rel: "models.json".into(),
@@ -515,7 +517,8 @@ fn cleanup_never_follows_shadow_links_into_the_real_home() {
     fs::create_dir_all(real.join("sessions")).unwrap();
     fs::write(real.join("sessions/s"), "precious").unwrap();
     let mut plan = sh("exit 0");
-    plan.shadow_home = Some(ShadowSpec {
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: real.clone(),
         files: vec![],
     });
@@ -539,8 +542,9 @@ fn a_write_back_conflict_is_reported_on_stderr_before_launch_returns() {
         "echo s > \"$H/t\"; mv \"$H/t\" \"$H/a\"; echo other > {}/a",
         real.display()
     );
-    let mut plan = sh(&script).env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    let mut plan = sh(&script).env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: real.clone(),
         files: vec![],
     });
@@ -551,6 +555,225 @@ fn a_write_back_conflict_is_reported_on_stderr_before_launch_returns() {
         "{diag}"
     );
     assert_eq!(fs::read_to_string(real.join("a")).unwrap(), "other\n");
+}
+
+// ---- R63: several shadow homes per launch ----
+
+fn shadow(id: &'static str, real: &Path, files: Vec<ShadowFile>) -> ShadowSpec {
+    ShadowSpec {
+        id: ShadowId(id),
+        real: real.to_path_buf(),
+        files,
+    }
+}
+
+fn owned_text(rel: &str, text: &str) -> ShadowFile {
+    ShadowFile {
+        rel: rel.into(),
+        content: ShadowContent::Replace {
+            contents: text.into(),
+        },
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn two_shadow_homes_are_built_reached_by_id_written_back_and_removed_independently() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let (a, b) = (sb.path("real-a"), sb.path("real-b"));
+    for dir in [&a, &b] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(a.join("auth.json"), "a-old").unwrap();
+    fs::write(a.join("owned.json"), "a user").unwrap();
+    fs::write(b.join("state.db"), "b-old").unwrap();
+    fs::write(b.join("owned.json"), "b user").unwrap();
+    let out = sb.path("seen");
+    // Each home is reached through its own variable, and the second also through an
+    // argument and a piece of a composite value.
+    let script = format!(
+        "{{ for f in \"$HA/auth.json\" \"$HA/owned.json\" \"$HB/state.db\" \"$HB/owned.json\"; do cat \"$f\"; echo; done; echo \"$1\"; echo \"$CC\"; }} > {out}; \
+         echo a-new > \"$HA/t\"; mv \"$HA/t\" \"$HA/auth.json\"; \
+         echo b-new > \"$HB/t\"; mv \"$HB/t\" \"$HB/state.db\"",
+        out = out.display()
+    );
+    let mut plan = sh(&script)
+        .env("HA", EnvValue::ShadowPath(ShadowId("a")))
+        .env("HB", EnvValue::ShadowPath(ShadowId("b")))
+        .env(
+            "CC",
+            EnvValue::Concat(vec![
+                Part::Lit("root=".into()),
+                Part::ShadowPath(ShadowId("b")),
+            ]),
+        );
+    plan.args.push(Arg::Lit("--".into()));
+    plan.args.push(Arg::ShadowPath(ShadowId("a")));
+    plan.shadows = vec![
+        shadow("a", &a, vec![owned_text("owned.json", "a kenari")]),
+        shadow("b", &b, vec![owned_text("owned.json", "b kenari")]),
+    ];
+    assert_eq!(sb.run_ok(plan, None), 0);
+    let seen = fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = seen.lines().collect();
+    assert_eq!(
+        lines[..4],
+        ["a-old", "a kenari", "b-old", "b kenari"],
+        "{seen}"
+    );
+    // `sh -c script -- <a>`: `$1` is the argument after the script's name slot.
+    assert!(lines[4].ends_with("/shadow-a"), "{seen}");
+    assert!(
+        lines[5].starts_with("root=") && lines[5].ends_with("/shadow-b"),
+        "{seen}"
+    );
+    assert_ne!(lines[4], lines[5].trim_start_matches("root="));
+    // Each session save went to its own real home, and nowhere else.
+    assert_eq!(fs::read_to_string(a.join("auth.json")).unwrap(), "a-new\n");
+    assert_eq!(fs::read_to_string(b.join("state.db")).unwrap(), "b-new\n");
+    assert!(!a.join("state.db").exists() && !b.join("auth.json").exists());
+    assert_eq!(fs::read_to_string(a.join("owned.json")).unwrap(), "a user");
+    assert_eq!(fs::read_to_string(b.join("owned.json")).unwrap(), "b user");
+    assert!(sb.leftovers().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_conflict_in_one_shadow_home_does_not_stop_the_other_being_written_back() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let (a, b) = (sb.path("real-a"), sb.path("real-b"));
+    for dir in [&a, &b] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("f"), "old").unwrap();
+    }
+    let script = format!(
+        "echo s-a > \"$HA/t\"; mv \"$HA/t\" \"$HA/f\"; echo s-b > \"$HB/t\"; mv \"$HB/t\" \"$HB/f\"; echo other > {}/f",
+        a.display()
+    );
+    let mut plan = sh(&script)
+        .env("HA", EnvValue::ShadowPath(ShadowId("a")))
+        .env("HB", EnvValue::ShadowPath(ShadowId("b")));
+    plan.shadows = vec![shadow("a", &a, vec![]), shadow("b", &b, vec![])];
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(fs::read_to_string(b.join("f")).unwrap(), "s-b\n");
+    assert_eq!(fs::read_to_string(a.join("f")).unwrap(), "other\n");
+    assert_eq!(diag.matches("warning:").count(), 1, "{diag}");
+    assert!(diag.contains("f.kenari-conflict"), "{diag}");
+    assert!(sb.leftovers().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_back_in_one_shadow_home_is_recovered_under_that_homes_own_name() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let good = sb.path("real-good");
+    fs::create_dir(&good).unwrap();
+    let mut plan = sh("echo g > \"$HG/auth.json\"; echo b > \"$HB/auth.json\"")
+        .env("HG", EnvValue::ShadowPath(ShadowId("good")))
+        .env("HB", EnvValue::ShadowPath(ShadowId("bad")));
+    plan.shadows = vec![
+        shadow("good", &good, vec![]),
+        shadow("bad", &unwritable_home(&sb), vec![]),
+    ];
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(fs::read_to_string(good.join("auth.json")).unwrap(), "g\n");
+    let runs: Vec<_> = fs::read_dir(&sb.recovery).unwrap().collect();
+    assert_eq!(runs.len(), 1);
+    let run = runs[0].as_ref().unwrap().path();
+    // The same file name in two homes never collides in recovery.
+    assert_eq!(
+        fs::read_to_string(run.join("bad").join("auth.json")).unwrap(),
+        "b\n"
+    );
+    assert!(!run.join("good").exists(), "{diag}");
+    assert!(sb.leftovers().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn when_one_shadow_homes_only_copy_cannot_be_kept_elsewhere_the_whole_run_dir_is_kept() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    let blocker = sb.path("blocker2");
+    fs::write(&blocker, "x").unwrap();
+    sb.recovery = blocker.join("recovery");
+    let good = sb.path("real-good");
+    fs::create_dir(&good).unwrap();
+    let mut plan = sh("echo g > \"$HG/a\"; echo only-copy > \"$HB/session.log\"")
+        .env("HG", EnvValue::ShadowPath(ShadowId("good")))
+        .env("HB", EnvValue::ShadowPath(ShadowId("bad")));
+    plan.shadows = vec![
+        shadow("good", &good, vec![]),
+        shadow("bad", &unwritable_home(&sb), vec![]),
+    ];
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    let left = sb.leftovers();
+    let kept: Vec<_> = left.iter().filter(|n| n.starts_with("kept-")).collect();
+    assert_eq!(kept.len(), 1, "{left:?}\n{diag}");
+    assert_eq!(
+        fs::read_to_string(sb.runtime.join(kept[0]).join("shadow-bad/session.log")).unwrap(),
+        "only-copy\n"
+    );
+    assert_eq!(fs::read_to_string(good.join("a")).unwrap(), "g\n");
+}
+
+#[test]
+fn shadow_ids_must_be_plain_unique_and_defined() {
+    let sb = Sandbox::new();
+    let real = sb.path("real");
+    let cases: Vec<(Vec<ShadowSpec>, &str)> = vec![
+        (
+            vec![shadow("a", &real, vec![]), shadow("a", &real, vec![])],
+            "shadow home `a` twice",
+        ),
+        (vec![shadow("", &real, vec![])], "not a plain id"),
+        (vec![shadow("Up", &real, vec![])], "not a plain id"),
+        (vec![shadow("a/b", &real, vec![])], "not a plain id"),
+        (vec![shadow("..", &real, vec![])], "not a plain id"),
+    ];
+    for (shadows, expect) in cases {
+        let mut plan = sh("exit 0");
+        plan.shadows = shadows;
+        let (result, _) = sb.run(plan, None);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains(expect), "{expect}: {err}");
+    }
+    assert!(sb.leftovers().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shadow_that_fails_to_build_takes_the_earlier_ones_with_it() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let real = sb.path("real");
+    fs::create_dir(&real).unwrap();
+    // The second home owns a file that must be parsed as JSON, and the user's is not.
+    fs::write(real.join("c.json"), "{ not json").unwrap();
+    let mut plan = sh("exit 0");
+    plan.shadows = vec![
+        shadow("a", &real, vec![]),
+        shadow(
+            "b",
+            &real,
+            vec![ShadowFile {
+                rel: "c.json".into(),
+                content: ShadowContent::Merge {
+                    format: kenari_plan::Format::Json,
+                    edits: vec![],
+                },
+            }],
+        ),
+    ];
+    let (result, _) = sb.run(plan, None);
+    assert!(result.is_err());
+    assert!(sb.leftovers().is_empty());
 }
 
 // ---- notices ----
@@ -663,7 +886,7 @@ fn a_toml_path_escapes_backslashes_and_quotes() {
     let resolver = Resolver {
         router: None,
         temp_paths: &BTreeMap::from([("p", PathBuf::from("C:\\Users\\a \"b\"\\m.json"))]),
-        shadow: None,
+        shadows: BTreeMap::new(),
     };
     let toml = resolver.concat(&[Part::TempPathToml(TempId("p"))]).unwrap();
     assert_eq!(toml, "C:\\\\Users\\\\a \\\"b\\\"\\\\m.json");
@@ -696,7 +919,7 @@ fn a_plan_with_a_dangling_reference_or_bad_temp_name_is_rejected() {
             "does not define it",
         ),
         (
-            sh("x").env("H", EnvValue::ShadowHome),
+            sh("x").env("H", EnvValue::ShadowPath(ShadowId("home"))),
             "does not define one",
         ),
         (
@@ -709,8 +932,25 @@ fn a_plan_with_a_dangling_reference_or_bad_temp_name_is_rejected() {
         ),
         (sh("x").temp(TempId("a"), "", ""), "not a plain file name"),
         (
-            sh("x").temp(TempId("a"), "home", ""),
+            sh("x").temp(TempId("a"), "shadow-home", ""),
             "not a plain file name",
+        ),
+        (
+            sh("x").temp(TempId("a"), "shadow-", ""),
+            "not a plain file name",
+        ),
+        (
+            sh("x").env("H", EnvValue::ShadowPath(ShadowId("other"))),
+            "does not define one",
+        ),
+        (
+            {
+                let mut plan = sh("x");
+                plan.args
+                    .push(Arg::Concat(vec![Part::ShadowPath(ShadowId("other"))]));
+                plan
+            },
+            "does not define one",
         ),
         (
             sh("x")
@@ -1029,8 +1269,10 @@ fn a_failed_write_back_keeps_the_sessions_file_in_the_recovery_directory() {
     use std::os::unix::fs::PermissionsExt;
     let _guard = serial();
     let sb = Sandbox::new();
-    let mut plan = sh("echo refreshed-login > \"$H/auth.json\"").env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    let mut plan = sh("echo refreshed-login > \"$H/auth.json\"")
+        .env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: unwritable_home(&sb),
         files: vec![],
     });
@@ -1043,7 +1285,12 @@ fn a_failed_write_back_keeps_the_sessions_file_in_the_recovery_directory() {
     // One run directory under recovery, holding the file the session made.
     let runs: Vec<_> = fs::read_dir(&sb.recovery).unwrap().collect();
     assert_eq!(runs.len(), 1);
-    let kept = runs[0].as_ref().unwrap().path().join("auth.json");
+    let kept = runs[0]
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("home")
+        .join("auth.json");
     assert_eq!(fs::read_to_string(&kept).unwrap(), "refreshed-login\n");
     assert!(
         diag.contains(&kept.display().to_string()),
@@ -1055,7 +1302,7 @@ fn a_failed_write_back_keeps_the_sessions_file_in_the_recovery_directory() {
         "it may hold a login"
     );
     assert_eq!(
-        fs::metadata(kept.parent().unwrap())
+        fs::metadata(kept.parent().unwrap().parent().unwrap())
             .unwrap()
             .permissions()
             .mode()
@@ -1080,8 +1327,10 @@ fn when_even_the_recovery_copy_fails_the_temporary_home_is_kept() {
     let blocker = sb.path("blocker2");
     fs::write(&blocker, "x").unwrap();
     sb.recovery = blocker.join("recovery");
-    let mut plan = sh("echo only-copy > \"$H/session.log\"").env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    let mut plan =
+        sh("echo only-copy > \"$H/session.log\"").env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: unwritable_home(&sb),
         files: vec![],
     });
@@ -1090,7 +1339,7 @@ fn when_even_the_recovery_copy_fails_the_temporary_home_is_kept() {
     let left = sb.leftovers();
     let kept: Vec<_> = left.iter().filter(|n| n.starts_with("kept-")).collect();
     assert_eq!(kept.len(), 1, "{left:?}");
-    let home = sb.runtime.join(kept[0]).join("home");
+    let home = sb.runtime.join(kept[0]).join("shadow-home");
     assert_eq!(
         fs::read_to_string(home.join("session.log")).unwrap(),
         "only-copy\n"
@@ -1123,8 +1372,9 @@ fn when_keeping_the_home_fails_too_it_stays_in_place_and_its_path_is_printed() {
     let mut plan = sh(
         "d=$(dirname \"$H\"); mkdir -p \"$(dirname \"$d\")/kept-$(basename \"$d\")/x\"; echo only-copy > \"$H/session.log\"",
     )
-    .env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    .env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: unwritable_home(&sb),
         files: vec![],
     });
@@ -1140,7 +1390,7 @@ fn when_keeping_the_home_fails_too_it_stays_in_place_and_its_path_is_printed() {
         1,
         "the run directory was deleted: {left:?}\n{diag}"
     );
-    let home = sb.runtime.join(runs[0]).join("home");
+    let home = sb.runtime.join(runs[0]).join("shadow-home");
     assert_eq!(
         fs::read_to_string(home.join("session.log")).unwrap(),
         "only-copy\n",
@@ -1295,8 +1545,10 @@ fn a_session_that_writes_back_cleanly_leaves_no_recovery_directory() {
     let sb = Sandbox::new();
     let real = sb.path("real-home");
     fs::create_dir(&real).unwrap();
-    let mut plan = sh("echo fine > \"$H/new.json\"").env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    let mut plan =
+        sh("echo fine > \"$H/new.json\"").env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: real.clone(),
         files: vec![],
     });

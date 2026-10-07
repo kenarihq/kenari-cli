@@ -67,7 +67,7 @@ expression: "view(&launch(&w, &[\"exec\", \"hi\"]))"
       }
     }
   ],
-  "shadow_home": null,
+  "shadows": [],
   "router": null,
   "notices": []
 }

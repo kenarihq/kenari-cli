@@ -12,6 +12,13 @@ use crate::install::{Edit, Format};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct TempId(pub &'static str);
 
+/// Names a shadow home inside one plan, so args and env can point at its path before
+/// the executor has built it. Lowercase letters, digits and `-`, unique in the plan; it
+/// also names the directory (`shadow-<id>`) inside the per-process runtime dir and the
+/// recovery directory for a file that could not be written back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub struct ShadowId(pub &'static str);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "kind", content = "value")]
 pub enum Program {
@@ -27,8 +34,8 @@ pub enum Arg {
     Lit(String),
     /// The absolute path of a temp file in this plan.
     TempPath(TempId),
-    /// The absolute path of the shadow home.
-    ShadowHome,
+    /// The absolute path of one of the plan's shadow homes.
+    ShadowPath(ShadowId),
     /// One argument made of several pieces, for values that carry a path or the router
     /// URL inside a larger string, such as Codex's `-c model_catalog_json="<path>"`.
     Concat(Vec<Part>),
@@ -42,6 +49,8 @@ pub enum Part {
     Lit(String),
     /// The absolute path of a temp file in this plan.
     TempPath(TempId),
+    /// The absolute path of one of the plan's shadow homes.
+    ShadowPath(ShadowId),
     /// The same path, escaped for the inside of a TOML basic string (backslash and
     /// double quote), so `format!("key=\"{path}\"")` stays valid TOML on Windows.
     TempPathToml(TempId),
@@ -62,7 +71,8 @@ pub enum EnvValue {
     /// The Kenari key.
     Key,
     TempPath(TempId),
-    ShadowHome,
+    /// The absolute path of one of the plan's shadow homes.
+    ShadowPath(ShadowId),
     /// `http://127.0.0.1:<port>` of the router, plus `suffix` (e.g. `/v1`).
     RouterUrl {
         suffix: &'static str,
@@ -83,14 +93,18 @@ pub struct TempFile {
     /// File name inside the per-process runtime dir, e.g. `settings.json`.
     pub name: String,
     /// May contain [`crate::install::KEY_PLACEHOLDER`] when a format cannot reference
-    /// an env var; the executor substitutes it and keeps the file 0600.
+    /// an env var; the executor substitutes it and keeps the file 0600. Together with
+    /// [`ShadowContent::Replace`] the only place the placeholder is filled in (R72).
     pub contents: String,
 }
 
 /// DESIGN.md §5.4: a mirror of the harness's real home made of links, with only
-/// `files` replaced.
+/// `files` replaced. A plan may have several (R63): each is built, written back and
+/// removed on its own, and told apart by its [`ShadowId`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ShadowSpec {
+    /// What `Arg::ShadowPath`, `EnvValue::ShadowPath` and `Part::ShadowPath` refer to.
+    pub id: ShadowId,
     /// The real directory being mirrored, e.g. `~/.pi/agent`. May not exist yet.
     pub real: PathBuf,
     pub files: Vec<ShadowFile>,
@@ -106,13 +120,15 @@ pub struct ShadowFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum ShadowContent {
-    /// Write exactly this. Use for files kenari owns entirely.
+    /// Write exactly this, with [`crate::install::KEY_PLACEHOLDER`] filled in. Use for
+    /// files kenari owns entirely.
     Replace { contents: String },
     /// Parse the user's real file (or start empty when it is missing), apply `edits`,
-    /// write the result. Comments may be lost: this is a temporary copy.
+    /// write the result. Comments may be lost: this is a temporary copy. The key
+    /// placeholder is not filled in (R72): the text is the user's own.
     Merge { format: Format, edits: Vec<Edit> },
     /// Crush's `crushrc` is a Bash script: write `source <real file>` (when it exists)
-    /// followed by `append`.
+    /// followed by `append`. The key placeholder is not filled in (R72).
     ShellAppend { append: String },
 }
 
@@ -156,7 +172,8 @@ pub struct LaunchPlan {
     pub env_set: Vec<(String, EnvValue)>,
     pub env_remove: Vec<String>,
     pub temp_files: Vec<TempFile>,
-    pub shadow_home: Option<ShadowSpec>,
+    /// Every shadow home this launch needs, in build order (R63).
+    pub shadows: Vec<ShadowSpec>,
     pub router: Option<RouterSpec>,
     pub notices: Vec<Notice>,
 }
@@ -169,7 +186,7 @@ impl LaunchPlan {
             env_set: Vec::new(),
             env_remove: Vec::new(),
             temp_files: Vec::new(),
-            shadow_home: None,
+            shadows: Vec::new(),
             router: None,
             notices: Vec::new(),
         }
@@ -216,6 +233,16 @@ impl LaunchPlan {
             contents: contents.into(),
         });
         self
+    }
+
+    pub fn shadow(mut self, spec: ShadowSpec) -> Self {
+        self.shadows.push(spec);
+        self
+    }
+
+    /// The shadow home with this id, if the plan has it.
+    pub fn shadow_spec(&self, id: ShadowId) -> Option<&ShadowSpec> {
+        self.shadows.iter().find(|s| s.id == id)
     }
 
     pub fn notice(mut self, level: NoticeLevel, text: impl Into<String>) -> Self {

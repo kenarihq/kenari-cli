@@ -23,7 +23,7 @@ fn launch(w: &World, args: &[&str]) -> LaunchPlan {
 }
 
 fn edits(plan: &LaunchPlan) -> &[Edit] {
-    match &plan.shadow_home.as_ref().expect("a shadow home").files[0].content {
+    match &plan.shadows.first().expect("a shadow home").files[0].content {
         ShadowContent::Merge { format, edits } => {
             assert_eq!(*format, Format::Yaml);
             edits
@@ -239,7 +239,7 @@ fn the_plan_shadows_the_home_and_hands_hermes_the_key_by_variable() {
     let env = w.resolved_env(&plan);
     assert_eq!(env["HERMES_HOME"], "<shadow>");
     assert_eq!(env["KENARI_API_KEY"], "<key>");
-    let shadow = plan.shadow_home.as_ref().unwrap();
+    let shadow = plan.shadows.first().unwrap();
     assert_eq!(shadow.real, PathBuf::from("/home/u/.hermes"));
     assert_eq!(shadow.files.len(), 1);
     assert_eq!(shadow.files[0].rel, PathBuf::from("config.yaml"));
@@ -266,11 +266,8 @@ const KEY_PLACEHOLDER: &str = kenari_plan::KEY_PLACEHOLDER;
 #[test]
 fn the_shadow_home_follows_hermes_home_in_the_environment() {
     let w = world("rich", Some("claude-fable-5")).env("HERMES_HOME", "/data/hermes");
-    let plan = launch(&w, &[]);
-    assert_eq!(
-        plan.shadow_home.unwrap().real,
-        PathBuf::from("/data/hermes")
-    );
+    let mut plan = launch(&w, &[]);
+    assert_eq!(plan.shadows.remove(0).real, PathBuf::from("/data/hermes"));
 }
 
 #[test]

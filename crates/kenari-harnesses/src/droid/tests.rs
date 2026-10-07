@@ -111,7 +111,7 @@ fn the_plan_starts_droid_with_a_settings_file_before_the_users_words() {
     assert!(matches!(plan.args[1], Arg::TempPath(_)));
     assert_eq!(plan.temp_files.len(), 1);
     assert_eq!(plan.temp_files[0].name, "settings.json");
-    assert!(plan.shadow_home.is_none() && plan.router.is_none());
+    assert!(plan.shadows.is_empty() && plan.router.is_none());
     assert!(plan.env_remove.is_empty());
 }
 

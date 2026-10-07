@@ -397,7 +397,7 @@ pub(crate) mod testing {
     /// (`user`, empty for none) parsed, merged with the plan's edits through the same
     /// codec, and rendered.
     pub fn merged(plan: &LaunchPlan, rel: &str, user: &str) -> String {
-        let spec = plan.shadow_home.as_ref().expect("a shadow home");
+        let spec = plan.shadows.first().expect("a shadow home");
         let file = spec
             .files
             .iter()

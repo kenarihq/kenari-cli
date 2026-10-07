@@ -12,9 +12,7 @@ use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 
 use crate::endpoint::DEFAULT_GATEWAY;
-use crate::model::{
-    is_catalog_model_id, is_effort_level, sanitize_display_name, PresetName,
-};
+use crate::model::{is_catalog_model_id, is_effort_level, sanitize_display_name, PresetName};
 use crate::{Effort, Error, Modality, ModelSpec, Preset, Price, Protocol, Reasoning, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,10 +392,7 @@ pub fn load(
 
     let mut fetch_error = None;
     if refresh {
-        match fetcher
-            .fetch_models()
-            .and_then(|body| parse_models(&body))
-        {
+        match fetcher.fetch_models().and_then(|body| parse_models(&body)) {
             Ok(parsed) => {
                 let catalog = Catalog {
                     version: CACHE_VERSION,

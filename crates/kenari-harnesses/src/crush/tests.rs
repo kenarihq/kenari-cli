@@ -25,7 +25,7 @@ fn spec(value: Value) -> ModelSpec {
 
 /// The commands appended to the user's crushrc.
 fn rc(plan: &LaunchPlan) -> String {
-    let files = &plan.shadow_home.as_ref().expect("a shadow home").files;
+    let files = &plan.shadows.first().expect("a shadow home").files;
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].rel, PathBuf::from("crushrc"));
     match &files[0].content {
@@ -106,7 +106,7 @@ fn model_lines(text: &str) -> Vec<Vec<String>> {
 }
 
 fn view(plan: &LaunchPlan) -> Value {
-    let shadow = plan.shadow_home.as_ref().unwrap();
+    let shadow = plan.shadows.first().unwrap();
     json!({
         "program": plan.program,
         "args": plan.args,
@@ -201,7 +201,7 @@ fn options_are_the_default_model_keys() {
 #[test]
 fn the_plan_moves_the_config_directory_and_isolates_the_data_directory() {
     let plan = launch(&World::new(catalog("rich")));
-    let shadow = plan.shadow_home.as_ref().unwrap();
+    let shadow = plan.shadows.first().unwrap();
     assert_eq!(shadow.real, PathBuf::from("/home/u/.config/crush"));
     let get = |name: &str| {
         plan.env_set
@@ -210,7 +210,10 @@ fn the_plan_moves_the_config_directory_and_isolates_the_data_directory() {
             .map(|(_, v)| v.clone())
             .unwrap_or_else(|| panic!("no {name}"))
     };
-    assert_eq!(get("CRUSH_GLOBAL_CONFIG"), EnvValue::ShadowHome);
+    assert_eq!(
+        get("CRUSH_GLOBAL_CONFIG"),
+        EnvValue::ShadowPath(ShadowId("home"))
+    );
     // A directory next to a temp file in the run directory; Crush creates it when it first
     // writes there.
     assert_eq!(
@@ -227,7 +230,7 @@ fn the_plan_moves_the_config_directory_and_isolates_the_data_directory() {
 
 #[test]
 fn the_real_config_directory_follows_crushs_own_rules() {
-    let real = |w: World| launch(&w).shadow_home.unwrap().real;
+    let real = |w: World| launch(&w).shadows.remove(0).real;
     assert_eq!(
         real(World::new(catalog("rich")).env("XDG_CONFIG_HOME", "/xdg")),
         PathBuf::from("/xdg/crush")

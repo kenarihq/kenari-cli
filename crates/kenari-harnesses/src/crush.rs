@@ -69,8 +69,8 @@ use semver::{Version, VersionReq};
 
 use kenari_plan::{
     Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
-    NoticeLevel, Part, PlanError, Probe, ShadowContent, ShadowFile, ShadowSpec, SharedCx, Strategy,
-    TempId, Tier, SMALL_OUTPUT,
+    NoticeLevel, Part, PlanError, Probe, ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx,
+    Strategy, TempId, Tier, SMALL_OUTPUT,
 };
 
 use crate::common::{notice, override_notice, parse_version, program, put};
@@ -260,7 +260,8 @@ impl Harness for Crush {
         );
         let mut plan =
             LaunchPlan::new(program(cx.detection, "crush")).args(cx.args.iter().cloned());
-        plan.shadow_home = Some(ShadowSpec {
+        plan.shadows.push(ShadowSpec {
+            id: ShadowId("home"),
             real,
             files: vec![ShadowFile {
                 rel: "crushrc".into(),
@@ -273,7 +274,11 @@ impl Harness for Crush {
             "kenari: this file only names the directory next to it, crush-data.d, which is this session's Crush data directory (CRUSH_GLOBAL_DATA). It is removed with the session.\n",
         );
         put(&mut plan, "KENARI_API_KEY", EnvValue::Key);
-        put(&mut plan, "CRUSH_GLOBAL_CONFIG", EnvValue::ShadowHome);
+        put(
+            &mut plan,
+            "CRUSH_GLOBAL_CONFIG",
+            EnvValue::ShadowPath(ShadowId("home")),
+        );
         put(
             &mut plan,
             "CRUSH_GLOBAL_DATA",

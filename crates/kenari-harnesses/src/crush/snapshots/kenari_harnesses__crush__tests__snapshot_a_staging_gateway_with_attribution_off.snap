@@ -18,7 +18,8 @@ expression: view(&plan)
     [
       "CRUSH_GLOBAL_CONFIG",
       {
-        "kind": "shadow-home"
+        "kind": "shadow-path",
+        "value": "home"
       }
     ],
     [

@@ -158,7 +158,7 @@ fn the_plan_points_qwens_system_settings_at_a_temp_file_and_leaves_the_arguments
         format!("{RUN_DIR}/qwen-settings")
     );
     assert_eq!(plan.temp_files[0].name, "settings.json");
-    assert!(plan.shadow_home.is_none() && plan.router.is_none());
+    assert!(plan.shadows.is_empty() && plan.router.is_none());
     assert!(plan.env_remove.is_empty());
     assert_key_discipline(&plan);
 }

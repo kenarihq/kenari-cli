@@ -18,7 +18,8 @@ expression: "launch(&w, &[])"
     [
       "HERMES_HOME",
       {
-        "kind": "shadow-home"
+        "kind": "shadow-path",
+        "value": "home"
       }
     ]
   ],
@@ -28,73 +29,76 @@ expression: "launch(&w, &[])"
     "HERMES_MODEL"
   ],
   "temp_files": [],
-  "shadow_home": {
-    "real": "/srv/hermes",
-    "files": [
-      {
-        "rel": "config.yaml",
-        "content": {
-          "kind": "merge",
-          "format": "yaml",
-          "edits": [
-            {
-              "op": "set",
-              "pointer": "/providers/kenari",
-              "value": {
-                "name": "Kenari",
-                "api": "https://kenari.id/v1",
-                "key_env": "KENARI_API_KEY",
-                "transport": "chat_completions",
-                "default_model": "gpt-6-sol",
-                "extra_headers": {
-                  "X-Kenari-Client": "kenari/0.1.0 hermes"
-                },
-                "models": {
-                  "agnes-2-0-flash:free": {
-                    "context_length": 256000,
-                    "supports_vision": true,
-                    "supports_tools": true
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/srv/hermes",
+      "files": [
+        {
+          "rel": "config.yaml",
+          "content": {
+            "kind": "merge",
+            "format": "yaml",
+            "edits": [
+              {
+                "op": "set",
+                "pointer": "/providers/kenari",
+                "value": {
+                  "name": "Kenari",
+                  "api": "https://kenari.id/v1",
+                  "key_env": "KENARI_API_KEY",
+                  "transport": "chat_completions",
+                  "default_model": "gpt-6-sol",
+                  "extra_headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 hermes"
                   },
-                  "deepseek-v4-flash": {
-                    "context_length": 1000000,
-                    "supports_vision": false,
-                    "supports_reasoning": true,
-                    "supports_tools": true
-                  },
-                  "glm-5-2": {
-                    "context_length": 1048576,
-                    "supports_vision": false,
-                    "supports_reasoning": true,
-                    "supports_tools": true
-                  },
-                  "gpt-6-sol": {
-                    "context_length": 1050000,
-                    "supports_vision": true,
-                    "supports_reasoning": true,
-                    "supports_tools": true
-                  },
-                  "kimi-k2-6": {
-                    "context_length": 262144,
-                    "supports_vision": true,
-                    "supports_reasoning": true,
-                    "supports_tools": true
+                  "models": {
+                    "agnes-2-0-flash:free": {
+                      "context_length": 256000,
+                      "supports_vision": true,
+                      "supports_tools": true
+                    },
+                    "deepseek-v4-flash": {
+                      "context_length": 1000000,
+                      "supports_vision": false,
+                      "supports_reasoning": true,
+                      "supports_tools": true
+                    },
+                    "glm-5-2": {
+                      "context_length": 1048576,
+                      "supports_vision": false,
+                      "supports_reasoning": true,
+                      "supports_tools": true
+                    },
+                    "gpt-6-sol": {
+                      "context_length": 1050000,
+                      "supports_vision": true,
+                      "supports_reasoning": true,
+                      "supports_tools": true
+                    },
+                    "kimi-k2-6": {
+                      "context_length": 262144,
+                      "supports_vision": true,
+                      "supports_reasoning": true,
+                      "supports_tools": true
+                    }
                   }
                 }
+              },
+              {
+                "op": "set",
+                "pointer": "/model",
+                "value": {
+                  "provider": "kenari",
+                  "default": "gpt-6-sol"
+                }
               }
-            },
-            {
-              "op": "set",
-              "pointer": "/model",
-              "value": {
-                "provider": "kenari",
-                "default": "gpt-6-sol"
-              }
-            }
-          ]
+            ]
+          }
         }
-      }
-    ]
-  },
+      ]
+    }
+  ],
   "router": null,
   "notices": [
     {

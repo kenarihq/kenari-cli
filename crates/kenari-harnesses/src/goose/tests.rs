@@ -45,8 +45,8 @@ fn with_model(catalog_name: &str, id: &str) -> World {
 
 /// The owned provider files by file name, parsed.
 fn files(plan: &LaunchPlan) -> Vec<(String, Value)> {
-    plan.shadow_home
-        .as_ref()
+    plan.shadows
+        .first()
         .expect("a shadow home")
         .files
         .iter()
@@ -202,14 +202,14 @@ fn the_plan_adds_an_owned_provider_file_to_a_mirror_of_the_config_directory() {
         crate::testkit::render_args(&plan),
         ["session", "--name", "x"]
     );
-    let shadow = plan.shadow_home.as_ref().unwrap();
+    let shadow = plan.shadows.first().unwrap();
     assert_eq!(shadow.real, PathBuf::from("/home/u/.config"));
     let files = files(&plan);
     // The live catalog has Anthropic's models, which get their own provider.
     assert_eq!(files.len(), 2);
     assert_eq!(
         env_of(&plan, "XDG_CONFIG_HOME"),
-        Some(&EnvValue::ShadowHome)
+        Some(&EnvValue::ShadowPath(ShadowId("home")))
     );
     assert!(env_of(&plan, "GOOSE_PATH_ROOT").is_none());
     assert_eq!(
@@ -242,12 +242,12 @@ fn the_owned_file_sits_where_goose_looks_for_custom_providers() {
     let names: Vec<String> = files(&plan).into_iter().map(|(n, _)| n).collect();
     assert_eq!(names[0], "config/custom_providers/kenari.json");
     assert_eq!(
-        plan.shadow_home.as_ref().unwrap().real,
+        plan.shadows.first().unwrap().real,
         PathBuf::from("/data/goose")
     );
     assert_eq!(
         env_of(&plan, "GOOSE_PATH_ROOT"),
-        Some(&EnvValue::ShadowHome)
+        Some(&EnvValue::ShadowPath(ShadowId("home")))
     );
     assert!(env_of(&plan, "XDG_CONFIG_HOME").is_none());
     // Both reach the user's own settings of the same variable only through the mirror,
@@ -386,14 +386,14 @@ fn effort_becomes_goose_thinking_effort_and_an_unknown_level_is_dropped_with_a_w
 fn on_windows_the_whole_goose_directory_moves_and_the_agents_directory_is_said_to_be_hidden() {
     let w = with_model("rich", "agnes-2-0-flash:free").env("APPDATA", "/win/AppData/Roaming");
     let plan = launch_on(Os::Windows, &w);
-    let shadow = plan.shadow_home.as_ref().unwrap();
+    let shadow = plan.shadows.first().unwrap();
     assert_eq!(
         shadow.real,
         PathBuf::from("/win/AppData/Roaming/Block/goose")
     );
     assert_eq!(
         env_of(&plan, "GOOSE_PATH_ROOT"),
-        Some(&EnvValue::ShadowHome)
+        Some(&EnvValue::ShadowPath(ShadowId("home")))
     );
     assert!(all_notice_text(&plan).contains("skills and plugins under ~/.agents are not visible"));
     assert_key_discipline(&plan);

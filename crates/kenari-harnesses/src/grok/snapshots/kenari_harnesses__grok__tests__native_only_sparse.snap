@@ -30,7 +30,7 @@ expression: "launch(&w, &[\"-p\", \"hi\"])"
   ],
   "env_remove": [],
   "temp_files": [],
-  "shadow_home": null,
+  "shadows": [],
   "router": {
     "native_base": "https://cli-chat-proxy.grok.com",
     "kenari_base": "https://kenari.id",

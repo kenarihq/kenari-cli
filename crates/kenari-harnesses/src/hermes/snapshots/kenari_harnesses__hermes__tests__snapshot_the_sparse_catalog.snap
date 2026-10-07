@@ -18,7 +18,8 @@ expression: "launch(&world(\"sparse\", Some(\"glm-5-2\")), &[])"
     [
       "HERMES_HOME",
       {
-        "kind": "shadow-home"
+        "kind": "shadow-path",
+        "value": "home"
       }
     ]
   ],
@@ -28,45 +29,48 @@ expression: "launch(&world(\"sparse\", Some(\"glm-5-2\")), &[])"
     "HERMES_MODEL"
   ],
   "temp_files": [],
-  "shadow_home": {
-    "real": "/home/u/.hermes",
-    "files": [
-      {
-        "rel": "config.yaml",
-        "content": {
-          "kind": "merge",
-          "format": "yaml",
-          "edits": [
-            {
-              "op": "set",
-              "pointer": "/providers/kenari",
-              "value": {
-                "name": "Kenari",
-                "api": "https://kenari.id/v1",
-                "key_env": "KENARI_API_KEY",
-                "transport": "chat_completions",
-                "default_model": "glm-5-2",
-                "extra_headers": {
-                  "X-Kenari-Client": "kenari/0.1.0 hermes"
-                },
-                "models": {
-                  "glm-5-2": {}
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.hermes",
+      "files": [
+        {
+          "rel": "config.yaml",
+          "content": {
+            "kind": "merge",
+            "format": "yaml",
+            "edits": [
+              {
+                "op": "set",
+                "pointer": "/providers/kenari",
+                "value": {
+                  "name": "Kenari",
+                  "api": "https://kenari.id/v1",
+                  "key_env": "KENARI_API_KEY",
+                  "transport": "chat_completions",
+                  "default_model": "glm-5-2",
+                  "extra_headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 hermes"
+                  },
+                  "models": {
+                    "glm-5-2": {}
+                  }
+                }
+              },
+              {
+                "op": "set",
+                "pointer": "/model",
+                "value": {
+                  "provider": "kenari",
+                  "default": "glm-5-2"
                 }
               }
-            },
-            {
-              "op": "set",
-              "pointer": "/model",
-              "value": {
-                "provider": "kenari",
-                "default": "glm-5-2"
-              }
-            }
-          ]
+            ]
+          }
         }
-      }
-    ]
-  },
+      ]
+    }
+  ],
   "router": null,
   "notices": []
 }
