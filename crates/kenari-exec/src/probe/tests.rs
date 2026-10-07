@@ -824,7 +824,7 @@ fn an_io_error_is_classified_without_the_path() {
         classify_unread(&Error::from(ErrorKind::PermissionDenied)),
         UnreadReason::PermissionDenied
     );
-    let other = classify_unread(&Error::new(ErrorKind::Other, "disk on fire"));
+    let other = classify_unread(&Error::other("disk on fire"));
     assert!(
         matches!(&other, UnreadReason::Other(w) if w.contains("disk on fire")),
         "{other:?}"

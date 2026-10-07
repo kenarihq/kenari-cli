@@ -592,42 +592,41 @@ impl FlockLock {
     /// An `flock` belongs to the open file, so what can go wrong is that the name no longer
     /// leads to it: somebody deleted `<file>.lock`, or replaced it, and a writer that opens
     /// the name now locks another file.
+    #[cfg(unix)]
     fn check_owned(&self) -> Result<(), String> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let ours = self
-                .file
-                .metadata()
-                .map_err(|e| format!("could not check the lock {} ({e})", self.path.display()))?;
-            return match fs::metadata(&self.path) {
-                Ok(there) if there.dev() == ours.dev() && there.ino() == ours.ino() => Ok(()),
-                Ok(_) => Err(lost_message(
-                    &self.real,
-                    &self.path,
-                    "replaced by another file",
-                )),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    Err(lost_message(&self.real, &self.path, "removed"))
-                }
-                Err(e) => Err(format!(
-                    "could not check the lock {} ({e})",
-                    self.path.display()
-                )),
-            };
-        }
-        #[cfg(not(unix))]
-        {
-            match fs::metadata(&self.path) {
-                Ok(_) => Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    Err(lost_message(&self.real, &self.path, "removed"))
-                }
-                Err(e) => Err(format!(
-                    "could not check the lock {} ({e})",
-                    self.path.display()
-                )),
+        use std::os::unix::fs::MetadataExt;
+        let ours = self
+            .file
+            .metadata()
+            .map_err(|e| format!("could not check the lock {} ({e})", self.path.display()))?;
+        match fs::metadata(&self.path) {
+            Ok(there) if there.dev() == ours.dev() && there.ino() == ours.ino() => Ok(()),
+            Ok(_) => Err(lost_message(
+                &self.real,
+                &self.path,
+                "replaced by another file",
+            )),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Err(lost_message(&self.real, &self.path, "removed"))
             }
+            Err(e) => Err(format!(
+                "could not check the lock {} ({e})",
+                self.path.display()
+            )),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn check_owned(&self) -> Result<(), String> {
+        match fs::metadata(&self.path) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Err(lost_message(&self.real, &self.path, "removed"))
+            }
+            Err(e) => Err(format!(
+                "could not check the lock {} ({e})",
+                self.path.display()
+            )),
         }
     }
 }
