@@ -6,7 +6,9 @@
 
 use std::fmt::Write as _;
 
-use kenari_plan::{Arg, Edit, EnvValue, LaunchPlan, NoticeLevel, Program, ShadowContent, TempId};
+use kenari_plan::{
+    Arg, Edit, EnvValue, LaunchPlan, NoticeLevel, Part, Program, ShadowContent, TempId,
+};
 use serde_json::Value;
 
 /// The plan as JSON, via its `Serialize`. `EnvValue::Key` serializes as
@@ -115,7 +117,23 @@ fn arg_text(arg: &Arg) -> String {
         Arg::Lit(text) => quote(text),
         Arg::TempPath(id) => temp_text(*id),
         Arg::ShadowHome => "<shadow home>".to_string(),
+        Arg::Concat(parts) => concat_text(parts),
     }
+}
+
+/// The pieces of a composite value, each shown the way it is shown on its own, run
+/// together.
+fn concat_text(parts: &[Part]) -> String {
+    let joined: String = parts
+        .iter()
+        .map(|part| match part {
+            Part::Lit(text) => text.clone(),
+            Part::TempPath(id) | Part::TempPathToml(id) => temp_text(*id),
+            Part::RouterUrl { suffix } => format!("<router url>{suffix}"),
+            Part::RouterToken => "<router token>".to_string(),
+        })
+        .collect();
+    quote(&joined)
 }
 
 fn env_text(value: &EnvValue) -> String {
@@ -127,6 +145,7 @@ fn env_text(value: &EnvValue) -> String {
         EnvValue::RouterUrl { suffix } => format!("<router url>{suffix}"),
         EnvValue::RouterToken => "<router token>".to_string(),
         EnvValue::StandIn => "<random stand-in credential>".to_string(),
+        EnvValue::Concat(parts) => concat_text(parts),
     }
 }
 
@@ -254,6 +273,37 @@ mod tests {
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
+    }
+
+    #[test]
+    fn composite_values_show_each_piece_as_a_placeholder() {
+        let mut plan = LaunchPlan::new(Program::Name("codex")).env(
+            "ANTHROPIC_CUSTOM_HEADERS",
+            EnvValue::Concat(vec![
+                Part::Lit("X-Kenari-Capability: ".into()),
+                Part::RouterToken,
+            ]),
+        );
+        plan.args.push(Arg::Concat(vec![
+            Part::Lit("base_url=\"".into()),
+            Part::RouterUrl { suffix: "/v1" },
+            Part::Lit("\"".into()),
+        ]));
+        plan.args.push(Arg::Concat(vec![
+            Part::Lit("model_catalog_json=".into()),
+            Part::TempPathToml(TempId("cat")),
+        ]));
+        let text = describe_launch(&plan);
+        for expected in [
+            "  'base_url=\"<router url>/v1\"'\n",
+            "  'model_catalog_json=<temp file cat>'\n",
+            "  ANTHROPIC_CUSTOM_HEADERS='X-Kenari-Capability: <router token>'\n",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        let json = describe_launch_json(&plan);
+        assert_eq!(json["args"][0]["kind"], "concat");
+        assert_eq!(json["args"][1]["value"][1]["kind"], "temp-path-toml");
     }
 
     #[test]

@@ -29,6 +29,28 @@ pub enum Arg {
     TempPath(TempId),
     /// The absolute path of the shadow home.
     ShadowHome,
+    /// One argument made of several pieces, for values that carry a path or the router
+    /// URL inside a larger string, such as Codex's `-c model_catalog_json="<path>"`.
+    Concat(Vec<Part>),
+}
+
+/// One piece of a composite [`Arg`] or [`EnvValue`]. Pieces are joined with nothing
+/// between them, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "kind", content = "value")]
+pub enum Part {
+    Lit(String),
+    /// The absolute path of a temp file in this plan.
+    TempPath(TempId),
+    /// The same path, escaped for the inside of a TOML basic string (backslash and
+    /// double quote), so `format!("key=\"{path}\"")` stays valid TOML on Windows.
+    TempPathToml(TempId),
+    /// `http://127.0.0.1:<port>` of the router, plus `suffix`. See [`EnvValue::RouterUrl`].
+    RouterUrl {
+        suffix: &'static str,
+    },
+    /// The router capability token. See [`EnvValue::RouterToken`].
+    RouterToken,
 }
 
 /// A value for a child environment variable. The key itself never appears in a plan:
@@ -50,6 +72,9 @@ pub enum EnvValue {
     /// A random stand-in credential for tools that insist on their own key. Never
     /// equal to the Kenari key; the router swaps it on the way out.
     StandIn,
+    /// Several pieces joined into one value, for example the existing
+    /// `ANTHROPIC_CUSTOM_HEADERS` lines plus a header that carries the router token.
+    Concat(Vec<Part>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
