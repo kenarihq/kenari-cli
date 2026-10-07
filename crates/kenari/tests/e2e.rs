@@ -323,6 +323,65 @@ fn a_pinned_level_reaches_the_gateway_and_kenari_status_reports_it() {
     );
 }
 
+// `kenari run <harness> --trace`: one redacted line per request in a private file the user
+// can attach to a support ticket. The image routes have no per-account traces on the
+// server, so this is the only record there is.
+#[test]
+fn trace_writes_one_redacted_line_per_request_to_a_private_file_and_says_where() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new(&["claude"]);
+    configure_claude(&rig, &[("sonnet", "kenari/glm-5-2")], &[]);
+    let scenario = rig.home.scenario_file(&json!({ "requests": [
+        {"name": "sonnet", "model_env": "ANTHROPIC_DEFAULT_SONNET_MODEL", "model": "x",
+         "auth": "native", "capability": true},
+        {"name": "opus", "model": NATIVE_MODEL, "auth": "native", "capability": true},
+    ]}));
+    let assert = rig
+        .home
+        .kenari_with_path(&rig.bin, &["run", "claude", "--trace"])
+        .env("KENARI_CLAUDE_NATIVE_BASE_URL", &rig.native.url)
+        .env("FAKE_HARNESS_SCENARIO", scenario)
+        .env("FAKE_HARNESS_REPORT", rig.home.report_file())
+        .env("FAKE_NATIVE_TOKEN", NATIVE_TOKEN)
+        .assert()
+        .success();
+    let dir = rig.home.path().join("state").join("trace");
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    contains(&stderr(&assert), &files[0].display().to_string());
+    assert_eq!(
+        std::fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let text = std::fs::read_to_string(&files[0]).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    let routes: Vec<&str> = lines.iter().map(|l| l["route"].as_str().unwrap()).collect();
+    assert!(
+        routes.contains(&"kenari") && routes.contains(&"native"),
+        "{routes:?}"
+    );
+    assert!(lines
+        .iter()
+        .all(|l| l["status"] == 200 && l["path"] == "/v1/messages"));
+    // Neither credential, neither the router's token, nor any header or body is in it.
+    for secret in [KEY, NATIVE_TOKEN, "kenari-router-"] {
+        lacks(&text, secret);
+    }
+    let token = rig.home.report()["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("X-Kenari-Capability: ")
+        .to_string();
+    lacks(&text, &token);
+}
+
 #[test]
 fn a_native_only_claude_needs_no_login_and_keeps_the_exit_code() {
     let gateway = fake_gateway();

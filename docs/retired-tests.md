@@ -199,6 +199,7 @@ The JS suite never ran the router, the harness and the CLI together. These do (`
 - `claude_with_every_slot_on_kenari_holds_a_stand_in_credential_and_never_reaches_the_native_provider`
 - `claude_in_bare_mode_gets_the_stand_in_as_an_api_key`
 - `a_pinned_level_reaches_the_gateway_and_kenari_status_reports_it`
+- `trace_writes_one_redacted_line_per_request_to_a_private_file_and_says_where`
 - `a_native_only_claude_needs_no_login_and_keeps_the_exit_code`
 - `a_launch_that_needs_kenari_without_a_login_stops_before_the_harness_starts`
 - `a_model_the_gateway_no_longer_lists_stops_the_launch_and_names_the_fix`
