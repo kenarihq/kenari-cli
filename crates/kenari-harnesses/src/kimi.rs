@@ -46,7 +46,7 @@ use kenari_plan::{
     ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
-use crate::common::{guard_passthrough, notice, program, Guard};
+use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
 use crate::gwmodel::{
     alias, base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort,
     header_map, inert_for, left_out_notice, no_model_notice, pointer_token, probe_home,
@@ -89,6 +89,11 @@ const FALLBACK_CONTEXT: u64 = 131_072;
 
 /// The levels Kimi documents for `[thinking] effort`.
 const KIMI_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// The family of variables Kimi's environment overlay reads to define a model of its own
+/// (`kimiModelEnvOverlay`): with `KIMI_MODEL_NAME` set, Kimi adds that model and makes it
+/// the default, replacing `default_model` from the file (R71).
+const MODEL_ENV_PREFIX: &str = "KIMI_MODEL_";
 
 impl Harness for Kimi {
     fn meta(&self) -> &'static Meta {
@@ -194,32 +199,51 @@ impl Harness for Kimi {
                     pointer: "/thinking/enabled".into(),
                     value: json!(false),
                 });
+            } else if !KIMI_EFFORTS.contains(&level) {
+                // Withheld, not written: Kimi takes only its documented levels, and a
+                // value outside them is left to the model's own default (R71).
+                plan_notices.push(notice(
+                    NoticeLevel::Warning,
+                    format!(
+                        "Kimi Code takes {} for the thinking effort, not \"{level}\", so it uses each model's default",
+                        KIMI_EFFORTS.join(", ")
+                    ),
+                ));
             } else {
                 // A model that does not reason is sent no effort (the shared tri-state).
                 let used = shared.chosen_model().map(|model| effort_use(model, level));
                 if used.as_ref().is_none_or(|u| u.sent()) {
+                    // `enabled = false` in the person's file wins over any effort: Kimi
+                    // resolves disabled thinking to `off` before it looks at `effort`.
+                    edits.push(Edit::Set {
+                        pointer: "/thinking/enabled".into(),
+                        value: json!(true),
+                    });
                     edits.push(Edit::Set {
                         pointer: "/thinking/effort".into(),
                         value: json!(level),
                     });
                 }
-                if !KIMI_EFFORTS.contains(&level) {
-                    plan_notices.push(notice(
-                        NoticeLevel::Warning,
-                        format!(
-                            "Kimi Code takes {} for the thinking effort, not \"{level}\", so it uses each model's default",
-                            KIMI_EFFORTS.join(", ")
-                        ),
-                    ));
-                } else {
-                    plan_notices.extend(used.and_then(|u| u.notice()));
-                }
+                plan_notices.extend(used.and_then(|u| u.notice()));
             }
         }
 
         let mut plan = LaunchPlan::new(program(cx.detection, "kimi"))
             .env(KEY_ENV, EnvValue::Key)
             .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
+        // A model the person's own environment defines would replace the one chosen here
+        // (R71), so the family goes from the child, with a notice, as long as a Kenari
+        // model is chosen. With none chosen their own default stays theirs.
+        if shared.chosen_model().is_some() {
+            let set: Vec<String> = shared
+                .env
+                .iter()
+                .filter(|(name, value)| name.starts_with(MODEL_ENV_PREFIX) && !value.is_empty())
+                .map(|(name, _)| name.clone())
+                .collect();
+            plan.env_remove.extend(set.iter().cloned());
+            plan_notices.extend(override_notice(&set, "your environment"));
+        }
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
             real: real_home(shared, HOME_VAR, HOME_DEFAULT),
