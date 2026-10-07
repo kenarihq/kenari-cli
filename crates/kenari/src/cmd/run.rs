@@ -5,6 +5,7 @@
 //! executor. The harness module never touches the machine; this file is the glue.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 
 use kenari_core::config::Config;
 use kenari_core::paths::{EnvSource, RealEnv};
@@ -125,7 +126,10 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     let home = RealEnv
         .home_dir()
         .unwrap_or_else(|| ctx.paths.legacy_home.clone());
-    let env: BTreeMap<String, String> = std::env::vars().collect();
+    // `std::env::vars()` panics on a value that is not Unicode, which is legal on Unix. The
+    // harness module's view of the environment is text; the harness itself inherits the
+    // whole environment untouched from the executor.
+    let env = text_env(std::env::vars_os());
     let client = format!("kenari/{}", env!("CARGO_PKG_VERSION"));
     let shared = SharedCx {
         gateway: &ctx.gateway,
@@ -152,6 +156,12 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     }
     let key = ctx.key()?.map(|(key, _)| key);
     launch(&plan, key.as_ref(), &ctx.paths)
+}
+
+/// The variables that are valid Unicode, as the harness modules see the environment.
+fn text_env(vars: impl Iterator<Item = (OsString, OsString)>) -> BTreeMap<String, String> {
+    vars.filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect()
 }
 
 /// Flags win over `[harness.<id>]`, which wins over `[defaults]`.
@@ -221,6 +231,22 @@ fn edit_distance(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // `std::env::vars()` panics on these, and a launch must not die for a variable it
+    // does not even use.
+    #[cfg(unix)]
+    #[test]
+    fn a_variable_that_is_not_unicode_is_left_out_of_the_text_view_without_a_panic() {
+        use std::os::unix::ffi::OsStringExt;
+        let vars = vec![
+            (OsString::from("A"), OsString::from("1")),
+            (OsString::from("ODD"), OsString::from_vec(vec![b'x', 0xff])),
+            (OsString::from_vec(vec![b'K', 0xfe]), OsString::from("v")),
+        ];
+        let env = text_env(vars.into_iter());
+        assert_eq!(env.len(), 1);
+        assert_eq!(env["A"], "1");
+    }
 
     #[test]
     fn typos_of_a_command_get_a_suggestion() {

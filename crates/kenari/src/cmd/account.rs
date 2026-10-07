@@ -7,6 +7,7 @@ use kenari_core::gateway::{micro_idr_to_rp, Whoami};
 use kenari_core::login::{login_loopback, read_api_key};
 use kenari_core::paths::{Paths, RealEnv};
 use kenari_core::{Error, Result};
+use kenari_exec::install::{purge_key_backups, InstallOpts};
 use kenari_exec::manifest::Manifest;
 use serde_json::json;
 
@@ -162,6 +163,7 @@ pub fn logout(ctx: &Ctx) -> Result<i32> {
              to finish logging out",
         );
     }
+    purge_backups(ctx);
     if let Some(copies) = secret_copy_paths(ctx) {
         ctx.out.warn(&format!(
             "plain-text copies of your key recorded in the manifest were left in place. Delete \
@@ -169,6 +171,32 @@ pub fn logout(ctx: &Ctx) -> Result<i32> {
         ));
     }
     Ok(0)
+}
+
+/// Delete the backups kenari took of files that held the key (R2). The files a harness
+/// reads the key from are the user's, so they are only listed; these are kenari's own.
+/// A failure here is a warning: the key itself is already gone from every store.
+fn purge_backups(ctx: &Ctx) {
+    match purge_key_backups(&ctx.paths, &InstallOpts::default()) {
+        Ok(purged) => {
+            if !purged.removed.is_empty() {
+                ctx.out.note(&format!(
+                    "removed {} backup{} of config files that held your key",
+                    purged.removed.len(),
+                    if purged.removed.len() == 1 { "" } else { "s" }
+                ));
+            }
+            for (path, why) in &purged.failed {
+                ctx.out.warn(&format!(
+                    "could not delete a backup that holds your key ({why}). Delete it by hand: {}",
+                    path.display()
+                ));
+            }
+        }
+        Err(e) => ctx.out.warn(&format!(
+            "could not look for backups that hold your key ({e}). Run: kenari logout"
+        )),
+    }
 }
 
 pub fn whoami(ctx: &Ctx, json: bool) -> Result<i32> {

@@ -450,7 +450,7 @@ A small, optional, **advisory feed** can follow later: `https://kenari.id/cli/ad
 | Editors | JSONC/TOML: comments and formatting preserved, idempotent (applying twice equals once), remove gives byte-identical output when nothing else changed, conflict detection, symlink refusal | property tests (`proptest`) plus golden files |
 | Executor | temp HOME end to end: apply, sync, remove, rollback after an injected failure halfway, concurrent locks, shadow-home writeback on each OS | `assert_cmd`, `tempfile` |
 | Router | streaming passthrough, early close, 413, effort pins, Claude slot remap, catalog rewrite, capability token | port of `v2-router.test.js` |
-| Launcher | Windows PATHEXT shims, `.cmd` via `cmd.exe /d /c`, no SIGWINCH on Windows, exit codes from signals | port of `v2-runtime-supervisor.test.js`, Windows CI |
+| Launcher | Windows PATHEXT shims, `.cmd`/`.bat` handed to std `Command` as they are (it quotes batch arguments itself), tested with spaced paths and shell metacharacters, no SIGWINCH on Windows, exit codes from signals | port of `v2-runtime-supervisor.test.js`, Windows CI |
 | Canary | real harnesses, latest versions, fake gateway | nightly (§10) |
 
 ### 11.2 The JS suite is the spec

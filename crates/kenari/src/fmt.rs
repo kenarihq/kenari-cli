@@ -26,7 +26,9 @@ pub fn group(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        // `is_multiple_of` would read better, but it needs a newer Rust than the 1.88 MSRV.
+        let to_group_end = (digits.len() - i) % 3;
+        if i > 0 && to_group_end == 0 {
             out.push('.');
         }
         out.push(c);
@@ -65,9 +67,10 @@ pub fn rp_from_micro(micro: i64) -> String {
 
 /// `256000` becomes `256k`, `1000000` becomes `1M`; anything not round stays exact.
 pub fn compact_count(n: u64) -> String {
-    if n >= 1_000_000 && n % 1_000_000 == 0 {
+    let (rest_of_million, rest_of_thousand) = (n % 1_000_000, n % 1_000);
+    if n >= 1_000_000 && rest_of_million == 0 {
         format!("{}M", n / 1_000_000)
-    } else if n >= 1_000 && n % 1_000 == 0 {
+    } else if n >= 1_000 && rest_of_thousand == 0 {
         format!("{}k", n / 1_000)
     } else {
         n.to_string()

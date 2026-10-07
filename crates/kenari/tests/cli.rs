@@ -152,6 +152,62 @@ fn logout_warns_when_the_environment_still_holds_a_key() {
     contains(&stderr(&out), "KENARI_API_KEY is still set");
 }
 
+/// A manifest that records a plain-text key copy and a backup that held the key.
+fn write_manifest_with_backup(home: &Home) -> (std::path::PathBuf, std::path::PathBuf) {
+    let live = home.path().join("cline-providers.json");
+    let backup = home
+        .path()
+        .join("state/backups/providers-1234abcd/0000000000000001.bak");
+    std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+    std::fs::write(&live, format!("{{\"apiKey\": \"{KEY}\"}}")).unwrap();
+    std::fs::write(&backup, format!("{{\"apiKey\": \"{KEY}\"}}")).unwrap();
+    let manifest = serde_json::json!({
+        "version": 1,
+        "harnesses": {"cline": {
+            "installed_at": 1, "updated_at": 2, "ops": [],
+            "secret_copies": [
+                {"path": live, "description": "Cline reads it from here"},
+                {"path": backup, "description": "a backup taken while the file held your key", "kind": "backup"},
+            ],
+        }},
+    });
+    std::fs::write(
+        home.path().join("state/manifest.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    (live, backup)
+}
+
+// R2: kenari's own backups of files that held the key go with the key. The file a
+// harness reads the key from is the user's, so it is listed, not deleted.
+#[test]
+fn logout_deletes_the_backups_that_held_the_key_and_lists_the_live_copies() {
+    let home = Home::new();
+    home.login();
+    let (live, backup) = write_manifest_with_backup(&home);
+
+    let out = home.kenari(&["logout"]).assert().success();
+    assert!(!backup.exists(), "the backup that held the key is gone");
+    assert!(live.exists(), "a live copy is the user's to clear");
+    let err = stderr(&out);
+    contains(&err, "removed 1 backup of config files that held your key");
+    contains(&err, "plain-text copies of your key");
+    contains(&err, &live.display().to_string());
+    assert!(!err.contains(&backup.display().to_string()), "{err}");
+
+    // Recorded once: the second logout has nothing left to purge.
+    let again = home.kenari(&["logout"]).assert().success();
+    assert!(!stdout(&again).contains("removed 1 backup"));
+}
+
+#[test]
+fn logout_on_a_machine_that_never_ran_a_setup_creates_no_state_directory() {
+    let home = Home::new();
+    home.kenari(&["logout"]).assert().success();
+    assert!(!home.path().join("state").exists());
+}
+
 #[test]
 fn logout_does_not_stop_at_a_corrupt_or_missing_file() {
     let home = Home::new();
