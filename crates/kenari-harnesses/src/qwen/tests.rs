@@ -547,6 +547,18 @@ fn detection_reads_the_project_settings_relative_to_the_launch_directory() {
     );
     let quick = Qwen.detect(&p, Depth::Quick);
     assert!(quick.extra.is_null(), "quick detection reads no file");
+
+    // From the home directory the project file is the user's file: one layer, not two.
+    let at_home = FakeProbe::new()
+        .with_binary("qwen")
+        .with_cwd("/home/u")
+        .with_file(
+            "/home/u/.qwen/settings.json",
+            r#"{"model": {"reasoningEffort": "low"}}"#,
+        );
+    let found = Qwen.detect(&at_home, Depth::Full);
+    assert_eq!(found.extra["user_settings"], "ok");
+    assert_eq!(found.extra["project_settings"], "absent");
 }
 
 #[test]

@@ -290,7 +290,10 @@ fn goose_sees_a_mirror_of_the_users_config_with_the_owned_providers_added() {
     assert_eq!(provider["engine"], "openai");
     assert_eq!(provider["api_key_env"], "KENARI_API_KEY");
     assert_eq!(provider["dynamic_models"], false);
-    assert!(provider["base_url"].as_str().unwrap().ends_with("/v1"));
+    // The origin, and the path the plan sets (Goose would otherwise choose Responses by
+    // model name): a `base_path` replaces the path of the URL.
+    assert!(!provider["base_url"].as_str().unwrap().ends_with("/v1"));
+    assert_eq!(provider["base_path"], "v1/chat/completions?");
     assert!(provider["models"]
         .as_array()
         .unwrap()
@@ -383,4 +386,55 @@ fn tree(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     walk(dir, dir, &mut out);
     out
+}
+
+const HERMES: &str = r#"
+{
+  echo "args=$*"
+  echo "key=$KENARI_API_KEY"
+  echo "home=$HERMES_HOME"
+  echo "provider_env=${HERMES_INFERENCE_PROVIDER:-unset}"
+  echo "=== dotenv"
+  cat "$HERMES_HOME/.env"
+  echo "=== config.yaml"
+  cat "$HERMES_HOME/config.yaml"
+} > "$REPORT"
+"#;
+
+// R64, assembled: Hermes loads `<HERMES_HOME>/.env` over the environment, so the stand-in
+// reads the file the way Hermes would find it. The shadow's copy has none of the four
+// variables a stale file would use to beat the plan, keeps the user's other lines, and
+// the user's own file is not touched.
+#[test]
+fn hermes_finds_a_dotenv_without_the_stale_key_and_selectors_and_the_real_one_is_untouched() {
+    let rig = Rig::new();
+    let hermes = rig.home.path().join(".hermes");
+    std::fs::create_dir_all(&hermes).unwrap();
+    let dotenv = "# mine\nKENARI_API_KEY=kn-stale-0000\nHERMES_INFERENCE_PROVIDER=openrouter\nHERMES_INFERENCE_MODEL=some/model\nHERMES_MODEL=other\nWORK_KEY=work-secret\nexport SPACED=\"two words\"\n";
+    std::fs::write(hermes.join(".env"), dotenv).unwrap();
+    std::fs::write(hermes.join("config.yaml"), "display:\n  skin: dark\n").unwrap();
+
+    let report = rig.run("hermes", HERMES, &[], &["-z", "hi"]);
+
+    assert_eq!(field(&report, "key"), KEY);
+    assert_eq!(field(&report, "provider_env"), "unset");
+    assert_ne!(Path::new(field(&report, "home")), hermes);
+    let seen = section(&report, "dotenv");
+    for gone in [
+        "kn-stale-0000",
+        "HERMES_INFERENCE_PROVIDER",
+        "HERMES_INFERENCE_MODEL",
+        "HERMES_MODEL",
+        "KENARI_API_KEY",
+    ] {
+        assert!(!seen.contains(gone), "{gone} in the shadow's .env:\n{seen}");
+    }
+    assert!(seen.lines().any(|l| l == "WORK_KEY=work-secret"), "{seen}");
+    assert!(seen.contains("two words"), "{seen}");
+    assert!(section(&report, "config.yaml").contains("key_env: KENARI_API_KEY"));
+    assert_eq!(
+        std::fs::read_to_string(hermes.join(".env")).unwrap(),
+        dotenv,
+        "the user's own .env is not touched"
+    );
 }

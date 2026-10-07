@@ -186,6 +186,7 @@ the canary or a later smoke must show. The plan-level evidence is the unit tests
 `the_shadow_owns_the_dotenv_and_a_stale_key_in_it_no_longer_wins` (a model of the override
 load: with the user's file the stale key wins, with the shadow's copy the current one does) and
 `the_dotenv_edits_only_remove_the_four_variables_and_never_write_a_key`.
+The assembled path (the real `kenari` binary and executor, a stand-in `hermes` that reads `$HERMES_HOME/.env`) is `crates/kenari/tests/direct_harnesses.rs::hermes_finds_a_dotenv_without_the_stale_key_and_selectors_and_the_real_one_is_untouched`.
 
 ## Notes
 

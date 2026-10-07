@@ -126,7 +126,15 @@ impl Harness for Qwen {
         // Two layers sit under the system file the plan writes (R65): the user's
         // `settings.json` and the project's `.qwen/settings.json` in the launch directory.
         let user = Layer::read(probe.read_to_string(&settings));
-        let project = Layer::read(probe.read_project_file(Path::new(PROJECT_SETTINGS)));
+        // Launched from the home directory, the project file is the user's own.
+        let same_file = probe
+            .cwd()
+            .is_some_and(|cwd| cwd.join(PROJECT_SETTINGS) == settings);
+        let project = Layer::read(if same_file {
+            None
+        } else {
+            probe.read_project_file(Path::new(PROJECT_SETTINGS))
+        });
         detection.extra = json!({
             "user_settings": user.state,
             "user_model_providers": user.providers,
