@@ -713,3 +713,36 @@ fn hits_never_carry_a_value() {
     let found = hits(text, &[], &["KENARI_API_KEY"], false);
     assert!(!format!("{found:?}").contains("s3cret"));
 }
+
+#[test]
+fn case_folding_is_unicode_lowercasing_as_pydantic_settings_applies_it() {
+    // The Kelvin sign lowercases to an ASCII `k`, so a loader that folds case reads
+    // `\u{212a}ENARI_API_\u{212a}EY` as `kenari_api_key`.
+    let text = "A=${\u{212a}ENARI_API_\u{212a}EY}\n";
+    assert_eq!(hits(text, &[], &["KENARI_API_KEY"], true).len(), 1);
+    assert!(hits(text, &[], &["KENARI_API_KEY"], false).is_empty());
+    assert!(fold_eq("vibe_active_model", "VIBE_ACTIVE_MODEL"));
+    assert!(!fold_eq("VIBE_ACTIVE_MODEL", "VIBE_ACTIVE_MODEL_2"));
+}
+
+#[test]
+fn references_kept_by_detection_filter_to_the_same_hits_later() {
+    let text = "OLD=1\nA=\"${KENARI_API_KEY}\"\nB='${OLD}'\nC=${KENARI_API_KEY:-x}\n";
+    let facts = all_references(text);
+    assert_eq!(facts.len(), 3);
+    // The facts round-trip through JSON (detection stores them) and name no value.
+    let json = serde_json::to_string(&facts).unwrap();
+    assert!(!json.contains("\"x\""), "{json}");
+    let back: Vec<Hit> = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, facts);
+    for (removed, watched) in [
+        (&["OLD"][..], &["KENARI_API_KEY"][..]),
+        (&["OLD", "A"][..], &["KENARI_API_KEY", "OLD"][..]),
+        (&[][..], &["OLD"][..]),
+    ] {
+        assert_eq!(
+            hits_among(&back, removed, watched, false),
+            hits(text, removed, watched, false)
+        );
+    }
+}
