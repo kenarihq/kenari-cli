@@ -1,0 +1,88 @@
+---
+source: crates/kenari-harnesses/src/hermes/tests.rs
+expression: "launch(&w, &[])"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "hermes"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "HERMES_HOME",
+      {
+        "kind": "shadow-home"
+      }
+    ]
+  ],
+  "env_remove": [
+    "HERMES_INFERENCE_PROVIDER",
+    "HERMES_INFERENCE_MODEL",
+    "HERMES_MODEL"
+  ],
+  "temp_files": [],
+  "shadow_home": {
+    "real": "/home/u/.hermes",
+    "files": [
+      {
+        "rel": "config.yaml",
+        "content": {
+          "kind": "merge",
+          "format": "yaml",
+          "edits": [
+            {
+              "op": "set",
+              "pointer": "/providers/kenari",
+              "value": {
+                "name": "Kenari",
+                "api": "https://kenari.id/v1",
+                "key_env": "KENARI_API_KEY",
+                "transport": "chat_completions",
+                "extra_headers": {
+                  "X-Kenari-Client": "kenari/0.1.0 hermes"
+                },
+                "models": {
+                  "chatty": {}
+                }
+              }
+            },
+            {
+              "op": "set",
+              "pointer": "/providers/kenari-messages",
+              "value": {
+                "name": "Kenari (Messages)",
+                "api": "https://kenari.id",
+                "key_env": "KENARI_API_KEY",
+                "transport": "anthropic_messages",
+                "default_model": "claude-only",
+                "extra_headers": {
+                  "X-Kenari-Client": "kenari/0.1.0 hermes"
+                },
+                "models": {
+                  "claude-only": {}
+                }
+              }
+            },
+            {
+              "op": "set",
+              "pointer": "/model",
+              "value": {
+                "provider": "kenari-messages",
+                "default": "claude-only"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "router": null,
+  "notices": []
+}

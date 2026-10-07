@@ -3,18 +3,29 @@
 
 use kenari_plan::Harness;
 
+pub mod aider;
 pub mod claude;
+pub mod cline;
 pub mod codex;
 pub mod grok;
+pub mod hermes;
 
 mod common;
+mod modelmap;
 mod roles;
 #[cfg(test)]
 mod testkit;
 
 /// All harnesses, in the order `kenari harnesses` lists them.
 pub fn all() -> &'static [&'static dyn Harness] {
-    &[&claude::Claude, &codex::Codex, &grok::Grok]
+    &[
+        &claude::Claude,
+        &codex::Codex,
+        &grok::Grok,
+        &aider::Aider,
+        &hermes::Hermes,
+        &cline::Cline,
+    ]
 }
 
 pub fn find(id_or_alias: &str) -> Option<&'static dyn Harness> {
@@ -79,7 +90,16 @@ mod tests {
                 err.contains(&format!("unknown key \"harness.{id}.role\"")),
                 "{err}"
             );
-            assert!(err.contains("accepted keys: roles.main"), "{err}");
+            // Only the slot-routed harnesses (Claude Code, Codex, Grok) take `roles`; the
+            // others list their own keys, which never include a slot.
+            let accepted: Vec<&str> = harness.options().specs.iter().map(|s| s.key).collect();
+            assert!(
+                err.contains(&format!("accepted keys: {}", accepted.join(", "))),
+                "{err}"
+            );
+            if accepted.iter().any(|k| k.starts_with("roles.")) {
+                assert!(err.contains("accepted keys: roles.main"), "{err}");
+            }
         }
     }
 

@@ -209,7 +209,13 @@ fn status_when_logged_out_points_at_login() {
     let text = stdout(&out);
     contains(&text, "not logged in. Run: kenari login");
     contains(&text, "https://kenari.id");
-    contains(&text, "3 supported, none installed");
+    contains(
+        &text,
+        &format!(
+            "{} supported, none installed",
+            kenari_harnesses::all().len()
+        ),
+    );
     contains(&text, "config.toml (not created yet)");
 }
 
@@ -261,7 +267,11 @@ fn status_json_has_a_stable_shape() {
         .iter()
         .map(|h| h["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["claude", "codex", "grok"]);
+    let registry: Vec<&str> = kenari_harnesses::all()
+        .iter()
+        .map(|h| h.meta().id)
+        .collect();
+    assert_eq!(ids, registry);
     assert!(v["harnesses"]
         .as_array()
         .unwrap()
@@ -565,12 +575,12 @@ fn harnesses_lists_the_registry() {
         .assert()
         .success();
     let text = stdout(&out);
-    for row in [
-        "claude  Claude Code",
-        "codex   Codex CLI",
-        "grok    Grok Build",
-    ] {
-        contains(&text, row);
+    // Every harness in the registry has a row, whatever its name's width: the id column
+    // is padded to the longest id.
+    for harness in kenari_harnesses::all() {
+        let meta = harness.meta();
+        contains(&text, &format!("{} ", meta.id));
+        contains(&text, meta.name);
     }
     contains(&text, "not installed");
     let json = home
@@ -579,7 +589,7 @@ fn harnesses_lists_the_registry() {
         .success();
     let v: serde_json::Value = serde_json::from_str(&stdout(&json)).unwrap();
     let rows = v.as_array().unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), kenari_harnesses::all().len());
     assert_eq!(rows[0]["id"], "claude");
     assert_eq!(rows[0]["installed"], false);
     assert!(rows[0]["config_paths"][0]

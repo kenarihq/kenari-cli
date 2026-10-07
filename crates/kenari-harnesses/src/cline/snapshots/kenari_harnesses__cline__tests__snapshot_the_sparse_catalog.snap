@@ -1,0 +1,87 @@
+---
+source: crates/kenari-harnesses/src/cline/tests.rs
+expression: "readable(&launch(&world(\"sparse\", Some(\"glm-5-2\")), &[]))"
+---
+{
+  "plan": {
+    "program": {
+      "kind": "name",
+      "value": "cline"
+    },
+    "args": [
+      {
+        "kind": "lit",
+        "value": "-P"
+      },
+      {
+        "kind": "lit",
+        "value": "kenari"
+      },
+      {
+        "kind": "lit",
+        "value": "-m"
+      },
+      {
+        "kind": "lit",
+        "value": "glm-5-2"
+      }
+    ],
+    "env_set": [
+      [
+        "CLINE_PROVIDER_SETTINGS_PATH",
+        {
+          "kind": "temp-path",
+          "value": "cline-providers"
+        }
+      ],
+      [
+        "CLINE_SESSION_BACKEND_MODE",
+        {
+          "kind": "lit",
+          "value": "local"
+        }
+      ]
+    ],
+    "env_remove": [
+      "CLINE_PROVIDER",
+      "CLINE_MODEL"
+    ],
+    "temp_files": [
+      {
+        "id": "cline-providers",
+        "name": "providers.json",
+        "contents": "{\n  \"version\": 1,\n  \"lastUsedProvider\": \"kenari\",\n  \"providers\": {\n    \"kenari\": {\n      \"settings\": {\n        \"provider\": \"kenari\",\n        \"apiKey\": \"{{kenari:api-key}}\",\n        \"model\": \"glm-5-2\",\n        \"baseUrl\": \"https://kenari.id/v1\",\n        \"headers\": {\n          \"X-Kenari-Client\": \"kenari/0.1.0 cline\"\n        },\n        \"capabilities\": [\n          \"tools\"\n        ]\n      },\n      \"updatedAt\": \"2026-10-02T00:13:20.000Z\",\n      \"tokenSource\": \"manual\"\n    }\n  }\n}\n"
+      }
+    ],
+    "shadow_home": null,
+    "router": null,
+    "notices": [
+      {
+        "level": "info",
+        "text": "Cline runs in local session mode with Kenari as its only provider: its background hub and your other providers are not used in this session"
+      }
+    ]
+  },
+  "providers.json": {
+    "version": 1,
+    "lastUsedProvider": "kenari",
+    "providers": {
+      "kenari": {
+        "settings": {
+          "provider": "kenari",
+          "apiKey": "{{kenari:api-key}}",
+          "model": "glm-5-2",
+          "baseUrl": "https://kenari.id/v1",
+          "headers": {
+            "X-Kenari-Client": "kenari/0.1.0 cline"
+          },
+          "capabilities": [
+            "tools"
+          ]
+        },
+        "updatedAt": "2026-10-02T00:13:20.000Z",
+        "tokenSource": "manual"
+      }
+    }
+  }
+}
