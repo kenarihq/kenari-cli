@@ -1,0 +1,8 @@
+{
+    "editor.fontSize": 14,
+    // Terminal
+    "terminal.integrated.fontSize": 13,
+    "files.exclude": {
+        "**/.git": true
+    }
+}

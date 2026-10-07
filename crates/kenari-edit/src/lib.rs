@@ -11,6 +11,28 @@
 //!   with no other changes in between, the result is byte-identical to the original.
 //! - `drifted(text, applied)` reports keys the user changed after kenari wrote them;
 //!   `sync` and `remove` stop and show a three-way diff instead of overwriting.
+//!
+//! How a `Change` list reads back (the manifest stores it as JSON):
+//! - `previous: None` and `written` a non-empty value: kenari created that key.
+//! - `previous: None` and `written` an empty object or array: kenari created that
+//!   container only as the parent of something else. Revert removes it once empty, and
+//!   drift ignores it.
+//! - `previous: Some` and `written == null`: kenari removed that key (`Edit::Remove`).
+//! - anything else with `previous: Some`: kenari replaced a value. `previous_raw` holds
+//!   the replaced text exactly as the user wrote it, so revert restores their
+//!   formatting and comments inside it, not just the value.
+//! - an edit that found its value already in place still records a change, with
+//!   `previous == written`, so a second `apply` is a no-op in text. Fold such a result
+//!   into the manifest with [`Applied::merge`], which keeps the first `previous`.
+//!
+//! Revert puts back removed keys at the end of their object (array elements at the
+//! end of the array), not at their old position.
+
+mod jsonc;
+mod plain;
+mod pointer;
+mod syntax;
+mod toml;
 
 use kenari_plan::{Edit, Format};
 use serde_json::Value;
@@ -38,8 +60,29 @@ pub struct Change {
     pub pointer: String,
     /// What was there before (`None`: it did not exist).
     pub previous: Option<Value>,
+    /// The replaced value exactly as it was written in the file (comments and
+    /// formatting included), so revert can restore it byte for byte. Absent in
+    /// manifests written before this field existed and for created keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_raw: Option<String>,
     /// What kenari wrote.
     pub written: Value,
+}
+
+impl Applied {
+    /// Fold the result of a later `apply` on the same file into this one. For a key
+    /// both touched, the first `previous` wins (it is what the user had) and the later
+    /// `written` wins (it is what is on disk now). Without this a re-apply, which
+    /// reports the value it found as `previous`, would make revert restore kenari's
+    /// own old value instead of the user's.
+    pub fn merge(&mut self, later: Applied) {
+        for ch in later.changes {
+            match self.changes.iter_mut().find(|c| c.pointer == ch.pointer) {
+                Some(first) => first.written = ch.written,
+                None => self.changes.push(ch),
+            }
+        }
+    }
 }
 
 /// Keys the user changed after kenari wrote them.
@@ -51,32 +94,50 @@ pub struct Drift {
 }
 
 /// Apply `edits` to `text` (empty string = new file). See the crate docs for the
-/// preservation and idempotency contract.
+/// preservation and idempotency contract. All or nothing: on error nothing is returned.
 pub fn apply(format: Format, text: &str, edits: &[Edit]) -> Result<(String, Applied), EditError> {
-    let _ = (format, text, edits);
-    todo!("M1")
+    match format {
+        Format::Json | Format::Jsonc => jsonc::apply(format, text, edits),
+        Format::Toml => toml::apply(text, edits),
+        Format::Yaml | Format::DotEnv => Err(EditError::Unsupported { format }),
+    }
 }
 
 /// Undo `applied`, restoring previous values and removing created keys (and parents
 /// kenari created that are now empty).
 pub fn revert(format: Format, text: &str, applied: &Applied) -> Result<String, EditError> {
-    let _ = (format, text, applied);
-    todo!("M1")
+    match format {
+        Format::Json | Format::Jsonc => jsonc::revert(format, text, applied),
+        Format::Toml => toml::revert(text, applied),
+        Format::Yaml | Format::DotEnv => Err(EditError::Unsupported { format }),
+    }
 }
 
 pub fn drifted(format: Format, text: &str, applied: &Applied) -> Result<Vec<Drift>, EditError> {
-    let _ = (format, text, applied);
-    todo!("M1")
+    match format {
+        Format::Json | Format::Jsonc => jsonc::drifted(format, text, applied),
+        Format::Toml => toml::drifted(text, applied),
+        Format::Yaml | Format::DotEnv => Err(EditError::Unsupported { format }),
+    }
 }
 
 /// Parse to a JSON value (used by ShadowHome merges and `doctor`). Comments dropped.
+/// An empty file is an empty object.
 pub fn parse(format: Format, text: &str) -> Result<Value, EditError> {
-    let _ = (format, text);
-    todo!("M1")
+    match format {
+        Format::Json | Format::Jsonc => jsonc::parse_value(format, text),
+        Format::Toml => toml::parse(text),
+        Format::Yaml => plain::parse_yaml(text),
+        Format::DotEnv => plain::parse_dotenv(text),
+    }
 }
 
 /// Serialize a JSON value in `format` (used for owned files and temporary copies).
 pub fn render(format: Format, value: &Value) -> Result<String, EditError> {
-    let _ = (format, value);
-    todo!("M1")
+    match format {
+        Format::Json | Format::Jsonc => Ok(jsonc::render(value)),
+        Format::Toml => toml::render(value),
+        Format::Yaml => plain::render_yaml(value),
+        Format::DotEnv => plain::render_dotenv(value),
+    }
 }

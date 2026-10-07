@@ -24,6 +24,10 @@ serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 url = { version = "2", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
+toml_edit = "0.25"
+# serde_yaml is archived; serde_yaml_ng is the maintained fork.
+serde_yaml_ng = "0.10"
+proptest = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

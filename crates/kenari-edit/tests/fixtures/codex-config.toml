@@ -1,0 +1,10 @@
+# my codex config
+model = "gpt-5-5"  # keep me fast
+approval_policy = "never"
+
+[profiles.work]
+model = "o5"
+
+[mcp_servers.db]
+command = "npx"
+args = ["-y", "@example/db-mcp"]

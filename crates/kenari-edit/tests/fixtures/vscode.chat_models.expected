@@ -1,0 +1,15 @@
+{
+    "editor.fontSize": 14,
+    // Terminal
+    "terminal.integrated.fontSize": 13,
+    "files.exclude": {
+        "**/.git": false
+    },
+    "github.copilot.chat.customOAIModels": {
+        "kenari-glm": {
+            "name": "GLM",
+            "url": "https://kenari.id/v1",
+            "toolCalling": true
+        }
+    }
+}
