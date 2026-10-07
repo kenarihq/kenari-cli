@@ -342,39 +342,85 @@ pub(crate) fn key_from_identity(applied: &Applied, doc: &Value) -> Option<String
 
 /// The key a file holds where a recorded pointer has the placeholder (R48): a member
 /// named by the key is looked up by the names the container has now, so a pointer
-/// recorded under one key still finds its member under the next. As with
-/// [`key_from_identity`], nothing else in the file may show the key.
+/// recorded under one key still finds its member under the next.
+///
+/// R51: the member must prove it is kenari's. Its name has to fit the recorded one and
+/// the value at the end of the pointer has to be what kenari wrote there (the key
+/// itself aside). A key-shaped member of the user's that merely sits in the same place is
+/// not taken, and when more than one member proves it, nothing is picked.
 pub(crate) fn key_from_pointers(applied: &Applied, doc: &Value) -> Option<String> {
     for change in applied
         .changes
         .iter()
         .filter(|c| c.pointer.contains(KEY_PLACEHOLDER))
     {
-        let mut at = doc;
-        let mut found: Vec<String> = Vec::new();
-        let walked = change.pointer.split('/').skip(1).all(|raw| {
-            let segment = raw.replace("~1", "/").replace("~0", "~");
-            let next = match at {
-                Value::Object(map) if segment.contains(KEY_PLACEHOLDER) => {
-                    map.iter().find_map(|(name, value)| {
-                        let mut captured = Vec::new();
-                        text_matches_rotated(&segment, name, &mut captured).then(|| {
-                            found.extend(captured);
-                            value
-                        })
-                    })
-                }
-                Value::Object(map) => map.get(&segment),
-                Value::Array(items) => segment.parse::<usize>().ok().and_then(|i| items.get(i)),
-                _ => None,
-            };
-            next.map(|value| at = value).is_some()
-        });
-        if let (true, Some(key)) = (walked, found.into_iter().next()) {
-            return Some(key);
+        let segments: Vec<String> = change
+            .pointer
+            .split('/')
+            .skip(1)
+            .map(|raw| raw.replace("~1", "/").replace("~0", "~"))
+            .collect();
+        let mut proven: Vec<Vec<String>> = Vec::new();
+        walk_pointer(
+            doc,
+            &segments,
+            &change.written,
+            &mut Vec::new(),
+            &mut proven,
+        );
+        let mut keys: Vec<String> = proven
+            .into_iter()
+            .filter_map(|k| k.into_iter().next())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        if let [key] = keys.as_slice() {
+            return Some(key.clone());
         }
     }
     None
+}
+
+/// Every way `segments` leads from `at` to a value that is what kenari `written`; the
+/// keys each way found are pushed to `proven`.
+fn walk_pointer(
+    at: &Value,
+    segments: &[String],
+    written: &Value,
+    found: &mut Vec<String>,
+    proven: &mut Vec<Vec<String>>,
+) {
+    let Some((segment, rest)) = segments.split_first() else {
+        let mut captured = found.clone();
+        if matches_rotated(written, at, &mut captured) {
+            proven.push(captured);
+        }
+        return;
+    };
+    match at {
+        Value::Object(map) if segment.contains(KEY_PLACEHOLDER) => {
+            for (name, value) in map {
+                let mut captured = Vec::new();
+                if text_matches_rotated(segment, name, &mut captured) {
+                    let mark = found.len();
+                    found.extend(captured);
+                    walk_pointer(value, rest, written, found, proven);
+                    found.truncate(mark);
+                }
+            }
+        }
+        Value::Object(map) => {
+            if let Some(value) = map.get(segment) {
+                walk_pointer(value, rest, written, found, proven);
+            }
+        }
+        Value::Array(items) => {
+            if let Some(value) = segment.parse::<usize>().ok().and_then(|i| items.get(i)) {
+                walk_pointer(value, rest, written, found, proven);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether `bytes` hold key-shaped text.

@@ -1553,6 +1553,52 @@ fn a_member_named_by_the_key_follows_a_rotation_and_a_real_edit_inside_it_is_sti
     assert_eq!(read(&target), MEMBER_ORIGINAL);
 }
 
+// R51 / N1: recovering a placeholdered member name must prove ownership. A user's own
+// key-shaped sibling that comes first in the file is not the member kenari wrote.
+const USER_MEMBER_ORIGINAL: &str = "{\n  \"providers\": { \"kn-userowned1234\": { \"enabled\": false, \"url\": \"https://private.example/v1\" } }\n}\n";
+
+#[test]
+fn a_key_shaped_member_of_the_users_is_never_taken_for_the_one_kenari_wrote() {
+    let f = fx();
+    let target = f.write("providers.json", USER_MEMBER_ORIGINAL);
+    install_real(&f, "cline", &member_name_plan(&target), &key_opts()).unwrap();
+    assert!(read(&target).contains(KEY));
+
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(
+        read(&target),
+        USER_MEMBER_ORIGINAL,
+        "the user's provider stays, kenari's goes"
+    );
+}
+
+#[test]
+fn a_member_whose_name_matches_but_whose_value_does_not_is_refused_not_guessed() {
+    let f = fx();
+    let target = f.write("providers.json", MEMBER_ORIGINAL);
+    install_real(&f, "cline", &member_name_plan(&target), &key_opts()).unwrap();
+    // Kenari's member is gone and a key-shaped member of the user's took its place.
+    fs::write(
+        &target,
+        "{\n  \"providers\": { \"mine\": { \"enabled\": false }, \"kn-userowned1234\": { \"enabled\": false } }\n}\n",
+    )
+    .unwrap();
+    let before = read(&target);
+    let err = install::remove("cline", &f.paths, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("providers.json"), "names the file: {err}");
+    assert!(
+        err.contains("/providers/kn-****"),
+        "names the member: {err}"
+    );
+    assert!(
+        !err.contains("userowned1234") && !err.contains(KEY),
+        "{err}"
+    );
+    assert_eq!(read(&target), before, "nothing was changed");
+}
+
 /// The plan of G3: its only trace of the key is an upserted element's identity.
 fn identity_only_plan(target: &Path) -> InstallPlan {
     let mut p = plan(vec![jsonc(

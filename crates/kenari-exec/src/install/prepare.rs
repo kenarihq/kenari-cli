@@ -548,6 +548,23 @@ pub(super) fn scan_drifts(
     })
 }
 
+/// R51: a member the record names by the key was not found with the name and value
+/// kenari wrote, so kenari does not guess which one is its own.
+fn member_unproven(path: &Path, applied: &Applied) -> Option<Error> {
+    let pointer = applied
+        .changes
+        .iter()
+        .map(|c| c.pointer.as_str())
+        .find(|p| p.contains(KEY_PLACEHOLDER))?;
+    Some(file_err(
+        path,
+        &format!(
+            "no longer has the member kenari wrote at {}, as kenari wrote it, so kenari will not guess which member is its own. Remove or fix that member by hand, then run kenari again",
+            pointer.replace(KEY_PLACEHOLDER, KEY_MASK)
+        ),
+    ))
+}
+
 fn key_needed(path: &Path) -> Error {
     file_err(
         path,
@@ -727,7 +744,7 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
             }
             let Some(usable) = scan.restorable else {
                 return if strict {
-                    Err(key_needed(path))
+                    Err(member_unproven(path, applied).unwrap_or_else(|| key_needed(path)))
                 } else {
                     Ok(Cleanup::Keep {
                         record: record.clone(),
