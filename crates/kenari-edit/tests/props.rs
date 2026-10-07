@@ -617,7 +617,7 @@ fn check(format: Format, text: &str, doc: &Value, edits: &[Edit]) -> Result<(), 
         (Err(()), Err(_)) => return Ok(()),
         (Ok(()), Ok(r)) => r,
         // The one thing the model allows and TOML cannot spell: a non-table inside an
-        // array of tables.
+        // array of tables (`[[x]]`).
         (Ok(()), Err(e))
             if e.to_string()
                 .contains("array of tables can only hold tables") =>
@@ -782,7 +782,9 @@ fn drift_probe(format: Format, out: &str, applied: &Applied) -> Result<(), TestC
         };
         let d = drifted(format, &edited, applied).unwrap();
         prop_assert!(
-            d.iter().any(|x| x.pointer == ch.pointer),
+            d.iter()
+                .any(|x| x.pointer == ch.pointer
+                    || ch.pointer.starts_with(&format!("{}/", x.pointer))),
             "tampering with {} not detected\n{edited:?}",
             ch.pointer
         );
@@ -874,6 +876,23 @@ proptest! {
     #[test]
     fn toml_with_removals((text, doc, edits) in toml_case(true)) {
         check(Format::Toml, &text, &doc, &edits)?;
+    }
+
+    /// Any Unicode text at all: reading and editing never panic (offsets stay on
+    /// character boundaries) in any format.
+    #[test]
+    fn arbitrary_unicode_never_panics(text in "\\PC{0,50}") {
+        for f in [Format::Json, Format::Jsonc, Format::Toml, Format::Yaml, Format::DotEnv] {
+            let _ = parse(f, &text);
+        }
+        let edits = [Edit::Set { pointer: "/é/b".into(), value: json!("ü") }];
+        for f in [Format::Json, Format::Jsonc, Format::Toml] {
+            if let Ok((out, applied)) = apply(f, &text, &edits) {
+                prop_assert!(parse(f, &out).is_ok());
+                let _ = revert(f, &out, &applied);
+                let _ = drifted(f, &out, &applied);
+            }
+        }
     }
 
     /// Whatever the input, the editors either edit it or say why not; they never panic

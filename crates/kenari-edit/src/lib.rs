@@ -59,7 +59,13 @@ pub struct Applied {
 pub struct Change {
     /// JSON pointer of a leaf or object kenari created or replaced.
     pub pointer: String,
-    /// What was there before (`None`: it did not exist).
+    /// What was there before (`None`: it did not exist). Absent from the JSON when
+    /// `None`, so that a previous `null` is not mistaken for "did not exist".
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "some"
+    )]
     pub previous: Option<Value>,
     /// The replaced value exactly as it was written in the file (comments and
     /// formatting included), so revert can restore it byte for byte. Absent in
@@ -72,6 +78,14 @@ pub struct Change {
     pub removed: bool,
     /// What kenari wrote.
     pub written: Value,
+}
+
+/// A present key is `Some`, even when it holds `null` (serde would read that as `None`).
+fn some<'de, D>(d: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    <Value as serde::Deserialize>::deserialize(d).map(Some)
 }
 
 fn is_false(b: &bool) -> bool {

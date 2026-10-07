@@ -40,6 +40,7 @@ pub(crate) fn apply(text: &str, edits: &[Edit]) -> Result<(String, Applied), Edi
     let norm = normalize(text);
     let mut ed = Ed {
         doc: parse_doc(&norm)?,
+        restoring: false,
     };
     let applied = engine::apply(&mut ed, edits)?;
     Ok((restore(text, &norm, ed.doc.to_string()), applied))
@@ -49,6 +50,7 @@ pub(crate) fn revert(text: &str, applied: &Applied) -> Result<String, EditError>
     let norm = normalize(text);
     let mut ed = Ed {
         doc: parse_doc(&norm)?,
+        restoring: false,
     };
     engine::revert(&mut ed, applied)?;
     Ok(restore(text, &norm, ed.doc.to_string()))
@@ -198,13 +200,20 @@ fn to_tv(v: &Value) -> Result<Tv, EditError> {
 /// A value in table position: objects become `[sub.tables]`, arrays of objects become
 /// `[[array.tables]]`, everything else an inline value.
 fn to_item(v: &Value) -> Result<Item, EditError> {
+    to_item_with(v, false)
+}
+
+/// As `to_item`; `inline_arrays` keeps arrays inline even when they hold only objects.
+fn to_item_with(v: &Value, inline_arrays: bool) -> Result<Item, EditError> {
     match v {
-        Value::Object(map) => Ok(Item::Table(to_table(map)?)),
-        Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_object) => {
+        Value::Object(map) => Ok(Item::Table(to_table_with(map, inline_arrays)?)),
+        Value::Array(items)
+            if !inline_arrays && !items.is_empty() && items.iter().all(Value::is_object) =>
+        {
             let mut aot = ArrayOfTables::new();
             for i in items {
                 if let Value::Object(m) = i {
-                    aot.push(to_table(m)?);
+                    aot.push(to_table_with(m, inline_arrays)?);
                 }
             }
             Ok(Item::ArrayOfTables(aot))
@@ -214,9 +223,13 @@ fn to_item(v: &Value) -> Result<Item, EditError> {
 }
 
 fn to_table(map: &Map<String, Value>) -> Result<Table, EditError> {
+    to_table_with(map, false)
+}
+
+fn to_table_with(map: &Map<String, Value>, inline_arrays: bool) -> Result<Table, EditError> {
     let mut t = Table::new();
     for (k, v) in map {
-        t.insert(k, to_item(v)?);
+        t.insert(k, to_item_with(v, inline_arrays)?);
     }
     // A table that only holds sub-tables needs no header of its own: `[a.b]` says it all.
     t.set_implicit(!map.is_empty() && t.iter().all(|(_, i)| !i.is_value()));
@@ -227,6 +240,9 @@ fn to_table(map: &Map<String, Value>) -> Result<Table, EditError> {
 
 struct Ed {
     doc: DocumentMut,
+    /// Set while reverting: values come back from their JSON form, where an array of
+    /// objects may have been an inline array in the file, so never write `[[x]]` then.
+    restoring: bool,
 }
 
 /// A mutable view of anything that can hold children.
@@ -302,6 +318,7 @@ impl Backend for Ed {
         };
         let mut copy = Ed {
             doc: self.doc.clone(),
+            restoring: false,
         };
         let Some(c) = copy.container(parent) else {
             return Ok(None);
@@ -312,6 +329,10 @@ impl Backend for Ed {
             Cont::Array(a) => pointer::index(last).and_then(|i| a.get(i)).map(bare),
             Cont::Aot(_) => None,
         })
+    }
+
+    fn restoring(&mut self, on: bool) {
+        self.restoring = on;
     }
 
     fn insert_root(&mut self, value: &Value) -> Result<(), EditError> {
@@ -336,6 +357,7 @@ impl Backend for Ed {
         value: &Value,
         raw: Option<&str>,
     ) -> Result<(), EditError> {
+        let restoring = self.restoring;
         let c = self
             .container(parent)
             .ok_or_else(|| Self::missing(parent))?;
@@ -343,7 +365,7 @@ impl Backend for Ed {
             Cont::Table(t) => {
                 let item = match raw_value(raw) {
                     Some(v) => Item::Value(v),
-                    None => to_item(value)?,
+                    None => to_item_with(value, restoring)?,
                 };
                 // A table kenari made for a child to live in needs no header of its
                 // own once the child is a table with a header.
@@ -403,12 +425,13 @@ impl Backend for Ed {
         let Some((last, parent)) = segs.split_last() else {
             return self.insert_root(value);
         };
+        let restoring = self.restoring;
         let c = self.container(parent).ok_or_else(|| Self::missing(segs))?;
         match c {
             Cont::Table(t) => {
                 let new = match raw_value(raw) {
                     Some(v) => Item::Value(v),
-                    None => to_item(value)?,
+                    None => to_item_with(value, restoring)?,
                 };
                 let old_is_value = t.get(last).ok_or_else(|| Self::missing(segs))?.is_value();
                 let mut new = new;

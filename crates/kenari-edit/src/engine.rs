@@ -40,6 +40,8 @@ pub(crate) trait Backend {
     ) -> Result<(), EditError>;
     /// Remove the existing node at `segs`.
     fn remove(&mut self, segs: &[String]) -> Result<(), EditError>;
+    /// Told when values are being put back by `revert`, not written by an edit.
+    fn restoring(&mut self, _on: bool) {}
 }
 
 /// A change that only records "kenari created this container as a parent". Revert
@@ -428,6 +430,7 @@ fn blocked(segs: &[String], depth: usize) -> EditError {
 // ---- revert -------------------------------------------------------------------------
 
 pub(crate) fn revert<B: Backend>(b: &mut B, applied: &Applied) -> Result<(), EditError> {
+    b.restoring(true);
     for ch in applied.changes.iter().rev() {
         let segs = pointer::parse(&ch.pointer)?;
         let Some(segs) = locate(b, &segs, ch)? else {
@@ -520,62 +523,79 @@ fn locate<B: Backend>(
 // ---- drift --------------------------------------------------------------------------
 
 pub(crate) fn drifted(doc: &Value, applied: &Applied) -> Result<Vec<Drift>, EditError> {
-    let all: Vec<Vec<String>> = applied
-        .changes
-        .iter()
-        .map(|c| pointer::parse(&c.pointer))
-        .collect::<Result<_, _>>()?;
-    let mut out = Vec::new();
+    // What kenari is answerable for, after replaying the changes in order: a later
+    // edit to a key replaces the earlier claim on it, and an edit inside a value kenari
+    // wrote is part of that value.
+    struct Owner {
+        segs: Vec<String>,
+        first: usize,
+        expected: Value,
+        removal: bool,
+    }
+    let mut owners: Vec<Owner> = Vec::new();
+    let mut all: Vec<Vec<String>> = Vec::new();
     for (i, ch) in applied.changes.iter().enumerate() {
+        let segs = pointer::parse(&ch.pointer)?;
+        all.push(segs.clone());
+        owners.retain(|o| !o.segs.starts_with(&segs));
+        if let Some(o) = owners
+            .iter_mut()
+            .rev()
+            .find(|o| !o.removal && o.segs.len() < segs.len() && segs.starts_with(&o.segs))
+        {
+            let new = (!ch.removed).then(|| ch.written.clone());
+            patch(&mut o.expected, &segs[o.segs.len()..], new);
+            continue;
+        }
         if is_marker(ch) {
             continue;
         }
-        let segs = &all[i];
-        let later = || (i + 1..all.len()).map(|j| (&all[j], &applied.changes[j]));
-        // A later edit in the same apply that rewrote this key (or a parent of it) is
-        // what is on disk now; judge that one instead.
-        if later().any(|(s, _)| s.starts_with(segs) || segs.starts_with(s)) {
-            continue;
-        }
+        owners.push(Owner {
+            segs,
+            first: i,
+            expected: ch.written.clone(),
+            removal: ch.removed,
+        });
+    }
+
+    let mut out = Vec::new();
+    for o in owners {
         // A later removal from an array we are inside of shifted the indexes: the
         // pointer no longer names the same thing, so there is nothing to compare.
-        if later().any(|(s, c)| {
-            c.removed
-                && s.split_last().is_some_and(|(last, parent)| {
-                    pointer::index(last).is_some()
-                        && segs.len() > parent.len()
-                        && segs.starts_with(parent)
-                        && doc
-                            .pointer(&pointer::from_segments(parent))
-                            .is_some_and(Value::is_array)
-                })
-        }) {
+        let shifted = applied.changes[o.first + 1..]
+            .iter()
+            .zip(&all[o.first + 1..])
+            .any(|(c, s)| {
+                c.removed
+                    && s.split_last().is_some_and(|(last, parent)| {
+                        pointer::index(last).is_some()
+                            && o.segs.len() > parent.len()
+                            && o.segs.starts_with(parent)
+                            && doc
+                                .pointer(&pointer::from_segments(parent))
+                                .is_some_and(Value::is_array)
+                    })
+            });
+        if shifted {
             continue;
         }
-        // Later edits inside a value we wrote are part of what we wrote.
-        let mut expected = ch.written.clone();
-        for (s, c) in later() {
-            if s.len() > segs.len() && s.starts_with(segs) {
-                let new = (!is_removal(c)).then(|| c.written.clone());
-                patch(&mut expected, &s[segs.len()..], new);
-            }
-        }
-        let current = doc.pointer(&ch.pointer).cloned();
-        let drift = if is_removal(ch) {
+        let pointer = pointer::from_segments(&o.segs);
+        let current = doc.pointer(&pointer).cloned();
+        let drift = if o.removal {
             // Removing an array element shifts its neighbours into the index, so what
             // is there now says nothing about whether the element came back.
-            array_parent(doc, segs).is_none() && current.is_some()
-        } else if let Some(items) = array_parent(doc, segs) {
+            array_parent(doc, &o.segs).is_none() && current.is_some()
+        } else if let Some(items) = array_parent(doc, &o.segs) {
             // Array indexes shift when the user adds or removes elements, so look for
             // our element by content before calling it drifted.
-            !items.contains(&expected)
+            !items.contains(&o.expected)
         } else {
-            current.as_ref() != Some(&expected)
+            current.as_ref() != Some(&o.expected)
         };
         if drift {
             out.push(Drift {
-                pointer: ch.pointer.clone(),
-                written: expected,
+                pointer,
+                written: o.expected,
                 current,
             });
         }

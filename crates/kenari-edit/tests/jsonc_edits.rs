@@ -855,3 +855,159 @@ fn applied_changes_hold_what_was_written() {
         }]
     );
 }
+
+// ---- more edge cases ------------------------------------------------------------------
+
+#[test]
+fn repeated_keys_edit_the_one_serde_json_reads() {
+    // JSON parsers disagree about duplicate keys; we follow serde_json (the last one
+    // wins), so what `parse` reports is exactly what an edit changes.
+    let text = "{\"a\": 1, \"b\": 0, \"a\": 2}";
+    let out = rt(text, &[set("/a", json!(3))]);
+    assert_eq!(out, "{\"a\": 1, \"b\": 0, \"a\": 3}");
+}
+
+#[test]
+fn reverting_twice_is_harmless() {
+    let (out, applied) = jc(
+        "{\"a\": 1}\n",
+        &[set("/a", json!(2)), set("/b/c", json!(3))],
+    );
+    let once = revert(Format::Jsonc, &out, &applied).unwrap();
+    assert_eq!(once, "{\"a\": 1}\n");
+    assert_eq!(revert(Format::Jsonc, &once, &applied).unwrap(), once);
+}
+
+#[test]
+fn removed_flag_survives_the_manifest_and_defaults_to_false() {
+    let (_, applied) = jc(
+        "{\"a\": 1, \"b\": null}",
+        &[remove("/a"), set("/b", json!(null))],
+    );
+    assert!(applied.changes[0].removed);
+    assert!(!applied.changes[1].removed);
+    let json_text = serde_json::to_string(&applied).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Applied>(&json_text).unwrap(),
+        applied
+    );
+    assert!(!json_text.contains("\"removed\":false"), "{json_text}");
+}
+
+#[test]
+fn setting_null_is_not_a_removal() {
+    let text = "{\"a\": [1, null, 3]}";
+    // Replacing an element with null, then reverting, must not duplicate the element.
+    let out = rt(text, &[set("/a/1", json!(null)), set("/a/2", json!(null))]);
+    assert_eq!(
+        parse(Format::Jsonc, &out).unwrap(),
+        json!({"a": [1, null, null]})
+    );
+}
+
+#[test]
+fn removing_an_array_element_is_undone_in_place() {
+    for (text, idx) in [
+        ("{\"a\": [1, 2, 3]}", "/a/0"),
+        ("{\"a\": [1, 2, 3]}", "/a/1"),
+        ("{\"a\": [1, 2, 3]}", "/a/2"),
+        ("{\n  \"a\": [\n    1,\n    2,\n    3\n  ]\n}\n", "/a/1"),
+        ("{\n  \"a\": [\n    1,\n    2,\n    3,\n  ]\n}\n", "/a/2"),
+        (
+            "{\n  \"a\": [\n    1,\n    2, // two\n    3 // three\n  ]\n}\n",
+            "/a/0",
+        ),
+    ] {
+        let (out, applied) = jc(text, &[remove(idx)]);
+        assert_eq!(
+            revert(Format::Jsonc, &out, &applied).unwrap(),
+            text,
+            "{idx} in {text}"
+        );
+    }
+}
+
+#[test]
+fn removing_a_line_takes_its_trailing_comment_and_revert_does_not_bring_it_back() {
+    let text = "{\n  \"a\": 1, // about a\n  \"b\": 2 // about b\n}\n";
+    let (out, applied) = jc(text, &[remove("/a")]);
+    assert_eq!(out, "{\n  \"b\": 2 // about b\n}\n");
+    let back = revert(Format::Jsonc, &out, &applied).unwrap();
+    assert_eq!(
+        parse(Format::Jsonc, &back).unwrap(),
+        json!({"a": 1, "b": 2})
+    );
+    assert!(back.contains("// about b") && !back.contains("// about a"));
+}
+
+#[test]
+fn removing_the_last_member_is_undone_exactly() {
+    for text in [
+        "{\n  \"a\": 1,\n  \"b\": {\"x\": [1,2]}\n}\n",
+        "{\n  \"a\": 1,\n  \"b\": 2,\n}\n",
+        "{\"a\": 1, \"b\": 2}",
+    ] {
+        let (out, applied) = jc(text, &[remove("/b")]);
+        assert_eq!(revert(Format::Jsonc, &out, &applied).unwrap(), text);
+    }
+}
+
+#[test]
+fn drift_counts_later_edits_inside_a_value_as_part_of_what_was_written() {
+    let (out, applied) = jc(
+        "{}",
+        &[
+            set("/p", json!({"a": 1})),
+            set("/p/b", json!(2)),
+            set("/p/a", json!(10)),
+        ],
+    );
+    assert!(drifted(Format::Jsonc, &out, &applied).unwrap().is_empty());
+    let user = out.replace("\"b\": 2", "\"b\": 99");
+    let d = drifted(Format::Jsonc, &user, &applied).unwrap();
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].pointer, "/p");
+    assert_eq!(d[0].written, json!({"a": 10, "b": 2}));
+}
+
+#[test]
+fn drift_judges_the_last_edit_to_a_key() {
+    let (out, applied) = jc("{}", &[set("/a", json!(1)), set("/a", json!(2))]);
+    assert!(drifted(Format::Jsonc, &out, &applied).unwrap().is_empty());
+    assert_eq!(
+        revert(Format::Jsonc, &out, &applied).unwrap(),
+        "{}",
+        "both writes unwind"
+    );
+}
+
+#[test]
+fn a_big_document_with_many_edits_stays_fast() {
+    let mut text = String::from("{\n");
+    for i in 0..3000 {
+        text.push_str(&format!("  \"key{i}\": {{\"v\": {i}}}, // note {i}\n"));
+    }
+    text.push_str("  \"last\": 0\n}\n");
+    let edits: Vec<Edit> = (0..25)
+        .map(|i| set(&format!("/kenari/k{i}"), json!(i)))
+        .collect();
+    let start = std::time::Instant::now();
+    let (out, applied) = jc(&text, &edits);
+    assert_eq!(revert(Format::Jsonc, &out, &applied).unwrap(), text);
+    assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+}
+
+#[test]
+fn escaped_keys_work_in_toml_too() {
+    let out = apply(
+        Format::Toml,
+        "",
+        &[set("/a~1b/c~0d", json!(1)), set("/plain", json!(2))],
+    )
+    .unwrap()
+    .0;
+    assert_eq!(
+        parse(Format::Toml, &out).unwrap(),
+        json!({"a/b": {"c~d": 1}, "plain": 2})
+    );
+}
