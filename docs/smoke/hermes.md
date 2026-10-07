@@ -236,3 +236,20 @@ this branch:   shadow .env as python-dotenv reads it:  'WORK_KEY' = 'ab\\qcd'   
 A file python-dotenv reads but the old parser refused or rewrote (`OTHER='it\'s'`, `FOO:BAR=7`) now launches. A lived-in file (CRLF endings, `  export  WORK_KEY = "ab\qcd"   # keep`, a line python-dotenv cannot read, a quoted key `'Q K'=5`, a value that runs over two lines, no final newline) on this branch: the shadow's copy lacks only `KENARI_API_KEY` and `HERMES_INFERENCE_PROVIDER`, python-dotenv reads `WORK_KEY`, `Q K`, `MULTI` and `TAIL` correctly from it, and after the session every original byte of the real file is still there (the base refuses that file: `line 5: expected KEY=value`). The unreadable line is skipped by python-dotenv with a warning, and kept by kenari.
 
 This exercised python-dotenv from the Hermes install, not Hermes' own `.env` loader (`hermes_cli/env_loader.py`, which calls the same `DotEnv(...).parse()` and expands `${VAR}` the same way).
+
+## Run R74 and R80: a `.env` line that expands a name the plan removes or sets; a level Hermes ignores (2026-10-07, branch `m3/fix2-vh`)
+
+The Hermes install of the earlier runs (`/tmp/m3s/hermes`), `kenari` of this branch against the base `385fe54`, `kenari-fakegw` copied to a unique name. A wrapper named `hermes` (`spy/hermes-r74`) runs the install's own `hermes_cli.env_loader.load_hermes_dotenv` (python-dotenv 1.2.2 inside, `override=True`) on the shadow home with the environment kenari prepared, and prints, per variable, whether it ended up holding the injected key (names and yes/no only). `~/.hermes/config.yaml` is `display: {skin: dark}`; `~/.hermes/.env` per case:
+
+```text
+case                                                                    base 385fe54                                       this branch
+A  KENARI_API_KEY=old / OPENAI_API_KEY="${KENARI_API_KEY}" / OTHER=kept  OPENAI_API_KEY holds the injected key: True        error: <home>/.hermes/.env has a line that would take a different value in this session
+                                                                        OTHER holds it: False                              (line 2: OPENAI_API_KEY refers to ${KENARI_API_KEY}). ... kenari does not modify it
+B  same with OPENAI_API_KEY='${KENARI_API_KEY}' (single quotes)          True                                               the same error (python-dotenv expands single quotes too)
+C  OPENAI_API_KEY=$KENARI_API_KEY (a bare $NAME)                         False                                              False, launches (python-dotenv does not expand it)
+D  KENARI_API_KEY=old / OTHER=kept (no reference)                        OTHER: False                                       launches, OTHER: False
+```
+
+The real `.env` is byte-identical afterwards in each run. Before the removal, the same loader on the unfiltered file gives `OPENAI_API_KEY` the file's old value (the assignment before it wins); the copy without that assignment is what hands it the process's key.
+
+**R80, `--effort turbo`** (not a level Hermes reads): Hermes's `parse_reasoning_effort('turbo')` is `None` (it runs at its own level without a word), while `'high'`, `'ultra'`, `'none'`, `'minimal'`, `'Max'` parse. Base: writes `agent.reasoning_effort: turbo`, no notice. This branch: `error: Hermes Agent cannot express --effort turbo: Hermes reads only minimal, low, medium, high, xhigh, max, ultra, none as reasoning_effort and ignores anything else. Choose one of those, or leave --effort off`; `--effort high` launches as before.

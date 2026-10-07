@@ -25,6 +25,7 @@
 
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use kenari_plan::{Edit, Format};
@@ -32,7 +33,8 @@ use kenari_plan::{Edit, Format};
 use crate::EditError;
 
 /// How a value was written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Quote {
     /// Not quoted. Ends at the end of the line or at ` #`.
     Bare,
@@ -446,8 +448,10 @@ pub fn referencing_assignments(text: &str) -> Vec<ReferencingAssignment> {
         .collect()
 }
 
-/// An assignment that stays in a file and would expand a variable kenari removes or sets.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One `${NAME}` reference of one assignment: where it is and what it names, never what
+/// the assignment holds. This is what detection can keep of a `.env` without keeping its
+/// secrets, and what [`hits_among`] filters once the plan knows which names it touches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hit {
     /// The assignment that carries the reference.
     pub key: String,
@@ -457,39 +461,55 @@ pub struct Hit {
     pub name: String,
 }
 
+/// Whether two variable names are the same to a loader that ignores case. Unicode
+/// lowercasing, as pydantic-settings applies to the environment (the Kelvin sign is a `k`).
+pub fn fold_eq(a: &str, b: &str) -> bool {
+    a == b || a.to_lowercase() == b.to_lowercase()
+}
+
+/// Every reference of every assignment of `text` (R74), in file order, with no value.
+pub fn all_references(text: &str) -> Vec<Hit> {
+    let mut out = Vec::new();
+    for found in referencing_assignments(text) {
+        for reference in &found.references {
+            out.push(Hit {
+                key: found.key.clone(),
+                line: found.line,
+                quote: found.quote,
+                name: reference.name.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// R74: of `references` (from [`all_references`]), those that survive the removal of
+/// `removed` and refer to one of `watched` (the names kenari removes or sets for the
+/// session). An assignment whose own name is in `removed` is gone and is not a hit. With
+/// `fold_case` names are compared without regard to case ([`fold_eq`]), for a loader that
+/// reads `vibe_active_model` as `VIBE_ACTIVE_MODEL`.
+pub fn hits_among(
+    references: &[Hit],
+    removed: &[&str],
+    watched: &[&str],
+    fold_case: bool,
+) -> Vec<Hit> {
+    let same = |a: &str, b: &str| if fold_case { fold_eq(a, b) } else { a == b };
+    references
+        .iter()
+        .filter(|r| !removed.iter().any(|name| same(name, &r.key)))
+        .filter(|r| watched.iter().any(|name| same(name, &r.name)))
+        .cloned()
+        .collect()
+}
+
 /// R74: the assignments of `text` that survive the removal of `removed` and whose value
-/// refers to one of `watched` (the names kenari removes or sets for the session). An
-/// assignment whose own name is in `removed` is gone and is not a hit. With `fold_case`
-/// names are compared without regard to case, for a loader that reads `vibe_active_model`
-/// as `VIBE_ACTIVE_MODEL`. Quoting does not matter ([`expands`]); only `${NAME}` and
+/// refers to one of `watched`. Quoting does not matter ([`expands`]); only `${NAME}` and
 /// `${NAME:-default}` are references, so a `$NAME` is not one.
 ///
 /// The result names the file's variables and the line numbers, never a value.
 pub fn hits(text: &str, removed: &[&str], watched: &[&str], fold_case: bool) -> Vec<Hit> {
-    let same = |a: &str, b: &str| {
-        if fold_case {
-            a.eq_ignore_ascii_case(b)
-        } else {
-            a == b
-        }
-    };
-    let mut out = Vec::new();
-    for found in referencing_assignments(text) {
-        if removed.iter().any(|r| same(r, &found.key)) {
-            continue;
-        }
-        for reference in &found.references {
-            if watched.iter().any(|w| same(w, &reference.name)) {
-                out.push(Hit {
-                    key: found.key.clone(),
-                    line: found.line,
-                    quote: found.quote,
-                    name: reference.name.clone(),
-                });
-            }
-        }
-    }
-    out
+    hits_among(&all_references(text), removed, watched, fold_case)
 }
 
 pub(crate) fn valid_key(k: &str) -> bool {

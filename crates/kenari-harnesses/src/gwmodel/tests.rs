@@ -406,23 +406,33 @@ fn a_model_that_said_nothing_is_sent_the_effort_without_a_word() {
 }
 
 #[test]
-fn an_effort_outside_the_harness_vocabulary_is_dropped_with_a_warning() {
+fn an_effort_outside_the_harness_vocabulary_is_refused_when_typed_and_dropped_when_saved() {
     let mut w = World::new(catalog("rich"));
     assert_eq!(
-        effort_level(&w.shared(), &["low", "high"], "droid"),
+        effort_level(&w.shared(), &["low", "high"], "droid").unwrap(),
         (None, None)
     );
     w.choices.effort = Some(Effort("high".into()));
     assert_eq!(
         effort_level(&w.shared(), &["low", "high"], "droid")
+            .unwrap()
             .0
             .as_deref(),
         Some("high")
     );
+    // A saved default: dropped with a warning.
     w.choices.effort = Some(Effort("minimal".into()));
-    let (level, note) = effort_level(&w.shared(), &["low", "high"], "droid");
+    let (level, note) = effort_level(&w.shared(), &["low", "high"], "droid").unwrap();
     assert_eq!(level, None);
     assert!(note.unwrap().text.contains("accepts low, high"));
+    // Typed on the command line (R80): refused, naming the flag, the level and the set.
+    w.choices.effort_explicit = true;
+    let message = effort_level(&w.shared(), &["low", "high"], "droid")
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("--effort minimal"), "{message}");
+    assert!(message.contains("accepts low, high"), "{message}");
+    assert!(message.contains("leave --effort off"), "{message}");
 }
 
 #[test]

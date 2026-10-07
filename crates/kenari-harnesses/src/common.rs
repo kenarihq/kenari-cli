@@ -3,7 +3,8 @@
 
 use kenari_core::ModelSpec;
 use kenari_plan::{
-    Detection, EnvValue, LaunchPlan, Notice, NoticeLevel, PlanError, Program, KEY_PLACEHOLDER,
+    Detection, EnvValue, LaunchPlan, Notice, NoticeLevel, PlanError, Program, SharedCx,
+    KEY_PLACEHOLDER,
 };
 use semver::Version;
 use serde_json::Value;
@@ -221,6 +222,87 @@ pub(crate) fn strip_trailing_commas(text: &str) -> String {
 pub(crate) fn parse_jsonc(text: &str) -> Option<Value> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     serde_json::from_str(&strip_trailing_commas(&strip_comments(text))).ok()
+}
+
+/// R74, detection side: what a harness keeps of a dotenv file kenari edits. The file's
+/// path and every `${NAME}` reference of every assignment (variable names and line
+/// numbers), never a value, so the secrets in the file stay out of `Detection::extra`.
+/// The harness stores it under its own key and hands it to [`refuse_dotenv_references`]
+/// when it plans.
+pub(crate) fn dotenv_facts(path: &str, text: &str) -> Value {
+    serde_json::json!({
+        "path": path,
+        "references": kenari_edit::dotenv::all_references(text),
+    })
+}
+
+/// R74: refuse the launch when a dotenv assignment that stays in the file would expand a
+/// variable the session removes or sets. The loader (python-dotenv, for Vibe and Hermes)
+/// resolves `${NAME}` from the file's earlier assignments and then from the process
+/// environment, so once kenari removes the assignment that defined `NAME`, or sets
+/// `NAME` in the child, the surviving line takes the value kenari chose instead of the
+/// one the person wrote: `MISTRAL_API_KEY="${KENARI_API_KEY}"` would hand Kenari's key
+/// to Mistral. python-dotenv expands in every quoting, single quotes included, and not a
+/// bare `$NAME`.
+///
+/// `removed` are the names the plan removes from the file, `watched` the names it removes
+/// or sets (which include `removed`). With `fold_case` a name matches in any case. The
+/// error names the file, the line and the two variables, never a value. `facts` is
+/// [`dotenv_facts`] (`Null` when detection did not read the file).
+pub(crate) fn refuse_dotenv_references(
+    facts: &Value,
+    removed: &[&str],
+    watched: &[&str],
+    fold_case: bool,
+) -> Result<(), PlanError> {
+    let Some(references) = facts.get("references").and_then(|list| {
+        serde_json::from_value::<Vec<kenari_edit::dotenv::Hit>>(list.clone()).ok()
+    }) else {
+        return Ok(());
+    };
+    let found = kenari_edit::dotenv::hits_among(&references, removed, watched, fold_case);
+    if found.is_empty() {
+        return Ok(());
+    }
+    let path = facts["path"].as_str().unwrap_or("a .env file");
+    const SHOWN: usize = 5;
+    let mut lines: Vec<String> = found
+        .iter()
+        .take(SHOWN)
+        .map(|hit| format!("line {}: {} refers to ${{{}}}", hit.line, hit.key, hit.name))
+        .collect();
+    if found.len() > SHOWN {
+        lines.push(format!("and {} more", found.len() - SHOWN));
+    }
+    Err(PlanError::Invalid(format!(
+        "{path} has a line that would take a different value in this session ({}). The variable it refers to is one this session removes or sets, and the loader expands ${{NAME}} in every kind of quoting. Remove or rewrite that line, then run the command again. kenari does not modify it",
+        lines.join("; ")
+    )))
+}
+
+/// R80: a level the person asked for that the harness cannot send on this route.
+///
+/// Typed on the command line (`--effort`, [`Choices::effort_explicit`]) it is an error:
+/// the run would otherwise start at a level other than the one asked for, and a model
+/// that reasons by default would reason when told not to. A level read from the saved
+/// config is a default the person set long ago, so it only warns and is left out
+/// (`warning`). `reason` says what stops it, `instead` what to run.
+///
+/// [`Choices::effort_explicit`]: kenari_plan::Choices::effort_explicit
+pub(crate) fn unexpressed_effort(
+    shared: &SharedCx<'_>,
+    harness: &str,
+    level: &str,
+    reason: &str,
+    instead: &str,
+    warning: String,
+) -> Result<Notice, PlanError> {
+    if shared.choices.effort_explicit {
+        return Err(PlanError::Invalid(format!(
+            "{harness} cannot express --effort {level}: {reason}. {instead}"
+        )));
+    }
+    Ok(notice(NoticeLevel::Warning, warning))
 }
 
 /// The report for variables or settings the session takes over. The manual setup in
@@ -624,6 +706,132 @@ mod tests {
         let n = placeholder_notice("~/.qwen/settings.json");
         assert_eq!(n.level, NoticeLevel::Warning);
         assert!(n.text.contains("~/.qwen/settings.json"));
+    }
+
+    // ---- R74: a dotenv line kenari keeps cannot resolve to a name kenari removes or sets ----
+
+    fn facts(text: &str) -> Value {
+        dotenv_facts("/home/u/.vibe/.env", text)
+    }
+
+    #[test]
+    fn a_kept_line_that_expands_the_removed_key_is_refused_naming_the_file_and_both_variables() {
+        // N2 of the verification report.
+        let text = "KENARI_API_KEY=old-value-s3cret\nMISTRAL_API_KEY=\"${KENARI_API_KEY}\"\n";
+        let err = refuse_dotenv_references(
+            &facts(text),
+            &["KENARI_API_KEY"],
+            &["KENARI_API_KEY"],
+            false,
+        )
+        .expect_err("MISTRAL_API_KEY would expand the injected key");
+        let PlanError::Invalid(message) = &err else {
+            panic!("{err:?}");
+        };
+        assert!(message.contains("/home/u/.vibe/.env"), "{message}");
+        assert!(message.contains("MISTRAL_API_KEY"), "{message}");
+        assert!(message.contains("KENARI_API_KEY"), "{message}");
+        assert!(message.contains("line 2"), "{message}");
+        assert!(
+            !message.contains("s3cret") && !message.contains("old-value"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn every_quoting_is_refused_because_python_dotenv_expands_single_quotes_too() {
+        for line in [
+            "A=${KENARI_API_KEY}",
+            "A=\"${KENARI_API_KEY}\"",
+            "A='${KENARI_API_KEY}'",
+            "A=pre-${KENARI_API_KEY:-fallback}",
+        ] {
+            assert!(
+                refuse_dotenv_references(
+                    &facts(line),
+                    &["KENARI_API_KEY"],
+                    &["KENARI_API_KEY"],
+                    false
+                )
+                .is_err(),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_python_dotenv_does_not_expand_is_not_refused() {
+        for line in [
+            "A=$KENARI_API_KEY",
+            "A=${KENARI_API_KEY:+x}",
+            "A=\"plain\"",
+            "# A=${KENARI_API_KEY}",
+            "A=${OTHER}",
+        ] {
+            assert!(
+                refuse_dotenv_references(
+                    &facts(line),
+                    &["KENARI_API_KEY"],
+                    &["KENARI_API_KEY"],
+                    false
+                )
+                .is_ok(),
+                "{line}"
+            );
+        }
+        // The assignment that carries the reference is itself removed: it is gone.
+        let text = "VIBE_ACTIVE_MODEL=${KENARI_API_KEY}\n";
+        assert!(refuse_dotenv_references(
+            &facts(text),
+            &["VIBE_ACTIVE_MODEL", "KENARI_API_KEY"],
+            &["VIBE_ACTIVE_MODEL", "KENARI_API_KEY"],
+            true
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn a_loader_that_folds_case_is_refused_across_spellings() {
+        let text = "A=${kenari_api_key}\n";
+        assert!(refuse_dotenv_references(
+            &facts(text),
+            &["KENARI_API_KEY"],
+            &["KENARI_API_KEY"],
+            true
+        )
+        .is_err());
+        assert!(refuse_dotenv_references(
+            &facts(text),
+            &["KENARI_API_KEY"],
+            &["KENARI_API_KEY"],
+            false
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn the_facts_a_detection_keeps_name_variables_and_lines_and_no_values() {
+        let kept = facts("TOKEN=\"hunter2-${KENARI_API_KEY}\"\nPLAIN=hunter3\n").to_string();
+        assert!(
+            kept.contains("TOKEN") && kept.contains("KENARI_API_KEY"),
+            "{kept}"
+        );
+        assert!(!kept.contains("hunter"), "{kept}");
+        // No facts (a quick detection, or no file) refuse nothing.
+        assert!(refuse_dotenv_references(&Value::Null, &["X"], &["X"], false).is_ok());
+    }
+
+    #[test]
+    fn the_refusal_lists_each_reference_once_and_caps_a_long_file() {
+        let mut text = String::new();
+        for n in 0..12 {
+            text.push_str(&format!("K{n}=${{KENARI_API_KEY}}\n"));
+        }
+        let err = refuse_dotenv_references(&facts(&text), &[], &["KENARI_API_KEY"], false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("K0") && err.contains("K4"), "{err}");
+        assert!(err.contains("and 7 more"), "{err}");
     }
 
     #[test]

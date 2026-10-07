@@ -78,7 +78,7 @@ use kenari_plan::{
 
 use crate::common::{
     guard_passthrough, notice, override_notice, placeholder_notice, program, strip_comments,
-    strip_key_placeholder_value, Guard,
+    strip_key_placeholder_value, unexpressed_effort, Guard,
 };
 use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_level, efforts, header_map, inert_for,
@@ -222,7 +222,7 @@ impl Harness for Qwen {
         let usable = &selection.picked;
         let (default, default_protocol, default_note) = default_pick(shared, &selection, META.id)?;
 
-        let (effort, effort_note) = effort_level(shared, &LADDER, META.id);
+        let (effort, effort_note) = effort_level(shared, &LADDER, META.id)?;
         // Qwen sends a level only for a model that declares its levels, and a declaration
         // needs a default (below), so a pin the gateway published no such level for
         // cannot be sent. Said, not dropped silently.
@@ -233,14 +233,22 @@ impl Harness for Qwen {
             .as_deref()
             .filter(|level| !levels(default).contains(level))
             .map(|level| {
-                notice(
-                    NoticeLevel::Warning,
+                unexpressed_effort(
+                    shared,
+                    META.name,
+                    level,
+                    &format!(
+                        "{} does not publish that level, which Qwen Code needs to send one",
+                        default.id
+                    ),
+                    "Choose a level the model publishes (kenari models shows them), or leave --effort off",
                     format!(
                         "effort {level} is not applied: {} does not publish that level, which Qwen Code needs to send one",
                         default.id
                     ),
                 )
-            });
+            })
+            .transpose()?;
 
         let mut openai: Vec<Value> = Vec::new();
         let mut anthropic: Vec<Value> = Vec::new();

@@ -386,6 +386,7 @@ fn resolve_choices(config: &Config, harness: &dyn Harness, opts: &Options) -> Re
         small_model,
         preset,
         effort: effort.map(Effort),
+        effort_explicit: declared("effort") && opts.effort.is_some(),
         options,
     })
 }
@@ -551,6 +552,25 @@ mod tests {
             resolve_choices(&fine, h, &options("droid")).unwrap().effort,
             Some(Effort("high".into()))
         );
+    }
+
+    #[test]
+    fn only_the_flag_makes_an_effort_explicit_a_saved_level_stays_a_default() {
+        // R80: a level the person typed this run is refused when the harness cannot
+        // express it; one saved long ago only warns and is withheld.
+        let h = kenari_harnesses::find("droid").unwrap();
+        let saved = config("version = 3\n[harness.droid]\neffort = \"high\"\n");
+        let from_table = resolve_choices(&saved, h, &options("droid")).unwrap();
+        assert_eq!(from_table.effort, Some(Effort("high".into())));
+        assert!(!from_table.effort_explicit);
+        let mut opts = options("droid");
+        opts.effort = Some("low".into());
+        let from_flag = resolve_choices(&saved, h, &opts).unwrap();
+        assert_eq!(from_flag.effort, Some(Effort("low".into())));
+        assert!(from_flag.effort_explicit);
+        let none = resolve_choices(&config("version = 3\n"), h, &options("droid")).unwrap();
+        assert_eq!(none.effort, None);
+        assert!(!none.effort_explicit);
     }
 
     #[test]

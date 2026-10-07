@@ -21,6 +21,13 @@ expression: launch(&w)
         "kind": "shadow-path",
         "value": "home"
       }
+    ],
+    [
+      "VIBE_ACTIVE_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/glm-5-2"
+      }
     ]
   ],
   "env_remove": [],

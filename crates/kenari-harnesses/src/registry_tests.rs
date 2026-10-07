@@ -663,6 +663,151 @@ fn a_model_that_does_not_reason_is_sent_no_effort_by_any_harness() {
     assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
 }
 
+// R80: an explicit effort the harness cannot express is refused; a saved one only warns and
+// is left out. Every harness that takes an effort is in exactly one of two documented
+// classes, so a new one has to be put in one on purpose.
+const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 8] = [
+    "cline", "droid", "goose", "hermes", "kimi", "pi", "qwen", "vibe",
+];
+/// Hand the level to the program verbatim (Aider's `--reasoning-effort`, Crush's provider
+/// options): what it does with a level it does not know is the provider's to say.
+const PASSES_ANY_LEVEL_THROUGH: [&str; 2] = ["aider", "crush"];
+
+#[test]
+fn every_harness_that_takes_an_effort_is_refused_or_passes_it_through_by_decision() {
+    for h in model_harnesses() {
+        let id = h.meta().id;
+        if !h.options().specs.iter().any(|s| s.key == "effort") {
+            continue;
+        }
+        let refuses = REFUSES_A_LEVEL_IT_CANNOT_SEND.contains(&id);
+        let passes = PASSES_ANY_LEVEL_THROUGH.contains(&id);
+        assert!(
+            refuses ^ passes,
+            "{id} takes an effort and is in neither (or both) of the R80 lists"
+        );
+    }
+}
+
+#[test]
+fn a_level_no_harness_knows_is_refused_when_typed_and_withheld_with_a_warning_when_saved() {
+    let models = || reasoning_catalog(json!({"reasoning_options": ["low", "medium", "high"]}));
+    let mut wrong = Vec::new();
+    for h in model_harnesses() {
+        let id = h.meta().id;
+        if !REFUSES_A_LEVEL_IT_CANNOT_SEND.contains(&id) {
+            continue;
+        }
+        let mut w = World::new(models());
+        w.choices.model = Some("thinker-1".into());
+        w.choices.effort = Some(Effort("turbo".into()));
+        w.choices.effort_explicit = true;
+        match w.launch(h, &[]) {
+            Ok(_) => wrong.push(format!("{id} launched with a typed --effort turbo")),
+            Err(e) => {
+                let text = e.to_string();
+                if !text.contains("--effort turbo") || text.contains("kn-") {
+                    wrong.push(format!("{id} refused in other words: {text}"));
+                }
+            }
+        }
+        w.choices.effort_explicit = false;
+        match w.launch(h, &[]) {
+            Err(e) => wrong.push(format!("{id} refused a saved level: {e}")),
+            Ok(mut plan) => {
+                // What the plan writes, not what it says about it.
+                let notices = std::mem::take(&mut plan.notices);
+                if plan_text(&plan).contains(effort_marker(id)) && !effort_marker(id).is_empty() {
+                    wrong.push(format!("{id} wrote a level it cannot send"));
+                }
+                if !notices
+                    .iter()
+                    .any(|n| n.level == NoticeLevel::Warning && n.text.contains("turbo"))
+                {
+                    wrong.push(format!("{id} left a saved level out without a warning"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn the_harnesses_that_pass_a_level_through_do_so_typed_or_saved() {
+    let models = reasoning_catalog(json!({"reasoning_options": ["low", "medium", "high"]}));
+    for id in PASSES_ANY_LEVEL_THROUGH {
+        let h = crate::find(id).unwrap();
+        for explicit in [true, false] {
+            let mut w = World::new(models.clone());
+            w.choices.model = Some("thinker-1".into());
+            w.choices.effort = Some(Effort("turbo".into()));
+            w.choices.effort_explicit = explicit;
+            let plan = w.launch(h, &[]).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!(
+                plan_text(&plan).contains("turbo"),
+                "{id} explicit={explicit}"
+            );
+        }
+    }
+}
+
+// R74: every dotenv file kenari owns in a shadow gets the same check. The set of such
+// harnesses is pinned, so a new one has to wire the check on purpose; for each, a line that
+// would expand the key the plan injects is planted in the real file, found by detection
+// (Full) as a launch does, and the launch must be refused naming the file and both names.
+#[test]
+fn a_kept_dotenv_line_that_expands_the_injected_key_is_refused_wherever_kenari_owns_a_dotenv() {
+    let mut owners = Vec::new();
+    for h in model_harnesses() {
+        let id = h.meta().id;
+        let clean = plan(h, "rich", true).unwrap_or_else(|e| panic!("{id}: {e}"));
+        for shadow in &clean.shadows {
+            for file in &shadow.files {
+                let kenari_plan::ShadowContent::Merge {
+                    format: kenari_plan::Format::DotEnv,
+                    ..
+                } = &file.content
+                else {
+                    continue;
+                };
+                owners.push(id);
+                let path = shadow.real.join(&file.rel);
+                let planted =
+                    "KENARI_API_KEY=old-value-s3cret\nCARRIER_KEY=\"${KENARI_API_KEY}\"\n";
+                let probe = FakeProbe::new()
+                    .with_binary(id)
+                    .with_file(&path.display().to_string(), planted);
+                let mut w = world(id, "rich", true);
+                w.detection = h.detect(&probe, kenari_plan::Depth::Full);
+                let message = match w.launch(h, &[]) {
+                    Ok(_) => panic!("{id} launched with a line that expands the injected key"),
+                    Err(e) => e.to_string(),
+                };
+                assert!(
+                    message.contains(&path.display().to_string())
+                        && message.contains("CARRIER_KEY")
+                        && message.contains("KENARI_API_KEY")
+                        && !message.contains("s3cret"),
+                    "{id}: {message}"
+                );
+                // The same file without the reference launches.
+                let probe = FakeProbe::new()
+                    .with_binary(id)
+                    .with_file(&path.display().to_string(), "KENARI_API_KEY=old\nOTHER=1\n");
+                let mut w = world(id, "rich", true);
+                w.detection = h.detect(&probe, kenari_plan::Depth::Full);
+                w.launch(h, &[]).unwrap_or_else(|e| panic!("{id}: {e}"));
+            }
+        }
+    }
+    owners.sort_unstable();
+    assert_eq!(
+        owners,
+        ["hermes", "vibe"],
+        "a harness that edits a dotenv must wire common::refuse_dotenv_references and be listed here"
+    );
+}
+
 // R62 (gd): an Anthropic-owned model takes Messages wherever the harness speaks it,
 // because that route is native for it. Hermes was the one that stayed on Chat.
 #[test]
@@ -1290,8 +1435,10 @@ fn planted_file(path: &std::path::Path, models: &[String]) -> String {
         "yml" | "yaml" => format!(
             "openai-api-key: x{PLANT}\napi-key:\n  - openai=x{PLANT}\nset-env:\n  - OPENAI_ORGANIZATION=x{PLANT}\nmodel: m{PLANT}\n"
         ),
+        // No `${KENARI_API_KEY}` reference here: a kept line that expands the injected
+        // key is refused (R74), which the dotenv test above pins on its own.
         _ if name == ".env" || name.ends_with(".env") => format!(
-            "KENARI_API_KEY={PLANT}\nOPENAI_ORGANIZATION={PLANT}\nHERMES_MODEL=\"{PLANT}\"\nVIBE_ACTIVE_MODEL='{PLANT}'\nX=${{KENARI_API_KEY}}\n"
+            "KENARI_API_KEY={PLANT}\nOPENAI_ORGANIZATION={PLANT}\nHERMES_MODEL=\"{PLANT}\"\nVIBE_ACTIVE_MODEL='{PLANT}'\n"
         ),
         _ => format!("{PLANT}\n"),
     }

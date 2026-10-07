@@ -83,18 +83,29 @@ fn detection_reads_the_calendar_version_out_of_the_banner() {
     assert!(!Hermes.detect(&FakeProbe::new(), Depth::Full).installed);
 }
 
-// R45: nothing beyond the binary and the version decides a launch, so Quick asks no more
-// than Full does.
+// R45: the commands that only list or configure harnesses ask for the binary and the
+// version, nothing else. A launch (Full) also reads the `.env` it will copy, for R74: a
+// file read, not a process.
 #[test]
-fn quick_and_full_detection_ask_the_same_two_questions() {
-    for depth in [Depth::Quick, Depth::Full] {
+fn quick_detection_asks_two_questions_and_full_adds_a_read_of_the_dotenv() {
+    for (depth, expected) in [
+        (Depth::Quick, vec!["which hermes", "run hermes --version"]),
+        (
+            Depth::Full,
+            vec![
+                "which hermes",
+                "run hermes --version",
+                "read /home/u/.hermes/.env",
+            ],
+        ),
+    ] {
         let p = FakeProbe::new().with_binary("hermes").with_output(
             "hermes",
             "--version",
             "Hermes Agent v2026.9.24\n",
         );
         Hermes.detect(&p, depth);
-        assert_eq!(*p.asked.borrow(), ["which hermes", "run hermes --version"]);
+        assert_eq!(*p.asked.borrow(), expected, "{depth:?}");
     }
 }
 
@@ -217,10 +228,28 @@ fn hermes_loads(
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    let file = kenari_edit::parse(Format::DotEnv, dotenv).expect("a dotenv file");
-    for (k, v) in file.as_object().unwrap() {
-        env.insert(k.clone(), v.as_str().unwrap().to_string());
+    // `_load_dotenv_with_fallback`: each value is expanded against the process
+    // environment and the assignments before it (`override=True`: the file wins), then
+    // every assignment replaces what the process had (R74).
+    let mut resolved: std::collections::BTreeMap<String, String> = Default::default();
+    for statement in kenari_edit::dotenv::assignments(dotenv) {
+        let mut value = statement.value.clone().unwrap_or_default();
+        for reference in kenari_edit::dotenv::references(&value.clone()) {
+            let literal = match &reference.default {
+                Some(default) => format!("${{{}:-{default}}}", reference.name),
+                None => format!("${{{}}}", reference.name),
+            };
+            let known = resolved
+                .get(&reference.name)
+                .or_else(|| env.get(&reference.name))
+                .filter(|v| !v.is_empty())
+                .cloned();
+            let with = known.or(reference.default.clone()).unwrap_or_default();
+            value = value.replace(&literal, &with);
+        }
+        resolved.insert(statement.key.clone().unwrap_or_default(), value);
     }
+    env.extend(resolved);
     env
 }
 
@@ -278,6 +307,116 @@ fn the_dotenv_edits_only_remove_the_four_variables_and_never_write_a_key() {
             "HERMES_MODEL",
             "KENARI_API_KEY"
         ]
+    );
+}
+
+// --- R74: a kept line cannot expand what the plan removes or sets ------------------
+
+fn probe_with_dotenv(text: &str) -> FakeProbe {
+    FakeProbe::new()
+        .with_binary("hermes")
+        .with_file("/home/u/.hermes/.env", text)
+}
+
+fn detected_world(text: &str) -> World {
+    let mut w = world("live", Some("glm-5-2"));
+    w.detection = Hermes.detect(&probe_with_dotenv(text), Depth::Full);
+    w
+}
+
+fn refused(w: &World) -> String {
+    match w.launch(&Hermes, &[]) {
+        Ok(plan) => panic!(
+            "the launch was not refused ({} notices)",
+            plan.notices.len()
+        ),
+        Err(e) => e.to_string(),
+    }
+}
+
+const N2_DOTENV: &str =
+    "KENARI_API_KEY=old-value-s3cret\nOPENAI_API_KEY=\"${KENARI_API_KEY}\"\nWORK=fine\n";
+
+#[test]
+fn removing_the_assignment_would_hand_the_injected_key_to_a_kept_line() {
+    // The hazard, with Hermes's own expansion: the line takes the file's value while the
+    // assignment is there, and the process's key once it is gone.
+    let before = hermes_loads(&[("KENARI_API_KEY", "kn-current")], N2_DOTENV);
+    assert_eq!(before["OPENAI_API_KEY"], "old-value-s3cret");
+    let plan = launch(&world("live", Some("glm-5-2")), &[]);
+    let owned = crate::gwmodel::testing::merged(&plan, ".env", N2_DOTENV);
+    let after = hermes_loads(&[("KENARI_API_KEY", "kn-current")], &owned);
+    assert_eq!(after["OPENAI_API_KEY"], "kn-current", "what R74 stops");
+}
+
+#[test]
+fn a_kept_dotenv_line_that_expands_a_removed_or_injected_name_refuses_the_launch() {
+    let message = refused(&detected_world(N2_DOTENV));
+    assert!(message.contains("/home/u/.hermes/.env"), "{message}");
+    assert!(
+        message.contains("OPENAI_API_KEY") && message.contains("KENARI_API_KEY"),
+        "{message}"
+    );
+    assert!(message.contains("line 2"), "{message}");
+    assert!(
+        !message.contains("s3cret") && !message.contains("old-value"),
+        "{message}"
+    );
+    // The three selectors the plan unsets are watched as well.
+    for name in OVERRIDES {
+        let text = format!("A=\"${{{name}}}\"\n");
+        let message = refused(&detected_world(&text));
+        assert!(message.contains(name), "{name}: {message}");
+    }
+}
+
+#[test]
+fn python_dotenv_expands_single_quotes_and_defaults_so_they_are_refused_too() {
+    for line in [
+        "A='${KENARI_API_KEY}'",
+        "A=${KENARI_API_KEY:-fallback}",
+        "A=pre-${HERMES_MODEL}-post",
+    ] {
+        assert!(refused(&detected_world(line)).contains("line 1"), "{line}");
+    }
+}
+
+#[test]
+fn what_python_dotenv_does_not_expand_and_what_is_removed_does_not_refuse() {
+    for text in [
+        "A=$KENARI_API_KEY\n",
+        "A=${KENARI_API_KEY:+x}\n",
+        "# A=${KENARI_API_KEY}\n",
+        "A=${OTHER}\n",
+        // The line that carries the reference is itself removed.
+        "HERMES_MODEL=${KENARI_API_KEY}\n",
+        // The home is the shadow's, not a secret.
+        "LOGS=${HERMES_HOME}/logs\n",
+    ] {
+        let w = detected_world(text);
+        assert!(w.launch(&Hermes, &[]).is_ok(), "{text:?}");
+    }
+}
+
+#[test]
+fn detection_keeps_names_and_lines_of_the_dotenv_and_no_values() {
+    let d = Hermes.detect(
+        &probe_with_dotenv("TOKEN=\"hunter2-${KENARI_API_KEY}\"\n"),
+        Depth::Full,
+    );
+    let kept = d.extra.to_string();
+    assert!(
+        kept.contains("TOKEN") && kept.contains("KENARI_API_KEY"),
+        "{kept}"
+    );
+    assert!(!kept.contains("hunter2"), "{kept}");
+    // Quick detection reads nothing: it is the plan for `status`, not for a launch.
+    let p = probe_with_dotenv(N2_DOTENV);
+    Hermes.detect(&p, Depth::Quick);
+    assert!(
+        !p.asked.borrow().iter().any(|q| q.contains(".env")),
+        "{:?}",
+        p.asked.borrow()
     );
 }
 
@@ -724,4 +863,51 @@ fn snapshot_a_model_that_needs_messages() {
     ]);
     w.choices.model = Some("claude-only".into());
     insta::assert_json_snapshot!(launch(&w, &[]));
+}
+
+// --- R80: a level Hermes does not read ---------------------------------------------
+
+#[test]
+fn an_explicit_level_hermes_ignores_is_refused_and_a_saved_one_is_left_out_with_a_warning() {
+    // `parse_reasoning_effort` (hermes_constants.py) returns None for a bare string
+    // outside its list, so the session would run at Hermes's own level without a word.
+    let mut w = world("rich", Some("claude-fable-5"));
+    w.choices.effort = Some(Effort("turbo".into()));
+    w.choices.effort_explicit = true;
+    let message = w
+        .launch(&Hermes, &[])
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(
+        message.contains("--effort turbo") && message.contains("Hermes Agent"),
+        "{message}"
+    );
+    assert!(
+        message.contains("minimal, low, medium, high, xhigh, max, ultra"),
+        "{message}"
+    );
+    w.choices.effort_explicit = false;
+    let plan = launch(&w, &[]);
+    assert!(merged(&plan, "").get("agent").is_none());
+    assert!(
+        all_notice_text(&plan).contains("turbo"),
+        "{:?}",
+        plan.notices
+    );
+}
+
+#[test]
+fn every_level_hermes_reads_is_written() {
+    for level in [
+        "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "none",
+    ] {
+        let mut w = world("rich", Some("claude-fable-5"));
+        w.choices.effort = Some(Effort(level.into()));
+        w.choices.effort_explicit = true;
+        let plan = w
+            .launch(&Hermes, &[])
+            .unwrap_or_else(|e| panic!("{level}: {e}"));
+        assert_eq!(merged(&plan, "")["agent"]["reasoning_effort"], level);
+    }
 }

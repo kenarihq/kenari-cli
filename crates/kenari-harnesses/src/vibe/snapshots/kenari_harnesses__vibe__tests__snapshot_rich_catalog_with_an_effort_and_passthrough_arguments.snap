@@ -30,6 +30,13 @@ expression: "launch_with(&w, &Vibe, true, &[\"-p\", \"hi\"]).unwrap()"
         "kind": "shadow-path",
         "value": "home"
       }
+    ],
+    [
+      "VIBE_ACTIVE_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/claude-fable-5"
+      }
     ]
   ],
   "env_remove": [],

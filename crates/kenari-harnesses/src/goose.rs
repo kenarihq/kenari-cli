@@ -327,7 +327,7 @@ impl Harness for Goose {
             files,
         });
 
-        let (effort, effort_note) = effort_level(shared, &EFFORTS, META.id);
+        let (effort, effort_note) = effort_level(shared, &EFFORTS, META.id)?;
         let mut pin_note = None;
         let effort = effort.filter(|level| match effort_use(default, level) {
             EffortUse::Unsupported(n) => {

@@ -17,6 +17,10 @@ pub struct Choices {
     pub small_model: Option<String>,
     pub preset: Preset,
     pub effort: Option<Effort>,
+    /// `effort` was typed on the command line for this run (`--effort`), not read from
+    /// the saved config (R80). A harness that cannot express an explicit level refuses
+    /// the launch; for a saved default it says so and leaves the level out.
+    pub effort_explicit: bool,
     /// The raw `[harness.<id>]` table. The CLI validates it against the harness's
     /// `OptionSchema` (`Harness::validate_options`) before any plan is built, so a
     /// harness sees only keys it declared.

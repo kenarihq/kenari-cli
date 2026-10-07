@@ -21,6 +21,13 @@ expression: "launch(&with_model(world(\"rich\"), \"claude-fable-5\"))"
         "kind": "shadow-path",
         "value": "home"
       }
+    ],
+    [
+      "VIBE_ACTIVE_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/claude-fable-5"
+      }
     ]
   ],
   "env_remove": [],
