@@ -11,19 +11,34 @@ use kenari_core::paths::{EnvSource, Paths, RealEnv};
 use kenari_core::redact::redact;
 use kenari_core::Result;
 
+/// The one redaction boundary of everything the CLI prints (R36): the line, formatted,
+/// with every key-shaped run replaced. `say!` and `sayerr!` both go through it, so a
+/// command cannot print a key by forgetting to redact.
+pub(crate) fn redacted_line(args: std::fmt::Arguments<'_>) -> String {
+    redact(&args.to_string())
+}
+
 /// `println!` that does not panic when the reader went away (`kenari models | head`).
 macro_rules! say {
+    () => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout());
+    }};
     ($($arg:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), $($arg)*);
+        let _ = writeln!(std::io::stdout(), "{}", $crate::ctx::redacted_line(format_args!($($arg)*)));
     }};
 }
 
 /// `eprintln!` with the same property.
 macro_rules! sayerr {
+    () => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr());
+    }};
     ($($arg:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($arg)*);
+        let _ = writeln!(std::io::stderr(), "{}", $crate::ctx::redacted_line(format_args!($($arg)*)));
     }};
 }
 
@@ -220,6 +235,14 @@ mod tests {
         assert!(!color_allowed(&env(&[("NO_COLOR", "1")])));
         assert!(color_allowed(&env(&[("NO_COLOR", "")])));
         assert!(!color_allowed(&env(&[("TERM", "dumb")])));
+    }
+
+    // R36: every line the CLI prints goes through `redacted_line`.
+    #[test]
+    fn a_printed_line_never_carries_a_key() {
+        let line = redacted_line(format_args!("{} has {}", "x", "kn-testkey1234abcdWXYZ"));
+        assert_eq!(line, "x has kn-****");
+        assert_eq!(redacted_line(format_args!("kn-abcd…wxyz")), "kn-abcd…wxyz");
     }
 
     #[test]

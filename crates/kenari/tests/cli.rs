@@ -1113,3 +1113,52 @@ fn a_launch_warns_when_the_version_is_outside_the_range_or_not_yet_verified() {
         "Codex CLI 0.145.0 is outside the tested range (>=0.144.1, <0.145.0); continuing",
     );
 }
+
+// R36 / F2: the dry-run description copies the user's own `ANTHROPIC_CUSTOM_HEADERS`
+// into a literal. A key in there (a debug header pasted once and forgotten) must not
+// be echoed by `run --dry-run`, in either rendering.
+#[cfg(unix)]
+#[test]
+fn dry_run_never_prints_a_key_that_the_users_own_header_variable_holds() {
+    let home = Home::new();
+    let bin = home.bin_with_tool("claude", "2.1.206 (Claude Code)");
+    let out = home
+        .kenari_with_path(&bin, &["run", "claude", "--dry-run"])
+        .env("ANTHROPIC_CUSTOM_HEADERS", format!("X-Debug: {KEY}"))
+        .assert()
+        .success();
+    let text = stdout(&out);
+    contains(&text, "X-Debug: kn-****");
+    lacks(&text, KEY);
+    lacks(&stderr(&out), KEY);
+}
+
+// R36: `status` shows effort records the router wrote. The gateway's gated-effort header
+// is text we did not write, so a key in it is redacted on display, human and JSON.
+#[test]
+fn status_redacts_key_shaped_effort_records() {
+    let home = Home::new();
+    let dir = home.path().join("state");
+    std::fs::create_dir_all(&dir).unwrap();
+    let record = serde_json::json!({"model": "glm-5-2", "requested": KEY, "gated": KEY,
+        "status": 200, "pinned": false, "at": 1});
+    let file = serde_json::json!({"version": 1, "records": {"glm-5-2": record}});
+    std::fs::write(dir.join("effort.json"), file.to_string()).unwrap();
+
+    let human = stdout(
+        &home
+            .kenari_with_path(&home.empty_bin(), &["status"])
+            .assert()
+            .success(),
+    );
+    lacks(&human, KEY);
+    contains(&human, "requested=kn-****");
+    let json = stdout(
+        &home
+            .kenari_with_path(&home.empty_bin(), &["status", "--json"])
+            .assert()
+            .success(),
+    );
+    lacks(&json, KEY);
+    contains(&json, "kn-****");
+}

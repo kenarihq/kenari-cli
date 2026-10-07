@@ -4,8 +4,13 @@ use kenari_core::catalog::CatalogSource;
 
 /// Pretty JSON for `--json` output. The values we print are plain data, so encoding
 /// cannot fail.
+///
+/// Redacted (R36): whatever a document holds, a key-shaped string in it prints as
+/// `kn-****`.
 pub fn json(value: &impl serde::Serialize) -> String {
-    serde_json::to_string_pretty(value).expect("plain data always serializes")
+    kenari_core::redact::redact(
+        &serde_json::to_string_pretty(value).expect("plain data always serializes"),
+    )
 }
 
 /// `45s`, `5m`, `3h`, `2d`: the largest whole unit, floored.

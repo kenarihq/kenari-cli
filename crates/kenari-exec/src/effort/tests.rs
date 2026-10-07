@@ -89,3 +89,26 @@ fn a_damaged_file_reads_as_empty_and_one_bad_entry_does_not_hide_the_others() {
     record(dir.path(), rec("c", 9)).unwrap();
     assert_eq!(load(dir.path()).len(), 1);
 }
+
+// R36 / F2: the gateway's `x-kenari-gated-effort` and the client's effort field are
+// text we did not write. A key that ends up in either is never stored and never shown.
+#[test]
+fn a_key_shaped_effort_is_not_stored_and_not_loaded() {
+    const LEAK: &str = "kn-testkey1234abcdWXYZ";
+    let dir = tempfile::tempdir().unwrap();
+    let mut leaky = rec("glm-5-2", 100);
+    leaky.requested = Some(LEAK.into());
+    leaky.gated = Some(format!("high {LEAK}"));
+    record(dir.path(), leaky).unwrap();
+    let on_disk = std::fs::read_to_string(effort_file(dir.path())).unwrap();
+    assert!(!on_disk.contains(LEAK), "{on_disk}");
+
+    // A file written by an older build (or by hand) is redacted on the way out too.
+    let old = serde_json::json!({"version": 1, "records": {"m": {
+        "model": "m", "requested": LEAK, "gated": LEAK, "status": 200,
+        "pinned": false, "at": 1}}});
+    std::fs::write(effort_file(dir.path()), old.to_string()).unwrap();
+    let loaded = load(dir.path());
+    assert_eq!(loaded[0].requested.as_deref(), Some("kn-****"));
+    assert_eq!(loaded[0].gated.as_deref(), Some("kn-****"));
+}

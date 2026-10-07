@@ -4,6 +4,7 @@
 
 use std::io::{BufRead, Write};
 
+use kenari_core::redact::redact;
 use kenari_core::{Error, Result};
 
 /// Where answers come from.
@@ -23,7 +24,7 @@ pub struct Stdio;
 impl Prompt for Stdio {
     fn ask(&mut self, question: &str) -> Result<String> {
         let mut out = std::io::stdout();
-        let _ = write!(out, "{question}");
+        let _ = write!(out, "{}", redact(question));
         let _ = out.flush();
         let mut line = String::new();
         let n = std::io::stdin()
@@ -39,7 +40,7 @@ impl Prompt for Stdio {
     }
 
     fn say(&mut self, line: &str) {
-        let _ = writeln!(std::io::stdout(), "{line}");
+        let _ = writeln!(std::io::stdout(), "{}", redact(line));
     }
 }
 

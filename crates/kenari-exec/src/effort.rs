@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kenari_core::fsx::{self, Mode};
+use kenari_core::redact::redact;
 use kenari_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,20 @@ pub struct EffortRecord {
     pub pinned: bool,
     /// Epoch milliseconds.
     pub at: i64,
+}
+
+impl EffortRecord {
+    /// The record with key-shaped text removed from every string in it (R36). The
+    /// request's level and the gateway's header are text this program did not write, so
+    /// they are redacted both when stored and when read back.
+    fn redacted(self) -> EffortRecord {
+        EffortRecord {
+            model: redact(&self.model),
+            requested: self.requested.as_deref().map(redact),
+            gated: self.gated.as_deref().map(redact),
+            ..self
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -84,6 +99,7 @@ fn read_map(path: &Path) -> BTreeMap<String, EffortRecord> {
     };
     map.values()
         .filter_map(|v| serde_json::from_value::<EffortRecord>(v.clone()).ok())
+        .map(EffortRecord::redacted)
         .filter(|r| !r.model.is_empty())
         .map(|r| (r.model.clone(), r))
         .collect()
@@ -93,6 +109,7 @@ fn read_map(path: &Path) -> BTreeMap<String, EffortRecord> {
 /// read-modify-write over the whole file, and unlocked, two sessions could drop each
 /// other's models.
 pub fn record(state: &Path, record: EffortRecord) -> Result<()> {
+    let record = record.redacted();
     let path = effort_file(state);
     let _lock = store::lock_in(state, &path, LOCK_TIMEOUT)?;
     let mut map = read_map(&path);

@@ -6,6 +6,7 @@
 
 use std::fmt::Write as _;
 
+use kenari_core::redact::redact;
 use kenari_plan::{
     Arg, Edit, EnvValue, LaunchPlan, NoticeLevel, Part, Program, ShadowContent, TempId,
 };
@@ -13,13 +14,26 @@ use serde_json::Value;
 
 /// The plan as JSON, via its `Serialize`. `EnvValue::Key` serializes as
 /// `{"kind":"key"}`.
+///
+/// Redacted (R36): a plan carries literal text a harness copied from the user's own
+/// settings, and that can hold a key. The redactor runs over the serialized text, so it
+/// covers object member names too, and `kn-****` is plain JSON string content.
 pub fn describe_launch_json(plan: &LaunchPlan) -> Value {
-    serde_json::to_value(plan).expect("a LaunchPlan is plain data and always serializes")
+    let text =
+        serde_json::to_string(plan).expect("a LaunchPlan is plain data and always serializes");
+    serde_json::from_str(&redact(&text)).expect("redacting a key inside a string keeps JSON valid")
 }
 
 /// What `kenari run <harness> --dry-run` prints: the program, arguments, environment,
 /// files and notices of one launch, nothing started and nothing written.
+///
+/// The whole text passes through the redactor (R36): literals in a plan are text the
+/// harness module copied, and a key-shaped one must not reach a terminal.
 pub fn describe_launch(plan: &LaunchPlan) -> String {
+    redact(&launch_text(plan))
+}
+
+fn launch_text(plan: &LaunchPlan) -> String {
     let mut out = String::new();
     let program = match &plan.program {
         Program::Path(path) => path.display().to_string(),
@@ -347,6 +361,47 @@ mod tests {
         assert!(!json.to_string().contains(secret));
         let env = json["env_set"].as_array().unwrap();
         assert_eq!(env[0], json!(["KENARI_API_KEY", {"kind": "key"}]));
+    }
+
+    // R36: a plan carries literal text a harness copied from the user's own settings, and
+    // the user's own settings can hold a key (a debug header, a pasted variable). Typed
+    // placeholders do not help there: every rendering passes through the redactor.
+    #[test]
+    fn a_key_shaped_literal_anywhere_in_a_plan_is_redacted_in_both_renderings() {
+        const LEAK: &str = "kn-testkey1234abcdWXYZ";
+        let mut plan = LaunchPlan::new(Program::Name("claude"))
+            .arg(format!("--debug={LEAK}"))
+            .env_lit("NOTE", format!("see {LEAK}"))
+            .env(
+                "ANTHROPIC_CUSTOM_HEADERS",
+                EnvValue::Concat(vec![
+                    Part::Lit(format!("X-Debug: {LEAK}\nX-Kenari-Capability: ")),
+                    Part::RouterToken,
+                ]),
+            )
+            .temp(TempId("c"), "c.json", format!("{{\"k\":\"{LEAK}\"}}"))
+            .notice(NoticeLevel::Warning, format!("your {LEAK} is in there"));
+        plan.args
+            .push(Arg::Concat(vec![Part::Lit(format!("a={LEAK}"))]));
+        plan.shadow_home = Some(ShadowSpec {
+            real: "/home/u".into(),
+            files: vec![ShadowFile {
+                rel: "s.json".into(),
+                content: ShadowContent::Merge {
+                    format: Format::Json,
+                    edits: vec![Edit::Set {
+                        pointer: format!("/p/{LEAK}"),
+                        value: json!(LEAK),
+                    }],
+                },
+            }],
+        });
+        let human = describe_launch(&plan);
+        assert!(!human.contains(LEAK), "{human}");
+        assert!(human.contains("X-Debug: kn-****"), "{human}");
+        let machine = describe_launch_json(&plan).to_string();
+        assert!(!machine.contains(LEAK), "{machine}");
+        assert!(machine.contains("kn-****"), "{machine}");
     }
 
     // The placeholder is not the key: it is what a plan holds until the executor fills
