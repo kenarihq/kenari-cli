@@ -112,6 +112,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     }
 
     let mut config = load_config(ctx)?;
+    routing::validate_harness_table(&config, harness)?;
 
     // Claude Code, Codex and Grok Build mix native and Kenari models by slot. What each
     // slot does is `[harness.<id>.roles]`, written by `kenari configure`; the model
@@ -269,10 +270,7 @@ fn resolve_choices(config: &Config, id: &str, opts: &Options) -> Result<Choices>
             .map_err(|e| Error::Config(format!("harness.{id}.preset: {e}")))?,
         None => config.defaults.preset.clone().unwrap_or_default(),
     };
-    let options = match table.map(serde_json::to_value) {
-        Some(Ok(serde_json::Value::Object(map))) => map.into_iter().collect(),
-        _ => BTreeMap::new(),
-    };
+    let options = routing::harness_options(config, id);
     Ok(Choices {
         model: opts
             .model

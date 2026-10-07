@@ -40,6 +40,24 @@ impl Slot {
 /// configs migrated from the Node CLI load. It is never asked for and never shown.
 const FOLLOWS_MAIN: &[(&str, &str)] = &[("grok", "subagents")];
 
+/// The `[harness.<id>]` table as the options a harness reads: the same map `run` hands to
+/// the harness module as `Choices::options`.
+pub fn harness_options(config: &Config, id: &str) -> BTreeMap<String, serde_json::Value> {
+    match config.harness.get(id).map(serde_json::to_value) {
+        Some(Ok(serde_json::Value::Object(map))) => map.into_iter().collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// Unknown keys in `[harness.<id>]` are errors (DESIGN §9, R43), checked against what the
+/// harness declares before any plan is built or any file is written. Without it a
+/// misspelled `role` for `roles` ran a different route without a word.
+pub fn validate_harness_table(config: &Config, harness: &dyn Harness) -> Result<()> {
+    harness
+        .validate_options(&harness_options(config, harness.meta().id))
+        .map_err(|e| kenari_core::Error::Config(format!("{e}. Fix or remove it in config.toml")))
+}
+
 /// Every slot, in the order the harness lists them. Empty for a harness that has none
 /// (it takes `model` and `small_model` instead).
 pub fn slots(harness: &dyn Harness) -> Vec<Slot> {

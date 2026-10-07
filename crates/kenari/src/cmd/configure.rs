@@ -115,6 +115,7 @@ pub fn configure(ctx: &Ctx, args: &ConfigureArgs) -> Result<i32> {
     let mut lazy = LazyModels::new(ctx);
     let mut summaries: Vec<(&'static dyn Harness, Roles)> = Vec::new();
     for harness in chosen {
+        routing::validate_harness_table(&config, harness)?;
         let current = routing::configured(&config, harness.meta().id)?.unwrap_or_default();
         let roles = if args.yes {
             roles_from_flags(harness, &flags)?
@@ -135,6 +136,7 @@ pub fn configure(ctx: &Ctx, args: &ConfigureArgs) -> Result<i32> {
 /// What `kenari run <harness>` does on a terminal when the harness has no routing yet:
 /// ask, save, and go on with what was chosen.
 pub fn configure_interactively_and_save(ctx: &Ctx, harness: &'static dyn Harness) -> Result<Roles> {
+    routing::validate_harness_table(&load_config(ctx)?, harness)?;
     let mut lazy = LazyModels::new(ctx);
     let roles = configure_interactively(harness, &Roles::new(), &mut Stdio, &mut lazy)?;
     check_models(harness, &roles, &mut lazy, ctx)?;

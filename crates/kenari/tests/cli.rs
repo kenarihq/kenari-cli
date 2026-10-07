@@ -1162,3 +1162,66 @@ fn status_redacts_key_shaped_effort_records() {
     lacks(&json, KEY);
     contains(&json, "kn-****");
 }
+
+// R43 / F6: a misspelled key in `[harness.<id>]` used to run a different route without a
+// word (`role` for `roles` left every slot native). The table is checked against what
+// the harness declares before any plan is built, in `run` and in `configure`.
+#[cfg(unix)]
+#[test]
+fn an_unknown_harness_key_is_refused_by_run_and_configure() {
+    let home = Home::new();
+    std::fs::create_dir_all(home.config_file().parent().unwrap()).unwrap();
+    let text = "version = 3\n[harness.claude.role]\nsonnet = \"native\"\n";
+    std::fs::write(home.config_file(), text).unwrap();
+    let bin = home.bin_with_tool("claude", "2.1.206 (Claude Code)");
+
+    let out = home
+        .kenari_with_path(&bin, &["run", "claude", "--dry-run"])
+        .assert()
+        .failure()
+        .code(1);
+    let err = stderr(&out);
+    contains(&err, "unknown key \"harness.claude.role\"");
+    contains(&err, "accepted keys: roles.main");
+
+    let out = home
+        .kenari_with_path(
+            &bin,
+            &[
+                "configure",
+                "claude",
+                "--yes",
+                "--main",
+                "native",
+                "--opus",
+                "native",
+                "--sonnet",
+                "native",
+                "--haiku",
+                "native",
+                "--fable",
+                "native",
+                "--subagents",
+                "native",
+            ],
+        )
+        .assert()
+        .failure()
+        .code(1);
+    contains(&stderr(&out), "unknown key \"harness.claude.role\"");
+    assert_eq!(
+        std::fs::read_to_string(home.config_file()).unwrap(),
+        text,
+        "a refused configure leaves the file as it was"
+    );
+
+    // Another harness's table is not this one's business.
+    std::fs::write(
+        home.config_file(),
+        "version = 3\n[harness.codex]\npreset = \"all\"\n",
+    )
+    .unwrap();
+    home.kenari_with_path(&bin, &["run", "claude", "--dry-run"])
+        .assert()
+        .success();
+}

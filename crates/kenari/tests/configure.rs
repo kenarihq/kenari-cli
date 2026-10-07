@@ -358,7 +358,12 @@ fn grok_subagents_effort_applies_to_main_when_main_has_none() {
     let (home, _gateway) = setup(json!([glm()]));
     for extra in [
         vec!["--subagents-effort", "high"],
-        vec!["--subagents", "kenari/glm-5-2", "--subagents-effort", "high"],
+        vec![
+            "--subagents",
+            "kenari/glm-5-2",
+            "--subagents-effort",
+            "high",
+        ],
         // Agreeing with main is not a conflict.
         vec!["--main-effort", "high", "--subagents-effort", "high"],
     ] {
@@ -378,8 +383,15 @@ fn grok_subagents_effort_that_disagrees_with_main_is_refused_and_nothing_is_writ
     let (home, _gateway) = setup(json!([glm()]));
     let out = home
         .kenari(&[
-            "configure", "grok", "--main", "kenari/glm-5-2", "--main-effort", "xhigh",
-            "--subagents-effort", "high", "--yes",
+            "configure",
+            "grok",
+            "--main",
+            "kenari/glm-5-2",
+            "--main-effort",
+            "xhigh",
+            "--subagents-effort",
+            "high",
+            "--yes",
         ])
         .assert()
         .failure()
@@ -393,7 +405,13 @@ fn grok_subagents_effort_that_disagrees_with_main_is_refused_and_nothing_is_writ
     // Nothing to apply it to: main is not a Kenari model.
     let out = home
         .kenari(&[
-            "configure", "grok", "--main", "native", "--subagents-effort", "high", "--yes",
+            "configure",
+            "grok",
+            "--main",
+            "native",
+            "--subagents-effort",
+            "high",
+            "--yes",
         ])
         .assert()
         .failure()
