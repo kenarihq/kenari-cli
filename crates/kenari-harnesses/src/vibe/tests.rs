@@ -703,7 +703,7 @@ fn dotenv_edits(plan: &LaunchPlan) -> Vec<Edit> {
     let file = plan.shadows[0]
         .files
         .iter()
-        .find(|f| f.rel == PathBuf::from(".env"))
+        .find(|f| f.rel.to_str() == Some(".env"))
         .expect("the shadow owns .env");
     let ShadowContent::Merge { format, edits } = &file.content else {
         panic!(".env is merged");
