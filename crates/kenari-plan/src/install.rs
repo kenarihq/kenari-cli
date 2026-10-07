@@ -41,7 +41,9 @@ pub enum Edit {
         pointer: String,
         value: serde_json::Value,
     },
-    /// Remove `pointer` if present.
+    /// Remove `pointer` if present. Only for `ShadowContent::Merge` (temporary
+    /// copies): the persistent editor refuses it, because a revert of a removal is
+    /// ambiguous (DESIGN.md §5.6).
     Remove { pointer: String },
     /// For arrays of objects (Copilot's `chatLanguageModels.json`, Continue's
     /// `models`): replace the element whose `key` field equals `value[key]`, or append.
@@ -63,22 +65,28 @@ pub enum Op {
         mode: Option<u32>,
     },
     /// Surgical edits in a file the user also owns. Formatting and comments outside
-    /// the edited values are preserved byte for byte.
+    /// the edited values are preserved byte for byte. Only `Set`, `Merge` and
+    /// `Upsert` are accepted, ownership is per object key, arrays are addressed only
+    /// by `Upsert`, and a `Set` over an existing TOML table kenari did not create is
+    /// refused, so harness plans `Merge` into tables (DESIGN.md §5.6).
     Patch {
         path: PathBuf,
         format: Format,
         edits: Vec<Edit>,
         create_if_missing: bool,
     },
-    /// The harness's own CLI (ToolCommand). `redact` lists arg indexes that hold the
-    /// key. `undo` is the command that reverses it, when there is one.
+    /// The harness's own CLI (ToolCommand). The Kenari key is never allowed here,
+    /// in `args` or in `undo`: the executor refuses `KEY_PLACEHOLDER` on any command
+    /// line (DESIGN.md §8). `redact` lists arg indexes to mask in reports and the
+    /// manifest for other sensitive values. `undo` reverses the command, when there is one.
     Run {
         program: Program,
         args: Vec<Arg>,
         redact: Vec<usize>,
         undo: Option<Box<Op>>,
     },
-    /// DeepLink. The executor opens it, or prints it when there is no browser.
+    /// DeepLink. The executor opens it, or prints it when there is no browser. A URL
+    /// never carries the Kenari key (refused like a command line).
     OpenUrl { url: String },
     /// Manual steps, printed and recorded so `status` can say "needs a manual step".
     Instruct { steps: Vec<String> },
