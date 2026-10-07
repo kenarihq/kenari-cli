@@ -14,6 +14,10 @@
 //!   shape on Chat and Responses and the Anthropic shape on Messages.
 //! - Streams use the real event sets, so a client that needs an event the gateway never
 //!   sends fails here first.
+//!
+//! Recorded requests never hold a credential: `authorization`, `x-api-key` and the like
+//! are masked in the log and in the `--record` file (which is private, 0600). The
+//! recorded `status` says whether the key was accepted.
 
 mod inspect;
 mod record;

@@ -8,7 +8,7 @@ use kenari_core::login::{login_loopback, read_api_key};
 use kenari_core::paths::{Paths, RealEnv};
 use kenari_core::{Error, Result};
 use kenari_exec::install::{purge_key_backups, InstallOpts};
-use kenari_exec::manifest::Manifest;
+use kenari_exec::manifest::{Manifest, SecretKind};
 use serde_json::json;
 
 use crate::cli::LoginArgs;
@@ -114,6 +114,9 @@ fn secret_copy_paths(ctx: &Ctx) -> Option<String> {
         .harnesses
         .values()
         .flat_map(|record| record.secret_copies.iter())
+        // Backups are kenari's own copies, deleted by logout and remove, not places a
+        // harness reads the key from.
+        .filter(|copy| copy.kind == SecretKind::File)
         .map(|copy| copy.path.display().to_string())
         .collect();
     (!paths.is_empty()).then(|| paths.join(", "))
