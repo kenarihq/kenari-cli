@@ -34,8 +34,8 @@ mod rundir;
 
 use forward::{exit_code, Forwarding};
 pub use forward::{forwarded_signals, ForwardedSignal};
-pub use router::RouterInputs;
 use router::RouterSession;
+pub use router::{router_self_test, RouterInputs};
 pub use rundir::sweep_stale;
 use rundir::RunDir;
 

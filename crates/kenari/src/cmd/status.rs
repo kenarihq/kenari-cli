@@ -87,6 +87,144 @@ pub fn bare(ctx: &Ctx) -> Result<i32> {
     status(ctx, false, false)
 }
 
+/// One named line of `status --check`: the router self-test or one native provider.
+struct Named {
+    name: &'static str,
+    ok: bool,
+    status: Option<u16>,
+    error: Option<String>,
+}
+
+impl Named {
+    fn json(&self) -> Value {
+        let mut value = json!({"ok": self.ok});
+        if let Some(status) = self.status {
+            value["status"] = json!(status);
+        }
+        if let Some(error) = &self.error {
+            value["error"] = json!(error);
+        }
+        value
+    }
+
+    /// `check native_anthropic  ok`, as the Node CLI printed it.
+    fn line(&self) -> String {
+        let outcome = if self.ok {
+            "ok".to_string()
+        } else {
+            let why = self
+                .error
+                .clone()
+                .or_else(|| self.status.map(|s| format!("HTTP {s}")))
+                .unwrap_or_default();
+            format!("failed: {why}")
+        };
+        format!("{:<17} {outcome}", self.name)
+    }
+}
+
+/// The provider each mixed-routing harness sends its native slots to, the variable that
+/// points the router somewhere else (tests, mirrors), and where it goes by default.
+const NATIVE_PROVIDERS: [(&str, &str, &str, &str); 3] = [
+    (
+        "claude",
+        "native_anthropic",
+        "KENARI_CLAUDE_NATIVE_BASE_URL",
+        "https://api.anthropic.com",
+    ),
+    (
+        "codex",
+        "native_openai",
+        "KENARI_CODEX_NATIVE_BASE_URL",
+        "https://api.openai.com",
+    ),
+    (
+        "grok",
+        "native_xai",
+        "KENARI_GROK_NATIVE_BASE_URL",
+        "https://api.x.ai",
+    ),
+];
+
+/// A provider is probed only when a launch could send it a request: some slot of its
+/// harness is configured native.
+fn has_native_slot(route: &Routing) -> bool {
+    route
+        .roles
+        .iter()
+        .flatten()
+        .any(|(_, role)| matches!(role, Role::Native))
+}
+
+/// The router self-test, and the reachability of every provider a configured native slot
+/// uses (3 s each, in parallel). R49: what `status --check` printed in the Node CLI.
+fn extra_checks(ctx: &Ctx, routes: &[Routing]) -> Vec<Named> {
+    let targets: Vec<(&'static str, String)> = NATIVE_PROVIDERS
+        .iter()
+        .filter(|(id, ..)| routes.iter().any(|r| r.id == *id && has_native_slot(r)))
+        .map(|(_, name, var, default)| (*name, ctx.var(var).unwrap_or_else(|| default.to_string())))
+        .collect();
+    let mut checks = vec![match kenari_exec::launch::router_self_test() {
+        Ok(()) => Named {
+            name: "router",
+            ok: true,
+            status: None,
+            error: None,
+        },
+        Err(error) => Named {
+            name: "router",
+            ok: false,
+            status: None,
+            error: Some(error),
+        },
+    }];
+    std::thread::scope(|scope| {
+        let probes: Vec<_> = targets
+            .iter()
+            .map(|(name, url)| scope.spawn(move || reachable(name, url)))
+            .collect();
+        for probe in probes {
+            if let Ok(named) = probe.join() {
+                checks.push(named);
+            }
+        }
+    });
+    checks
+}
+
+/// `HEAD url`, answered within [`CHECK_TIMEOUT`]: anything below 500 means the provider
+/// is there.
+fn reachable(name: &'static str, url: &str) -> Named {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(CHECK_TIMEOUT))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .user_agent(kenari_core::gateway::user_agent())
+        .build()
+        .into();
+    match agent.head(url).call() {
+        Ok(response) => {
+            let code = response.status().as_u16();
+            Named {
+                name,
+                ok: code < 500,
+                status: Some(code),
+                error: None,
+            }
+        }
+        Err(e) => Named {
+            name,
+            ok: false,
+            status: None,
+            error: Some(match e {
+                ureq::Error::Timeout(_) => "timeout".to_string(),
+                other => other.to_string(),
+            }),
+        },
+    }
+}
+
 /// The outcome of the reachability probe.
 struct Check {
     ok: bool,
@@ -144,7 +282,12 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
     let routes = routing_view(&config);
     let efforts = kenari_exec::effort::load(&ctx.paths.state);
     let probe = check.then(|| probe_gateway(ctx));
-    let check_failed = probe.as_ref().is_some_and(|c| !c.ok);
+    let named = if check {
+        extra_checks(ctx, &routes)
+    } else {
+        Vec::new()
+    };
+    let check_failed = probe.as_ref().is_some_and(|c| !c.ok) || named.iter().any(|c| !c.ok);
 
     if json {
         let login_json = match &login {
@@ -208,6 +351,12 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
                 "http_status": c.http_status,
                 "millis": c.millis,
             });
+            out["checks"] = Value::Object(
+                named
+                    .iter()
+                    .map(|c| (c.name.to_string(), c.json()))
+                    .collect(),
+            );
         }
         say!("{}", fmt::json(&out));
         return Ok(i32::from(check_failed));
@@ -313,6 +462,9 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
                 format!("gateway not reachable: {}", c.detail)
             },
         );
+    }
+    for c in &named {
+        say!("check {}", c.line());
     }
     Ok(i32::from(check_failed))
 }

@@ -1248,7 +1248,9 @@ fn a_default_model_the_catalog_lacks_does_not_block_a_slot_routed_harness() {
         home.kenari(&args).assert().success();
         let mut text = std::fs::read_to_string(home.config_file()).unwrap();
         if !text.contains("[defaults]") {
-            text.push_str("\n[defaults]\nmodel = \"retired-model-9\"\nsmall_model = \"gone-model-1\"\n");
+            text.push_str(
+                "\n[defaults]\nmodel = \"retired-model-9\"\nsmall_model = \"gone-model-1\"\n",
+            );
             std::fs::write(home.config_file(), text).unwrap();
         }
     };
@@ -1266,4 +1268,100 @@ fn a_default_model_the_catalog_lacks_does_not_block_a_slot_routed_harness() {
     home.kenari_with_path(&bin, &["run", "claude", "--dry-run"])
         .assert()
         .success();
+}
+
+// R49 / F6: `status --check` is the one place that answers "will a launch work from here".
+// Besides the gateway it self-tests the router (it starts, answers and stops) and, for each
+// harness with a native slot configured, asks whether that provider is reachable, 3 s each.
+// A harness with no native slot has nothing to reach, so no line for its provider.
+#[cfg(unix)]
+mod status_check {
+    use super::*;
+
+    /// Claude with every slot native, so Anthropic is the one provider in play.
+    fn configured_home() -> (Home, kenari_fakegw::Handle) {
+        let gateway = fake_gateway();
+        let home = Home::with_gateway(&gateway.url());
+        home.login();
+        home.configure(
+            "claude",
+            &[
+                "--main",
+                "native",
+                "--opus",
+                "native",
+                "--sonnet",
+                "native",
+                "--haiku",
+                "native",
+                "--fable",
+                "native",
+                "--subagents",
+                "native",
+            ],
+        );
+        (home, gateway)
+    }
+
+    fn check(home: &Home, native: &str, json: bool) -> assert_cmd::assert::Assert {
+        let mut args = vec!["status", "--check"];
+        if json {
+            args.push("--json");
+        }
+        let mut cmd = home.kenari_with_path(&home.empty_bin(), &args);
+        cmd.env("KENARI_CLAUDE_NATIVE_BASE_URL", native);
+        cmd.assert()
+    }
+
+    #[test]
+    fn it_self_tests_the_router_and_probes_only_the_provider_of_a_native_slot() {
+        let native = canned_server(|_| (404, "{}".into()));
+        let (home, _gateway) = configured_home();
+        let out = check(&home, &native, false).success();
+        let text = stdout(&out);
+        contains(&text, "check router");
+        contains(&text, "check native_anthropic");
+        lacks(&text, "native_openai");
+        lacks(&text, "native_xai");
+        for line in text.lines().filter(|l| l.starts_with("check ")) {
+            assert!(
+                line.contains("ok") || line.contains("gateway reachable"),
+                "{line}"
+            );
+        }
+
+        let out = check(&home, &native, true).success();
+        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+        assert_eq!(v["checks"]["router"]["ok"], true, "{v}");
+        assert_eq!(v["checks"]["native_anthropic"]["ok"], true, "{v}");
+        assert!(v["checks"].get("native_openai").is_none(), "{v}");
+        assert!(v["checks"].get("native_xai").is_none(), "{v}");
+        assert_eq!(v["check"]["ok"], true, "the gateway probe stays: {v}");
+    }
+
+    #[test]
+    fn an_unreachable_native_provider_fails_the_check_and_names_it() {
+        let dead = dead_origin();
+        let (home, _gateway) = configured_home();
+        let out = check(&home, &dead, false).code(1);
+        let text = stdout(&out);
+        contains(&text, "check native_anthropic");
+        contains(&text, "failed");
+        let out = check(&home, &dead, true).code(1);
+        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+        assert_eq!(v["checks"]["native_anthropic"]["ok"], false, "{v}");
+        assert_eq!(v["checks"]["router"]["ok"], true, "{v}");
+    }
+
+    #[test]
+    fn a_home_with_no_native_slot_has_no_provider_to_probe() {
+        let gateway = fake_gateway();
+        let home = Home::with_gateway(&gateway.url());
+        home.login();
+        let out = check(&home, &dead_origin(), true).success();
+        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+        assert_eq!(v["checks"]["router"]["ok"], true, "{v}");
+        let names: Vec<_> = v["checks"].as_object().unwrap().keys().collect();
+        assert_eq!(names, ["router"], "{v}");
+    }
 }

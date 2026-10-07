@@ -43,6 +43,52 @@ pub struct RouterInputs<'a> {
     pub attribution: &'a [(String, String)],
 }
 
+/// `kenari status --check`: start a router on a loopback port, send it one request, see
+/// that it answers, and stop it. Nothing leaves the machine: both upstreams are a closed
+/// local port, so the answer is the router's own (an error naming the side that failed).
+/// What it proves is that this machine lets kenari bind and talk to its own router.
+pub fn router_self_test() -> std::result::Result<(), String> {
+    use std::io::Read;
+    use std::net::TcpStream;
+
+    let spec = RouterSpec {
+        native_base: Some("https://127.0.0.1:9".to_string()),
+        kenari_base: "https://127.0.0.1:9".to_string(),
+        hooks: "passthrough",
+        hooks_config: serde_json::Value::Null,
+        capability_token: false,
+        trace: false,
+    };
+    let (tx, _rx) = mpsc::sync_channel::<RouterEvent>(1);
+    let handle = kenari_router::start(&spec, None, &[], &[], tx)
+        .map_err(|e| format!("{e}. {}", e.hint()))?;
+    #[cfg(test)]
+    {
+        *LAST_URL.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle.url.clone());
+    }
+    let address = handle.url.trim_start_matches("http://").to_string();
+    let answered = (|| -> std::io::Result<bool> {
+        let mut stream = TcpStream::connect(&address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+        stream.write_all(
+            format!("GET /self-test HTTP/1.1\r\nhost: {address}\r\nconnection: close\r\n\r\n")
+                .as_bytes(),
+        )?;
+        let mut head = [0u8; 12];
+        stream.read_exact(&mut head)?;
+        Ok(head.starts_with(b"HTTP/1."))
+    })();
+    handle.shutdown();
+    match answered {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("the router answered something that is not HTTP".to_string()),
+        Err(e) => Err(format!(
+            "the router started but did not answer on {address}: {e}. Check that nothing is blocking local connections"
+        )),
+    }
+}
+
 /// The address of the router started last, so a test can check that it is gone.
 #[cfg(test)]
 pub(super) static LAST_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);

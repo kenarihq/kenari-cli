@@ -519,3 +519,13 @@ fn a_router_that_cannot_start_leaves_no_trace_file() {
     };
     assert!(left.is_empty(), "a failed start left {left:?}");
 }
+
+// R49: the self-test `status --check` runs starts a router, gets an answer and leaves
+// no port open behind it.
+#[test]
+fn the_router_self_test_starts_answers_and_closes_the_port() {
+    let _guard = serial();
+    router_self_test().unwrap();
+    let url = last_router_url();
+    assert!(port_is_closed(&url), "the self-test left {url} open");
+}
