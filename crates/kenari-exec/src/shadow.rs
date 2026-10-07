@@ -23,8 +23,13 @@
 //! create, so two sessions ending together cannot pick the same one, R25). Files the
 //! harness created fresh (a first login, a new session log) follow the same rule against
 //! a missing real file. Owned
-//! files are never written back: they hold the Kenari block, which must not leak into
-//! the user's own config.
+//! files are never written back as they are: they hold the Kenari block, which must not
+//! leak into the user's own config. The exception is a [`ShadowContent::MergeBack`] file,
+//! for a harness that saves its own state in a file kenari only edits (Crush's data file:
+//! a typed provider key, a refreshed login). What the session changed in it, relative to
+//! the text kenari wrote, is applied to the real file under the same rules (unchanged since
+//! launch, else a conflict copy, never a loss, R10), and what kenari removed and the session
+//! left alone stays in the real file.
 //!
 //! Write-back follows a destination symlink, deliberately (R19, DESIGN.md §5.4). A real
 //! file that is a symlink (dotfile managers keep `auth.json` that way) is written through,
@@ -201,11 +206,25 @@ impl Writeback {
     }
 }
 
+/// An owned file whose session changes are kept ([`ShadowContent::MergeBack`]).
+#[derive(Debug)]
+struct MergeBack {
+    format: Format,
+    /// The document kenari wrote: what the session's version is compared with.
+    base: Value,
+    /// The file in the shadow as kenari wrote it, to tell "not touched" without parsing.
+    built: Stamp,
+    /// The user's real file at launch.
+    launch: Stamp,
+}
+
 #[derive(Debug)]
 pub struct Shadow {
     root: PathBuf,
     real: PathBuf,
     owned: BTreeSet<PathBuf>,
+    /// The owned files the session may change for good, by path in the home.
+    merged: BTreeMap<PathBuf, MergeBack>,
     /// Directories that are real directories in the shadow (relative to it, the root
     /// excluded), because an owned file lives below them.
     real_dirs: BTreeSet<PathBuf>,
@@ -278,6 +297,23 @@ impl Shadow {
         for name in names {
             let rel = rel_dir.join(&name);
             if self.owned.contains(&rel) {
+                // An owned file holds kenari's edits, so it is never copied back as it
+                // is. Only a `MergeBack` file has what the session changed applied.
+                if let Some(merge) = self.merged.get(&rel) {
+                    let path = shadow_dir.join(&name);
+                    let real = self.real.join(&rel);
+                    match self.merge_back(merge, &path, &real, &rel) {
+                        None => {}
+                        Some(Outcome::Done(done)) => out.push(done),
+                        Some(Outcome::Failed(message)) => out.push(Writeback::Failed {
+                            recovery: recover(&path, &rel, recovery),
+                            rel,
+                            real,
+                            shadow: path,
+                            message,
+                        }),
+                    }
+                }
                 continue;
             }
             let path = shadow_dir.join(&name);
@@ -346,6 +382,116 @@ impl Shadow {
                     message,
                 },
             });
+        }
+    }
+}
+
+impl Shadow {
+    /// Apply what the session changed in a [`ShadowContent::MergeBack`] file to the real
+    /// one: every key the session added, changed or removed, relative to the document
+    /// kenari wrote. What kenari removed from the copy and the session left alone stays in
+    /// the real file. `None` when there is nothing to save.
+    fn merge_back(
+        &self,
+        merge: &MergeBack,
+        path: &Path,
+        real: &Path,
+        rel: &Path,
+    ) -> Option<Outcome> {
+        // Removed, or replaced by something that is not a file: nothing to save.
+        if !fs::symlink_metadata(path).ok()?.is_file() || stamp(path) == merge.built {
+            return None;
+        }
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => return Some(Outcome::Failed(io_err(path, "read it", &e).to_string())),
+        };
+        let session = match kenari_edit::parse(merge.format, &text) {
+            Ok(value) => value,
+            Err(e) => {
+                return Some(Outcome::Failed(format!(
+                    "the session's version no longer parses as {:?} ({})",
+                    merge.format,
+                    kenari_core::redact::redact(&e.to_string())
+                )))
+            }
+        };
+        if session == merge.base {
+            return None;
+        }
+        if stamp(real) != merge.launch {
+            return Some(conflict(path, real, rel));
+        }
+        // Through a link, as a native save would (R19).
+        let dest = dunce::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
+        let existed = merge.launch != Stamp::Missing;
+        let result = (|| -> Result<bool> {
+            let current = match fs::read_to_string(&dest) {
+                Ok(text) if !text.trim().is_empty() => kenari_edit::parse(merge.format, &text)
+                    .map_err(|e| file_err(&dest, e.to_string()))?,
+                Ok(_) => Value::Object(Map::new()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Object(Map::new()),
+                Err(e) => return Err(io_err(&dest, "read it", &e)),
+            };
+            let mut merged = current.clone();
+            apply_changes(&merge.base, &session, &mut merged);
+            if merged == current && existed {
+                return Ok(false);
+            }
+            let text = kenari_edit::render(merge.format, &merged)
+                .map_err(|e| file_err(&dest, e.to_string()))?;
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| io_err(parent, "create the directory", &e))?;
+            }
+            fsx::write_atomic(&dest, text.as_bytes(), Mode::Keep { new: 0o600 })?;
+            Ok(true)
+        })();
+        match result {
+            Ok(false) => None,
+            Ok(true) if existed => Some(Outcome::Done(Writeback::Restored {
+                rel: rel.to_path_buf(),
+            })),
+            Ok(true) => Some(Outcome::Done(Writeback::Created {
+                rel: rel.to_path_buf(),
+            })),
+            Err(e) => Some(Outcome::Failed(e.to_string())),
+        }
+    }
+}
+
+/// Apply to `real` what separates `session` from `base`: keys the session added or changed
+/// are set, keys it removed are removed, objects are followed key by key, and anything
+/// else (a list, a value) is taken whole. Keys the session did not change are not touched,
+/// which is how what kenari removed from the copy survives in the real file.
+fn apply_changes(base: &Value, session: &Value, real: &mut Value) {
+    if base == session {
+        return;
+    }
+    let (Value::Object(base), Value::Object(session), Value::Object(real_map)) =
+        (base, session, &mut *real)
+    else {
+        *real = session.clone();
+        return;
+    };
+    let keys: BTreeSet<&String> = base.keys().chain(session.keys()).collect();
+    for key in keys {
+        match (base.get(key), session.get(key)) {
+            (before, after) if before == after => {}
+            (_, None) => {
+                real_map.remove(key);
+            }
+            (Some(before), Some(after)) => match real_map.get_mut(key) {
+                Some(slot) if before.is_object() && after.is_object() && slot.is_object() => {
+                    apply_changes(before, after, slot)
+                }
+                _ => {
+                    real_map.insert(key.clone(), after.clone());
+                }
+            },
+            (None, Some(after)) => {
+                real_map.insert(key.clone(), after.clone());
+            }
         }
     }
 }
@@ -611,6 +757,7 @@ pub(crate) fn build_with(
         root: root.to_path_buf(),
         real: real.clone(),
         owned,
+        merged: BTreeMap::new(),
         real_dirs: BTreeSet::new(),
         links: BTreeMap::new(),
     };
@@ -631,12 +778,28 @@ pub(crate) fn build_with(
         // literal, not something to turn into their key.
         let text = match &file.content {
             ShadowContent::Replace { contents } => substitute_key(contents, key)?,
-            ShadowContent::Merge { format, edits } => merged_text(*format, &user_file, edits)?,
+            ShadowContent::Merge { format, edits } | ShadowContent::MergeBack { format, edits } => {
+                merged_text(*format, &user_file, edits)?
+            }
             ShadowContent::ShellAppend { append } => shell_append(&user_file, append),
         };
         // Private, and the directories on the way too: they are kenari's, inside the
         // private run directory.
+        let launch = stamp(&user_file);
         fsx::write_atomic(&dest, text.as_bytes(), Mode::Private)?;
+        if let ShadowContent::MergeBack { format, .. } = &file.content {
+            let base = kenari_edit::parse(*format, &text)
+                .map_err(|e| file_err(&dest, format!("cannot read what was just written ({e})")))?;
+            shadow.merged.insert(
+                rel,
+                MergeBack {
+                    format: *format,
+                    base,
+                    built: stamp(&dest),
+                    launch,
+                },
+            );
+        }
     }
     Ok(shadow)
 }

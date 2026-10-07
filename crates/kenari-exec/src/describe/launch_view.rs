@@ -107,6 +107,16 @@ fn launch_text(plan: &LaunchPlan) -> String {
                         let _ = writeln!(out, "    {}", edit_text(edit));
                     }
                 }
+                ShadowContent::MergeBack { format, edits } => {
+                    let _ = writeln!(
+                        out,
+                        "  {} is your file with these {format:?} edits applied (what the session saves in it is kept):",
+                        file.rel.display()
+                    );
+                    for edit in edits {
+                        let _ = writeln!(out, "    {}", edit_text(edit));
+                    }
+                }
                 ShadowContent::ShellAppend { append } => {
                     let _ = writeln!(
                         out,
@@ -274,6 +284,15 @@ mod tests {
                         append: "export A=1".into(),
                     },
                 },
+                ShadowFile {
+                    rel: "crush.json".into(),
+                    content: ShadowContent::MergeBack {
+                        format: Format::Json,
+                        edits: vec![Edit::Remove {
+                            pointer: "/models/large".into(),
+                        }],
+                    },
+                },
             ],
         });
         plan
@@ -302,6 +321,8 @@ mod tests {
             "  settings.json is your file with these Json edits applied:\n",
             "    set /a = 1\n",
             "    remove /b\n",
+            "  crush.json is your file with these Json edits applied (what the session saves in it is kept):\n",
+            "    remove /models/large\n",
             "  crushrc sources your file, then adds:\n",
             "    | export A=1\n",
             "warning: opencode 2.0 is newer than tested\n",

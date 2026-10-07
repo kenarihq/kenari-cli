@@ -127,6 +127,16 @@ pub enum ShadowContent {
     /// write the result. Comments may be lost: this is a temporary copy. The key
     /// placeholder is not filled in (R72): the text is the user's own.
     Merge { format: Format, edits: Vec<Edit> },
+    /// [`ShadowContent::Merge`], and what the session saves in the file is kept. A harness
+    /// that saves its own state in a file kenari also edits (a login, a key typed into a
+    /// dialog, a refreshed token) would otherwise lose it, because an owned file is never
+    /// copied back as it is: it holds the Kenari edits. After the session, what the harness
+    /// changed in its copy, compared with the text kenari wrote, is applied to the real
+    /// file, which keeps everything kenari removed or did not touch. Only when the real
+    /// file is unchanged since launch, else the session's version is saved beside it as a
+    /// conflict copy (R10). The real file is rewritten from its parsed form, so comments in
+    /// it are lost, as in the copy. The key placeholder is not filled in (R72).
+    MergeBack { format: Format, edits: Vec<Edit> },
     /// Crush's `crushrc` is a Bash script: write `source <real file>` (when it exists)
     /// followed by `append`. The key placeholder is not filled in (R72).
     ShellAppend { append: String },
