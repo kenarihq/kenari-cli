@@ -1,0 +1,9 @@
+#!/bin/sh
+# prints what kenari prepared for this session (the key masked), then runs the real aider
+echo "-- spy: argv: $*"
+for a in "$@"; do case "$prev" in --env-file) ENVF=$a;; --model-metadata-file) META=$a;; esac; prev=$a; done
+stat -c '-- spy: mode %a %n' "$ENVF" "$META" "$(dirname "$ENVF")"
+sed 's/kn-[0-9a-f]\{8,\}/kn-****/' "$ENVF" | sed 's/^/-- spy: env-file | /'
+echo "-- spy: OPENAI_API_KEY=$(printf %s "$OPENAI_API_KEY" | sed 's/kn-[0-9a-f]\{8,\}/kn-****/') OPENAI_API_BASE=$OPENAI_API_BASE KENARI_API_KEY set: ${KENARI_API_KEY:+yes}"
+echo "-- spy: key on argv: $(printf '%s ' "$@" | grep -c 'kn-[0-9a-f]\{8\}')"
+exec ${P:-/tmp/m3d}/aider/bin/aider "$@"

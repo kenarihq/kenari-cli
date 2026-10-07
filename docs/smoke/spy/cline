@@ -1,0 +1,7 @@
+#!/bin/sh
+# prints what kenari prepared for this session (the key masked), then runs the real cline
+echo "-- spy: CLINE_PROVIDER_SETTINGS_PATH=$CLINE_PROVIDER_SETTINGS_PATH CLINE_SESSION_BACKEND_MODE=$CLINE_SESSION_BACKEND_MODE argv: $*"
+stat -c '-- spy: mode %a owner %U %n' "$CLINE_PROVIDER_SETTINGS_PATH" "$(dirname "$CLINE_PROVIDER_SETTINGS_PATH")"
+sed 's/kn-[0-9a-f]\{8,\}/kn-****/' "$CLINE_PROVIDER_SETTINGS_PATH" | sed 's/^/-- spy: | /'
+env | grep -c '^KENARI_API_KEY=' | sed 's/^/-- spy: KENARI_API_KEY variables in the environment: /'
+exec ${P:-/tmp/m3d}/cline/wrapper/cline "$@"

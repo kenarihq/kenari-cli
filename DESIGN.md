@@ -522,7 +522,7 @@ Tier 1 means launch support plus a full canary run. Tier 2 means persistent supp
 | Goose | CLI+desktop · active | ShadowHome `GOOSE_PATH_ROOT` with an owned `custom_providers/kenari.json`; Env-only fallback | OwnedFile `custom_providers/kenari.json` (desktop app) | Chat, Messages | 1 |
 | Aider | CLI · maintenance | Env + Flags `--model-metadata-file` (+ `--model-settings-file`) | none | Chat | 1 |
 | Hermes Agent | CLI · active | ShadowHome `HERMES_HOME` (merged `config.yaml`) | none | Chat, Messages, Responses | 1 |
-| Cline CLI | CLI · active | Env `CLINE_PROVIDER_SETTINGS_PATH` → temp `providers.json` | PatchedFile `~/.cline/data/settings/providers.json` (shared with the extension; `cline auth -k` would put the key on argv) | Chat | 1 |
+| Cline CLI | CLI · active | Env `CLINE_PROVIDER_SETTINGS_PATH` → temp `providers.json` (key as `KEY_PLACEHOLDER`, 0600), plus `CLINE_SESSION_BACKEND_MODE=local`: a running Cline hub ignores the variable (docs/smoke/cline.md) | PatchedFile `~/.cline/data/settings/providers.json` (shared with the extension; `cline auth -k` would put the key on argv) | Chat | 1 |
 | Kilo Code (VS Code, JetBrains) | IDE · active | none | shared Kilo files (above) | as Kilo CLI | 2 |
 | Cline (VS Code) | IDE · active | none | PatchedFile `providers.json` | Chat | 2 |
 | Zoo Code | IDE · active | none | OwnedFile import JSON + PatchedFile VS Code `settings.json` key `zoo-code.autoImportSettingsPath` | first-class `kenari` provider | 2 |
