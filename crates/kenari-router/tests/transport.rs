@@ -131,10 +131,19 @@ async fn an_upstream_that_dies_before_the_response_is_a_502_naming_the_side() {
         for (side, model) in [("native", "gpt-5-6-luna"), ("Kenari", "kenari/glm-5-2")] {
             let response = post(rig.url(), "/v1/messages", &[], json!({ "model": model })).await;
             assert_eq!(response.status, 502, "{side} via {dead}");
-            assert_eq!(
-                response.json().await,
-                json!({ "error": { "message": format!("{side} upstream error") } })
+            // R40: the body says what to check and how to see the cause.
+            let message = response.json().await["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                message.starts_with(&format!("{side} upstream error")),
+                "{message}"
             );
+            assert!(message.contains("proxies or firewalls"), "{message}");
+            assert!(message.contains("--trace"), "{message}");
+            // Never the transport detail, which can carry a URL or an address.
+            assert!(!message.contains("tcp connect"), "{message}");
         }
     }
     acceptor.abort();
@@ -797,7 +806,7 @@ async fn trace_writes_one_redacted_line_per_request_and_nothing_without_the_flag
     // A key-shaped string in the path (a harness that puts its key in a query).
     let response = post(
         rig.url(),
-        "/v1/messages?api_key=kn-abcdefghijklmnop1234",
+        "/v1/messages/kn-abcdefghijklmnop1234?api_key=kn-abcdefghijklmnop1234&foo=bar",
         &[("authorization", "Bearer kn-abcdefghijklmnop1234")],
         json!({ "model": "kenari/glm-5-2", "messages": [{ "role": "user", "content": "top secret prompt" }] }),
     )
@@ -833,9 +842,13 @@ async fn trace_writes_one_redacted_line_per_request_and_nothing_without_the_flag
             "{line}"
         );
     }
+    // R40: the path is recorded without its query, so a credential a harness puts in
+    // `?api_key=` and every other parameter never reach the trace.
+    assert_eq!(first["path"], "/v1/messages/kn-****", "{first}");
     assert!(
-        first["path"].as_str().unwrap().contains("kn-****"),
-        "{first}"
+        !lines[0].contains("api_key") && !lines[0].contains("foo=bar"),
+        "{}",
+        lines[0]
     );
     let second: Value = serde_json::from_str(&lines[1]).unwrap();
     assert_eq!(
@@ -968,6 +981,29 @@ fn start_refuses_what_it_cannot_serve_with_an_error_that_says_why() {
     assert!(error.to_string().contains("attribution header"), "{error}");
     let error = start_error(Setup::new(base, base).attribution("x-ok", "line\nbreak"));
     assert!(error.to_string().contains("attribution header"), "{error}");
+}
+
+// R39: the hint depends on what went wrong. "Nothing is blocking local connections"
+// is advice for a socket that would not bind, not for a bad setting or a bad hook id.
+#[test]
+fn r39_router_error_hints_are_per_variant() {
+    let bind = RouterError::Bind(std::io::Error::other("address in use"));
+    assert!(
+        bind.hint().contains("blocking local connections"),
+        "{}",
+        bind.hint()
+    );
+    let config = RouterError::Config("kenari_base: bad".into());
+    let unknown = RouterError::UnknownHooks("cursor".into());
+    for other in [&config, &unknown] {
+        assert!(!other.hint().is_empty(), "{other}");
+        assert!(
+            !other.hint().contains("blocking local connections"),
+            "{other}: {}",
+            other.hint()
+        );
+    }
+    assert_ne!(config.hint(), unknown.hint());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -14,7 +14,14 @@
 //!   hook's remap), or when the hooks route a model-list GET to Kenari. Kenari
 //!   requests get `Authorization: Bearer <key>`, and every native auth header is
 //!   stripped first. The `kenari/` prefix (and Claude's `[1m]` marker) is removed
-//!   from `model`. Native requests pass through untouched to `native_base`.
+//!   from `model`. Native requests pass through untouched to `native_base`, with one
+//!   guard (R34): a native request is answered 401 and not forwarded when any header
+//!   value contains the current Kenari key, or any auth header (`authorization`,
+//!   `x-api-key`, `api-key`, `anthropic-api-key`, every repeated value) carries a
+//!   `kn-` key-shaped token. A Kenari key is never a provider credential.
+//! - A non-empty body that does not parse as JSON (serde's depth limit of 128 included)
+//!   is a 400 `request body is not valid JSON` when its content type is JSON or absent
+//!   (R37); a body that declares another type is forwarded untouched.
 //! - Responses stream: every upstream chunk is written downstream as it arrives
 //!   (SSE is never buffered). The one exception is the Grok model list, which is
 //!   rewritten whole. The request body is read in full first, because the route and
@@ -34,13 +41,18 @@
 //! - Effort pins (from `RouterSpec::hooks_config`) set `output_config.effort` on
 //!   pinned Kenari models. Effort is observed, never adjusted: the router reports
 //!   `(model, requested, gated, status, pinned)` through [`RouterEvent::Effort`]
-//!   only when it changed for that model (`x-kenari-gated-effort` response header).
+//!   only when it changed for that model (`x-kenari-gated-effort` response header). The
+//!   change gate and the send are one step under one lock, and `requested` and `gated`
+//!   are redacted (R36, R38).
 //! - The attribution header from the plan (`X-Kenari-Client`) is added to Kenari
 //!   requests only.
+//! - `RouterSpec::kenari_base` must be `https://`, or loopback `http://`, or any
+//!   `http://` when `KENARI_ALLOW_HTTP=1` (the rule of `Gateway::parse`, R39).
+//!   [`RouterError::hint`] says what to try next, per variant.
 //! - `trace` writes one redacted line per request/response to the trace sink
 //!   (`kenari trace`, DESIGN.md §5.5); nothing is logged otherwise. A line is JSON:
 //!   `ts` (epoch ms), `route` (`kenari`, `native` or `local` for an answer the router
-//!   gave itself), `method`, `path`, `model`, `status`, `ms` (to the response head),
+//!   gave itself), `method`, `path` (without its query), `model`, `status`, `ms` (to the response head),
 //!   `req_bytes`, and when present `gated_effort`, `request_id` (`x-request-id`) and
 //!   `error`. No header and no body is ever in it, and the whole line goes through
 //!   [`kenari_core::redact::redact`].
@@ -107,6 +119,23 @@ pub enum RouterError {
     Config(String),
     #[error("cannot start the local router: {0}")]
     Bind(#[from] std::io::Error),
+}
+
+impl RouterError {
+    /// What to try next, per variant (R39). Callers print `"{error}. {hint}"`.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            RouterError::Bind(_) => {
+                "Check that nothing is blocking local connections, then run the command again"
+            }
+            RouterError::Config(_) => {
+                "Fix the setting named above, then run the command again"
+            }
+            RouterError::UnknownHooks(_) => {
+                "This is a bug in kenari, not in your setup: update kenari and report it if it persists"
+            }
+        }
+    }
 }
 
 pub struct RouterHandle {
@@ -192,11 +221,13 @@ pub fn start(
     events: SyncSender<RouterEvent>,
 ) -> Result<RouterHandle, RouterError> {
     let hooks = hooks_for(spec.hooks, &spec.hooks_config)?;
-    let kenari = Target::parse(&spec.kenari_base, "kenari_base", true)?;
+    // The same rule as `kenari_core::endpoint::Gateway::parse` (R39).
+    let allow_http = std::env::var("KENARI_ALLOW_HTTP").as_deref() == Ok("1");
+    let kenari = Target::parse(&spec.kenari_base, "kenari_base", true, allow_http)?;
     let native = spec
         .native_base
         .as_deref()
-        .map(|base| Target::parse(base, "native_base", false))
+        .map(|base| Target::parse(base, "native_base", false, allow_http))
         .transpose()?;
     let attribution = attribution_headers(attribution)?;
     let token = spec.capability_token.then(random_token).transpose()?;
@@ -209,6 +240,7 @@ pub fn start(
     });
     let state = Arc::new(State {
         planner,
+        harness: spec.hooks.to_string(),
         kenari,
         native,
         key: key.cloned(),
@@ -246,13 +278,60 @@ pub fn start(
     })
 }
 
+/// How long an idle upstream connection stays pooled.
+const UPSTREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
 fn build_client() -> proxy::UpstreamClient {
+    build_client_with(UPSTREAM_IDLE_TIMEOUT)
+}
+
+fn build_client_with(idle: Duration) -> proxy::UpstreamClient {
     let https = hyper_rustls::HttpsConnectorBuilder::new()
         .with_webpki_roots()
         .https_or_http()
         .enable_http1()
         .build();
-    hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(https)
+    hyper_util::client::legacy::Client::builder(TokioExecutor::new())
+        .pool_idle_timeout(idle)
+        // Without a timer the pool never reaps: an idle connection stays open until
+        // the next request or the peer's own timeout.
+        .pool_timer(hyper_util::rt::TokioTimer::new())
+        .build(https)
+}
+
+#[cfg(test)]
+mod tests;
+
+/// How long the accept loop waits after an accept error.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+
+/// Accept connections from `accept` until `stop` fires, handing each to `on_conn`.
+/// Split from [`serve`] so the error path can be driven by a listener that fails.
+async fn accept_loop<A, F, C>(
+    mut accept: A,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    mut on_conn: C,
+) where
+    A: FnMut() -> F,
+    F: std::future::Future<Output = std::io::Result<tokio::net::TcpStream>>,
+    C: FnMut(tokio::net::TcpStream),
+{
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            accepted = accept() => {
+                match accepted {
+                    Ok(stream) => on_conn(stream),
+                    // Out of descriptors or another lasting condition: an immediate
+                    // retry would fail the same way and pin a core, so wait a beat.
+                    Err(_) => tokio::select! {
+                        _ = stop.changed() => break,
+                        _ = tokio::time::sleep(ACCEPT_BACKOFF) => {}
+                    },
+                }
+            }
+        }
+    }
 }
 
 /// The router thread: a small runtime that owns the listener and every connection.
@@ -260,7 +339,7 @@ fn build_client() -> proxy::UpstreamClient {
 fn serve(
     state: Arc<State>,
     ready: std::sync::mpsc::Sender<Result<SocketAddr, std::io::Error>>,
-    mut stop: tokio::sync::watch::Receiver<bool>,
+    stop: tokio::sync::watch::Receiver<bool>,
 ) {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -291,22 +370,22 @@ fn serve(
                 return;
             }
         }
-        loop {
-            tokio::select! {
-                _ = stop.changed() => break,
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else { continue };
-                    let state = Arc::clone(&state);
-                    tokio::spawn(async move {
-                        let service = service_fn(move |req| Arc::clone(&state).handle(req));
-                        let _ = http1::Builder::new()
-                            .header_read_timeout(None)
-                            .serve_connection(TokioIo::new(stream), service)
-                            .await;
-                    });
-                }
-            }
-        }
+        let listener = &listener;
+        accept_loop(
+            move || async move { listener.accept().await.map(|(stream, _)| stream) },
+            stop,
+            move |stream| {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move {
+                    let service = service_fn(move |req| Arc::clone(&state).handle(req));
+                    let _ = http1::Builder::new()
+                        .header_read_timeout(None)
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            },
+        )
+        .await;
     });
     // Connections are tasks on this runtime: this closes them.
     runtime.shutdown_timeout(Duration::from_secs(2));

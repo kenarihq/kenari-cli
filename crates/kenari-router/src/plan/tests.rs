@@ -43,11 +43,64 @@ fn a_native_body_is_forwarded_byte_for_byte() {
 }
 
 #[test]
-fn a_body_that_is_not_json_goes_native_untouched() {
-    for body in ["not json", "[1,2,3]", "\"kenari/glm-5-2\"", "null"] {
+fn json_that_is_not_an_object_goes_native_untouched() {
+    for body in ["[1,2,3]", "\"kenari/glm-5-2\"", "null"] {
         let forward = post(&plain(), body).unwrap();
         assert!(!forward.kenari, "{body}");
         assert_eq!(forward.payload, body.as_bytes(), "{body}");
+    }
+}
+
+fn post_typed(
+    planner: &Planner,
+    content_type: Option<&str>,
+    body: &str,
+) -> Result<Forward, Reject> {
+    let mut headers = HeaderMap::new();
+    if let Some(value) = content_type {
+        headers.insert(http::header::CONTENT_TYPE, value.parse().unwrap());
+    }
+    planner.plan(
+        &Method::POST,
+        "/v1/messages",
+        &headers,
+        Bytes::from(body.to_string()),
+    )
+}
+
+#[test]
+fn r37_a_body_that_fails_to_parse_is_a_400_when_it_claims_json_or_claims_nothing() {
+    for content_type in [
+        None,
+        Some("application/json"),
+        Some("APPLICATION/JSON; charset=utf-8"),
+        Some("application/vnd.anthropic+json"),
+    ] {
+        for body in ["not json", "{\"model\":", " "] {
+            let reject = post_typed(&plain(), content_type, body).unwrap_err();
+            assert_eq!(reject.status, 400, "{content_type:?} {body:?}");
+            assert_eq!(reject.message, "request body is not valid JSON");
+        }
+    }
+    // serde_json's depth limit is a parse failure like any other: fail closed.
+    let deep = format!(
+        "{{\"model\":\"gpt-5\",\"p\":{}0{}}}",
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    assert_eq!(post(&plain(), &deep).unwrap_err().status, 400);
+}
+
+#[test]
+fn r37_a_body_that_declares_another_type_is_forwarded_untouched() {
+    for content_type in [
+        "text/plain",
+        "application/octet-stream",
+        "multipart/form-data; boundary=x",
+    ] {
+        let forward = post_typed(&plain(), Some(content_type), "not json").unwrap();
+        assert!(!forward.kenari, "{content_type}");
+        assert_eq!(forward.payload, &b"not json"[..], "{content_type}");
     }
 }
 

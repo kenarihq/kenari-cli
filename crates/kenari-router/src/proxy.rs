@@ -79,8 +79,15 @@ pub(crate) struct Target {
 
 impl Target {
     /// `secret` is true for the gateway, which gets the Kenari key: plain HTTP is
-    /// accepted for loopback only (a local dev gateway and the tests).
-    pub fn parse(raw: &str, what: &str, secret: bool) -> Result<Target, RouterError> {
+    /// accepted for loopback only (a local dev gateway and the tests), or anywhere with
+    /// `allow_http`, which is `KENARI_ALLOW_HTTP=1` and the same rule as
+    /// `kenari_core::endpoint::Gateway::parse` (R39).
+    pub fn parse(
+        raw: &str,
+        what: &str,
+        secret: bool,
+        allow_http: bool,
+    ) -> Result<Target, RouterError> {
         let bad = |why: &str| RouterError::Config(format!("{what} \"{raw}\": {why}"));
         let uri: Uri = raw.parse().map_err(|_| bad("not a URL"))?;
         let scheme = uri
@@ -97,8 +104,10 @@ impl Target {
         if uri.query().is_some() {
             return Err(bad("must not have a query"));
         }
-        if secret && scheme == Scheme::HTTP && !is_loopback(authority.host()) {
-            return Err(bad("the Kenari key would travel unencrypted; use https"));
+        if secret && scheme == Scheme::HTTP && !allow_http && !is_loopback(authority.host()) {
+            return Err(bad(
+                "the Kenari key would travel unencrypted; use https. Set KENARI_ALLOW_HTTP=1 only for local development",
+            ));
         }
         Ok(Target {
             scheme,
@@ -129,6 +138,9 @@ type EffortKey = (Option<String>, Option<String>, u16);
 
 pub(crate) struct State {
     pub planner: Arc<Planner>,
+    /// The hook set's id (`claude`, `codex`, `grok`, `passthrough`): what messages call
+    /// the harness this router serves.
+    pub harness: String,
     pub kenari: Target,
     pub native: Option<Target>,
     pub key: Option<ApiKey>,
@@ -211,6 +223,27 @@ fn safe_headers(headers: &HeaderMap, strip: &[&str]) -> HeaderMap {
     out
 }
 
+fn is_key_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+}
+
+/// Whether `value` holds a token shaped like a Kenari key (`kn-` and 8 or more key
+/// characters). A token is a run of key characters, so `kn-` inside a longer provider
+/// credential (`sk-proj-ab_kn-...`) is part of that credential and not a match.
+fn has_key_shaped_token(value: &[u8]) -> bool {
+    value
+        .split(|byte| !is_key_byte(*byte))
+        .filter(|token| token.starts_with(b"kn-"))
+        .any(|token| std::str::from_utf8(token).is_ok_and(|token| ApiKey::parse(token).is_ok()))
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
 fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -234,7 +267,8 @@ impl State {
             "ts": now_ms() as u64,
             "route": route,
             "method": ctx.method.as_str(),
-            "path": ctx.path,
+            // Without the query (R40): a credential in `?api_key=` is not ours to keep.
+            "path": ctx.path.split('?').next().unwrap_or("/"),
             "model": ctx.model,
             "status": status,
             "ms": ctx.started.elapsed().as_millis() as u64,
@@ -246,6 +280,55 @@ impl State {
         self.emit(RouterEvent::Trace(kenari_core::redact::redact(
             &line.to_string(),
         )));
+    }
+
+    /// R34. On a native route nothing the router forwards may carry a Kenari
+    /// credential: the current key anywhere in any header, or a `kn-` key-shaped token
+    /// in a header the harness authenticates with (repeated values included). A harness
+    /// logged in with a Kenari key as if it were its provider's would otherwise send it
+    /// to OpenAI, Anthropic or xAI.
+    fn kenari_credential_on_native_route(&self, headers: &HeaderMap) -> bool {
+        if let Some(key) = &self.key {
+            let key = key.expose().as_bytes();
+            if headers
+                .values()
+                .any(|value| contains_bytes(value.as_bytes(), key))
+            {
+                return true;
+            }
+        }
+        NATIVE_AUTH_HEADERS.iter().any(|name| {
+            headers
+                .get_all(*name)
+                .iter()
+                .any(|value| has_key_shaped_token(value.as_bytes()))
+        })
+    }
+
+    fn native_credential_refusal(&self) -> String {
+        let (name, configure) = match self.harness.as_str() {
+            "passthrough" | "" => ("the harness", "<harness>"),
+            id => (id, id),
+        };
+        format!(
+            "A Kenari key was sent on a native route and was not forwarded. Log {name} in with its own provider credential, or route that slot to Kenari (kenari configure {configure})"
+        )
+    }
+
+    /// The 502 for an upstream that could not be reached. The transport detail stays in
+    /// the trace; the body says where to look.
+    fn upstream_failure(&self, who: &str, target: &Target) -> Response<RespBody> {
+        let harness = match self.harness.as_str() {
+            "passthrough" | "" => "<harness>",
+            id => id,
+        };
+        json_response(
+            502,
+            &format!(
+                "{who} upstream error. Check proxies or firewalls between this machine and {host} (the router ignores proxy settings); kenari run {harness} --trace records the cause",
+                host = target.authority.host()
+            ),
+        )
     }
 
     fn reject(&self, ctx: &Ctx, status: u16, message: &str) -> Response<RespBody> {
@@ -318,6 +401,9 @@ impl State {
             Err(Reject { status, message }) => return self.reject(&ctx, status, &message),
         };
         ctx.model = forward.model.clone();
+        if !forward.kenari && self.kenari_credential_on_native_route(&parts.headers) {
+            return self.reject(&ctx, 401, &self.native_credential_refusal());
+        }
         let who = if forward.kenari { "Kenari" } else { "native" };
         let route = if forward.kenari { "kenari" } else { "native" };
 
@@ -363,7 +449,7 @@ impl State {
                     502,
                     json!({ "error": format!("{who} upstream error: {detail}") }),
                 );
-                return json_response(502, &format!("{who} upstream error"));
+                return self.upstream_failure(who, target);
             }
         };
         let (head, upstream_body) = upstream.into_parts();
@@ -389,7 +475,7 @@ impl State {
         let body: RespBody = if forward.catalog_list {
             match Limited::new(upstream_body, BODY_LIMIT).collect().await {
                 Ok(collected) => full(prefix_kenari_catalog(collected.to_bytes())),
-                Err(_) => return json_response(502, &format!("{who} upstream error")),
+                Err(_) => return self.upstream_failure(who, target),
             }
         } else {
             // A body error (the upstream closed early) reaches hyper's server, which
@@ -457,24 +543,34 @@ impl State {
         // pinned level rather than what the session happened to send. The flag keeps
         // the two distinguishable, because a status line that silently disagreed with
         // the client is the confusion this whole feature exists to remove.
-        let requested = forward.asked.clone();
+        // Both are shown by `kenari status`, and either is text a client or an upstream
+        // chose, so they are redacted here (R36). The forwarded request is not touched.
+        let requested = forward.asked.as_deref().map(kenari_core::redact::redact);
         let gated = headers
             .get("x-kenari-gated-effort")
             .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
+            .map(kenari_core::redact::redact);
         // The record is built only when something actually changed, so an unchanged
         // response on a proxy that sees every request of a session costs a lookup.
+        //
+        // The gate and the publication are one step (R38): the event is sent while the
+        // lock is held. `try_send` never blocks, so this cannot stall another worker,
+        // and two workers can no longer publish in the opposite order to the gate.
         let key = (requested.clone(), gated.clone(), status);
-        {
-            let mut last = self
-                .last_effort
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if last.get(model) == Some(&key) {
-                return;
-            }
-            last.insert(model.to_string(), key);
+        let mut last = self
+            .last_effort
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if last.get(model) == Some(&key) {
+            return;
         }
+        last.insert(model.to_string(), key);
+        #[cfg(test)]
+        BEFORE_EMIT.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook();
+            }
+        });
         self.emit(RouterEvent::Effort {
             model: model.to_string(),
             requested,
@@ -483,6 +579,14 @@ impl State {
             pinned: forward.pinned.is_some(),
         });
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs between the change gate and the publication of an effort event, so a test
+    /// can park one worker exactly there (R38).
+    static BEFORE_EMIT: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

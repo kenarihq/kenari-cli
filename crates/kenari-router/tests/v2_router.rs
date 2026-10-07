@@ -365,6 +365,51 @@ async fn recording_the_effort_does_not_disturb_what_is_forwarded() {
     assert_eq!(e.kenari.seen()[0].json(), expected);
 }
 
+// R36: the effort record is shown by `kenari status`, so a key-shaped value in it (a
+// client that puts a credential where the level goes, an upstream that echoes one in
+// `x-kenari-gated-effort`) must be redacted before it leaves the router. What is
+// forwarded is not touched: only the diagnostic copy is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r36_a_key_shaped_requested_effort_is_redacted_in_the_event_but_forwarded_as_sent() {
+    let e = effort_router(None, 400, json!({})).await;
+    let body = json!({
+        "model": "kenari/glm-5-2",
+        "max_tokens": 16,
+        "output_config": { "effort": KEY },
+    });
+    post_messages(&e.rig, body).await;
+    assert_eq!(
+        e.rig.efforts(),
+        [effort("glm-5-2", Some("kn-****"), None, 400, false)]
+    );
+    // The upstream still sees exactly what the client sent.
+    assert_eq!(
+        e.kenari.seen()[0].json()["output_config"]["effort"],
+        json!(KEY)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r36_a_key_shaped_gated_effort_is_redacted_in_the_event() {
+    let e = effort_router(Some(KEY), 200, json!({})).await;
+    post_messages(
+        &e.rig,
+        json!({ "model": "kenari/glm-5-2", "output_config": { "effort": "high" } }),
+    )
+    .await;
+    let records = e.rig.efforts();
+    assert_eq!(
+        records,
+        [effort("glm-5-2", Some("high"), Some("kn-****"), 200, false)]
+    );
+    for record in records {
+        assert!(
+            !format!("{record:?}").contains("secret123456"),
+            "{record:?}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_change_gate_is_per_model_so_alternating_slots_do_not_defeat_it() {
     // Claude Code alternates slots inside one session: sonnet for the work, haiku for

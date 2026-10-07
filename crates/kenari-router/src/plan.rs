@@ -59,6 +59,24 @@ fn models_list_path(path_only: &str) -> bool {
     path_only.ends_with("/models") || path_only.ends_with("/models/")
 }
 
+/// True when the request names a content type that is not JSON. No header, an
+/// unreadable one, `application/json` and `+json` types all count as JSON.
+fn declares_other_type(headers: &HeaderMap) -> bool {
+    let Some(value) = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let media = value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    !(media.is_empty() || media == "application/json" || media.ends_with("+json"))
+}
+
 impl Planner {
     pub fn plan(
         &self,
@@ -68,12 +86,20 @@ impl Planner {
         raw: Bytes,
     ) -> Result<Forward, Reject> {
         let path_only = path.split('?').next().unwrap_or("/");
-        // An empty body is `{}`; one that is not JSON is forwarded untouched, as is
-        // JSON that is not an object (no `model` to route on).
+        // An empty body is `{}`. JSON that is not an object has no `model` to route on
+        // and is forwarded untouched, as is a body that declares another content type.
+        // A body that claims to be JSON (or claims nothing) and does not parse is a
+        // 400 (R37): serde_json refuses nesting past 128 levels, and treating that as
+        // "no model" would send a valid Kenari request, prompt and all, to the native
+        // provider.
         let mut body: Option<Value> = if raw.is_empty() {
             Some(Value::Object(Map::new()))
         } else {
-            serde_json::from_slice(&raw).ok()
+            match serde_json::from_slice(&raw) {
+                Ok(value) => Some(value),
+                Err(_) if declares_other_type(headers) => None,
+                Err(_) => return Err(Reject::new(400, "request body is not valid JSON")),
+            }
         };
         let mut dirty = false;
 
