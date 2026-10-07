@@ -994,6 +994,136 @@ fn when_keeping_the_home_fails_too_it_stays_in_place_and_its_path_is_printed() {
     );
 }
 
+// ---- A10 and G1: keeping a run directory is durable and never writes through a link ----
+
+/// A run directory that "another process" owns: a name with a pid that is long gone, so
+/// only the lock, a marker or the name decide whether a sweep may delete it.
+#[cfg(unix)]
+fn orphaned_run(root: &Path, hex: &str) -> RunDir {
+    let run = RunDir::create_with_id(root, &format!("2147483000-{hex}")).unwrap();
+    fs::write(run.path().join("session.log"), "only copy\n").unwrap();
+    run
+}
+
+/// Make the rename that `keep` tries fail: a non-empty directory is in the way, which
+/// fails for root too.
+#[cfg(unix)]
+fn block_the_rename(run: &RunDir) {
+    let mut name = std::ffi::OsString::from("kept-");
+    name.push(run.path().file_name().unwrap());
+    fs::create_dir_all(run.path().with_file_name(name).join("x")).unwrap();
+}
+
+// A10: with no space for the marker and a rename that cannot happen, nothing in the
+// directory says "keep me", and its lock goes with the launch. The sweep of the next
+// launch used to see a directory with no lock and no marker and delete the only copy of
+// the session. A rename needs no new inode, so the lock file itself becomes the mark.
+#[cfg(unix)]
+#[test]
+fn a_kept_run_directory_stays_protected_when_the_marker_and_the_rename_both_fail() {
+    use super::rundir::fault;
+    let root = tempfile::tempdir().unwrap();
+    // The first run: no room for the marker file. The second: the lock file cannot be
+    // renamed but the marker file can be made.
+    for (hex, failing) in [
+        ("1111111111111111", fault::MARKER_FILE),
+        ("1111111111111112", fault::LOCK_RENAME),
+    ] {
+        let run = orphaned_run(root.path(), hex);
+        block_the_rename(&run);
+        fault::fail(failing);
+        let result = run.keep();
+        fault::fail(0);
+        let failed = result.unwrap_err();
+        assert!(failed.marked, "one of the two marks must have worked");
+        assert!(failed.path.join("session.log").exists());
+
+        // The launch is gone: nothing holds a lock. A later launch sweeps.
+        assert!(sweep_stale(root.path()).is_empty());
+        assert_eq!(
+            fs::read_to_string(failed.path.join("session.log")).unwrap(),
+            "only copy\n",
+            "the only copy of the session was swept ({hex})"
+        );
+    }
+}
+
+// A10: when nothing at all can be written the directory is still not deleted by the
+// launch, and the error says that a later sweep may take it, so the path is worth copying.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_could_not_be_marked_at_all_says_so() {
+    use super::rundir::fault;
+    let root = tempfile::tempdir().unwrap();
+    let run = orphaned_run(root.path(), "5555555555555555");
+    block_the_rename(&run);
+    fault::fail(fault::MARKER_FILE | fault::LOCK_RENAME);
+    let result = run.keep();
+    fault::fail(0);
+    let failed = result.unwrap_err();
+    assert!(!failed.marked);
+    assert!(
+        failed.path.join("session.log").exists(),
+        "not deleted by the launch"
+    );
+}
+
+// A10, the race: a sweep that looked for the marker before it held the lock decided on a
+// stale answer. The launch finished keeping the directory in between. The marker is
+// looked for again once the lock is held.
+#[cfg(unix)]
+#[test]
+fn a_sweep_that_saw_no_marker_looks_again_once_it_holds_the_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("2147483000-2222222222222222");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("session.log"), "only copy\n").unwrap();
+    fs::write(root.path().join("2147483000-2222222222222222.lock"), "").unwrap();
+
+    let swept = super::rundir::sweep_dir_with(&dir, 2147483000, &|| {
+        // The launch gets its marker down between the sweep's check and its lock.
+        fs::write(dir.join(super::rundir::KEEP_MARKER), "kept\n").unwrap();
+    });
+    assert!(!swept);
+    assert!(dir.join("session.log").exists(), "swept a kept directory");
+}
+
+// G1: a marker path that is a symlink to someone's file must not be written through.
+#[cfg(unix)]
+#[test]
+fn keeping_a_directory_never_writes_through_a_symlink_at_the_marker_path() {
+    let root = tempfile::tempdir().unwrap();
+    let victim = root.path().join("unrelated.conf");
+    fs::write(&victim, "precious settings\n").unwrap();
+
+    let run = orphaned_run(root.path(), "3333333333333333");
+    std::os::unix::fs::symlink(&victim, run.path().join(super::rundir::KEEP_MARKER)).unwrap();
+    let kept = run.keep().unwrap();
+    assert_eq!(
+        fs::read_to_string(&victim).unwrap(),
+        "precious settings\n",
+        "the marker write truncated the file the link points to"
+    );
+    assert!(kept.join("session.log").exists());
+
+    // The same when the rename fails and the link is all there is: it counts as a
+    // marker (it names the directory as one to keep), and a dangling one too.
+    let run = orphaned_run(root.path(), "4444444444444444");
+    block_the_rename(&run);
+    std::os::unix::fs::symlink(
+        root.path().join("not-there"),
+        run.path().join(super::rundir::KEEP_MARKER),
+    )
+    .unwrap();
+    let failed = run.keep().unwrap_err();
+    assert!(
+        !root.path().join("not-there").exists(),
+        "created through the link"
+    );
+    assert!(sweep_stale(root.path()).is_empty());
+    assert!(failed.path.join("session.log").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_session_that_writes_back_cleanly_leaves_no_recovery_directory() {

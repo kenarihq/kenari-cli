@@ -28,10 +28,18 @@ use super::random_hex;
 
 const LOCK_SUFFIX: &str = ".lock";
 
-/// Written into a directory that must outlive its launch. The sweep skips such a
-/// directory, because its lock file is gone with the launch even when the rename that
-/// should have hidden it from the sweep failed.
-const KEEP_MARKER: &str = ".kenari-keep";
+/// Marks a directory that must outlive its launch. The sweep skips such a directory,
+/// because its lock file is gone with the launch even when the rename that should have
+/// hidden it from the sweep failed. Two spellings (R24, A10):
+///
+/// - `<pid>-<hex>.keep` beside the directory: the launch's own lock file, renamed. A
+///   rename needs no new inode and no data block, so it still works on a disk that has
+///   run out of both, which is when a directory has to be kept.
+/// - `.kenari-keep` inside the directory, made with `create_new`: it never follows or
+///   truncates a link that something else put at that name (G1). Whatever entry is
+///   there counts, a dangling link included.
+pub(super) const KEEP_MARKER: &str = ".kenari-keep";
+const KEEP_SUFFIX: &str = ".keep";
 
 /// A lock file with no directory beside it is only cleaned up once it is this old: a
 /// launch that has made the lock and not yet the directory is alive.
@@ -65,13 +73,35 @@ pub(super) struct RunDir {
     kept: bool,
 }
 
-fn lock_path_of(dir: &Path) -> PathBuf {
+fn sibling_of(dir: &Path, suffix: &str) -> PathBuf {
     let mut name = dir
         .file_name()
         .map(std::ffi::OsString::from)
         .unwrap_or_default();
-    name.push(LOCK_SUFFIX);
+    name.push(suffix);
     dir.with_file_name(name)
+}
+
+fn lock_path_of(dir: &Path) -> PathBuf {
+    sibling_of(dir, LOCK_SUFFIX)
+}
+
+fn keep_path_of(dir: &Path) -> PathBuf {
+    sibling_of(dir, KEEP_SUFFIX)
+}
+
+/// Whether anything is at `path`, a link (dangling or not) included. An error other
+/// than "not there" counts as there: when unsure, keep.
+fn entry_exists(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether `dir` has been marked as one to keep, in either spelling.
+fn is_marked_kept(dir: &Path) -> bool {
+    entry_exists(&dir.join(KEEP_MARKER)) || entry_exists(&keep_path_of(dir))
 }
 
 impl RunDir {
@@ -128,26 +158,60 @@ impl RunDir {
     /// Stop this directory from being deleted, now or by a later sweep, and say where it
     /// is. Used when it holds the only copy of something.
     ///
-    /// Protection comes first (R24): `kept` is set and a marker the sweep honours is
-    /// written before the rename is tried, so a failing rename cannot end in the
-    /// directory being deleted. When the rename fails the directory stays under its own
-    /// name and the error carries that path.
+    /// Protection comes first (R24, A10): `kept` is set and the directory is marked
+    /// while the lock is still held, so a sweep that gets the lock afterwards finds the
+    /// mark. Only then is the rename tried. When the rename fails the directory stays
+    /// under its own name and the error carries that path, and whether anything marks
+    /// it.
     pub fn keep(mut self) -> std::result::Result<PathBuf, KeepFailed> {
         self.kept = true;
-        // Best effort: without it a failed rename leaves a directory whose lock is gone.
-        let _ = fs::write(self.path.join(KEEP_MARKER), "kenari keeps this directory\n");
+        let marked = self.mark_kept();
         let mut name = std::ffi::OsString::from("kept-");
         name.push(self.path.file_name().unwrap_or_default());
         let kept = self.path.with_file_name(name);
         match fs::rename(&self.path, &kept) {
             Ok(()) => {
+                // The new name is outside every sweep's reach; the mark is not needed.
+                let _ = fs::remove_file(keep_path_of(&self.path));
                 self.path = kept.clone();
                 Ok(kept)
             }
             Err(e) => Err(KeepFailed {
                 path: self.path.clone(),
                 error: io_err(&self.path, "keep the run directory", &e),
+                marked,
             }),
+        }
+    }
+
+    /// Mark the directory as one to keep. Returns whether a mark is there.
+    fn mark_kept(&self) -> bool {
+        // The lock file is renamed into the mark: no new inode, no data.
+        #[cfg(test)]
+        let lock_rename_allowed = !fault::fails(fault::LOCK_RENAME);
+        #[cfg(not(test))]
+        let lock_rename_allowed = true;
+        if lock_rename_allowed && fs::rename(&self.lock_path, keep_path_of(&self.path)).is_ok() {
+            return true;
+        }
+        #[cfg(test)]
+        if fault::fails(fault::MARKER_FILE) {
+            return false;
+        }
+        let marker = self.path.join(KEEP_MARKER);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
+            Ok(mut file) => {
+                use io::Write;
+                let _ = file.write_all(b"kenari keeps this directory\n");
+                true
+            }
+            // Something is at that name already, maybe a link to a file that is not ours:
+            // it is left as it is and counts as the mark.
+            Err(e) => e.kind() == io::ErrorKind::AlreadyExists,
         }
     }
 }
@@ -158,6 +222,9 @@ pub(super) struct KeepFailed {
     /// Where the directory still is.
     pub path: PathBuf,
     pub error: kenari_core::Error,
+    /// Whether a mark makes every later sweep leave it alone. False only when nothing
+    /// could be written at all: the user has to move it.
+    pub marked: bool,
 }
 
 impl Drop for RunDir {
@@ -193,6 +260,13 @@ pub fn sweep_stale(root: &Path) -> Vec<PathBuf> {
             }
             continue;
         }
+        if let Some(dir_name) = name.strip_suffix(KEEP_SUFFIX) {
+            // A mark whose directory is gone (it was renamed, or the user moved it).
+            if parse_run_dir_name(dir_name).is_some() && !entry_exists(&root.join(dir_name)) {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
         let Some(pid) = parse_run_dir_name(name) else {
             continue;
         };
@@ -218,10 +292,19 @@ pub(super) fn parse_run_dir_name(name: &str) -> Option<u32> {
     pid.parse().ok()
 }
 
-/// Delete `dir` if its launch is dead. The lock, when there is one, is held until the
-/// deletion is done.
+/// Delete `dir` if its launch is dead and nothing marks it as kept. The lock, when
+/// there is one, is held until the deletion is done, and the mark is looked for again
+/// once it is held: a launch keeping its directory marks it while it holds the lock, so
+/// a sweep that got the lock after that must see the mark, whatever it saw before.
 fn sweep_dir(dir: &Path, pid: u32) -> bool {
-    if dir.join(KEEP_MARKER).exists() {
+    sweep_dir_with(dir, pid, &|| {})
+}
+
+/// [`sweep_dir`], calling `after_lock` once the lock is held and before anything is
+/// decided about the directory. A seam for the test of the race between a sweep and a
+/// launch that is keeping its directory.
+pub(super) fn sweep_dir_with(dir: &Path, pid: u32, after_lock: &dyn Fn()) -> bool {
+    if is_marked_kept(dir) {
         return false;
     }
     let lock_path = lock_path_of(dir);
@@ -234,6 +317,10 @@ fn sweep_dir(dir: &Path, pid: u32) -> bool {
             if FileExt::try_lock(&lock).is_err() {
                 return false;
             }
+            after_lock();
+            if is_marked_kept(dir) {
+                return false;
+            }
             let gone = fs::remove_dir_all(dir).is_ok();
             drop(lock);
             if gone {
@@ -242,7 +329,9 @@ fn sweep_dir(dir: &Path, pid: u32) -> bool {
             gone
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            no_lock_file_means_dead(dir, pid) && fs::remove_dir_all(dir).is_ok()
+            no_lock_file_means_dead(dir, pid)
+                && !is_marked_kept(dir)
+                && fs::remove_dir_all(dir).is_ok()
         }
         Err(_) => false,
     }
@@ -294,4 +383,29 @@ fn no_lock_file_means_dead(dir: &Path, _pid: u32) -> bool {
         .ok()
         .and_then(|t| t.elapsed().ok())
         .is_some_and(|age| age > ORPHAN_AGE)
+}
+
+/// Test-only failure injection for marking a directory: a full disk or exhausted
+/// inodes cannot be produced on demand, and root ignores permissions.
+#[cfg(test)]
+pub(super) mod fault {
+    use std::cell::Cell;
+
+    /// Renaming the lock file into the mark fails.
+    pub(in crate::launch) const LOCK_RENAME: u8 = 1;
+    /// Creating the marker file inside the directory fails.
+    pub(in crate::launch) const MARKER_FILE: u8 = 2;
+
+    thread_local! {
+        static FAILING: Cell<u8> = const { Cell::new(0) };
+    }
+
+    /// Fail the steps in `which` (a mask of the constants above) on this thread.
+    pub(in crate::launch) fn fail(which: u8) {
+        FAILING.with(|c| c.set(which));
+    }
+
+    pub(super) fn fails(step: u8) -> bool {
+        FAILING.with(|c| c.get() & step != 0)
+    }
 }
