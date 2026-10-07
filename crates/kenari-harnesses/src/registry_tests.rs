@@ -218,6 +218,16 @@ fn a_launch_on_every_fixture_succeeds_or_says_what_to_do() {
                                 message.trim().len() > 20,
                                 "{id} on {name}: `{message}` says too little"
                             ),
+                            // The one error that makes the CLI ask for a model: it must
+                            // say how to choose one, and only when none was chosen.
+                            PlanError::NeedsModel { .. } => {
+                                let could_choose = catalog(name).iter().any(|m| m.is_chat());
+                                assert!(
+                                    !choose || !could_choose,
+                                    "{id} on {name}: asked for a model it was given"
+                                );
+                                assert!(text.contains("--model"), "{id}: {text}");
+                            }
                             PlanError::LaunchUnsupported { reason, .. } => {
                                 assert!(!reason.trim().is_empty(), "{id}")
                             }
@@ -232,6 +242,31 @@ fn a_launch_on_every_fixture_succeeds_or_says_what_to_do() {
                 }
             }
         }
+    }
+}
+
+// R67: the CLI asks for a model on a terminal only on this typed error, so every harness
+// that cannot start without one must return it, and no other error may say the same thing
+// in words.
+#[test]
+fn a_harness_that_cannot_start_without_a_model_returns_the_typed_error() {
+    let mut needing = Vec::new();
+    for h in all() {
+        let id = h.meta().id;
+        match plan(*h, "rich", false) {
+            Err(PlanError::NeedsModel { id: named, .. }) => {
+                assert_eq!(named, id);
+                needing.push(id);
+            }
+            Err(other) => assert!(
+                !other.to_string().contains("needs a Kenari model"),
+                "{id}: {other} is not typed"
+            ),
+            Ok(_) => {}
+        }
+    }
+    for id in ["aider", "cline", "hermes"] {
+        assert!(needing.contains(&id), "{id} must need a model: {needing:?}");
     }
 }
 

@@ -18,7 +18,15 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
-        let gateway = fake_gateway();
+        Rig::on(fake_gateway())
+    }
+
+    /// A rig whose gateway lists exactly these `/v1/models` entries.
+    fn with_models(models: Value) -> Rig {
+        Rig::on(gateway_with_models(models))
+    }
+
+    fn on(gateway: kenari_fakegw::Handle) -> Rig {
         let home = Home::with_gateway(&gateway.url());
         home.login();
         Rig {
@@ -453,4 +461,380 @@ fn a_launch_that_needs_a_model_names_how_to_choose_one_without_a_terminal() {
         .code(1);
     contains(&stderr(&out), "--model <id>");
     contains(&stderr(&out), "[harness.aider]");
+}
+
+// ---- R67 ----
+
+/// A key-shaped value that must never be echoed.
+const SHAPED: &str = "kn-testkey1234abcdWXYZ";
+
+/// Chat models that speak one protocol each, for the protocol-eligibility checks.
+fn protocol_models() -> Value {
+    serde_json::json!([
+        { "id": "chat-ok", "endpoints": ["chat"], "protocols": ["openai-chat"], "tool_call": true },
+        { "id": "resp-only-1", "endpoints": ["chat"], "protocols": ["openai-responses"], "tool_call": true },
+        { "id": "msg-only", "endpoints": ["chat"], "protocols": ["anthropic-messages"], "tool_call": true },
+    ])
+}
+
+fn failed_without_echo(out: &assert_cmd::assert::Assert, needle: &str) {
+    contains(&stderr(out), needle);
+    lacks(&stderr(out), SHAPED);
+    lacks(&stdout(out), SHAPED);
+}
+
+#[test]
+fn a_key_shaped_effort_is_refused_on_the_flag_in_the_saved_config_and_on_run() {
+    let rig = Rig::new();
+    // The flag of `configure`: nothing is written.
+    let out = rig
+        .home
+        .kenari(&[
+            "configure",
+            "droid",
+            "--model",
+            "glm-5-2",
+            "--effort",
+            SHAPED,
+        ])
+        .assert()
+        .failure()
+        .code(1);
+    failed_without_echo(&out, "--effort looks like a Kenari key");
+    assert!(!rig.home.config_file().exists(), "nothing was saved");
+
+    // A value already in the config (written by hand): every command that reads it says
+    // which key, and none prints it.
+    rig.write_config(&format!(
+        "version = 3\n[harness.droid]\nmodel = \"glm-5-2\"\neffort = \"{SHAPED}\"\n"
+    ));
+    let bin = rig.home.bin_with_tool("droid", "0.235.0");
+    let out = rig
+        .home
+        .kenari_with_path(&bin, &["run", "droid", "--dry-run"])
+        .assert()
+        .failure()
+        .code(1);
+    failed_without_echo(&out, "harness.droid.effort looks like a Kenari key");
+    let out = rig
+        .home
+        .kenari(&["configure", "droid", "--model", "glm-5-2"])
+        .assert()
+        .failure()
+        .code(1);
+    failed_without_echo(&out, "harness.droid.effort looks like a Kenari key");
+
+    // The flag of `run`, with a clean config.
+    rig.write_config("version = 3\n[harness.droid]\nmodel = \"glm-5-2\"\n");
+    let out = rig
+        .home
+        .kenari_with_path(&bin, &["run", "droid", "--dry-run", "--effort", SHAPED])
+        .assert()
+        .failure()
+        .code(1);
+    failed_without_echo(&out, "--effort looks like a Kenari key");
+}
+
+#[test]
+fn a_key_shaped_level_is_refused_for_a_routed_slot_flag_too() {
+    let rig = Rig::new();
+    let mut args: Vec<String> = ["configure", "claude", "--yes"].map(String::from).into();
+    for slot in ["opus", "sonnet", "haiku", "fable", "subagents"] {
+        args.extend([format!("--{slot}"), "native".into()]);
+    }
+    args.extend(["--main", "kenari/glm-5-2", "--main-effort", SHAPED].map(String::from));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = rig.home.kenari(&args).assert().failure().code(1);
+    failed_without_echo(&out, "--main-effort looks like a Kenari key");
+    assert!(!rig.home.config_file().exists(), "nothing was saved");
+}
+
+#[test]
+fn a_key_shaped_level_typed_at_the_prompt_is_refused() {
+    need_a_terminal!();
+    let rig = Rig::new();
+    let bin = rig.home.bin_with_tool("droid", "0.235.0");
+    // Droid: model 1, then a level that is a key.
+    let term = rig
+        .home
+        .in_terminal(&bin, &["configure", "droid"], &format!("1\n{SHAPED}\n"));
+    assert_eq!(term.code, Some(1), "{}", term.output);
+    contains(&term.output, "effort looks like a Kenari key");
+    // The terminal shows what was typed; the error and the config must not repeat it.
+    let after_echo = term
+        .output
+        .rsplit_once("Kenari key")
+        .map_or("", |(_, rest)| rest);
+    lacks(after_echo, SHAPED);
+    assert!(!rig.home.config_file().exists(), "nothing was saved");
+}
+
+// R22 for launches: a key-shaped value anywhere in the harness's own arguments is refused
+// before it starts, so it never reaches `ps`.
+#[test]
+fn a_key_shaped_argument_is_refused_before_the_harness_starts() {
+    let rig = Rig::new();
+    let marker = rig.home.path().join("ran");
+    let bin = rig.home.bin_with_script(
+        "droid",
+        &format!(
+            "if [ \"$1\" = \"--version\" ]; then echo 'droid 0.235.0'; exit 0; fi\n: > {}",
+            marker.display()
+        ),
+    );
+    rig.write_config("version = 3\n[harness.droid]\nmodel = \"glm-5-2\"\n");
+    let out = rig
+        .home
+        .kenari_with_path(&bin, &["droid", "--some-flag", SHAPED])
+        .assert()
+        .failure()
+        .code(1);
+    failed_without_echo(&out, "the Kenari key on the command line");
+    assert!(!marker.exists(), "the harness never started");
+}
+
+#[test]
+fn the_picker_offers_only_models_the_harness_can_use_and_a_saved_choice_is_checked() {
+    need_a_terminal!();
+    let rig = Rig::with_models(protocol_models());
+    let bin = rig.home.bin_with_tool("aider", "aider 0.86.2");
+    // Aider speaks Chat only: the picker lists the one model that does.
+    let term = rig
+        .home
+        .in_terminal(&bin, &["configure", "aider"], "1\n1\n\n");
+    assert_eq!(term.code, Some(0), "{}", term.output);
+    contains(&term.output, "kenari/chat-ok");
+    lacks(&term.output, "resp-only-1");
+    lacks(&term.output, "msg-only");
+    assert_eq!(
+        rig.config()["harness"]["aider"]["model"].as_str(),
+        Some("chat-ok")
+    );
+}
+
+#[test]
+fn configure_refuses_a_model_the_harness_cannot_speak_and_saves_nothing() {
+    let rig = Rig::with_models(protocol_models());
+    for model in ["resp-only-1", "kenari/msg-only"] {
+        let out = rig
+            .home
+            .kenari(&["configure", "aider", "--model", model])
+            .assert()
+            .failure()
+            .code(1);
+        contains(&stderr(&out), "cannot be used with Aider");
+        contains(&stderr(&out), "openai-chat");
+        assert!(
+            !rig.home.config_file().exists(),
+            "{model}: nothing was saved"
+        );
+    }
+    // The one that speaks Chat is fine, and so is the small model check for OpenCode,
+    // which speaks all three.
+    rig.home
+        .kenari(&["configure", "aider", "--model", "chat-ok"])
+        .assert()
+        .success();
+    rig.home
+        .kenari(&[
+            "configure",
+            "opencode",
+            "--model",
+            "resp-only-1",
+            "--small-model",
+            "msg-only",
+        ])
+        .assert()
+        .success();
+}
+
+#[test]
+fn a_model_that_is_not_a_chat_model_is_never_offered_or_accepted() {
+    let rig = Rig::with_models(serde_json::json!([
+        { "id": "chat-ok", "endpoints": ["chat"], "protocols": ["openai-chat"] },
+        { "id": "nothing", "endpoints": ["chat"], "protocols": [] },
+        { "id": "pictures", "endpoints": ["images"] },
+    ]));
+    for model in ["nothing", "pictures"] {
+        rig.home
+            .kenari(&["configure", "aider", "--model", model])
+            .assert()
+            .failure()
+            .code(1);
+    }
+}
+
+// A launch that needs no model never asks for one, and the typed error is the only
+// thing that does: a wrong model is reported, not turned into a question.
+#[test]
+fn only_a_missing_model_makes_a_launch_ask_for_one() {
+    need_a_terminal!();
+    let rig = Rig::new();
+    rig.write_config("version = 3\n[harness.aider]\nmodel = \"not-a-model\"\n");
+    let bin = rig.home.bin_with_script(
+        "aider",
+        "if [ \"$1\" = \"--version\" ]; then echo 'aider 0.86.2'; exit 0; fi\nexit 4",
+    );
+    let term = rig.home.in_terminal(&bin, &["aider"], "1\n\n\n\n");
+    assert_eq!(term.code, Some(1), "{}", term.output);
+    contains(&term.output, "not-a-model");
+    lacks(&term.output, "needs a Kenari model");
+    lacks(&term.output, "Choose one");
+}
+
+#[test]
+fn a_none_small_model_overrides_the_default_instead_of_inheriting_it() {
+    let rig = Rig::new();
+    let bin = rig.home.bin_with_tool("opencode", "1.18.35");
+    let dry = |rig: &Rig| {
+        stdout(
+            &rig.home
+                .kenari_with_path(&bin, &["run", "opencode", "--dry-run"])
+                .assert()
+                .success(),
+        )
+    };
+    rig.write_config(
+        "version = 3\n[defaults]\nmodel = \"glm-5-2\"\nsmall_model = \"agnes-2-0-flash:free\"\n",
+    );
+    // Not set on the harness: the default applies.
+    contains(
+        &dry(&rig),
+        "\"small_model\":\"kenari/agnes-2-0-flash:free\"",
+    );
+    // `none` on the harness: no small model, and the default is not even checked.
+    rig.home
+        .kenari(&[
+            "configure",
+            "opencode",
+            "--small-model",
+            "none",
+            "--model",
+            "glm-5-2",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        rig.config()["harness"]["opencode"]["small_model"].as_str(),
+        Some("none")
+    );
+    lacks(&dry(&rig), "small_model");
+    // On the command line too.
+    rig.write_config(
+        "version = 3\n[defaults]\nmodel = \"glm-5-2\"\nsmall_model = \"agnes-2-0-flash:free\"\n",
+    );
+    let out = rig
+        .home
+        .kenari_with_path(
+            &bin,
+            &["run", "opencode", "--dry-run", "--small-model", "none"],
+        )
+        .assert()
+        .success();
+    lacks(&stdout(&out), "small_model");
+    // It still reads as what it is when shown, with the default it overrides.
+    rig.write_config(
+        "version = 3\n[defaults]\nsmall_model = \"agnes-2-0-flash:free\"\n[harness.opencode]\nmodel = \"glm-5-2\"\n",
+    );
+    rig.home
+        .kenari(&["configure", "opencode", "--small-model", "none", "--yes"])
+        .assert()
+        .success();
+    let out = rig
+        .home
+        .kenari_with_path(&bin, &["status"])
+        .assert()
+        .success();
+    contains(&stdout(&out), "small model  none");
+    contains(&stdout(&out), "kenari/agnes-2-0-flash:free");
+}
+
+#[test]
+fn an_unset_small_model_is_shown_with_the_default_it_inherits() {
+    let rig = Rig::new();
+    let bin = rig.home.bin_with_tool("opencode", "1.18.35");
+    rig.write_config(
+        "version = 3\n[defaults]\nsmall_model = \"agnes-2-0-flash:free\"\n[harness.opencode]\nmodel = \"glm-5-2\"\n",
+    );
+    let out = rig
+        .home
+        .kenari_with_path(&bin, &["status"])
+        .assert()
+        .success();
+    contains(
+        &stdout(&out),
+        "small model  kenari/agnes-2-0-flash:free (from [defaults])",
+    );
+}
+
+#[test]
+fn the_small_model_picker_tells_inheriting_the_default_from_choosing_none() {
+    need_a_terminal!();
+    let rig = Rig::new();
+    rig.write_config("version = 3\n[defaults]\nsmall_model = \"agnes-2-0-flash:free\"\n");
+    let bin = rig.home.bin_with_tool("opencode", "1.18.35");
+    // Model 2; small model: entry 1 inherits, entry 2 is none.
+    let term = rig
+        .home
+        .in_terminal(&bin, &["configure", "opencode"], "2\n2\n");
+    assert_eq!(term.code, Some(0), "{}", term.output);
+    contains(&term.output, "inherit kenari/agnes-2-0-flash:free");
+    contains(&term.output, "none (no small model");
+    assert_eq!(
+        rig.config()["harness"]["opencode"]["small_model"].as_str(),
+        Some("none")
+    );
+    let term = rig
+        .home
+        .in_terminal(&bin, &["configure", "opencode"], "2\n1\n");
+    assert_eq!(term.code, Some(0), "{}", term.output);
+    assert!(
+        rig.config()["harness"]["opencode"]
+            .get("small_model")
+            .is_none(),
+        "inheriting leaves the key out"
+    );
+}
+
+#[test]
+fn a_saved_model_with_the_kenari_prefix_reads_as_the_bare_id_everywhere() {
+    let rig = Rig::new();
+    let bin = rig.home.bin_with_tool("droid", "0.235.0");
+    rig.write_config("version = 3\n[harness.droid]\nmodel = \"kenari/glm-5-2\"\n");
+    // Changing only the level keeps the model, which must still be found in the catalog.
+    rig.home
+        .kenari(&["configure", "droid", "--effort", "low", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(
+        rig.config()["harness"]["droid"]["model"].as_str(),
+        Some("glm-5-2")
+    );
+    rig.write_config("version = 3\n[harness.droid]\nmodel = \"kenari/glm-5-2\"\n");
+    let out = rig
+        .home
+        .kenari_with_path(&bin, &["status"])
+        .assert()
+        .success();
+    contains(&stdout(&out), "model        kenari/glm-5-2");
+    lacks(&stdout(&out), "kenari/kenari/");
+}
+
+#[test]
+fn status_says_the_config_is_unreadable_instead_of_giving_configure_advice() {
+    let rig = Rig::new();
+    let bin = rig.home.bin_with_tool("opencode", "1.18.35");
+    rig.write_config("version = 3\n[harness.opencode\nmodel = \n");
+    let out = rig
+        .home
+        .kenari_with_path(&bin, &["status"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    contains(&text, "config     invalid:");
+    contains(&text, "opencode");
+    contains(&text, "config unreadable");
+    lacks(&text, "Run: kenari configure");
+    lacks(&text, "not configured");
+    lacks(&text, "no model chosen");
 }

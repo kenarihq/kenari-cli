@@ -12,7 +12,10 @@ fn model(id: &str, efforts: Option<&[&str]>) -> ModelSpec {
     if let Some(levels) = efforts {
         value["reasoning"] = json!({ "efforts": levels });
     }
-    serde_json::from_value(value).unwrap()
+    let mut spec: ModelSpec = serde_json::from_value(value).unwrap();
+    // What a chat model the gateway does not describe is given (DESIGN §12.1).
+    spec.protocols = catalog::infer_protocols(&spec);
+    spec
 }
 
 struct Fixed(Vec<ModelSpec>);
@@ -682,4 +685,287 @@ fn a_choice_is_written_and_cleared_without_touching_the_keys_a_person_wrote() {
     config.harness.get_mut("droid").unwrap().remove("preset");
     set_choice(&mut config, "droid", &ModelChoice::default());
     assert!(!config.harness.contains_key("droid"), "an empty table goes");
+}
+
+// ---- R67 ----
+
+const SHAPED: &str = "kn-testkey1234abcdWXYZ";
+
+fn with_protocols(id: &str, protocols: &[kenari_core::Protocol]) -> ModelSpec {
+    let mut spec = model(id, None);
+    spec.protocols = protocols.iter().copied().collect();
+    spec
+}
+
+/// A model list with a `[defaults] small_model`.
+struct Listed {
+    models: Vec<ModelSpec>,
+    small: Option<String>,
+}
+
+impl ModelList for Listed {
+    fn models(&mut self) -> Result<&[ModelSpec]> {
+        Ok(&self.models)
+    }
+
+    fn default_small_model(&self) -> Option<String> {
+        self.small.clone()
+    }
+}
+
+fn mixed_protocols() -> Vec<ModelSpec> {
+    use kenari_core::Protocol::*;
+    vec![
+        with_protocols("chat-ok", &[OpenAiChat]),
+        with_protocols("resp-only-1", &[OpenAiResponses]),
+        with_protocols("msg-only", &[AnthropicMessages]),
+        with_protocols("nothing", &[]),
+    ]
+}
+
+#[test]
+fn a_key_shaped_level_is_refused_on_every_path_without_repeating_it() {
+    let current = ModelChoice::default();
+    // The flag.
+    let message = err_choice(choice_from_flags(
+        harness("droid"),
+        &current,
+        &model_flags(Some("glm-5-2"), None, Some(SHAPED)),
+    ));
+    assert!(
+        message.contains("--effort looks like a Kenari key"),
+        "{message}"
+    );
+    assert!(!message.contains(SHAPED), "{message}");
+    // The slot flags.
+    let mut given = all_native_claude();
+    given.retain(|(slot, _)| *slot != "main");
+    given.push(("main", "kenari/glm-5-2"));
+    let message = err(roles_from_flags(
+        harness("claude"),
+        &flags(&given, &[("main", SHAPED)]),
+    ));
+    assert!(
+        message.contains("--main-effort looks like a Kenari key"),
+        "{message}"
+    );
+    assert!(!message.contains(SHAPED), "{message}");
+    // A slot that follows main.
+    let message = err(roles_from_flags(
+        harness("grok"),
+        &flags(&[("main", "kenari/glm-5-2")], &[("subagents", SHAPED)]),
+    ));
+    assert!(message.contains("looks like a Kenari key"), "{message}");
+    assert!(!message.contains(SHAPED), "{message}");
+    // The prompts: the model harness and the slot one.
+    let mut prompt = Scripted::new(&["1", SHAPED]);
+    let message = err_choice(configure_model_harness(
+        harness("droid"),
+        &current,
+        &mut prompt,
+        &mut catalog(),
+    ));
+    assert!(message.contains("looks like a Kenari key"), "{message}");
+    assert!(!message.contains(SHAPED), "{message}");
+    let (result, _) = flow("grok", &Roles::new(), &["2", "1", SHAPED]);
+    let message = err(result);
+    assert!(message.contains("looks like a Kenari key"), "{message}");
+    assert!(!message.contains(SHAPED), "{message}");
+}
+
+#[test]
+fn an_ordinary_level_is_trimmed_and_kept() {
+    let got = choice_from_flags(
+        harness("droid"),
+        &ModelChoice::default(),
+        &model_flags(Some("glm-5-2"), None, Some(" high ")),
+    )
+    .unwrap();
+    assert_eq!(got.effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn the_picker_offers_only_the_models_the_harness_can_use() {
+    let mut list = Listed {
+        models: mixed_protocols(),
+        small: None,
+    };
+    // Aider speaks Chat only: one model, and the others are not in the list at all.
+    let mut prompt = Scripted::new(&["1", "1", ""]);
+    let got = configure_model_harness(
+        harness("aider"),
+        &ModelChoice::default(),
+        &mut prompt,
+        &mut list,
+    )
+    .unwrap();
+    assert_eq!(got.model.as_deref(), Some("chat-ok"));
+    let shown = prompt.transcript.join("\n");
+    assert!(shown.contains("kenari/chat-ok"), "{shown}");
+    for hidden in ["resp-only-1", "msg-only", "nothing"] {
+        assert!(!shown.contains(hidden), "{hidden} in {shown}");
+    }
+    // OpenCode speaks all three, and a model with no protocols is still not a chat model.
+    let mut prompt = Scripted::new(&["1", "1"]);
+    configure_model_harness(
+        harness("opencode"),
+        &ModelChoice::default(),
+        &mut prompt,
+        &mut list,
+    )
+    .unwrap();
+    let shown = prompt.transcript.join("\n");
+    for offered in ["chat-ok", "resp-only-1", "msg-only"] {
+        assert!(shown.contains(offered), "{offered} in {shown}");
+    }
+    assert!(!shown.contains("kenari/nothing"), "{shown}");
+}
+
+#[test]
+fn a_model_already_chosen_that_the_harness_cannot_use_is_not_offered_again() {
+    let mut list = Listed {
+        models: mixed_protocols(),
+        small: None,
+    };
+    let saved = choice(Some("resp-only-1"), None, None);
+    let mut prompt = Scripted::new(&["", "", ""]);
+    configure_model_harness(harness("aider"), &saved, &mut prompt, &mut list).unwrap();
+    assert!(!prompt.transcript.join("\n").contains("resp-only-1"));
+}
+
+#[test]
+fn when_nothing_the_harness_can_use_is_listed_it_says_so_and_names_the_protocol() {
+    use kenari_core::Protocol::*;
+    let mut list = Listed {
+        models: vec![
+            with_protocols("resp-only-1", &[OpenAiResponses]),
+            with_protocols("msg-only", &[AnthropicMessages]),
+        ],
+        small: None,
+    };
+    let mut prompt = Scripted::new(&["n"]);
+    let message = err_choice(configure_model_harness(
+        harness("aider"),
+        &ModelChoice::default(),
+        &mut prompt,
+        &mut list,
+    ));
+    assert!(
+        message.contains("speaks openai-chat, which Aider needs"),
+        "{message}"
+    );
+    // Asking for every chat model still lists only the usable ones, here none.
+    let mut prompt = Scripted::new(&["y"]);
+    let message = err_choice(configure_model_harness(
+        harness("aider"),
+        &ModelChoice::default(),
+        &mut prompt,
+        &mut list,
+    ));
+    assert!(
+        message.contains("no chat models Aider can use"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_saved_choice_is_checked_against_the_catalog_and_the_harness_before_it_is_kept() {
+    let list = mixed_protocols();
+    let aider = harness("aider");
+    let message = |c: &ModelChoice| {
+        check_choice_catalog(aider, c, &list)
+            .unwrap_err()
+            .to_string()
+    };
+    let m = message(&choice(Some("resp-only-1"), None, None));
+    assert!(
+        m.contains("cannot be used with Aider")
+            && m.contains("offers openai-responses")
+            && m.contains("speaks openai-chat"),
+        "{m}"
+    );
+    assert!(message(&choice(Some("nothing"), None, None)).contains("offers none"));
+    assert!(message(&choice(Some("gone"), None, None)).contains("not in the Kenari catalog"));
+    assert!(message(&choice(Some("chat-ok"), Some("msg-only"), None)).contains("kenari/msg-only"));
+    // The word that means "no small model" is not a model to look up.
+    check_choice_catalog(aider, &choice(Some("chat-ok"), Some("none"), None), &list).unwrap();
+    check_choice_catalog(
+        harness("opencode"),
+        &choice(Some("msg-only"), None, None),
+        &list,
+    )
+    .unwrap();
+}
+
+#[test]
+fn none_is_a_small_model_answer_of_its_own() {
+    let got = choice_from_flags(
+        harness("opencode"),
+        &choice(Some("glm-5-2"), None, None),
+        &model_flags(None, Some("none"), None),
+    )
+    .unwrap();
+    assert_eq!(got.small_model.as_deref(), Some("none"));
+    // And it is saved as that word, and kept apart from leaving the key out.
+    let mut config = Config::default();
+    set_choice(&mut config, "opencode", &got);
+    assert_eq!(
+        config.harness["opencode"]["small_model"].as_str(),
+        Some("none")
+    );
+    assert_eq!(ModelChoice::from_config(&config, "opencode"), got);
+    assert_eq!(got.models().collect::<Vec<_>>(), ["glm-5-2"]);
+}
+
+#[test]
+fn the_small_model_picker_names_the_default_it_inherits_and_keeps_none_apart() {
+    let models = || {
+        vec![
+            with_protocols("a", &[kenari_core::Protocol::OpenAiChat]),
+            with_protocols("b", &[kenari_core::Protocol::OpenAiChat]),
+        ]
+    };
+    let small_with = |default: Option<&str>, answers: &[&str], current: &ModelChoice| {
+        let mut list = Listed {
+            models: models(),
+            small: default.map(str::to_string),
+        };
+        let mut prompt = Scripted::new(answers);
+        let got =
+            configure_model_harness(harness("opencode"), current, &mut prompt, &mut list).unwrap();
+        (got.small_model, prompt.transcript.join("\n"))
+    };
+    let unset = choice(Some("a"), None, None);
+    // With a default: 1 inherits it, 2 is none, 3 and 4 are models.
+    let (small, shown) = small_with(Some("kenari/b"), &["1", "1"], &unset);
+    assert_eq!(small, None);
+    assert!(
+        shown.contains("1) inherit kenari/b ([defaults] small_model)"),
+        "{shown}"
+    );
+    assert!(shown.contains("2) none (no small model"), "{shown}");
+    assert_eq!(
+        small_with(Some("b"), &["1", "2"], &unset).0.as_deref(),
+        Some("none")
+    );
+    assert_eq!(
+        small_with(Some("b"), &["1", "3"], &unset).0.as_deref(),
+        Some("a")
+    );
+    // Enter keeps what is saved: none stays none, a model stays a model.
+    let none_saved = choice(Some("a"), Some("none"), None);
+    assert_eq!(
+        small_with(Some("b"), &["", ""], &none_saved).0.as_deref(),
+        Some("none")
+    );
+    let b_saved = choice(Some("a"), Some("b"), None);
+    assert_eq!(
+        small_with(Some("b"), &["", ""], &b_saved).0.as_deref(),
+        Some("b")
+    );
+    // Without a default there is nothing to inherit: one line, and it leaves the key out.
+    let (small, shown) = small_with(None, &["1", "1"], &none_saved);
+    assert_eq!(small, None);
+    assert!(shown.contains("1) none (let OpenCode decide)"), "{shown}");
+    assert!(!shown.contains("inherit"), "{shown}");
 }

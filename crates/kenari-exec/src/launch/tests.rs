@@ -557,6 +557,91 @@ fn a_write_back_conflict_is_reported_on_stderr_before_launch_returns() {
     assert_eq!(fs::read_to_string(real.join("a")).unwrap(), "other\n");
 }
 
+// ---- R67: the key is never on a launch's command line ----
+
+const SHAPED: &str = "kn-testkey1234abcdWXYZ";
+
+#[cfg(unix)]
+#[test]
+fn a_command_line_that_carries_the_key_or_anything_key_shaped_is_refused_before_anything_runs() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let touch = format!("touch {}", marker.display());
+    // The key kenari holds need not look like a key, so the exact value is refused too.
+    let plain_key = "plain-secret-without-prefix";
+    let cases: Vec<(LaunchPlan, &str)> = vec![
+        (sh(&touch).arg(SHAPED), SHAPED),
+        (
+            sh(&touch).arg(format!("--reasoning-effort={SHAPED}")),
+            SHAPED,
+        ),
+        (
+            sh(&touch).arg("--k").arg("kn-0123456789zzzz"),
+            "kn-0123456789zzzz",
+        ),
+        (sh(&touch).arg(format!("--api-key={plain_key}")), plain_key),
+        (
+            sh(&touch).arg(kenari_plan::KEY_PLACEHOLDER),
+            kenari_plan::KEY_PLACEHOLDER,
+        ),
+        (
+            {
+                let mut plan = sh(&touch);
+                plan.args.push(Arg::Concat(vec![
+                    Part::Lit("--effort=".into()),
+                    Part::Lit(SHAPED.into()),
+                ]));
+                plan
+            },
+            SHAPED,
+        ),
+        (
+            {
+                // Split across pieces: only the joined argument is key-shaped.
+                let mut plan = sh(&touch);
+                plan.args.push(Arg::Concat(vec![
+                    Part::Lit("kn-0123".into()),
+                    Part::Lit("456789zzzz".into()),
+                ]));
+                plan
+            },
+            "kn-0123456789zzzz",
+        ),
+    ];
+    for (plan, shown) in cases {
+        let (result, diag) = sb.run(plan, Some(plain_key));
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("command line"), "{err}");
+        assert!(err.contains("Kenari key"), "{err}");
+        // The refusal says what, never the value.
+        assert!(
+            !err.contains(shown) && !diag.contains(shown),
+            "{err} / {diag}"
+        );
+        assert!(!marker.exists(), "the harness must not have started");
+        assert!(sb.leftovers().is_empty(), "nothing was created");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ordinary_arguments_and_key_shaped_environment_values_are_not_mistaken_for_a_key_on_argv() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("out");
+    let mut plan = sh(&format!("echo \"$0 $1 $2\" > {}", out.display()))
+        .arg("--model=kn-x")
+        .arg("kn-short")
+        .env("KENARI_API_KEY", EnvValue::Key);
+    plan.args.push(Arg::Concat(vec![
+        Part::Lit("a=".into()),
+        Part::Lit("kn-".into()),
+    ]));
+    assert_eq!(sb.run_ok(plan, Some("kn-realkey1234567890")), 0);
+    assert!(fs::read_to_string(&out).unwrap().contains("--model=kn-x"));
+}
+
 // ---- R63: several shadow homes per launch ----
 
 fn shadow(id: &'static str, real: &Path, files: Vec<ShadowFile>) -> ShadowSpec {

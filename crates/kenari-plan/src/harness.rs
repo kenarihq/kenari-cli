@@ -127,6 +127,14 @@ pub enum PlanError {
     /// A model or option the user asked for does not fit this harness.
     #[error("{0}")]
     Invalid(String),
+    /// The harness cannot start without a Kenari model and none was chosen. The only
+    /// error that makes `kenari <harness>` ask for one on a terminal; every other failure
+    /// is reported as it is (R67).
+    #[error("{name} needs a Kenari model. Pass --model <id> (kenari models lists them), or set model under [harness.{id}] or [defaults] in the kenari config")]
+    NeedsModel {
+        id: &'static str,
+        name: &'static str,
+    },
     /// The installed version is outside the supported range.
     #[error("{harness} {found} is not supported (needs {required}). {hint}")]
     Version {

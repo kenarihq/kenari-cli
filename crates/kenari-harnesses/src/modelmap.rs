@@ -92,14 +92,17 @@ pub(crate) fn effort_use(spec: &ModelSpec, effort: &Effort) -> EffortUse {
 /// their prompts to a model they never named.
 pub(crate) fn required_model<'a>(
     shared: &SharedCx<'a>,
-    harness_id: &str,
-    harness_name: &str,
+    harness_id: &'static str,
+    harness_name: &'static str,
 ) -> Result<&'a ModelSpec, PlanError> {
-    let id = shared.choices.model.as_deref().ok_or_else(|| {
-        PlanError::Invalid(format!(
-            "{harness_name} needs a Kenari model. Pass --model <id> (kenari models lists them), or set model under [harness.{harness_id}] or [defaults] in the kenari config"
-        ))
-    })?;
+    let id = shared
+        .choices
+        .model
+        .as_deref()
+        .ok_or(PlanError::NeedsModel {
+            id: harness_id,
+            name: harness_name,
+        })?;
     shared.model(id).ok_or_else(|| not_in_catalog(id))
 }
 

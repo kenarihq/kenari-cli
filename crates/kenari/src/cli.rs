@@ -138,7 +138,7 @@ pub struct RunArgs {
     /// Kenari model to use (default: your config).
     #[arg(long)]
     pub model: Option<String>,
-    /// Kenari model for background tasks.
+    /// Kenari model for background tasks, or `none` for no small model.
     #[arg(long = "small-model")]
     pub small_model: Option<String>,
     /// Reasoning level to pin.
@@ -175,7 +175,7 @@ pub struct ConfigureArgs {
     /// The Kenari model of a harness that takes one (see `kenari harnesses`).
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
-    /// The Kenari model for background tasks, where the harness has one.
+    /// The Kenari model for background tasks, where the harness has one, or `none` for no small model even when [defaults] sets one.
     #[arg(long = "small-model", value_name = "MODEL")]
     pub small_model: Option<String>,
     /// Reasoning level to pin, where the harness takes one.

@@ -92,6 +92,7 @@ pub(crate) fn launch_with(
     diag: &mut dyn Write,
 ) -> Result<i32> {
     check_router_use(plan)?;
+    check_argv_has_no_key(plan, key)?;
     if key.is_none() && plan.env_set.iter().any(|(_, v)| *v == EnvValue::Key) {
         return Err(Error::LoginRequired);
     }
@@ -292,6 +293,42 @@ fn check_router_use(plan: &LaunchPlan) -> Result<()> {
         return Err(Error::msg(
             "the plan refers to the router's address or token but does not declare a router. This is a bug in the harness module: please report it",
         ));
+    }
+    Ok(())
+}
+
+/// R22 for launches: the key never goes on a command line, where any program on this
+/// machine can read it (`ps`). Refused before anything is created or started, whether the
+/// argument is the exact key (it need not look like one), anything key-shaped, or the
+/// placeholder that would only be filled in somewhere else. The error says which argument
+/// and never what it held.
+fn check_argv_has_no_key(plan: &LaunchPlan, key: Option<&str>) -> Result<()> {
+    let key = key.filter(|k| !k.is_empty() && *k != kenari_core::redact::REDACTED);
+    let carries = |text: &str| {
+        text.contains(KEY_PLACEHOLDER)
+            || kenari_core::redact::redact(text) != text
+            || key.is_some_and(|k| text.contains(k))
+    };
+    for (at, arg) in plan.args.iter().enumerate() {
+        let text = match arg {
+            Arg::Lit(text) => text.clone(),
+            // Literal pieces side by side are one string, so a key cut in two is still
+            // seen; a path or the router's address in between breaks the run.
+            Arg::Concat(parts) => parts
+                .iter()
+                .map(|part| match part {
+                    Part::Lit(text) => text.as_str(),
+                    _ => "\u{0}",
+                })
+                .collect(),
+            _ => continue,
+        };
+        if carries(&text) {
+            return Err(Error::msg(format!(
+                "the launch would put the Kenari key on the command line (argument {}), where any program on this machine can read it (`ps`), so kenari refuses. If you passed a value that looks like a key, remove it; the harness gets the key through its environment or a private file. Otherwise this is a bug in the harness module: please report it",
+                at + 1
+            )));
+        }
     }
     Ok(())
 }
