@@ -1574,7 +1574,8 @@ expression: "view(&launch(&w, &[]))"
           }
         },
         "model": {
-          "name": "claude-sonnet-5"
+          "name": "claude-sonnet-5",
+          "baseUrl": "http://127.0.0.1:8123"
         }
       }
     }

@@ -108,7 +108,8 @@ expression: "view(&launch(&w, &[\"-p\", \"hi\"]))"
           }
         },
         "model": {
-          "name": "claude-fable-5"
+          "name": "claude-fable-5",
+          "baseUrl": "https://kenari.id"
         }
       }
     }

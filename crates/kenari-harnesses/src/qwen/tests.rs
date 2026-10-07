@@ -1,6 +1,10 @@
 //! Plan snapshots over the shared catalog fixtures, unit tests for the `ModelSpec`
-//! renderer, and the key rules. Every behaviour named here was also run against the real
-//! binary (`docs/smoke/qwen.md`).
+//! renderer, and the key rules. What was run against the real binary is what
+//! `docs/smoke/qwen.md` records: the three wires, the reasoning declaration and pin, the
+//! headers, the user's providers surviving, and the R65 inherited-settings scenarios
+//! (same-id provider, `/effort`, project providers). The vision, PDF and agent
+//! capability fields are asserted here as the documented schema; the smoke says it did
+//! not verify their effect, nor the interactive picker.
 
 use std::path::PathBuf;
 
@@ -330,6 +334,286 @@ fn an_unreadable_user_settings_file_is_a_warning() {
         .notices
         .iter()
         .any(|n| n.level == NoticeLevel::Warning && n.text.contains("could not be read")));
+}
+
+// ---- R65: what Qwen has inherited never beats the plan ----
+
+/// Qwen 0.25.0's settings merge (`chunk-WIGD7KNM.js`): objects merge key by key and
+/// arrays are replaced, layers lowest first.
+fn qwen_merge(layers: &[&Value]) -> Value {
+    fn merge(into: &mut Value, over: &Value) {
+        match (into, over) {
+            (Value::Object(a), Value::Object(b)) => {
+                for (k, v) in b {
+                    match a.get_mut(k) {
+                        Some(slot) => merge(slot, v),
+                        None => {
+                            a.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+            (slot, v) => *slot = v.clone(),
+        }
+    }
+    let mut out = json!({});
+    for layer in layers {
+        merge(&mut out, layer);
+    }
+    out
+}
+
+/// The route and effort Qwen 0.25.0 resolves from merged settings, `--model` absent
+/// (`resolveCliGenerationConfig` in `chunk-HTDUJAHG.js`, `model-providers.md`): the
+/// entry with the persisted `model.name` and, when there is one, the persisted
+/// `model.baseUrl`, else the first entry of that id; and `model.reasoningEffort`, which
+/// replaces the entry's own effort.
+fn qwen_resolves(merged: &Value) -> (Option<Value>, Option<String>) {
+    let auth = merged["security"]["auth"]["selectedType"]
+        .as_str()
+        .unwrap_or("");
+    let name = merged["model"]["name"].as_str().unwrap_or("");
+    let persisted = merged["model"]["baseUrl"].as_str();
+    let mut providers: Vec<Value> = Vec::new();
+    for (group, list) in merged["modelProviders"].as_object().into_iter().flatten() {
+        for entry in list.as_array().into_iter().flatten() {
+            let wire = match (group.as_str(), entry["wireApi"].as_str()) {
+                ("openai" | "openai-responses", Some("responses")) => "openai-responses",
+                (g, _) => g,
+            };
+            if wire == auth {
+                providers.push(entry.clone());
+            }
+        }
+    }
+    let exact = persisted.and_then(|url| {
+        providers
+            .iter()
+            .find(|p| p["id"] == name && p["baseUrl"].as_str() == Some(url))
+    });
+    let entry = exact
+        .or_else(|| providers.iter().find(|p| p["id"] == name))
+        .cloned();
+    let own = entry
+        .as_ref()
+        .and_then(|e| e.pointer("/generationConfig/reasoning/effort"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let effort = merged["model"]["reasoningEffort"]
+        .as_str()
+        .map(str::to_string)
+        .or(own);
+    (entry, effort)
+}
+
+fn system_layer(plan: &LaunchPlan) -> Value {
+    settings(plan)
+}
+
+#[test]
+fn a_same_id_provider_of_the_users_at_another_endpoint_cannot_win_the_selection() {
+    // The user once picked glm-5-2 at another service: Qwen persisted the name and the
+    // base URL of that route.
+    let theirs = json!({
+        "modelProviders": {"openai": [
+            {"id": "glm-5-2", "name": "elsewhere", "baseUrl": "https://other.example/v1", "envKey": "OTHER_KEY"},
+        ]},
+        "model": {"name": "glm-5-2", "baseUrl": "https://other.example/v1"},
+    });
+    let w = with_model("live", "glm-5-2").extra(json!({
+        "user_settings": "ok",
+        "user_model_providers": theirs["modelProviders"],
+    }));
+    let plan = launch(&w, &[]);
+    let (entry, _) = qwen_resolves(&qwen_merge(&[&theirs, &system_layer(&plan)]));
+    let entry = entry.expect("a route");
+    assert_eq!(entry["envKey"], KEY_ENV, "the session left Kenari: {entry}");
+    assert_eq!(
+        entry["baseUrl"],
+        base_url(&gateway(), Protocol::OpenAiChat),
+        "{entry}"
+    );
+}
+
+#[test]
+fn the_selection_names_the_route_of_the_default_model_by_its_base_url() {
+    for (id, protocol) in [
+        ("glm-5-2", Protocol::OpenAiChat),
+        ("claude-sonnet-5", Protocol::AnthropicMessages),
+    ] {
+        let plan = launch(&with_model("live", id), &[]);
+        assert_eq!(
+            settings(&plan)["model"]["baseUrl"],
+            base_url(&gateway(), protocol),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_pinned_effort_replaces_the_users_own_effort_setting() {
+    // `/effort low` is saved as model.reasoningEffort and Qwen applies it after the
+    // entry's own effort.
+    let theirs = json!({ "model": {"reasoningEffort": "low"} });
+    let mut w = with_model("rich", "claude-fable-5").extra(json!({
+        "user_settings": "ok",
+        "user_model_providers": null,
+        "user_reasoning_effort": "low",
+    }));
+    w.choices.effort = Some(Effort("max".into()));
+    let plan = launch(&w, &[]);
+    let (_, effort) = qwen_resolves(&qwen_merge(&[&theirs, &system_layer(&plan)]));
+    assert_eq!(effort.as_deref(), Some("max"));
+    let notes = all_notice_text(&plan);
+    assert!(
+        notes.contains("reasoningEffort") && notes.contains("low"),
+        "the replaced setting is named: {notes}"
+    );
+}
+
+#[test]
+fn without_a_pin_or_an_inherited_effort_the_global_effort_is_not_written() {
+    let w = with_model("rich", "claude-fable-5");
+    assert!(settings(&launch(&w, &[]))["model"]
+        .get("reasoningEffort")
+        .is_none());
+    // A pin with nothing inherited needs no global setting either: the entry carries it.
+    let mut w = with_model("rich", "claude-fable-5");
+    w.choices.effort = Some(Effort("max".into()));
+    assert!(settings(&launch(&w, &[]))["model"]
+        .get("reasoningEffort")
+        .is_none());
+}
+
+#[test]
+fn the_effort_the_user_chose_is_left_alone_when_no_pin_is_applied() {
+    // Nothing was pinned, so the user's own `/effort` is theirs to keep.
+    let w = with_model("rich", "claude-fable-5").extra(json!({
+        "user_settings": "ok",
+        "user_model_providers": null,
+        "user_reasoning_effort": "low",
+    }));
+    let plan = launch(&w, &[]);
+    assert!(settings(&plan)["model"].get("reasoningEffort").is_none());
+    assert!(all_notice_text(&plan).is_empty());
+}
+
+fn project_extra(project: Value) -> Value {
+    json!({
+        "user_settings": "ok",
+        "user_model_providers": user_providers(),
+        "project_settings": "ok",
+        "project_model_providers": project,
+    })
+}
+
+#[test]
+fn detection_reads_the_project_settings_relative_to_the_launch_directory() {
+    let p = FakeProbe::new()
+        .with_binary("qwen")
+        .with_file(
+            "/home/u/.qwen/settings.json",
+            r#"{"model": {"reasoningEffort": "low"}}"#,
+        )
+        .with_project_file(
+            ".qwen/settings.json",
+            r#"{ // the project's
+                "modelProviders": {"openai": [{"id": "proj", "baseUrl": "https://p.example/v1"}]},
+                "model": {"reasoningEffort": "high"} }"#,
+        );
+    let found = Qwen.detect(&p, Depth::Full);
+    assert_eq!(found.extra["project_settings"], "ok");
+    assert_eq!(
+        found.extra["project_model_providers"]["openai"][0]["id"],
+        "proj"
+    );
+    assert_eq!(found.extra["project_reasoning_effort"], "high");
+    assert_eq!(found.extra["user_reasoning_effort"], "low");
+
+    let other = FakeProbe::new()
+        .with_binary("qwen")
+        .with_cwd("/elsewhere")
+        .with_file("/work/proj/.qwen/settings.json", "{}");
+    assert_eq!(
+        Qwen.detect(&other, Depth::Full).extra["project_settings"],
+        "absent"
+    );
+    let bad = FakeProbe::new()
+        .with_binary("qwen")
+        .with_project_file(".qwen/settings.json", "{ nope");
+    assert_eq!(
+        Qwen.detect(&bad, Depth::Full).extra["project_settings"],
+        "unreadable"
+    );
+    let quick = Qwen.detect(&p, Depth::Quick);
+    assert!(quick.extra.is_null(), "quick detection reads no file");
+}
+
+#[test]
+fn a_project_defined_provider_stays_reachable_and_replaces_the_users_group_like_qwens_own_merge() {
+    let project = json!({"openai": [{"id": "proj-model", "baseUrl": "https://p.example/v1", "envKey": "PROJ_KEY"}]});
+    let w = with_model("rich", "agnes-2-0-flash:free").extra(project_extra(project.clone()));
+    let plan = launch(&w, &[]);
+    let ids: Vec<String> = entries(&plan, "openai")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids[0], "agnes-2-0-flash:free");
+    assert!(ids.contains(&"proj-model".to_string()), "{ids:?}");
+    // Qwen replaces an array by the higher layer's, so the user's `openai` group is what
+    // the project's replaced: it is not brought back.
+    assert!(!ids.contains(&"mine".to_string()), "{ids:?}");
+    // A group only the user defines is kept.
+    assert_eq!(entries(&plan, "gemini")[0]["id"], "g-1");
+    // And the person is told, since it is a file in the repository.
+    assert!(
+        all_notice_text(&plan).contains(".qwen/settings.json"),
+        "{}",
+        all_notice_text(&plan)
+    );
+}
+
+#[test]
+fn an_unreadable_project_settings_file_is_a_warning() {
+    let w = with_model("rich", "claude-fable-5").extra(json!({
+        "user_settings": "ok",
+        "user_model_providers": null,
+        "project_settings": "unreadable",
+    }));
+    let plan = launch(&w, &[]);
+    assert!(
+        plan.notices
+            .iter()
+            .any(|n| n.level == NoticeLevel::Warning && n.text.contains("project")),
+        "{:?}",
+        plan.notices
+    );
+}
+
+#[test]
+fn a_user_entry_for_the_same_model_over_another_wire_is_kept() {
+    // Qwen identifies a route by wire, id and base URL, so Chat and Responses over the
+    // same id and URL are two routes (model-providers.md, "Model uniqueness").
+    let url = base_url(&gateway(), Protocol::OpenAiChat);
+    let mut ours = serde_json::Map::new();
+    ours.insert(
+        "openai".into(),
+        json!([{"id": "a", "baseUrl": url, "wireApi": "chat-completions"}]),
+    );
+    let theirs = json!({"openai": [
+        {"id": "a", "baseUrl": url, "wireApi": "responses", "envKey": "R"},
+        {"id": "a", "baseUrl": url, "wireApi": "chat-completions", "envKey": "C"},
+        {"id": "a", "baseUrl": url, "envKey": "D"},
+    ]});
+    merge_user_providers(&mut ours, theirs.as_object().unwrap());
+    let kept: Vec<Option<String>> = ours["openai"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| text(e, "envKey"))
+        .collect();
+    // The Responses route stays; the two Chat duplicates (explicit and implied) go.
+    assert_eq!(kept, vec![None, Some("R".to_string())]);
 }
 
 // ---- the renderer, cell by cell ----
