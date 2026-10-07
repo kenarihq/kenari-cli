@@ -495,7 +495,7 @@ fn a_non_table_cannot_go_into_an_array_of_tables_and_the_error_says_so() {
         set("/s/1", json!("x")),
         upsert("/s", "n", json!({"n": 2})),
     ] {
-        let r = apply(Format::Toml, text, &[edit.clone()]);
+        let r = apply(Format::Toml, text, std::slice::from_ref(&edit));
         match edit {
             Edit::Upsert { .. } => assert!(r.is_ok()),
             _ => {
