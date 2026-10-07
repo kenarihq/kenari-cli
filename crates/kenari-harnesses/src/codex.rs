@@ -33,7 +33,8 @@ use kenari_plan::{
 };
 
 use crate::common::{
-    capability_notices, guard_passthrough, json_with_array, program, tidy_env, Guard, Keyed,
+    capability_notices, guard_passthrough, json_with_array, placeholder_notice, program,
+    strip_key_placeholder_value, tidy_env, Guard, Keyed,
 };
 use crate::gwmodel::{detect_binary, probe_home};
 use crate::roles::{Roles, SlotDef};
@@ -228,14 +229,24 @@ impl Harness for Codex {
             {
                 return Err(PlanError::Invalid(reason.to_string()));
             }
-            let native_models = cx
+            let mut native_models: Vec<Value> = cx
                 .detection
                 .extra
                 .get("models")
                 .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let merged = merged_catalog(native_models, &models)?;
+                .cloned()
+                .unwrap_or_default();
+            // R73(a): the catalog is Codex's own output and carries text the account and
+            // the server supplied; it is copied into a file the key is filled into.
+            let mut cleaned = false;
+            for entry in &mut native_models {
+                cleaned |= strip_key_placeholder_value(entry);
+            }
+            if cleaned {
+                plan.notices
+                    .push(placeholder_notice("the output of `codex debug models`"));
+            }
+            let merged = merged_catalog(&native_models, &models)?;
             let contents = serde_json::to_string_pretty(&json!({ "models": merged }))
                 .expect("a JSON value always serializes")
                 + "\n";
