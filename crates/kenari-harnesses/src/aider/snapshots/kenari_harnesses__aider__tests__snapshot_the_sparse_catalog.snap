@@ -86,17 +86,20 @@ expression: "readable(&launch(&world(\"sparse\", Some(\"glm-5-2\")), &[]))"
       {
         "id": "aider-metadata",
         "name": "model-metadata.json",
-        "contents": "{\n  \"openai/glm-5-2\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\"\n  }\n}\n"
+        "contents": "{\n  \"openai/glm-5-2\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\"\n  }\n}\n",
+        "key_slots": 0
       },
       {
         "id": "aider-env",
         "name": "aider.env",
-        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
+        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
+        "key_slots": 2
       },
       {
         "id": "aider-settings",
         "name": "model-settings.yml",
-        "contents": "[\n  {\n    \"name\": \"aider/extra_params\",\n    \"extra_params\": {\n      \"extra_headers\": {\n        \"X-Kenari-Client\": \"kenari/0.1.0 aider\"\n      }\n    }\n  }\n]\n"
+        "contents": "[\n  {\n    \"name\": \"aider/extra_params\",\n    \"extra_params\": {\n      \"extra_headers\": {\n        \"X-Kenari-Client\": \"kenari/0.1.0 aider\"\n      }\n    }\n  }\n]\n",
+        "key_slots": 0
       }
     ],
     "shadows": [],

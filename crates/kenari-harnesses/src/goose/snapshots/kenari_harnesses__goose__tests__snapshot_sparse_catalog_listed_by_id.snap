@@ -66,7 +66,8 @@ expression: "view(&launch(&w, &[]))"
                   "name": "glm-5-2"
                 }
               ]
-            }
+            },
+            "key_slots": 0
           }
         }
       ]

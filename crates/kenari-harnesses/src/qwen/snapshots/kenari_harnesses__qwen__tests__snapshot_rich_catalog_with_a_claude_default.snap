@@ -111,7 +111,8 @@ expression: "view(&launch(&w, &[\"-p\", \"hi\"]))"
           "name": "claude-fable-5",
           "baseUrl": "https://kenari.id"
         }
-      }
+      },
+      "key_slots": 0
     }
   ],
   "shadows": [],

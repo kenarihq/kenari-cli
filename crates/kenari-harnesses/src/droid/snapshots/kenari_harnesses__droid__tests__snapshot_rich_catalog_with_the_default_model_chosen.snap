@@ -64,7 +64,8 @@ expression: "view(&launch(&w, &[\"exec\", \"hi\"]))"
             }
           }
         ]
-      }
+      },
+      "key_slots": 0
     }
   ],
   "shadows": [],

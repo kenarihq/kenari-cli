@@ -114,17 +114,20 @@ expression: "readable(&launch(&w, &[\"--message\", \"hi\"]))"
       {
         "id": "aider-metadata",
         "name": "model-metadata.json",
-        "contents": "{\n  \"openai/claude-fable-5\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 1000000,\n    \"max_output_tokens\": 128000,\n    \"max_tokens\": 128000,\n    \"supports_vision\": true,\n    \"supports_pdf_input\": true,\n    \"supports_function_calling\": true,\n    \"supports_reasoning\": true\n  },\n  \"openai/agnes-2-0-flash:free\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 256000,\n    \"max_output_tokens\": 16384,\n    \"max_tokens\": 16384,\n    \"supports_vision\": true,\n    \"supports_pdf_input\": false,\n    \"supports_function_calling\": true,\n    \"supports_reasoning\": false\n  }\n}\n"
+        "contents": "{\n  \"openai/claude-fable-5\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 1000000,\n    \"max_output_tokens\": 128000,\n    \"max_tokens\": 128000,\n    \"supports_vision\": true,\n    \"supports_pdf_input\": true,\n    \"supports_function_calling\": true,\n    \"supports_reasoning\": true\n  },\n  \"openai/agnes-2-0-flash:free\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 256000,\n    \"max_output_tokens\": 16384,\n    \"max_tokens\": 16384,\n    \"supports_vision\": true,\n    \"supports_pdf_input\": false,\n    \"supports_function_calling\": true,\n    \"supports_reasoning\": false\n  }\n}\n",
+        "key_slots": 0
       },
       {
         "id": "aider-env",
         "name": "aider.env",
-        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
+        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
+        "key_slots": 2
       },
       {
         "id": "aider-settings",
         "name": "model-settings.yml",
-        "contents": "[\n  {\n    \"name\": \"aider/extra_params\",\n    \"extra_params\": {\n      \"extra_headers\": {\n        \"X-Kenari-Client\": \"kenari/0.1.0 aider/0.86.2\"\n      }\n    }\n  }\n]\n"
+        "contents": "[\n  {\n    \"name\": \"aider/extra_params\",\n    \"extra_params\": {\n      \"extra_headers\": {\n        \"X-Kenari-Client\": \"kenari/0.1.0 aider/0.86.2\"\n      }\n    }\n  }\n]\n",
+        "key_slots": 0
       }
     ],
     "shadows": [],

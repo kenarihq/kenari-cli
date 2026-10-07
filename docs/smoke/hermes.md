@@ -214,3 +214,25 @@ real .env unchanged (diff empty); 0 responses with status 401; run dir removed
 
 The stale key, provider and model lines no longer win, and the write-back left the user's
 own `.env` byte for byte as it was.
+
+## Run R78: the `.env` is read as python-dotenv reads it and edited line by line (2026-10-07, branch `m3/fix2-plat`)
+
+The Hermes install of the earlier runs (`/tmp/m3s/hermes`, python-dotenv 1.2.2 in its venv). A wrapper named `hermes` (`spy/hermes-dotenv`) prints what that venv's `dotenv_values` reads from the `.env` kenari put in the session's home, plays Hermes saving a variable of its own into it, and exits; the real `.env` is then compared with what it was. The user's `.env`:
+
+```text
+WORK_KEY="ab\qcd"
+KENARI_API_KEY=oldkey-not-kenari
+HERMES_INFERENCE_PROVIDER=custom
+```
+
+```text
+base a4722fb:  shadow .env as python-dotenv reads it:  'WORK_KEY' = 'abqcd'          (the backslash is gone)
+               real .env afterwards: WORK_KEY=abqcd / KENARI_API_KEY=... / HERMES_INFERENCE_PROVIDER=custom / SESSION_ADDED=ok
+               the user's WORK_KEY was rewritten for good
+this branch:   shadow .env as python-dotenv reads it:  'WORK_KEY' = 'ab\\qcd'         (as the user wrote it)
+               every original byte of the real .env kept; the appended line is the session's
+```
+
+A file python-dotenv reads but the old parser refused or rewrote (`OTHER='it\'s'`, `FOO:BAR=7`) now launches. A lived-in file (CRLF endings, `  export  WORK_KEY = "ab\qcd"   # keep`, a line python-dotenv cannot read, a quoted key `'Q K'=5`, a value that runs over two lines, no final newline) on this branch: the shadow's copy lacks only `KENARI_API_KEY` and `HERMES_INFERENCE_PROVIDER`, python-dotenv reads `WORK_KEY`, `Q K`, `MULTI` and `TAIL` correctly from it, and after the session every original byte of the real file is still there (the base refuses that file: `line 5: expected KEY=value`). The unreadable line is skipped by python-dotenv with a warning, and kept by kenari.
+
+This exercised python-dotenv from the Hermes install, not Hermes' own `.env` loader (`hermes_cli/env_loader.py`, which calls the same `DotEnv(...).parse()` and expands `${VAR}` the same way).

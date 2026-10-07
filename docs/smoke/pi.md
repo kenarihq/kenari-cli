@@ -156,6 +156,31 @@ this branch:   /v1/chat/completions 200 {'model': 'gpt-5-4-mini', 'reasoning_eff
 
 **A model id that ends in a thinking level.** With a catalog that lists `big-model:high` (and `big-model`), `K run pi --model big-model:high` on the base sends `model=big-model:high`: Pi 1.0.4 matches a listed id exactly before it looks for a level suffix (`parseModelPattern`, `resolveCliModel`), and only splits an id it does not know. So this was not reproduced as a misrouting. The module still refuses such an id (R71) with `Pi would read the model id ... as a model at thinking level "high"`: no real catalog id ends that way today (`hy3:free` ends in `:free`), and the refusal costs nothing until one does. Drop it if a later Pi makes the exact match unconditional.
 
+## 8. A login saved while another Pi holds the file's lock (R75, 2026-10-07, branch `m3/fix2-plat`)
+
+Pi 1.0.4 as in section 1 (the install under `/tmp/m3b/pi` was reused, only read and run). Pi writes `auth.json` under `proper-lockfile` (`dist/core/auth-storage.js`: `lockfile.lock(authPath, { realpath: false, retries: 0, stale: 30000 })` for async writers, `lockSync` with the library's 10 s for sync ones; the lock is the directory `<auth path>.lock`, made with `mkdir`, kept alive by touching its mtime, dead when untouched for `stale`). The shadow gives each session its own `auth.json` and so its own lock, so a write-back has to take the lock of the real file itself.
+
+A wrapper named `pi` ahead on PATH (`spy/pi-lock`, `spy/pi-lock-holder.mjs`) uses Pi's own `FileAuthStorageBackend`: it saves a login `login-a` into the session's copy, starts a second Pi "in another terminal" that takes the real file's lock, writes `native-b` into the real file 2.5 s later, and exits while that lock is still held. The user's real `auth.json` had `openrouter` and a stale `kenari` entry.
+
+```sh
+K run pi --model agnes-2-0-flash:free -- -p ping --no-session
+```
+
+```text
+base a4722fb:  kenari exit after 384 ms     (it did not look at the lock)
+               real auth.json: kenari, native-b, openrouter       login-a is gone
+this branch:   -- spy: the other Pi holds .../auth.json.lock and the session is ending
+               warning: .../auth.json changed while the session was running, so it was left as it is. The session's
+                        version is saved as .../auth.json.kenari-conflict-20261007T205214Z. Compare the two ...
+               kenari exit after 2958 ms    (it waited for Pi's lock)
+               real auth.json: kenari, native-b, openrouter       Pi's write, untouched
+               auth.json.kenari-conflict-...: login-a, openrouter  the session's login, kept
+```
+
+With the other Pi holding the lock but writing nothing (`NOWRITE=1`, a refresh that found nothing to change) the branch waits the same 2.9 s and then merges: real `auth.json` has `kenari` (the hidden entry, restored), `login-a` and `openrouter`; the base finishes in 363 ms with the same content, because nothing raced. No `auth.json.lock` is left behind on either path.
+
+Not exercised here: a lock whose holder died (`stale` handling), which the unit tests `a_native_lock_nobody_has_touched_for_the_stale_time_is_taken_over` and `a_native_lock_younger_than_the_stale_time_is_a_live_holder` cover with a back-dated directory.
+
 ## Verified here
 
 - `PI_CODING_AGENT_DIR` moves everything, and Pi reads its `settings.json` through the symlink the shadow home puts there; files Pi creates are written back by the executor. That is the Pi part of DESIGN.md §16 for headless runs, with one gap: no run made Pi replace a linked file by an atomic save, so that write-back branch was not exercised.

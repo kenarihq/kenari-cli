@@ -58,7 +58,8 @@ expression: "readable(&launch(&w, &[\"--json\", \"hi\"]))"
       {
         "id": "cline-providers",
         "name": "providers.json",
-        "contents": "{\n  \"version\": 1,\n  \"lastUsedProvider\": \"kenari\",\n  \"providers\": {\n    \"kenari\": {\n      \"settings\": {\n        \"provider\": \"kenari\",\n        \"apiKey\": \"{{kenari:api-key}}\",\n        \"model\": \"claude-fable-5\",\n        \"baseUrl\": \"https://kenari.id/v1\",\n        \"headers\": {\n          \"X-Kenari-Client\": \"kenari/0.1.0 cline/3.0.69\"\n        },\n        \"maxTokens\": 128000,\n        \"contextWindow\": 1000000,\n        \"capabilities\": [\n          \"tools\",\n          \"reasoning\",\n          \"vision\"\n        ],\n        \"reasoning\": {\n          \"enabled\": true,\n          \"effort\": \"xhigh\"\n        }\n      },\n      \"updatedAt\": \"2026-10-02T00:13:20.000Z\",\n      \"tokenSource\": \"manual\"\n    }\n  }\n}\n"
+        "contents": "{\n  \"version\": 1,\n  \"lastUsedProvider\": \"kenari\",\n  \"providers\": {\n    \"kenari\": {\n      \"settings\": {\n        \"provider\": \"kenari\",\n        \"apiKey\": \"{{kenari:api-key}}\",\n        \"model\": \"claude-fable-5\",\n        \"baseUrl\": \"https://kenari.id/v1\",\n        \"headers\": {\n          \"X-Kenari-Client\": \"kenari/0.1.0 cline/3.0.69\"\n        },\n        \"maxTokens\": 128000,\n        \"contextWindow\": 1000000,\n        \"capabilities\": [\n          \"tools\",\n          \"reasoning\",\n          \"vision\"\n        ],\n        \"reasoning\": {\n          \"enabled\": true,\n          \"effort\": \"xhigh\"\n        }\n      },\n      \"updatedAt\": \"2026-10-02T00:13:20.000Z\",\n      \"tokenSource\": \"manual\"\n    }\n  }\n}\n",
+        "key_slots": 1
       }
     ],
     "shadows": [],

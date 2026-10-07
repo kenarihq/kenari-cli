@@ -54,7 +54,8 @@ expression: "view(&launch(&w, &[]))"
           "name": "glm-5-2",
           "baseUrl": "https://kenari.id/v1"
         }
-      }
+      },
+      "key_slots": 0
     }
   ],
   "shadows": [],

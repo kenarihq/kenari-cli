@@ -334,7 +334,8 @@ expression: "view(&launch(&w, &[]))"
                   "reasoning": true
                 }
               ]
-            }
+            },
+            "key_slots": 0
           }
         },
         {
@@ -406,7 +407,8 @@ expression: "view(&launch(&w, &[]))"
                   "reasoning": true
                 }
               ]
-            }
+            },
+            "key_slots": 0
           }
         },
         {
@@ -467,7 +469,8 @@ expression: "view(&launch(&w, &[]))"
                   "reasoning": true
                 }
               ]
-            }
+            },
+            "key_slots": 0
           }
         }
       ]

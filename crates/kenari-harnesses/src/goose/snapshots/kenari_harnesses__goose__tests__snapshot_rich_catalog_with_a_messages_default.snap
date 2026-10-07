@@ -72,7 +72,8 @@ expression: "view(&launch(&w, &[\"session\"]))"
                   "context_limit": 256000
                 }
               ]
-            }
+            },
+            "key_slots": 0
           }
         },
         {
@@ -98,7 +99,8 @@ expression: "view(&launch(&w, &[\"session\"]))"
                   "reasoning": true
                 }
               ]
-            }
+            },
+            "key_slots": 0
           }
         }
       ]

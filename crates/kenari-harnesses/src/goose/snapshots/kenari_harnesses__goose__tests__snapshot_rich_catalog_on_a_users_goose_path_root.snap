@@ -67,7 +67,8 @@ expression: "view(&launch(&w, &[]))"
                   "context_limit": 256000
                 }
               ]
-            }
+            },
+            "key_slots": 0
           }
         },
         {
@@ -93,7 +94,8 @@ expression: "view(&launch(&w, &[]))"
                   "reasoning": true
                 }
               ]
-            }
+            },
+            "key_slots": 0
           }
         }
       ]

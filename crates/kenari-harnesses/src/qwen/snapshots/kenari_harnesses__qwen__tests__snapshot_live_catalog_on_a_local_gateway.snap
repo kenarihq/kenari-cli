@@ -1577,7 +1577,8 @@ expression: "view(&launch(&w, &[]))"
           "name": "claude-sonnet-5",
           "baseUrl": "http://127.0.0.1:8123"
         }
-      }
+      },
+      "key_slots": 0
     }
   ],
   "shadows": [],

@@ -1,0 +1,12 @@
+#!/bin/sh
+# R78 smoke: shows what the real python-dotenv of the Hermes install reads from the .env kenari
+# put in the session's home, then plays Hermes saving a variable of its own into that file.
+PY=${P:-/tmp/m3s}/hermes/venv/bin/python
+case "$1" in --version) exec ${P:-/tmp/m3s}/hermes/venv/bin/hermes "$@";; esac
+echo "-- spy: shadow .env as python-dotenv reads it:"
+$PY -I -c 'import sys,logging; logging.disable(logging.CRITICAL)
+from dotenv import dotenv_values
+for k,v in dotenv_values(sys.argv[1], interpolate=False).items(): print("-- spy:   %r = %r" % (k, v))' "$HERMES_HOME/.env"
+[ -n "$(tail -c1 "$HERMES_HOME/.env")" ] && printf '\n' >> "$HERMES_HOME/.env"
+printf 'SESSION_ADDED=ok\n' >> "$HERMES_HOME/.env"
+echo "-- spy: appended SESSION_ADDED=ok to the session's .env and left"

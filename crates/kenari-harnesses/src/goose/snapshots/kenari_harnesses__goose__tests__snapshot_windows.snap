@@ -67,7 +67,8 @@ expression: "view(&launch_on(Os::Windows, &w))"
                   "context_limit": 256000
                 }
               ]
-            }
+            },
+            "key_slots": 0
           }
         },
         {
@@ -93,7 +94,8 @@ expression: "view(&launch_on(Os::Windows, &w))"
                   "reasoning": true
                 }
               ]
-            }
+            },
+            "key_slots": 0
           }
         }
       ]
