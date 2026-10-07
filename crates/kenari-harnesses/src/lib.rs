@@ -6,14 +6,18 @@ use kenari_plan::Harness;
 pub mod claude;
 pub mod codex;
 pub mod crush;
+pub mod droid;
+pub mod goose;
 pub mod grok;
 pub mod kilo;
 pub mod kimi;
 pub mod opencode;
 pub mod pi;
+pub mod qwen;
 pub mod vibe;
 
 mod common;
+mod direct;
 mod gwmodel;
 mod ocfamily;
 mod roles;
@@ -32,6 +36,9 @@ pub fn all() -> &'static [&'static dyn Harness] {
         &kimi::Kimi,
         &pi::Pi,
         &vibe::Vibe,
+        &droid::Droid,
+        &qwen::Qwen,
+        &goose::Goose,
     ]
 }
 

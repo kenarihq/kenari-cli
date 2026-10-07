@@ -1,0 +1,222 @@
+# Qwen Code smoke
+
+Manual evidence for `crates/kenari-harnesses/src/qwen.rs`, 2026-10-07. Qwen Code **0.25.0**, kenari built from this branch. Strategy: Overlay (`QWEN_CODE_SYSTEM_SETTINGS_PATH`) plus Env (`KENARI_API_KEY`).
+
+## Install (throwaway prefix, no root, nothing global)
+
+```sh
+PREFIX=/tmp/m3c/inst/qwen; mkdir -p $PREFIX
+nice -n 19 ionice -c3 npm i --prefix $PREFIX @qwen-code/qwen-code@0.25.0 --no-audit --no-fund --ignore-scripts
+$PREFIX/node_modules/.bin/qwen --version      # 0.25.0
+```
+
+## The world
+
+Nothing global is touched. Everything lives under `$SMOKE` (`/tmp/m3c/smoke/<harness>` here), and the harness binary is run from a throwaway prefix `$PREFIX`.
+
+```sh
+ROOT=<repo checkout>                       # branch m3/droid-qwen-goose
+nice -n 19 ionice -c3 cargo build -j 4 -p kenari -p kenari-fakegw
+SMOKE=/tmp/m3c/smoke/qwen; mkdir -p $SMOKE/{home,khome,work}
+
+# the fake gateway: serves the catalog fixture, records every request (credentials masked)
+$ROOT/target/debug/kenari-fakegw --port 33301 \
+    --fixture $ROOT/crates/kenari-core/fixtures/catalog/live-2026-10-07.json \
+    --record $SMOKE/record.jsonl --script 'text:hello from fakegw' &
+
+# kenari, in a fake HOME and KENARI_HOME, against the fake gateway
+cd $SMOKE/work
+env -i PATH="$PREFIX/node_modules/.bin:/usr/local/bin:/usr/bin:/bin" HOME=$SMOKE/home KENARI_HOME=$SMOKE/khome \
+    KENARI_BASE_URL=http://127.0.0.1:33301 KENARI_ALLOW_HTTP=1 KENARI_CREDENTIAL_STORE=file \
+    KENARI_API_KEY=kn-0123456789abcdef0123456789abcdef0123456789abcdef \
+    $ROOT/target/debug/kenari run qwen <kenari flags> -- <qwen arguments>
+```
+
+The key is the fake `kn-` key above, given as `KENARI_API_KEY` (which beats the credential store, so `KENARI_CREDENTIAL_STORE=file` only pins where a login would go). The fake gateway answers 401 to a request without a `kn-` key, so a recorded status of 200 means the key reached it. Its record masks the value (`kn-****`), which is also why no assertion can read the key back. Each scenario below was run with a fresh gateway and a fresh `$SMOKE`; the listing is the record the gateway kept (`method path status`, then the headers that matter, then the request body without its long fields). `$SMOKE` and `$PREFIX` stand for the paths above. The outputs are pasted from the run, not rewritten.
+
+Not part of `cargo test`: these need a network install of the harness.
+
+## Scenarios
+
+### Chat Completions (the `openai` group)
+
+`kenari run qwen --model glm-5-2 -- -p "say hi"`
+
+Asserted: `POST /v1/chat/completions`, model `glm-5-2`, `Authorization` present (key accepted), `X-Kenari-Client: kenari/0.1.0 qwen/0.25.0` (from `generationConfig.customHeaders`). No `--auth-type` and no `--model` flag was passed: the settings file selects both. The second request is Qwen's own side request.
+
+```
+listening on http://127.0.0.1:33311
+hello from fakegw
+exit=0
+GET /v1/models 200
+   [['user-agent', 'kenari/0.1.0 (linux; x86_64)'], ['authorization', 'kn-****']]
+   {}
+POST /v1/chat/completions 200
+   [['authorization', 'kn-****'], ['user-agent', 'QwenCode/0.25.0 (linux; x64)'], ['x-kenari-client', 'kenari/0.1.0 qwen/0.25.0']]
+   {'model': 'glm-5-2', 'messages': '...', 'max_tokens': 64000, 'stream': True, 'stream_options': {'include_usage': True}, 'tools': '...'}
+POST /v1/chat/completions 200
+   [['authorization', 'kn-****'], ['user-agent', 'QwenCode/0.25.0 (linux; x64)'], ['x-kenari-client', 'kenari/0.1.0 qwen/0.25.0']]
+   {'model': 'glm-5-2', 'messages': '...', 'max_tokens': 64000, 'stream': True, 'stream_options': {'include_usage': True}, 'tools': '...'}
+```
+
+### Messages (the `anthropic` group)
+
+`kenari run qwen --model claude-sonnet-5 -- -p "say hi"`
+
+Asserted: `POST /v1/messages` (base URL is the root), model `claude-sonnet-5`, `anthropic-version`, `X-Kenari-Client`. Qwen sends the key as `Authorization` on this route (not `x-api-key`).
+
+```
+listening on http://127.0.0.1:33312
+hello from fakegw
+exit=0
+GET /v1/models 200
+   [['user-agent', 'kenari/0.1.0 (linux; x86_64)'], ['authorization', 'kn-****']]
+   {}
+POST /v1/messages 200
+   [['user-agent', 'claude-cli/0.25.0 (external, cli)'], ['authorization', 'kn-****'], ['anthropic-version', '2023-06-01'], ['x-kenari-client', 'kenari/0.1.0 qwen/0.25.0'], ['anthropic-beta', 'interleaved-thinking-2025-05-14']]
+   {'model': 'claude-sonnet-5', 'system': '...', 'messages': '...', 'tools': '...', 'max_tokens': 64000, 'thinking': {'type': 'adaptive', 'display': 'summarized'}, 'stream': True}
+POST /v1/messages 200
+   [['user-agent', 'claude-cli/0.25.0 (external, cli)'], ['authorization', 'kn-****'], ['anthropic-version', '2023-06-01'], ['x-kenari-client', 'kenari/0.1.0 qwen/0.25.0'], ['anthropic-beta', 'interleaved-thinking-2025-05-14']]
+   {'model': 'claude-sonnet-5', 'system': '...', 'messages': '...', 'tools': '...', 'max_tokens': 64000, 'thinking': {'type': 'adaptive', 'display': 'summarized'}, 'stream': True}
+```
+
+### Messages with a published reasoning declaration and a pinned effort
+
+The `rich` fixture publishes `reasoning_options` and `reasoning_default` for `claude-fable-5`, so the entry carries `capabilities.reasoning` (profile `anthropic-adaptive`).
+
+`FIXTURE=rich.json`, `kenari run qwen --model claude-fable-5 --effort max -- -p "say hi"`
+
+Asserted: `output_config.effort: max`. `max_tokens` is 65536 although the entry says 128000: for Qwen a configured `max_tokens` is a ceiling (`reconcileMaxTokens` and the output limit it knows for Claude model names clamp it further), not an exact value.
+
+```
+listening on http://127.0.0.1:33314
+hello from fakegw
+exit=0
+GET /v1/models 200
+   [['user-agent', 'kenari/0.1.0 (linux; x86_64)'], ['authorization', 'kn-****']]
+   {}
+POST /v1/messages 200
+   [['user-agent', 'claude-cli/0.25.0 (external, cli)'], ['authorization', 'kn-****'], ['anthropic-version', '2023-06-01'], ['x-kenari-client', 'kenari/0.1.0 qwen/0.25.0'], ['anthropic-beta', 'interleaved-thinking-2025-05-14,effort-2025-11-24']]
+   {'model': 'claude-fable-5', 'system': '...', 'messages': '...', 'tools': '...', 'max_tokens': 65536, 'thinking': {'type': 'adaptive', 'display': 'summarized'}, 'output_config': {'effort': 'max'}, 'stream': True}
+POST /v1/messages 200
+   [['user-agent', 'claude-cli/0.25.0 (external, cli)'], ['authorization', 'kn-****'], ['anthropic-version', '2023-06-01'], ['x-kenari-client', 'kenari/0.1.0 qwen/0.25.0'], ['anthropic-beta', 'interleaved-thinking-2025-05-14,effort-2025-11-24']]
+   {'model': 'claude-fable-5', 'system': '...', 'messages': '...', 'tools': '...', 'max_tokens': 65536, 'thinking': {'type': 'adaptive', 'display': 'summarized'}, 'output_config': {'effort': 'max'}, 'stream': True}
+```
+
+### Responses (`wireApi: responses`)
+
+`docs/smoke/fixture-extra.json` is the `rich` catalog plus `resp-only-1`, a model that publishes only `openai-responses`.
+
+`FIXTURE=docs/smoke/fixture-extra.json`, `kenari run qwen --model resp-only-1 --effort high -- -p "say hi"`
+
+Asserted: `POST /v1/responses`, `reasoning.effort: high`, `max_output_tokens: 32000`.
+
+```
+listening on http://127.0.0.1:33313
+hello from fakegw
+exit=0
+GET /v1/models 200
+   [['user-agent', 'kenari/0.1.0 (linux; x86_64)'], ['authorization', 'kn-****']]
+   {}
+POST /v1/responses 200
+   [['user-agent', 'QwenCode/0.25.0 (linux; x64)'], ['authorization', 'kn-****'], ['x-kenari-client', 'kenari/0.1.0 qwen/0.25.0']]
+   {'model': 'resp-only-1', 'input': '...', 'instructions': '...', 'tools': '...', 'stream': True, 'prompt_cache_key': 'qwen-code:59dde847-2e1f-466c-bf27-265ade0e3ba9', 'store': False, 'tool_choice': 'auto', 'parallel_tool_calls': True, 'reasoning': {'effort': 'high', 'summary': 'auto'}, 'include': ['reasoning.encrypted_content'], 'max_output_tokens': 32000}
+POST /v1/responses 200
+   [['user-agent', 'QwenCode/0.25.0 (linux; x64)'], ['authorization', 'kn-****'], ['x-kenari-client', 'kenari/0.1.0 qwen/0.25.0']]
+   {'model': 'resp-only-1', 'input': '...', 'instructions': '...', 'tools': '...', 'stream': True, 'prompt_cache_key': 'qwen-code:59dde847-2e1f-466c-bf27-265ade0e3ba9', 'store': False, 'tool_choice': 'auto', 'parallel_tool_calls': True, 'reasoning': {'effort': 'high', 'summary': 'auto'}, 'include': ['reasoning.encrypted_content'], 'max_output_tokens': 32000}
+```
+
+### A published output limit becomes `samplingParams.max_tokens`
+
+`FIXTURE=rich.json`, `kenari run qwen --model agnes-2-0-flash:free -- -p "say hi"`: `max_tokens` is 16384 (Qwen's default is 32000 or 64000).
+
+```
+listening on http://127.0.0.1:33382
+hello from fakegw
+exit=0
+GET /v1/models 200
+   [['user-agent', 'kenari/0.1.0 (linux; x86_64)'], ['authorization', 'kn-****']]
+   {}
+POST /v1/chat/completions 200
+   [['authorization', 'kn-****'], ['user-agent', 'QwenCode/0.25.0 (linux; x64)'], ['x-kenari-client', 'kenari/0.1.0 qwen/0.25.0']]
+   {'model': 'agnes-2-0-flash:free', 'messages': '...', 'max_tokens': 16384, 'stream': True, 'stream_options': {'include_usage': True}, 'tools': '...'}
+POST /v1/chat/completions 200
+   [['authorization', 'kn-****'], ['user-agent', 'QwenCode/0.25.0 (linux; x64)'], ['x-kenari-client', 'kenari/0.1.0 qwen/0.25.0']]
+   {'model': 'agnes-2-0-flash:free', 'messages': '...', 'max_tokens': 16384, 'stream': True, 'stream_options': {'include_usage': True}, 'tools': '...'}
+```
+
+### The user's own providers survive
+
+`~/.qwen/settings.json` had a commented `modelProviders.openai` entry `my-own-model` (envKey `MINE_KEY`). `modelProviders` is a replace-merge key in Qwen, so without kenari's merge the system layer would hide it. `kenari run qwen --model glm-5-2 -- -m my-own-model -p "say hi"` reaches it: the request carries model `my-own-model` (the fake gateway answers 400 because that id is not in its catalog, which is the evidence that the entry was used) and no `X-Kenari-Client`, since it is their entry. The settings file differs afterwards because Qwen itself migrates it to its schema version 4 on startup (reformat plus `"$version": 4`); the same diff appears running Qwen alone with no kenari.
+
+```
+listening on http://127.0.0.1:33371
+Warning: Theme "dark" not found.
+[API Error: 400 model `my-own-model` does not exist or you cannot use it; pick an id from GET /v1/models]
+exit=1
+--- user's settings.json after the run:
+8c8,11
+<   "ui": {"theme": "dark"}
+---
+>   "ui": {
+>     "theme": "dark"
+>   },
+>   "$version": 4
+GET /v1/models 200
+   [['user-agent', 'kenari/0.1.0 (linux; x86_64)'], ['authorization', 'kn-****']]
+   {}
+POST /v1/chat/completions 400
+   [['authorization', 'kn-****'], ['user-agent', 'QwenCode/0.25.0 (linux; x64)']]
+   {'model': 'my-own-model', 'messages': '...', 'max_tokens': 32000, 'stream': True, 'stream_options': {'include_usage': True}, 'tools': '...'}
+```
+
+### Attribution off
+
+```
+listening on http://127.0.0.1:33362
+hello from fakegw
+exit=0
+GET /v1/models 200
+   [['user-agent', 'kenari/0.1.0 (linux; x86_64)'], ['authorization', 'kn-****']]
+   {}
+POST /v1/chat/completions 200
+   [['authorization', 'kn-****'], ['user-agent', 'QwenCode/0.25.0 (linux; x64)']]
+   {'model': 'glm-5-2', 'messages': '...', 'max_tokens': 64000, 'stream': True, 'stream_options': {'include_usage': True}, 'tools': '...'}
+POST /v1/chat/completions 200
+   [['authorization', 'kn-****'], ['user-agent', 'QwenCode/0.25.0 (linux; x64)']]
+   {'model': 'glm-5-2', 'messages': '...', 'max_tokens': 64000, 'stream': True, 'stream_options': {'include_usage': True}, 'tools': '...'}
+```
+
+### What the plan hands over (a stand-in `qwen` that reports what it was given)
+
+```
+listening on http://127.0.0.1:33347
+argv: -p say hi
+QWEN_CODE_SYSTEM_SETTINGS_PATH=settings.json mode: 600
+KENARI_API_KEY in env: yes
+key text in settings file: 0
+envKey fields: 72
+exit=0
+GET /v1/models 200
+   [['user-agent', 'kenari/0.1.0 (linux; x86_64)'], ['authorization', 'kn-****']]
+   {}
+```
+
+The settings file is mode 600, holds no `kn-` text, and names the key only as `envKey: "KENARI_API_KEY"` on each entry (72 here). The key is in the child's environment under that one name.
+
+## Findings checked against the real binary
+
+- `QWEN_CODE_SYSTEM_SETTINGS_PATH` with `modelProviders`, `security.auth.selectedType` and `model.name` is enough for a headless `qwen -p`, with an empty fake HOME and no flag. (`--auth-type` exists in 0.25.0; the plan does not need it. Without any selection, headless Qwen stops with "No auth type is selected".)
+- The `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` and `QWEN_MODEL` variables of the user's shell, set one at a time, did not take over from the settings file, so the plan does not remove them.
+- The three wires: `openai` group with `wireApi` `chat-completions` posts `/v1/chat/completions`, `responses` posts `/v1/responses`, the `anthropic` group posts `<root>/v1/messages`. Root, not `/v1`, is the right Anthropic base URL (Qwen hands it to Anthropic's SDK, which appends the path).
+- `generationConfig.customHeaders` is sent on every route. `samplingParams.max_tokens` becomes `max_tokens` (Chat, Messages) and `max_output_tokens` (Responses).
+- **`capabilities.reasoning` needs a `defaultEffort` and Qwen sends it on every request.** A declaration with `efforts` and no default is rejected ("Reasoning settings not applied ... invalid profile, efforts or defaultEffort"; seen on the first run of this module, which guessed a default), and a declared default shows up as `reasoning_effort` in the request. So the plan declares reasoning only for a model that publishes `reasoning_default` (the live catalog does not yet, DESIGN.md section 12.1), or for the default model when the person pinned a level it has; otherwise the gateway's own default applies. A pin without a declaration is sent as a generic `reasoning: {effort}` object, which is why an unpublished level is reported and not applied.
+- Qwen rewrites `~/.qwen/settings.json` itself on startup (schema migration); that is not kenari.
+
+## Not verified
+
+- `capabilities.vision` and `generationConfig.modalities` changing what Qwen does with an attached image or PDF (needs an interactive session with a file attachment). The fields are the documented ones and the entries are accepted.
+- `capabilities.agent` beyond being accepted (it feeds Qwen's vision bridge).
+- Whether the real gateway accepts `Authorization: Bearer` on `/v1/messages` (Qwen's choice here); DESIGN.md section 16.
+- The interactive `/model` picker listing, and `/effort`.
+- Windows and macOS.

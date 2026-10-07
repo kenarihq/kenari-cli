@@ -1,0 +1,129 @@
+---
+source: crates/kenari-harnesses/src/qwen/tests.rs
+expression: "view(&launch(&w, &[]))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "qwen"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+      {
+        "kind": "temp-path",
+        "value": "qwen-settings"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [
+    {
+      "id": "qwen-settings",
+      "name": "settings.json",
+      "contents": {
+        "modelProviders": {
+          "openai": [
+            {
+              "id": "agnes-2-0-flash:free",
+              "name": "Agnes 2.0 Flash (free) (Kenari)",
+              "baseUrl": "https://kenari.id/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 256000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "samplingParams": {
+                  "max_tokens": 16384
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen"
+                }
+              }
+            },
+            {
+              "id": "mine",
+              "baseUrl": "https://example.test/v1",
+              "envKey": "MINE"
+            },
+            {
+              "id": "claude-fable-5",
+              "baseUrl": "https://kenari.id/v1",
+              "envKey": "OLD"
+            }
+          ],
+          "anthropic": [
+            {
+              "id": "claude-fable-5",
+              "name": "Claude Fable 5 (Kenari)",
+              "baseUrl": "https://kenari.id",
+              "envKey": "KENARI_API_KEY",
+              "capabilities": {
+                "vision": true,
+                "agent": true,
+                "reasoning": {
+                  "profile": "anthropic-adaptive",
+                  "efforts": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ],
+                  "defaultEffort": "xhigh"
+                }
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "samplingParams": {
+                  "max_tokens": 128000
+                },
+                "reasoning": {
+                  "effort": "xhigh"
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen"
+                }
+              }
+            }
+          ],
+          "gemini": [
+            {
+              "id": "g-1",
+              "envKey": "GEMINI_API_KEY"
+            }
+          ]
+        },
+        "security": {
+          "auth": {
+            "selectedType": "anthropic"
+          }
+        },
+        "model": {
+          "name": "claude-fable-5"
+        }
+      }
+    }
+  ],
+  "shadow_home": null,
+  "router": null,
+  "notices": []
+}

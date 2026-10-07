@@ -1,0 +1,1585 @@
+---
+source: crates/kenari-harnesses/src/qwen/tests.rs
+expression: "view(&launch(&w, &[]))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "qwen"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+      {
+        "kind": "temp-path",
+        "value": "qwen-settings"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [
+    {
+      "id": "qwen-settings",
+      "name": "settings.json",
+      "contents": {
+        "modelProviders": {
+          "openai": [
+            {
+              "id": "agnes-2-0-flash:free",
+              "name": "agnes-2-0-flash:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 256000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "agnes-2-5-flash:free",
+              "name": "agnes-2-5-flash:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 512000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "agnes-3-0-flash:free",
+              "name": "agnes-3-0-flash:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 512000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "deepseek-v4-1-flash",
+              "name": "deepseek-v4-1-flash (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "deepseek-v4-flash",
+              "name": "deepseek-v4-flash (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "deepseek-v4-pro",
+              "name": "deepseek-v4-pro (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gemini-3-1-flash-lite",
+              "name": "gemini-3-1-flash-lite (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "audio": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gemini-3-1-pro",
+              "name": "gemini-3-1-pro (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "audio": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gemini-3-6-flash",
+              "name": "gemini-3-6-flash (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "audio": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gemini-3-7-flash",
+              "name": "gemini-3-7-flash (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "audio": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gemini-3-8-flash",
+              "name": "gemini-3-8-flash (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "audio": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gemma-4-31b-it",
+              "name": "gemma-4-31b-it (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "glm-4-7-flash:free",
+              "name": "glm-4-7-flash:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 131072,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "glm-5-2",
+              "name": "glm-5-2 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "glm-5-3",
+              "name": "glm-5-3 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "glm-5-3-flash",
+              "name": "glm-5-3-flash (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-5-4",
+              "name": "gpt-5-4 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1050000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-5-4-mini",
+              "name": "gpt-5-4-mini (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 272000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-5-5",
+              "name": "gpt-5-5 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 272000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-5-6-luna",
+              "name": "gpt-5-6-luna (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 872000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-5-6-sol",
+              "name": "gpt-5-6-sol (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 872000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-5-6-terra",
+              "name": "gpt-5-6-terra (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 872000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-6-1-sol",
+              "name": "gpt-6-1-sol (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1050000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-6-astra",
+              "name": "gpt-6-astra (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1050000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-6-luna",
+              "name": "gpt-6-luna (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 872000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-6-sol",
+              "name": "gpt-6-sol (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1050000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-oss-120b",
+              "name": "gpt-oss-120b (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 128000,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "gpt-oss-20b",
+              "name": "gpt-oss-20b (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 128000,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "grok-4-5",
+              "name": "grok-4-5 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 500000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "grok-4-6",
+              "name": "grok-4-6 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 500000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "grok-4-7",
+              "name": "grok-4-7 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 500000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "hy3",
+              "name": "hy3 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "hy3:free",
+              "name": "hy3:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "hy4-preview",
+              "name": "hy4-preview (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "kimi-k2-6",
+              "name": "kimi-k2-6 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "kimi-k2-7-code",
+              "name": "kimi-k2-7-code (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "kimi-k3",
+              "name": "kimi-k3 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "laguna-s-2-1:free",
+              "name": "laguna-s-2-1:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "laguna-xs-2-1:free",
+              "name": "laguna-xs-2-1:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "mimo-v2-5",
+              "name": "mimo-v2-5 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1050000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "audio": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "mimo-v2-5-pro",
+              "name": "mimo-v2-5-pro (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1050000,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "mimo-v2-6-flash",
+              "name": "mimo-v2-6-flash (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1050000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "audio": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "mimo-v2-6-flash:free",
+              "name": "mimo-v2-6-flash:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1050000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "audio": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "mimo-v2-6-pro",
+              "name": "mimo-v2-6-pro (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1050000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "audio": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "minimax-m2-7",
+              "name": "minimax-m2-7 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 204800,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "minimax-m2-7-highspeed",
+              "name": "minimax-m2-7-highspeed (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 204800,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "minimax-m3",
+              "name": "minimax-m3 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "muse-spark-1-2",
+              "name": "muse-spark-1-2 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "muse-spark-1-2-contributor",
+              "name": "muse-spark-1-2-contributor (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "muse-spark-1-3",
+              "name": "muse-spark-1-3 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "muse-spark-1-3-contributor",
+              "name": "muse-spark-1-3-contributor (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "muse-spark-1-3-contributor:free",
+              "name": "muse-spark-1-3-contributor:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1048576,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "nemotron-3-super-120b-a12b",
+              "name": "nemotron-3-super-120b-a12b (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "nemotron-3-super-120b-a12b:free",
+              "name": "nemotron-3-super-120b-a12b:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "nemotron-3-ultra-550b-a55b",
+              "name": "nemotron-3-ultra-550b-a55b (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "nemotron-3-ultra-550b-a55b:free",
+              "name": "nemotron-3-ultra-550b-a55b:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "north-mini-code:free",
+              "name": "north-mini-code:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 256000,
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "qwen3-7-plus",
+              "name": "qwen3-7-plus (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "qwen3-8-27b:free",
+              "name": "qwen3-8-27b:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "qwen3-8-flash",
+              "name": "qwen3-8-flash (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "qwen3-8-max",
+              "name": "qwen3-8-max (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": false
+              },
+              "generationConfig": {
+                "modalities": {
+                  "image": false,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "space-bunny-alpha:free",
+              "name": "space-bunny-alpha:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "step-3-7-flash",
+              "name": "step-3-7-flash (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "step-3-7-flash:free",
+              "name": "step-3-7-flash:free (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123/v1",
+              "envKey": "KENARI_API_KEY",
+              "wireApi": "chat-completions",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 262144,
+                "modalities": {
+                  "image": true,
+                  "pdf": true,
+                  "video": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            }
+          ],
+          "anthropic": [
+            {
+              "id": "claude-fable-5",
+              "name": "claude-fable-5 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123",
+              "envKey": "KENARI_API_KEY",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "claude-opus-4-7",
+              "name": "claude-opus-4-7 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123",
+              "envKey": "KENARI_API_KEY",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "claude-opus-4-8",
+              "name": "claude-opus-4-8 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123",
+              "envKey": "KENARI_API_KEY",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "claude-opus-5",
+              "name": "claude-opus-5 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123",
+              "envKey": "KENARI_API_KEY",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "claude-opus-5-5",
+              "name": "claude-opus-5-5 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123",
+              "envKey": "KENARI_API_KEY",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "claude-sonnet-4-6",
+              "name": "claude-sonnet-4-6 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123",
+              "envKey": "KENARI_API_KEY",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "claude-sonnet-5",
+              "name": "claude-sonnet-5 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123",
+              "envKey": "KENARI_API_KEY",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            },
+            {
+              "id": "claude-sonnet-5-5",
+              "name": "claude-sonnet-5-5 (Kenari)",
+              "baseUrl": "http://127.0.0.1:8123",
+              "envKey": "KENARI_API_KEY",
+              "capabilities": {
+                "vision": true,
+                "agent": true
+              },
+              "generationConfig": {
+                "contextWindowSize": 1000000,
+                "modalities": {
+                  "image": true,
+                  "pdf": true
+                },
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"
+                }
+              }
+            }
+          ]
+        },
+        "security": {
+          "auth": {
+            "selectedType": "anthropic"
+          }
+        },
+        "model": {
+          "name": "claude-sonnet-5"
+        }
+      }
+    }
+  ],
+  "shadow_home": null,
+  "router": null,
+  "notices": []
+}

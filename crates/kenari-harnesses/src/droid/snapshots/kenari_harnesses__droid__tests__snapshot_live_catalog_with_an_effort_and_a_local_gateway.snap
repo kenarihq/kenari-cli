@@ -1,0 +1,790 @@
+---
+source: crates/kenari-harnesses/src/droid/tests.rs
+expression: "view(&launch(&w, &[]))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "droid"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "--settings"
+    },
+    {
+      "kind": "temp-path",
+      "value": "droid-settings"
+    }
+  ],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [
+    {
+      "id": "droid-settings",
+      "name": "settings.json",
+      "contents": {
+        "model": "custom:claude-sonnet-5",
+        "reasoningEffort": "high",
+        "customModels": [
+          {
+            "model": "agnes-2-0-flash:free",
+            "displayName": "Kenari agnes-2-0-flash:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "agnes-2-5-flash:free",
+            "displayName": "Kenari agnes-2-5-flash:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "agnes-3-0-flash:free",
+            "displayName": "Kenari agnes-3-0-flash:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "claude-fable-5",
+            "displayName": "Kenari claude-fable-5",
+            "baseUrl": "http://127.0.0.1:8123",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "anthropic",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "claude-opus-4-7",
+            "displayName": "Kenari claude-opus-4-7",
+            "baseUrl": "http://127.0.0.1:8123",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "anthropic",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "claude-opus-4-8",
+            "displayName": "Kenari claude-opus-4-8",
+            "baseUrl": "http://127.0.0.1:8123",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "anthropic",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "claude-opus-5",
+            "displayName": "Kenari claude-opus-5",
+            "baseUrl": "http://127.0.0.1:8123",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "anthropic",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "claude-opus-5-5",
+            "displayName": "Kenari claude-opus-5-5",
+            "baseUrl": "http://127.0.0.1:8123",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "anthropic",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "claude-sonnet-4-6",
+            "displayName": "Kenari claude-sonnet-4-6",
+            "baseUrl": "http://127.0.0.1:8123",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "anthropic",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "claude-sonnet-5",
+            "displayName": "Kenari claude-sonnet-5",
+            "baseUrl": "http://127.0.0.1:8123",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "anthropic",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "claude-sonnet-5-5",
+            "displayName": "Kenari claude-sonnet-5-5",
+            "baseUrl": "http://127.0.0.1:8123",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "anthropic",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "deepseek-v4-1-flash",
+            "displayName": "Kenari deepseek-v4-1-flash",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "deepseek-v4-flash",
+            "displayName": "Kenari deepseek-v4-flash",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "deepseek-v4-pro",
+            "displayName": "Kenari deepseek-v4-pro",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gemini-3-1-flash-lite",
+            "displayName": "Kenari gemini-3-1-flash-lite",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gemini-3-1-pro",
+            "displayName": "Kenari gemini-3-1-pro",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gemini-3-6-flash",
+            "displayName": "Kenari gemini-3-6-flash",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gemini-3-7-flash",
+            "displayName": "Kenari gemini-3-7-flash",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gemini-3-8-flash",
+            "displayName": "Kenari gemini-3-8-flash",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gemma-4-31b-it",
+            "displayName": "Kenari gemma-4-31b-it",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "glm-4-7-flash:free",
+            "displayName": "Kenari glm-4-7-flash:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "glm-5-2",
+            "displayName": "Kenari glm-5-2",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "glm-5-3",
+            "displayName": "Kenari glm-5-3",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "glm-5-3-flash",
+            "displayName": "Kenari glm-5-3-flash",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-5-4",
+            "displayName": "Kenari gpt-5-4",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-5-4-mini",
+            "displayName": "Kenari gpt-5-4-mini",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-5-5",
+            "displayName": "Kenari gpt-5-5",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-5-6-luna",
+            "displayName": "Kenari gpt-5-6-luna",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-5-6-sol",
+            "displayName": "Kenari gpt-5-6-sol",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-5-6-terra",
+            "displayName": "Kenari gpt-5-6-terra",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-6-1-sol",
+            "displayName": "Kenari gpt-6-1-sol",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-6-astra",
+            "displayName": "Kenari gpt-6-astra",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-6-luna",
+            "displayName": "Kenari gpt-6-luna",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-6-sol",
+            "displayName": "Kenari gpt-6-sol",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-oss-120b",
+            "displayName": "Kenari gpt-oss-120b",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "gpt-oss-20b",
+            "displayName": "Kenari gpt-oss-20b",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "openai",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "grok-4-5",
+            "displayName": "Kenari grok-4-5",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "grok-4-6",
+            "displayName": "Kenari grok-4-6",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "grok-4-7",
+            "displayName": "Kenari grok-4-7",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "hy3",
+            "displayName": "Kenari hy3",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "hy3:free",
+            "displayName": "Kenari hy3:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "hy4-preview",
+            "displayName": "Kenari hy4-preview",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "kimi-k2-6",
+            "displayName": "Kenari kimi-k2-6",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "kimi-k2-7-code",
+            "displayName": "Kenari kimi-k2-7-code",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "kimi-k3",
+            "displayName": "Kenari kimi-k3",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "laguna-s-2-1:free",
+            "displayName": "Kenari laguna-s-2-1:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "laguna-xs-2-1:free",
+            "displayName": "Kenari laguna-xs-2-1:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "mimo-v2-5",
+            "displayName": "Kenari mimo-v2-5",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "mimo-v2-5-pro",
+            "displayName": "Kenari mimo-v2-5-pro",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "mimo-v2-6-flash",
+            "displayName": "Kenari mimo-v2-6-flash",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "mimo-v2-6-flash:free",
+            "displayName": "Kenari mimo-v2-6-flash:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "mimo-v2-6-pro",
+            "displayName": "Kenari mimo-v2-6-pro",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "minimax-m2-7",
+            "displayName": "Kenari minimax-m2-7",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "minimax-m2-7-highspeed",
+            "displayName": "Kenari minimax-m2-7-highspeed",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "minimax-m3",
+            "displayName": "Kenari minimax-m3",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "muse-spark-1-2",
+            "displayName": "Kenari muse-spark-1-2",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "muse-spark-1-2-contributor",
+            "displayName": "Kenari muse-spark-1-2-contributor",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "muse-spark-1-3",
+            "displayName": "Kenari muse-spark-1-3",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "muse-spark-1-3-contributor",
+            "displayName": "Kenari muse-spark-1-3-contributor",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "muse-spark-1-3-contributor:free",
+            "displayName": "Kenari muse-spark-1-3-contributor:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "nemotron-3-super-120b-a12b",
+            "displayName": "Kenari nemotron-3-super-120b-a12b",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "nemotron-3-super-120b-a12b:free",
+            "displayName": "Kenari nemotron-3-super-120b-a12b:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "nemotron-3-ultra-550b-a55b",
+            "displayName": "Kenari nemotron-3-ultra-550b-a55b",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "nemotron-3-ultra-550b-a55b:free",
+            "displayName": "Kenari nemotron-3-ultra-550b-a55b:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "north-mini-code:free",
+            "displayName": "Kenari north-mini-code:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "qwen3-7-plus",
+            "displayName": "Kenari qwen3-7-plus",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "qwen3-8-27b:free",
+            "displayName": "Kenari qwen3-8-27b:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "qwen3-8-flash",
+            "displayName": "Kenari qwen3-8-flash",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "qwen3-8-max",
+            "displayName": "Kenari qwen3-8-max",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "noImageSupport": true,
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "space-bunny-alpha:free",
+            "displayName": "Kenari space-bunny-alpha:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "step-3-7-flash",
+            "displayName": "Kenari step-3-7-flash",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          },
+          {
+            "model": "step-3-7-flash:free",
+            "displayName": "Kenari step-3-7-flash:free",
+            "baseUrl": "http://127.0.0.1:8123/v1",
+            "apiKey": "${KENARI_API_KEY}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "shadow_home": null,
+  "router": null,
+  "notices": [
+    {
+      "level": "info",
+      "text": "Droid's interactive app asks for a Factory login even with custom models (droid exec does not). That is Factory's requirement; sign in there once and kenari's models are used from then on"
+    }
+  ]
+}

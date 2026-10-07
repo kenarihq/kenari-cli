@@ -1,0 +1,104 @@
+---
+source: crates/kenari-harnesses/src/goose/tests.rs
+expression: "view(&launch_on(Os::Windows, &w))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "goose"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "GOOSE_PROVIDER",
+      {
+        "kind": "lit",
+        "value": "kenari"
+      }
+    ],
+    [
+      "GOOSE_MODEL",
+      {
+        "kind": "lit",
+        "value": "agnes-2-0-flash:free"
+      }
+    ],
+    [
+      "GOOSE_PATH_ROOT",
+      {
+        "kind": "shadow-home"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadow_home": {
+    "real": "/win/AppData/Roaming/Block/goose",
+    "files": [
+      {
+        "rel": "config/custom_providers/kenari.json",
+        "content": {
+          "kind": "replace",
+          "contents": {
+            "name": "kenari",
+            "engine": "openai",
+            "display_name": "Kenari",
+            "api_key_env": "KENARI_API_KEY",
+            "base_url": "https://kenari.id/v1",
+            "requires_auth": true,
+            "supports_streaming": true,
+            "dynamic_models": false,
+            "headers": {
+              "X-Kenari-Client": "kenari/0.1.0 goose"
+            },
+            "models": [
+              {
+                "name": "agnes-2-0-flash:free",
+                "context_limit": 256000
+              }
+            ]
+          }
+        }
+      },
+      {
+        "rel": "config/custom_providers/kenari-messages.json",
+        "content": {
+          "kind": "replace",
+          "contents": {
+            "name": "kenari-messages",
+            "engine": "anthropic",
+            "display_name": "Kenari (Messages)",
+            "api_key_env": "KENARI_API_KEY",
+            "base_url": "https://kenari.id",
+            "requires_auth": true,
+            "supports_streaming": true,
+            "dynamic_models": false,
+            "headers": {
+              "X-Kenari-Client": "kenari/0.1.0 goose"
+            },
+            "models": [
+              {
+                "name": "claude-fable-5",
+                "context_limit": 1000000,
+                "reasoning": true
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "router": null,
+  "notices": [
+    {
+      "level": "warning",
+      "text": "on Windows Goose is moved as a whole for this session, so skills and plugins under ~/.agents are not visible in it"
+    }
+  ]
+}
