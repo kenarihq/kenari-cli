@@ -305,12 +305,20 @@ fn an_effort_vibe_cannot_hold_is_said_and_not_written() {
 }
 
 #[test]
-fn an_unadvertised_but_expressible_effort_is_written_and_warned_about() {
+fn a_model_that_does_not_reason_is_sent_no_effort_and_the_warning_names_it() {
     let mut w = with_model(world("rich"), "agnes-2-0-flash:free");
     w.choices.effort = Some(Effort("high".into()));
-    // agnes does not reason, so its only level is off.
-    let text = all_notice_text(&launch(&w));
-    assert!(text.contains("offers off in Vibe, not \"high\""), "{text}");
+    // agnes does not reason (R62): nothing is sent, and the model is named.
+    let plan = launch(&w);
+    let text = all_notice_text(&plan);
+    assert!(
+        text.contains(
+            "agnes-2-0-flash:free advertises no reasoning levels, so effort \"high\" is not sent."
+        ),
+        "{text}"
+    );
+    let model = upserted(&plan, "/models", "alias", "kenari/agnes-2-0-flash:free").unwrap();
+    assert!(model.get("thinking").is_none(), "{model}");
 }
 
 #[test]
@@ -319,7 +327,7 @@ fn nothing_to_render_is_an_error_with_the_remedy() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("no Kenari models to give Mistral Vibe"),
+        err.contains("no Kenari model is available for Mistral Vibe"),
         "{err}"
     );
 }

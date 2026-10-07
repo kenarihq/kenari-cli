@@ -286,7 +286,10 @@ fn nothing_to_render_is_an_error_with_the_remedy() {
     let err = launch_with(&World::new(catalog("empty")), &Kimi, true, &[])
         .unwrap_err()
         .to_string();
-    assert!(err.contains("no Kenari models to give Kimi Code"), "{err}");
+    assert!(
+        err.contains("no Kenari model is available for Kimi Code"),
+        "{err}"
+    );
 }
 
 // ---- the renderer, cell by cell ----
@@ -458,7 +461,7 @@ keep = "all"
 
 #[test]
 fn the_merged_config_keeps_the_users_tables_and_replaces_only_kenaris() {
-    let mut w = with_model(world("rich"), "agnes-2-0-flash:free");
+    let mut w = with_model(world("rich"), "claude-fable-5");
     w.choices.effort = Some(Effort("high".into()));
     let plan = launch(&w);
     let text = merged(&plan, "config.toml", USER_CONFIG);
@@ -466,7 +469,7 @@ fn the_merged_config_keeps_the_users_tables_and_replaces_only_kenaris() {
     assert!(!text.contains("old.example"));
     assert!(!text.contains("kn-"));
     let doc: Value = kenari_edit::parse(Format::Toml, &text).unwrap();
-    assert_eq!(doc["default_model"], "kenari/agnes-2-0-flash:free");
+    assert_eq!(doc["default_model"], "kenari/claude-fable-5");
     assert_eq!(doc["telemetry"], false);
     assert_eq!(doc["providers"]["managed:kimi-code"]["type"], "kimi");
     assert_eq!(doc["models"]["kimi-code/k3"]["model"], "k3");

@@ -99,12 +99,13 @@ fn the_tested_range_is_the_release_the_module_was_smoked_against() {
 }
 
 #[test]
-fn meta_says_maintenance_tier_one_and_strategies_are_env_and_flags() {
+fn meta_says_maintenance_tier_one_and_strategies_are_env_flags_and_overlay() {
     assert_eq!(META.lifecycle, Lifecycle::Maintenance);
     assert_eq!(META.tier, Tier::One);
+    // Overlay: the metadata, settings and env files are launch temp files (R68).
     assert_eq!(
         Aider.strategies(None),
-        [Strategy::Env, Strategy::Flags].as_slice()
+        [Strategy::Env, Strategy::Flags, Strategy::Overlay].as_slice()
     );
 }
 
@@ -273,7 +274,7 @@ fn a_model_aider_cannot_speak_to_is_refused_as_main_and_as_weak() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("gpt-image-2 is not served over OpenAI Chat"),
+        err.contains("model `gpt-image-2` cannot be used with Aider: it is not a chat model"),
         "{err}"
     );
     let mut w = world("rich", Some("claude-fable-5"));

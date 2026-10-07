@@ -41,18 +41,21 @@
 use std::collections::BTreeSet;
 
 use kenari_core::endpoint::Gateway;
-use kenari_core::{Modality, ModelSpec, Protocol, UrlStyle};
+use kenari_core::{Modality, ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
     NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, SharedCx, Strategy,
-    TempId, Tier, SMALL_OUTPUT,
+    TempId, Tier,
 };
 
-use crate::common::{notice, override_notice, parse_version, program, state_dir};
-use crate::direct::{anthropic_owned, default_model, effort_level, listed, pick_protocol, KEY_ENV};
+use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
+use crate::gwmodel::{
+    base_url, default_pick, detect_binary, effort_level, efforts, header_map, inert_for,
+    left_out_notice, pretty, probe_home, select, CHAT_FIRST, KEY_ENV,
+};
 
 pub struct Qwen;
 
@@ -76,30 +79,27 @@ const SETTINGS_ENV: &str = "QWEN_CODE_SYSTEM_SETTINGS_PATH";
 /// other level is invalid.
 const LADDER: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// R61. Qwen Code 0.25.0 (`packages/cli/src/config/config.ts`, yargs): the options that
+/// name an endpoint, a key, the auth type or a proxy. yargs also reads each hyphenated
+/// option as camelCase, so `--openaiBaseUrl` is the same flag. They would beat the
+/// `modelProviders` entries (and so the key reference) the plan writes.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "Qwen Code 0.25.0 packages/cli/src/config/config.ts (yargs): openai-base-url, openai-api-key, auth-type, proxy",
+    flags: &["--openai-base-url", "--openai-api-key", "--auth-type", "--proxy"],
+    camel_case: true,
+    ..Guard::none("")
+};
+
 impl Harness for Qwen {
     fn meta(&self) -> &'static Meta {
         &META
     }
 
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
-        let home = state_dir(probe, "QWEN_HOME", ".qwen");
+        let home = probe_home(probe, "QWEN_HOME", ".qwen");
         let settings = home.join("settings.json");
-        let mut detection = Detection {
-            config_paths: vec![settings.clone()],
-            ..Detection::default()
-        };
-        let Some(binary) = probe.which("qwen") else {
-            return detection;
-        };
-        if let Some(output) = probe
-            .output(&binary, &["--version"], SMALL_OUTPUT)
-            .map(|o| o.text)
-        {
-            (detection.version, detection.version_raw) = parse_version(&output);
-        }
-        detection.installed = true;
-        detection.binary = Some(binary);
-        if depth == Depth::Quick {
+        let mut detection = detect_binary(probe, "qwen", vec![settings.clone()]);
+        if !detection.installed || depth == Depth::Quick {
             return detection;
         }
         detection.extra = match probe.read_to_string(&settings) {
@@ -158,24 +158,19 @@ impl Harness for Qwen {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
+        guard_passthrough(META.name, cx.args, &GUARD)?;
         let headers = shared.attribution_headers(META.id, cx.detection);
 
-        let usable: Vec<(&ModelSpec, Protocol)> = listed(shared)
-            .into_iter()
-            .filter_map(|m| pick_protocol(m, &protocol_order(m)).map(|p| (m, p)))
-            .collect();
-        let specs: Vec<&ModelSpec> = usable.iter().map(|(m, _)| *m).collect();
-        let (default, default_note) = default_model(
+        let selection = select(
             shared,
-            &specs,
-            META.id,
-            "it publishes no protocol Qwen Code speaks (Chat Completions, Responses or Messages)",
-        )?;
-        let default_protocol = usable
-            .iter()
-            .find(|(m, _)| m.id == default.id)
-            .map(|(_, p)| *p)
-            .expect("the default came from the usable list");
+            META.name,
+            self.protocols(),
+            &|_| CHAT_FIRST.to_vec(),
+            &[("model", shared.choices.model.as_deref())],
+        )?
+        .require_any(META.name)?;
+        let usable = &selection.picked;
+        let (default, default_protocol, default_note) = default_pick(shared, &selection, META.id)?;
 
         let (effort, effort_note) = effort_level(shared, &LADDER, META.id);
         // Qwen sends a level only for a model that declares its levels, and a declaration
@@ -196,7 +191,7 @@ impl Harness for Qwen {
 
         let mut openai: Vec<Value> = Vec::new();
         let mut anthropic: Vec<Value> = Vec::new();
-        for (spec, protocol) in &usable {
+        for (spec, protocol) in usable {
             let pin = (spec.id == default.id)
                 .then_some(effort.as_deref())
                 .flatten();
@@ -243,11 +238,7 @@ impl Harness for Qwen {
         });
 
         let mut plan = LaunchPlan::new(program(cx.detection, "qwen"))
-            .temp(
-                SETTINGS,
-                "settings.json",
-                serde_json::to_string_pretty(&settings).expect("plain JSON"),
-            )
+            .temp(SETTINGS, "settings.json", pretty(&settings))
             .env(KEY_ENV, EnvValue::Key)
             .env(SETTINGS_ENV, EnvValue::TempPath(SETTINGS))
             .args(cx.args.iter().cloned());
@@ -260,6 +251,11 @@ impl Harness for Qwen {
             .extend(override_notice(&replaced, "your environment"));
         plan.notices.extend(plan_notices);
         plan.notices.extend(default_note);
+        plan.notices.extend(left_out_notice(
+            META.name,
+            &selection.left_out,
+            self.protocols(),
+        ));
         plan.notices.extend(effort_note);
         plan.notices.extend(pin_note);
         Ok(plan)
@@ -271,8 +267,8 @@ impl Harness for Qwen {
             "That variable replaces the system settings path, so an administrator's /etc/qwen-code/settings.json does not apply to that session. modelProviders is replaced, not merged, by Qwen, so kenari adds your own entries from ~/.qwen/settings.json after Kenari's.".to_string(),
             format!(
                 "By hand, in ~/.qwen/settings.json: {{\"modelProviders\": {{\"openai\": [{{\"id\": \"<id>\", \"name\": \"<id> (Kenari)\", \"baseUrl\": \"{}\", \"envKey\": \"KENARI_API_KEY\"}}]}}, \"security\": {{\"auth\": {{\"selectedType\": \"openai\"}}}}, \"model\": {{\"name\": \"<id>\"}}}}, then export KENARI_API_KEY. For Claude models use the \"anthropic\" group, with baseUrl {} (the root, without /v1).",
-                cx.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1),
-                cx.gateway.base_url(Protocol::AnthropicMessages, UrlStyle::Root),
+                base_url(cx.gateway, Protocol::OpenAiChat),
+                base_url(cx.gateway, Protocol::AnthropicMessages),
             ),
             "Qwen cannot detect image or document input from a Kenari model id, so the generated entries set capabilities.vision and generationConfig.modalities from the catalog. Written by hand, add them or Qwen replaces attached images with text.".to_string(),
         ];
@@ -289,24 +285,6 @@ impl Harness for Qwen {
     }
 }
 
-/// Chat Completions is Qwen's own protocol; Anthropic's models go over Messages, which
-/// Qwen supports as a first-class provider type.
-fn protocol_order(spec: &ModelSpec) -> Vec<Protocol> {
-    if anthropic_owned(spec) {
-        vec![
-            Protocol::AnthropicMessages,
-            Protocol::OpenAiChat,
-            Protocol::OpenAiResponses,
-        ]
-    } else {
-        vec![
-            Protocol::OpenAiChat,
-            Protocol::OpenAiResponses,
-            Protocol::AnthropicMessages,
-        ]
-    }
-}
-
 /// One `modelProviders` entry. `pin` is the chosen effort, set on the default model only.
 pub fn render_model_entry(
     gateway: &Gateway,
@@ -315,17 +293,13 @@ pub fn render_model_entry(
     headers: &[(String, String)],
     pin: Option<&str>,
 ) -> Value {
-    let style = match protocol {
-        Protocol::AnthropicMessages => UrlStyle::Root,
-        Protocol::OpenAiChat | Protocol::OpenAiResponses => UrlStyle::V1,
-    };
     let mut entry = Map::new();
     entry.insert("id".into(), json!(spec.id));
     entry.insert(
         "name".into(),
-        json!(format!("{} (Kenari)", spec.display_name())),
+        json!(format!("{} (Kenari)", inert_for(META.id).display(spec))),
     );
-    entry.insert("baseUrl".into(), json!(gateway.base_url(protocol, style)));
+    entry.insert("baseUrl".into(), json!(base_url(gateway, protocol)));
     entry.insert("envKey".into(), json!(KEY_ENV));
     match protocol {
         Protocol::OpenAiChat => {
@@ -387,11 +361,7 @@ pub fn render_model_entry(
     if let Some(level) = pin {
         generation.insert("reasoning".into(), json!({ "effort": level }));
     }
-    if !headers.is_empty() {
-        let custom: Map<String, Value> = headers
-            .iter()
-            .map(|(name, value)| (name.clone(), json!(value)))
-            .collect();
+    if let Some(custom) = header_map(headers) {
         generation.insert("customHeaders".into(), Value::Object(custom));
     }
     if !generation.is_empty() {
@@ -407,9 +377,8 @@ fn levels(spec: &ModelSpec) -> Vec<&str> {
     if spec.reasoning.supported == Some(false) {
         return Vec::new();
     }
-    spec.reasoning
-        .efforts
-        .iter()
+    efforts(spec)
+        .into_iter()
         .flatten()
         .map(|e| e.as_str())
         .filter(|e| LADDER.contains(e))

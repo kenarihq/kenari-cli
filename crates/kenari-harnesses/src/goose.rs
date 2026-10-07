@@ -44,20 +44,20 @@ use std::path::{Path, PathBuf};
 
 use kenari_core::endpoint::Gateway;
 use kenari_core::paths::Os;
-use kenari_core::{ModelSpec, Protocol, UrlStyle};
+use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
     NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, ShadowContent,
-    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
+    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
-use crate::common::{notice, override_notice, parse_version, program};
-use crate::direct::{
-    anthropic_owned, default_model, effort_level, listed, pick_protocol, unadvertised_effort,
-    KEY_ENV,
+use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
+use crate::gwmodel::{
+    base_url, default_pick, detect_binary, effort_level, effort_use, header_map, left_out_notice,
+    pretty, reasons, select, EffortUse, KEY_ENV,
 };
 
 pub struct Goose;
@@ -77,6 +77,16 @@ static META: Meta = Meta {
 /// The provider ids, which are also the file names under `custom_providers/`.
 const OPENAI_PROVIDER: &str = "kenari";
 const MESSAGES_PROVIDER: &str = "kenari-messages";
+
+/// R61. Goose 1.53.0 (`goose run --help`, the CLI commands guide): `--provider` names
+/// another provider than the one the plan sets in `GOOSE_PROVIDER` (the flag overrides the
+/// variable), which is where the session would go instead. `--model` only picks among the
+/// provider's own models.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "Goose 1.53.0 goose-cli-commands guide: --provider overrides GOOSE_PROVIDER; no flag sets a base URL or key",
+    flags: &["--provider"],
+    ..Guard::none("")
+};
 
 /// `GOOSE_THINKING_EFFORT`'s values (Goose's provider docs).
 const EFFORTS: [&str; 5] = ["off", "low", "medium", "high", "max"];
@@ -147,22 +157,7 @@ impl Harness for Goose {
         // Where the config lives is a function of the environment, which the launch
         // reads from its own snapshot, so Quick and Full agree.
         let mode = Mode::of(probe.os(), probe.home(), &|name| probe.env(name));
-        let mut detection = Detection {
-            config_paths: vec![mode.config_dir().join("config.yaml")],
-            ..Detection::default()
-        };
-        let Some(binary) = probe.which("goose") else {
-            return detection;
-        };
-        if let Some(output) = probe
-            .output(&binary, &["--version"], SMALL_OUTPUT)
-            .map(|o| o.text)
-        {
-            (detection.version, detection.version_raw) = parse_version(&output);
-        }
-        detection.installed = true;
-        detection.binary = Some(binary);
-        detection
+        detect_binary(probe, "goose", vec![mode.config_dir().join("config.yaml")])
     }
 
     fn protocols(&self) -> &'static [kenari_core::Protocol] {
@@ -180,7 +175,7 @@ impl Harness for Goose {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::ShadowHome]
+        &[Strategy::Env, Strategy::ShadowHome]
     }
 
     fn options(&self) -> OptionSchema {
@@ -207,31 +202,25 @@ impl Harness for Goose {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
+        guard_passthrough(META.name, cx.args, &GUARD)?;
         let headers = shared.attribution_headers(META.id, cx.detection);
         let mode = Mode::of(shared.os, shared.home, &|name| {
             shared.env(name).map(str::to_string)
         });
 
-        let all = listed(shared);
-        let usable: Vec<(&ModelSpec, Protocol)> = all
-            .iter()
-            .filter_map(|m| pick_protocol(m, &protocol_order(m)).map(|p| (*m, p)))
-            .collect();
-        let specs: Vec<&ModelSpec> = usable.iter().map(|(m, _)| *m).collect();
-        let (default, default_note) = default_model(
+        let selection = select(
             shared,
-            &specs,
-            META.id,
-            "it publishes only the Responses API, and Goose's custom providers do not select it",
-        )?;
-        let default_protocol = usable
-            .iter()
-            .find(|(m, _)| m.id == default.id)
-            .map(|(_, p)| *p)
-            .expect("the default came from the usable list");
+            META.name,
+            self.protocols(),
+            &|_| crate::gwmodel::CHAT_FIRST.to_vec(),
+            &[("model", shared.choices.model.as_deref())],
+        )?
+        .require_any(META.name)?;
+        let (default, default_protocol, default_note) = default_pick(shared, &selection, META.id)?;
 
         let of = |protocol: Protocol| -> Vec<&ModelSpec> {
-            usable
+            selection
+                .picked
                 .iter()
                 .filter(|(_, p)| *p == protocol)
                 .map(|(m, _)| *m)
@@ -263,7 +252,7 @@ impl Harness for Goose {
                 .iter()
                 .collect(),
                 content: ShadowContent::Replace {
-                    contents: serde_json::to_string_pretty(&provider).expect("plain JSON"),
+                    contents: pretty(&provider),
                 },
             });
         }
@@ -285,9 +274,17 @@ impl Harness for Goose {
         });
 
         let (effort, effort_note) = effort_level(shared, &EFFORTS, META.id);
-        let pin_note = effort
-            .as_deref()
-            .and_then(|level| unadvertised_effort(default, level));
+        let mut pin_note = None;
+        let effort = effort.filter(|level| match effort_use(default, level) {
+            EffortUse::Unsupported(n) => {
+                pin_note = Some(n);
+                false
+            }
+            used => {
+                pin_note = used.notice();
+                true
+            }
+        });
         let mut replaced = vec!["GOOSE_PROVIDER", "GOOSE_MODEL"];
         if let Some(level) = effort {
             plan.env_set
@@ -305,15 +302,11 @@ impl Harness for Goose {
         plan.notices.extend(effort_note);
         plan.notices.extend(pin_note);
 
-        let left_out = all.len() - usable.len();
-        if left_out > 0 {
-            plan.notices.push(notice(
-                NoticeLevel::Info,
-                format!(
-                    "{left_out} Kenari model(s) are not listed: they publish only the Responses API, which Goose's custom providers do not select"
-                ),
-            ));
-        }
+        plan.notices.extend(left_out_notice(
+            META.name,
+            &selection.left_out,
+            self.protocols(),
+        ));
         // Only the default Windows layout hides it: a `GOOSE_PATH_ROOT` of the user's
         // already has `.agents` inside it.
         if matches!(mode, Mode::PathRoot { .. })
@@ -329,7 +322,7 @@ impl Harness for Goose {
     }
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
-        let chat = cx.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
+        let chat = base_url(cx.gateway, Protocol::OpenAiChat);
         let steps = vec![
             "Run Goose through kenari: kenari goose. It adds a custom provider file (kenari, and kenari-messages for Claude models) to a mirror of your Goose config directory, with the key by reference (api_key_env KENARI_API_KEY), and starts Goose with GOOSE_PROVIDER and GOOSE_MODEL set. Your own config, sessions and extensions are unchanged.".to_string(),
             "Goose runs one provider at a time. kenari starts on kenari for most models and on kenari-messages when the default is one of Anthropic's models, so /model lists the models of that provider; the other is available through goose configure.".to_string(),
@@ -352,17 +345,6 @@ impl Harness for Goose {
     }
 }
 
-/// Chat Completions for everything, Messages for Anthropic's own models. Responses is not
-/// in the list: a custom provider selects it only through its base path, and a provider
-/// that does would send every model there.
-fn protocol_order(spec: &ModelSpec) -> Vec<Protocol> {
-    if anthropic_owned(spec) {
-        vec![Protocol::AnthropicMessages, Protocol::OpenAiChat]
-    } else {
-        vec![Protocol::OpenAiChat]
-    }
-}
-
 /// One `custom_providers/<name>.json` for `protocol`, listing exactly `models`
 /// (`dynamic_models: false`, so Goose does not add everything the gateway serves, image
 /// and video models included). The base URL is Goose's: `/v1` for the openai engine,
@@ -376,24 +358,20 @@ pub fn render_provider(
     models: &[&ModelSpec],
     headers: &[(String, String)],
 ) -> Value {
-    let (engine, style) = match protocol {
-        Protocol::AnthropicMessages => ("anthropic", UrlStyle::Root),
-        Protocol::OpenAiChat | Protocol::OpenAiResponses => ("openai", UrlStyle::V1),
+    let engine = match protocol {
+        Protocol::AnthropicMessages => "anthropic",
+        Protocol::OpenAiChat | Protocol::OpenAiResponses => "openai",
     };
     let mut provider = Map::new();
     provider.insert("name".into(), json!(name));
     provider.insert("engine".into(), json!(engine));
     provider.insert("display_name".into(), json!(display_name));
     provider.insert("api_key_env".into(), json!(KEY_ENV));
-    provider.insert("base_url".into(), json!(gateway.base_url(protocol, style)));
+    provider.insert("base_url".into(), json!(base_url(gateway, protocol)));
     provider.insert("requires_auth".into(), json!(true));
     provider.insert("supports_streaming".into(), json!(true));
     provider.insert("dynamic_models".into(), json!(false));
-    if !headers.is_empty() {
-        let map: Map<String, Value> = headers
-            .iter()
-            .map(|(name, value)| (name.clone(), json!(value)))
-            .collect();
+    if let Some(map) = header_map(headers) {
         provider.insert("headers".into(), Value::Object(map));
     }
     provider.insert(
@@ -410,17 +388,9 @@ pub fn render_model(spec: &ModelSpec) -> Value {
     if let Some(context) = spec.context {
         model.insert("context_limit".into(), json!(context));
     }
-    // The flag, or levels published when it is absent: either says the model reasons. A
-    // flag that says no wins, and unknown stays off, which is Goose's default.
-    let reasons = match spec.reasoning.supported {
-        Some(flag) => flag,
-        None => spec
-            .reasoning
-            .efforts
-            .as_ref()
-            .is_some_and(|e| !e.is_empty()),
-    };
-    if reasons {
+    // Either the flag or the levels say the model reasons, a flag that says no wins, and
+    // unknown stays off, which is Goose's default.
+    if reasons(spec) == Some(true) {
         model.insert("reasoning".into(), json!(true));
     }
     Value::Object(model)

@@ -36,7 +36,7 @@
 //! left to the guide.
 
 use kenari_core::endpoint::Gateway;
-use kenari_core::{Modality, ModelSpec, Protocol, UrlStyle};
+use kenari_core::{Modality, ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
@@ -46,11 +46,11 @@ use kenari_plan::{
     ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
-use crate::common::{notice, program};
+use crate::common::{guard_passthrough, notice, program, Guard};
 use crate::gwmodel::{
-    can_turn_off, detect_binary, effort_notice, efforts, has_effort, models_for_run,
-    no_model_notice, pick_protocol, pointer_token, probe_home, real_home, reasons, takes_images,
-    tool_notice, KEY_ENV, PROVIDER,
+    alias, base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort,
+    header_map, inert_for, left_out_notice, no_model_notice, pointer_token, probe_home,
+    provider_id, real_home, reasons, select, takes_images, tool_notice, CHAT_FIRST, KEY_ENV,
 };
 
 pub struct Kimi;
@@ -67,11 +67,13 @@ static META: Meta = Meta {
     alternative: None,
 };
 
-const SUPPORTED: [Protocol; 3] = [
-    Protocol::OpenAiChat,
-    Protocol::OpenAiResponses,
-    Protocol::AnthropicMessages,
-];
+/// R61. Kimi Code 2.1.1 (`apps/kimi-code/src/cli/commands.ts`, commander): no option of the
+/// root command names an endpoint, a key, a provider or a config file (`-m` picks among the
+/// aliases the config defines, which is the person's own choice). The `provider` and `login`
+/// subcommands write configuration, which the shadow home keeps from the real one.
+pub(crate) const GUARD: Guard = Guard::none(
+    "Kimi Code 2.1.1 cli/commands.ts: no root option sets an endpoint, key, provider or config file",
+);
 
 const HOME_VAR: &str = "KIMI_CODE_HOME";
 const HOME_DEFAULT: &str = ".kimi-code";
@@ -145,7 +147,15 @@ impl Harness for Kimi {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
-        let models = models_for_run(shared, "Kimi Code")?;
+        guard_passthrough(META.name, cx.args, &GUARD)?;
+        let selection = select(
+            shared,
+            META.name,
+            self.protocols(),
+            &|_| CHAT_FIRST.to_vec(),
+            &[("model", shared.choices.model.as_deref())],
+        )?
+        .require_any(META.name)?;
         let headers = shared.attribution_headers("kimi", cx.detection);
 
         let mut edits = Vec::new();
@@ -161,14 +171,8 @@ impl Harness for Kimi {
         }
 
         // Providers first, one per protocol in use, then the models.
-        let chosen: Vec<(&ModelSpec, Protocol)> = models
-            .iter()
-            .map(|spec| {
-                let protocol = pick_protocol(spec, &SUPPORTED).unwrap_or(Protocol::OpenAiChat);
-                (*spec, protocol)
-            })
-            .collect();
-        for protocol in SUPPORTED {
+        let chosen = &selection.picked;
+        for protocol in CHAT_FIRST {
             if chosen.iter().any(|(_, p)| *p == protocol) {
                 edits.push(Edit::Set {
                     pointer: format!("/providers/{}", provider_id(protocol)),
@@ -176,7 +180,7 @@ impl Harness for Kimi {
                 });
             }
         }
-        for (spec, protocol) in &chosen {
+        for (spec, protocol) in chosen {
             edits.push(Edit::Set {
                 pointer: format!("/models/{}", pointer_token(&alias(&spec.id))),
                 value: render_model(spec, *protocol),
@@ -191,10 +195,14 @@ impl Harness for Kimi {
                     value: json!(false),
                 });
             } else {
-                edits.push(Edit::Set {
-                    pointer: "/thinking/effort".into(),
-                    value: json!(level),
-                });
+                // A model that does not reason is sent no effort (the shared tri-state).
+                let used = shared.chosen_model().map(|model| effort_use(model, level));
+                if used.as_ref().is_none_or(|u| u.sent()) {
+                    edits.push(Edit::Set {
+                        pointer: "/thinking/effort".into(),
+                        value: json!(level),
+                    });
+                }
                 if !KIMI_EFFORTS.contains(&level) {
                     plan_notices.push(notice(
                         NoticeLevel::Warning,
@@ -203,8 +211,8 @@ impl Harness for Kimi {
                             KIMI_EFFORTS.join(", ")
                         ),
                     ));
-                } else if let Some(model) = shared.chosen_model() {
-                    plan_notices.extend(effort_notice(model, level));
+                } else {
+                    plan_notices.extend(used.and_then(|u| u.notice()));
                 }
             }
         }
@@ -224,6 +232,11 @@ impl Harness for Kimi {
             }],
         });
         plan.notices.extend(plan_notices);
+        plan.notices.extend(left_out_notice(
+            META.name,
+            &selection.left_out,
+            self.protocols(),
+        ));
         // A person's own `-m` still wins over `default_model`.
         plan.args
             .extend(cx.args.iter().map(|a| kenari_plan::Arg::Lit(a.clone())));
@@ -231,15 +244,9 @@ impl Harness for Kimi {
     }
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
-        let chat = cx.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
-        let messages = cx
-            .gateway
-            .base_url(Protocol::AnthropicMessages, UrlStyle::Root);
-        let model = cx
-            .choices
-            .model
-            .clone()
-            .unwrap_or_else(|| "glm-5-2".to_string());
+        let chat = base_url(cx.gateway, Protocol::OpenAiChat);
+        let messages = base_url(cx.gateway, Protocol::AnthropicMessages);
+        let model = guide_model(cx);
         Guide {
             steps: vec![
                 format!(
@@ -270,22 +277,6 @@ impl Harness for Kimi {
     }
 }
 
-/// The model alias Kimi's `-m` and `default_model` use: the id under a `kenari/` prefix,
-/// so Kenari's models never collide with the user's own and read as `kenari/<id>` in
-/// `/model`.
-fn alias(id: &str) -> String {
-    format!("{PROVIDER}/{id}")
-}
-
-/// The provider each protocol lives under.
-fn provider_id(protocol: Protocol) -> &'static str {
-    match protocol {
-        Protocol::OpenAiChat => "kenari",
-        Protocol::OpenAiResponses => "kenari-responses",
-        Protocol::AnthropicMessages => "kenari-anthropic",
-    }
-}
-
 fn provider_type(protocol: Protocol) -> &'static str {
     match protocol {
         Protocol::OpenAiChat => "openai",
@@ -294,29 +285,13 @@ fn provider_type(protocol: Protocol) -> &'static str {
     }
 }
 
-/// OpenAI clients append `/chat/completions` or `/responses` to a base that ends in
-/// `/v1`; Kimi's Anthropic client appends `/v1/messages` to the host root.
-fn url_style(protocol: Protocol) -> UrlStyle {
-    match protocol {
-        Protocol::OpenAiChat | Protocol::OpenAiResponses => UrlStyle::V1,
-        Protocol::AnthropicMessages => UrlStyle::Root,
-    }
-}
-
 /// One `[providers.<id>]` table. The key is the variable's name, never its value.
 fn render_provider(gateway: &Gateway, protocol: Protocol, headers: &[(String, String)]) -> Value {
     let mut table = Map::new();
     table.insert("type".into(), json!(provider_type(protocol)));
-    table.insert(
-        "base_url".into(),
-        json!(gateway.base_url(protocol, url_style(protocol))),
-    );
+    table.insert("base_url".into(), json!(base_url(gateway, protocol)));
     table.insert("api_key_env".into(), json!(KEY_ENV));
-    if !headers.is_empty() {
-        let map: Map<String, Value> = headers
-            .iter()
-            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
-            .collect();
+    if let Some(map) = header_map(headers) {
         table.insert("custom_headers".into(), Value::Object(map));
     }
     Value::Object(table)
@@ -337,7 +312,7 @@ pub(crate) fn render_model(spec: &ModelSpec, protocol: Protocol) -> Value {
     if let Some(output) = spec.max_output.filter(|o| *o > 0) {
         model.insert("max_output_size".into(), json!(output));
     }
-    if let Some(name) = &spec.name {
+    if let Some(name) = inert_for(META.id).name(spec) {
         model.insert("display_name".into(), json!(name));
     }
     let capabilities = capabilities(spec);

@@ -25,6 +25,7 @@ use kenari_plan::{
     PlanError, Probe, SharedCx, Strategy, Tier,
 };
 
+use crate::common::Guard;
 use crate::ocfamily::{self, Flavor};
 
 pub struct OpenCode;
@@ -41,12 +42,25 @@ static META: Meta = Meta {
     alternative: None,
 };
 
+/// R61. OpenCode 1.18.35 (`packages/opencode/src/cli/cmd/run.ts`, yargs): `--attach <url>`
+/// (and the `attach` subcommand) hands the session to a server that is already running, with
+/// its own configuration and environment, not the inline config and key the plan sets.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed:
+        "OpenCode 1.18.35 cli/cmd/run.ts and attach.ts (yargs): --attach and the attach subcommand",
+    flags: &["--attach"],
+    commands: &["attach"],
+    camel_case: true,
+    ..Guard::none("")
+};
+
 pub(crate) const FLAVOR: Flavor = Flavor {
     id: "opencode",
     name: "OpenCode",
     config_env: "OPENCODE_CONFIG_CONTENT",
     binaries: &["opencode"],
     config_dir: "opencode",
+    guard: &GUARD,
     config_files: &["opencode.json", "opencode.jsonc", "config.json"],
 };
 

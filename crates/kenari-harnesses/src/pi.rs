@@ -29,7 +29,7 @@
 //! models that publish it, Responses for models that only publish that.
 
 use kenari_core::endpoint::Gateway;
-use kenari_core::{ModelSpec, Protocol, UrlStyle};
+use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
@@ -39,11 +39,11 @@ use kenari_plan::{
     ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
-use crate::common::{notice, program};
+use crate::common::{guard_passthrough, notice, program, Guard};
 use crate::gwmodel::{
-    can_turn_off, detect_binary, effort_notice, efforts, has_effort, models_for_run,
-    no_model_notice, pick_protocol, probe_home, real_home, reasons, takes_images, tool_notice,
-    KEY_ENV, PROVIDER,
+    base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort,
+    header_map, inert_for, left_out_notice, no_model_notice, probe_home, real_home, reasons,
+    select, takes_images, tool_notice, Picked, CHAT_FIRST, KEY_ENV, PROVIDER,
 };
 
 pub struct Pi;
@@ -61,12 +61,15 @@ static META: Meta = Meta {
     alternative: None,
 };
 
-/// What Pi's `api` field calls each wire format. Pi implements all three.
-const SUPPORTED: [Protocol; 3] = [
-    Protocol::OpenAiChat,
-    Protocol::OpenAiResponses,
-    Protocol::AnthropicMessages,
-];
+/// R61. Pi 1.0.4 (`pi --help`): `--provider` picks the provider `--model` is looked up in
+/// (the plan passes `--provider kenari`; a later one would win) and `--api-key` is the key
+/// of that provider, beating the environment variable the generated `models.json` names.
+/// `--model` is left alone: a person who names another model gets it.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "Pi 1.0.4 `pi --help`: --provider and --api-key",
+    flags: &["--provider", "--api-key"],
+    ..Guard::none("")
+};
 
 /// The agent directory variable, and where it defaults to under the home directory.
 const HOME_VAR: &str = "PI_CODING_AGENT_DIR";
@@ -136,8 +139,16 @@ impl Harness for Pi {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
-        let models = models_for_run(shared, "Pi")?;
-        let provider = render_provider(shared, cx.detection, &models);
+        guard_passthrough(META.name, cx.args, &GUARD)?;
+        let selection = select(
+            shared,
+            META.name,
+            self.protocols(),
+            &|_| CHAT_FIRST.to_vec(),
+            &[("model", shared.choices.model.as_deref())],
+        )?
+        .require_any(META.name)?;
+        let provider = render_provider(shared, cx.detection, &selection.picked);
 
         let mut plan = LaunchPlan::new(program(cx.detection, "pi"))
             // The only place the key is named: `apiKey` in models.json says
@@ -167,8 +178,11 @@ impl Harness for Pi {
                 if let Some(effort) = &shared.choices.effort {
                     match pi_level(effort.as_str()) {
                         Some(level) => {
-                            plan = plan.args(["--thinking", level]);
-                            plan.notices.extend(effort_notice(model, effort.as_str()));
+                            let used = effort_use(model, effort.as_str());
+                            if used.sent() {
+                                plan = plan.args(["--thinking", level]);
+                            }
+                            plan.notices.extend(used.notice());
                         }
                         None => plan.notices.push(notice(
                             NoticeLevel::Warning,
@@ -192,6 +206,11 @@ impl Harness for Pi {
                 }
             }
         }
+        plan.notices.extend(left_out_notice(
+            META.name,
+            &selection.left_out,
+            self.protocols(),
+        ));
         // After ours, so a person's own `--model` or `--thinking` still wins (Pi reads
         // flags in order).
         plan.args
@@ -200,15 +219,9 @@ impl Harness for Pi {
     }
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
-        let chat = cx.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
-        let messages = cx
-            .gateway
-            .base_url(Protocol::AnthropicMessages, UrlStyle::Root);
-        let model = cx
-            .choices
-            .model
-            .clone()
-            .unwrap_or_else(|| "glm-5-2".to_string());
+        let chat = base_url(cx.gateway, Protocol::OpenAiChat);
+        let messages = base_url(cx.gateway, Protocol::AnthropicMessages);
+        let model = guide_model(cx);
         Guide {
             steps: vec![
                 format!(
@@ -242,18 +255,14 @@ fn pi_level(effort: &str) -> Option<&'static str> {
 
 /// The `kenari` provider of `models.json`: Chat Completions at `/v1` by default, with
 /// models that need another protocol saying so themselves.
-fn render_provider(shared: &SharedCx<'_>, detection: &Detection, models: &[&ModelSpec]) -> Value {
+fn render_provider(shared: &SharedCx<'_>, detection: &Detection, models: &[Picked<'_>]) -> Value {
     let mut provider = Map::new();
     provider.insert("name".into(), json!("Kenari"));
     provider.insert("baseUrl".into(), json!(default_base(shared.gateway)));
     provider.insert("api".into(), json!(api_name(Protocol::OpenAiChat)));
     provider.insert("apiKey".into(), json!(format!("${KEY_ENV}")));
-    let headers: Map<String, Value> = shared
-        .attribution_headers("pi", detection)
-        .into_iter()
-        .map(|(name, value)| (name, Value::String(value)))
-        .collect();
-    if !headers.is_empty() {
+    let headers = shared.attribution_headers("pi", detection);
+    if let Some(headers) = header_map(&headers) {
         provider.insert("headers".into(), Value::Object(headers));
     }
     provider.insert(
@@ -261,12 +270,7 @@ fn render_provider(shared: &SharedCx<'_>, detection: &Detection, models: &[&Mode
         Value::Array(
             models
                 .iter()
-                .map(|spec| {
-                    // A model none of Pi's protocols reach cannot happen with a chat
-                    // catalog; Chat is the fallback that makes the failure the gateway's.
-                    let protocol = pick_protocol(spec, &SUPPORTED).unwrap_or(Protocol::OpenAiChat);
-                    render_model(shared.gateway, spec, protocol)
-                })
+                .map(|(spec, protocol)| render_model(shared.gateway, spec, *protocol))
                 .collect(),
         ),
     );
@@ -274,7 +278,7 @@ fn render_provider(shared: &SharedCx<'_>, detection: &Detection, models: &[&Mode
 }
 
 fn default_base(gateway: &Gateway) -> String {
-    gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1)
+    base_url(gateway, Protocol::OpenAiChat)
 }
 
 fn api_name(protocol: Protocol) -> &'static str {
@@ -285,27 +289,18 @@ fn api_name(protocol: Protocol) -> &'static str {
     }
 }
 
-/// How Pi wants each protocol's base URL: the OpenAI ones with `/v1`, Anthropic's
-/// without (Pi hands the URL to the Anthropic SDK, which adds `/v1/messages`).
-fn url_style(protocol: Protocol) -> UrlStyle {
-    match protocol {
-        Protocol::OpenAiChat | Protocol::OpenAiResponses => UrlStyle::V1,
-        Protocol::AnthropicMessages => UrlStyle::Root,
-    }
-}
-
 /// One `ModelSpec` as a Pi `models.json` model. `protocol` is the one the module chose;
 /// `api` and `baseUrl` are written only when they differ from the provider's.
 pub(crate) fn render_model(gateway: &Gateway, spec: &ModelSpec, protocol: Protocol) -> Value {
     let mut model = Map::new();
     model.insert("id".into(), json!(spec.id));
-    if let Some(name) = &spec.name {
+    if let Some(name) = inert_for(META.id).name(spec) {
         model.insert("name".into(), json!(name));
     }
     if protocol != Protocol::OpenAiChat {
         model.insert("api".into(), json!(api_name(protocol)));
     }
-    let base = gateway.base_url(protocol, url_style(protocol));
+    let base = base_url(gateway, protocol);
     if base != default_base(gateway) {
         model.insert("baseUrl".into(), json!(base));
     }

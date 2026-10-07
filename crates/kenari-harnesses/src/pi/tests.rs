@@ -295,12 +295,12 @@ fn a_chosen_model_outside_the_preset_is_still_rendered_and_a_toolless_one_is_war
 #[test]
 fn nothing_to_render_is_an_error_with_the_remedy() {
     let err = launch_err(&World::new(catalog("empty")));
-    assert!(err.contains("no Kenari models to give Pi"), "{err}");
+    assert!(err.contains("no Kenari model is available for Pi"), "{err}");
     assert!(err.contains("kenari models"), "{err}");
-    // The sparse catalog has no `endpoints`, so no model is a chat model and the
-    // default preset keeps none.
-    let err = launch_err(&world("sparse"));
-    assert!(err.contains("no Kenari models to give Pi"), "{err}");
+    // The bare catalog has no `endpoints`, so no model is a chat model and no preset
+    // keeps one.
+    let err = launch_err(&world("bare"));
+    assert!(err.contains("no Kenari model is available for Pi"), "{err}");
 }
 
 #[test]

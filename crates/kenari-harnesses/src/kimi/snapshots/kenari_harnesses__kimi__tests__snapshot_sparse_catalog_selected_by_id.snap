@@ -64,18 +64,6 @@ expression: launch(&w)
                     "tool_use"
                   ]
                 }
-              },
-              {
-                "op": "set",
-                "pointer": "/models/kenari~1mystery",
-                "value": {
-                  "provider": "kenari",
-                  "model": "mystery",
-                  "max_context_size": 131072,
-                  "capabilities": [
-                    "tool_use"
-                  ]
-                }
               }
             ]
           }

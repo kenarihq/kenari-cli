@@ -42,16 +42,6 @@ expression: "view(&launch(&w, &[]))"
             "extraHeaders": {
               "X-Kenari-Client": "kenari/0.1.0 droid"
             }
-          },
-          {
-            "model": "mystery",
-            "displayName": "Kenari mystery",
-            "baseUrl": "https://kenari.id/v1",
-            "apiKey": "${KENARI_API_KEY}",
-            "provider": "generic-chat-completion-api",
-            "extraHeaders": {
-              "X-Kenari-Client": "kenari/0.1.0 droid"
-            }
           }
         ]
       }

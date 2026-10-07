@@ -63,9 +63,6 @@ expression: "view(&launch(&w, &[]))"
               "models": [
                 {
                   "name": "glm-5-2"
-                },
-                {
-                  "name": "mystery"
                 }
               ]
             }

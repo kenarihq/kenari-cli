@@ -74,16 +74,6 @@ expression: launch(&w)
                         "supportsDeveloperRole": false,
                         "supportsStore": false
                       }
-                    },
-                    {
-                      "id": "mystery",
-                      "input": [
-                        "text"
-                      ],
-                      "compat": {
-                        "supportsDeveloperRole": false,
-                        "supportsStore": false
-                      }
                     }
                   ]
                 }

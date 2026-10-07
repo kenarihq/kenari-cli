@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use kenari_core::endpoint::Gateway;
 use kenari_core::Effort;
-use kenari_plan::{Depth, EnvValue, Harness, KEY_PLACEHOLDER};
+use kenari_plan::{Depth, EnvValue, Harness, NoticeLevel, KEY_PLACEHOLDER};
 use serde_json::{json, Value};
 
 use super::*;
@@ -85,10 +85,14 @@ fn the_tested_range_is_the_release_the_module_was_smoked_against() {
 }
 
 #[test]
-fn meta_says_active_tier_one_and_the_strategy_is_env() {
+fn meta_says_active_tier_one_and_the_strategies_are_env_flags_and_overlay() {
     assert_eq!(META.lifecycle, Lifecycle::Active);
     assert_eq!(META.tier, Tier::One);
-    assert_eq!(Cline.strategies(None), [Strategy::Env].as_slice());
+    // Env for the settings path, Flags for `-P` and `-m`, Overlay for the settings file (R68).
+    assert_eq!(
+        Cline.strategies(None),
+        [Strategy::Env, Strategy::Flags, Strategy::Overlay].as_slice()
+    );
 }
 
 // R43
@@ -135,7 +139,10 @@ fn a_model_outside_the_catalog_or_over_another_protocol_is_refused() {
         .launch(&Cline, &[])
         .unwrap_err()
         .to_string();
-    assert!(err.contains("not served over OpenAI Chat"), "{err}");
+    assert!(
+        err.contains("model `gpt-image-2` cannot be used with Cline CLI: it is not a chat model"),
+        "{err}"
+    );
 }
 
 #[test]

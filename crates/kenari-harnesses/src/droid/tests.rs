@@ -9,7 +9,7 @@ use kenari_plan::{Arg, Depth, Harness, LaunchCx, NoticeLevel, Program};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::direct::testing::{assert_key_discipline, view};
+use crate::gwmodel::testing::{assert_key_discipline, view};
 use crate::testkit::{
     all_notice_text, catalog, render_args, render_env, FakeProbe, World, RUN_DIR,
 };
@@ -87,7 +87,11 @@ fn the_tested_range_is_the_release_the_module_ran_against_and_stops_below_the_ne
     assert!(range.matches(&"0.235.9".parse().unwrap()));
     assert!(!range.matches(&"0.236.0".parse().unwrap()));
     assert!(!range.matches(&"0.234.9".parse().unwrap()));
-    assert_eq!(Droid.strategies(None), [Strategy::Overlay]);
+    // Env for the key, Flags for `--settings`, Overlay for the settings file (R68).
+    assert_eq!(
+        Droid.strategies(None),
+        [Strategy::Env, Strategy::Flags, Strategy::Overlay]
+    );
 }
 
 #[test]
@@ -176,16 +180,16 @@ fn a_model_missing_from_the_catalog_or_the_catalog_itself_is_refused_by_name() {
     let w = with_model("rich", "nope");
     let err = w.launch(&Droid, &[]).unwrap_err().to_string();
     assert!(
-        err.contains("\"kenari/nope\" is not in the Kenari catalog"),
+        err.contains("model `nope` is not in Kenari's catalog. Run: kenari models"),
         "{err}"
     );
-    // The agentic preset selects nothing from the sparse catalog (no `endpoints`).
-    let err = World::new(catalog("sparse"))
+    // The agentic preset selects nothing from the bare catalog (no `endpoints`).
+    let err = World::new(catalog("bare"))
         .launch(&Droid, &[])
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("no Kenari model is available for droid"),
+        err.contains("no Kenari model is available for Factory Droid"),
         "{err}"
     );
     let err = World::new(Vec::new())
@@ -384,13 +388,15 @@ fn anthropic_models_go_over_messages_openai_models_over_responses_the_rest_over_
 }
 
 #[test]
-fn a_model_that_published_no_protocols_is_chat() {
-    // The sparse catalog's models have no endpoints, so they are only listed when asked
-    // for by id, and then speak Chat Completions.
+fn a_chat_model_that_published_no_protocols_is_chat_and_one_without_a_chat_endpoint_is_not_listed()
+{
+    // `glm-5-2` is a chat model that published nothing else: the catalog infers its
+    // protocols and Droid gets Chat Completions. `mystery` has no chat endpoint, so it is
+    // never offered, even by id (R62).
     let mut w = with_model("sparse", "glm-5-2");
     w.choices.preset = Preset::Ids(vec!["glm-5-2".into(), "mystery".into()]);
     let m = models(&launch(&w, &[]));
-    assert_eq!(m.len(), 2);
+    assert_eq!(m.len(), 1);
     for e in &m {
         assert_eq!(e["provider"], "generic-chat-completion-api");
         assert_eq!(e["baseUrl"], "https://kenari.id/v1");
@@ -410,7 +416,11 @@ fn effort_becomes_reasoning_effort_and_an_unknown_level_is_dropped_with_a_warnin
     w.choices.effort = Some(Effort("minimal".into()));
     let plan = launch(&w, &[]);
     assert_eq!(settings(&plan)["reasoningEffort"], "minimal");
-    assert!(all_notice_text(&plan).contains("does not advertise effort minimal"));
+    assert!(
+        all_notice_text(&plan).contains("does not advertise minimal, only"),
+        "{}",
+        all_notice_text(&plan)
+    );
 
     w.choices.effort = Some(Effort("turbo".into()));
     let plan = launch(&w, &[]);

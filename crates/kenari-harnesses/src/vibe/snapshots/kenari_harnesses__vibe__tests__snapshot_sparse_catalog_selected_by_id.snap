@@ -62,16 +62,6 @@ expression: launch(&w)
                 }
               },
               {
-                "op": "upsert",
-                "pointer": "/models",
-                "key": "alias",
-                "value": {
-                  "name": "mystery",
-                  "provider": "kenari",
-                  "alias": "kenari/mystery"
-                }
-              },
-              {
                 "op": "set",
                 "pointer": "/active_model",
                 "value": "kenari/glm-5-2"

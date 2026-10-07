@@ -22,23 +22,40 @@ const RICH: &str = include_str!("../../kenari-core/fixtures/catalog/rich.json");
 const SPARSE: &str = include_str!("../../kenari-core/fixtures/catalog/sparse.json");
 const LIVE: &str = include_str!("../../kenari-core/fixtures/catalog/live-2026-10-07.json");
 
-/// `rich`, `sparse`, `live` or `empty`, from the shared catalog fixtures.
+/// `rich`, `sparse`, `bare`, `live` or `empty`, from the shared catalog fixtures.
+///
+/// `bare` is the sparse fixture as published: ids and nothing else, so no chat endpoint,
+/// which makes every entry a model no harness may be given (R62). `sparse` is the same
+/// with `glm-5-2` a chat model that publishes nothing more, which is what the tri-state
+/// tests are about: no context, no modalities, no reasoning, and the protocols the
+/// catalog parser infers for a chat model without the field. `mystery` stays as
+/// published, a model that is not offered.
 pub fn catalog(name: &str) -> Vec<ModelSpec> {
     let text = match name {
         "rich" => RICH,
-        "sparse" => SPARSE,
+        "sparse" | "bare" => SPARSE,
         "live" => LIVE,
         "empty" => return Vec::new(),
         other => panic!("no catalog fixture named {other}"),
     };
-    let body: Value = serde_json::from_str(text).expect("fixture is JSON");
+    let mut body: Value = serde_json::from_str(text).expect("fixture is JSON");
+    if name == "sparse" {
+        for model in body["data"].as_array_mut().expect("a data list") {
+            if model["id"] == "glm-5-2" {
+                model["endpoints"] = json!(["chat"]);
+            }
+        }
+    }
     parse_models_response(&body).expect("fixture is a catalog")
 }
 
-/// A model with only the fields a test cares about.
+/// A model with only the fields a test cares about: a chat model, with the protocols the
+/// catalog parser infers for one that publishes none.
 pub fn model(id: &str, efforts: Option<&[&str]>) -> ModelSpec {
     let mut spec: ModelSpec =
         serde_json::from_value(json!({"id": id, "endpoints": ["chat"]})).expect("a model");
+    spec.protocols = kenari_core::catalog::infer_protocols(&spec);
+    spec.protocols_inferred = true;
     spec.reasoning.efforts =
         efforts.map(|list| list.iter().map(|e| Effort((*e).to_string())).collect());
     spec

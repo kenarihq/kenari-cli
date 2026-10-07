@@ -397,7 +397,7 @@ fn a_model_the_gateway_does_not_list_is_refused_by_name() {
         w.choices.model = Some("nope".into());
         let err = launch(&w, harness, &[]).unwrap_err().to_string();
         assert!(
-            err.contains("\"nope\" is not in Kenari's model list"),
+            err.contains("model `nope` is not in Kenari's catalog"),
             "{err}"
         );
         assert!(err.contains("kenari models"), "{err}");

@@ -51,8 +51,7 @@ expression: view(&launch(&w))
   "crushrc_appended": [
     "# Kenari, added by `kenari crush` for this session. Not saved anywhere.",
     "provider add kenari --type openai-compat --name Kenari --base-url https://kenari.id/v1 --api-key \"$KENARI_API_KEY\" --discover-models false --extra-header X-Kenari-Client 'kenari/0.1.0 crush'",
-    "model add kenari/glm-5-2 --name glm-5-2 --default-max-tokens 32000",
-    "model add kenari/mystery --name mystery --default-max-tokens 32000"
+    "model add kenari/glm-5-2 --name glm-5-2 --default-max-tokens 32000"
   ],
   "notices": [
     {

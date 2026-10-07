@@ -70,10 +70,14 @@ use semver::{Version, VersionReq};
 use kenari_plan::{
     Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
     NoticeLevel, Part, PlanError, Probe, ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx,
-    Strategy, TempId, Tier, SMALL_OUTPUT,
+    Strategy, TempId, Tier,
 };
 
-use crate::common::{notice, override_notice, parse_version, program, put};
+use crate::common::{guard_passthrough, notice, override_notice, program, put, Guard};
+use crate::gwmodel::{
+    detect_binary, effort_use, inert_for, left_out_notice, reasons, select, Selection, CHAT_FIRST,
+    KEY_ENV,
+};
 
 pub struct Crush;
 
@@ -100,6 +104,17 @@ const DATA_ANCHOR: TempId = TempId("crush-data");
 /// turn, whatever the model could produce at most. OpenCode's own default is the same number.
 const MAX_TOKENS_CAP: u64 = 32_000;
 
+/// R61. Crush 0.97.1 (`internal/cmd/root.go`, cobra): `-D`/`--data-dir` replaces the data
+/// directory the plan points `CRUSH_GLOBAL_DATA` at, which is where the session's own
+/// isolation of a stale model pick lives; `-H`/`--host` connects to a Crush server that was
+/// started earlier, with its environment and providers, not this session's.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed:
+        "Crush 0.97.1 internal/cmd/root.go (cobra persistent flags): --data-dir/-D, --host/-H",
+    flags: &["--data-dir", "-D", "--host", "-H"],
+    ..Guard::none("")
+};
+
 /// The wire a model uses in Crush.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wire {
@@ -116,19 +131,12 @@ impl Wire {
     }
 }
 
-/// Messages for Anthropic-owned models that speak it (native thinking, prompt caching), Chat
-/// for the rest. None for a model Crush cannot use: one that speaks only Responses.
-fn wire_for(spec: &ModelSpec) -> Option<Wire> {
-    let has = |p| spec.protocols.contains(&p);
-    let anthropic = spec.owned_by.as_deref() == Some("anthropic");
-    if anthropic && has(Protocol::AnthropicMessages) {
-        Some(Wire::Messages)
-    } else if has(Protocol::OpenAiChat) || spec.protocols.is_empty() {
-        Some(Wire::Chat)
-    } else if has(Protocol::AnthropicMessages) {
-        Some(Wire::Messages)
-    } else {
-        None
+impl Wire {
+    fn of(protocol: Protocol) -> Wire {
+        match protocol {
+            Protocol::AnthropicMessages => Wire::Messages,
+            Protocol::OpenAiChat | Protocol::OpenAiResponses => Wire::Chat,
+        }
     }
 }
 
@@ -163,22 +171,11 @@ impl Harness for Crush {
             probe.env("XDG_CONFIG_HOME").as_deref(),
             probe.home(),
         );
-        let mut detection = Detection {
-            config_paths: vec![dir.join("crushrc"), dir.join("crush.json")],
-            ..Detection::default()
-        };
-        let Some(binary) = probe.which("crush") else {
-            return detection;
-        };
-        if let Some(output) = probe
-            .output(&binary, &["--version"], SMALL_OUTPUT)
-            .map(|o| o.text)
-        {
-            (detection.version, detection.version_raw) = parse_version(&output);
-        }
-        detection.installed = true;
-        detection.binary = Some(binary);
-        detection
+        detect_binary(
+            probe,
+            "crush",
+            vec![dir.join("crushrc"), dir.join("crush.json")],
+        )
     }
 
     fn protocols(&self) -> &'static [kenari_core::Protocol] {
@@ -195,63 +192,38 @@ impl Harness for Crush {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::ShadowHome]
+        // Env for the key, Overlay for the temp file that names the data directory,
+        // ShadowHome for the config directory.
+        &[Strategy::Env, Strategy::Overlay, Strategy::ShadowHome]
     }
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
         let mut notices = Vec::new();
 
-        let mut models = shared.models();
-        let mut skipped = Vec::new();
-        models.retain(|m| match wire_for(m) {
-            Some(_) => true,
-            None => {
-                skipped.push(m.id.as_str());
-                false
-            }
-        });
-        for (what, id) in [
-            ("model", shared.choices.model.as_deref()),
-            ("small_model", shared.choices.small_model.as_deref()),
-        ] {
-            let Some(id) = id else { continue };
-            if models.iter().any(|m| m.id == id) {
-                continue;
-            }
-            match shared.model(id) {
-                Some(spec) if wire_for(spec).is_some() => models.push(spec),
-                Some(_) => {
-                    return Err(PlanError::Invalid(format!(
-                        "Crush {what} \"{id}\" speaks only the Responses API, which Crush cannot use through Kenari. Choose another model: kenari models --harness crush"
-                    )))
-                }
-                None => {
-                    return Err(PlanError::Invalid(format!(
-                        "Crush {what} \"{id}\" is not in Kenari's model list. Run: kenari models"
-                    )))
-                }
-            }
-        }
-        if !skipped.is_empty() {
-            notices.push(notice(
-                NoticeLevel::Info,
-                format!(
-                    "{} Kenari model{} left out: {} only {} the Responses API, which Crush cannot use through Kenari.",
-                    skipped.len(),
-                    if skipped.len() == 1 { "" } else { "s" },
-                    skipped.join(", "),
-                    if skipped.len() == 1 { "speaks" } else { "speak" },
-                ),
-            ));
-        }
-        if models.is_empty() {
+        guard_passthrough(META.name, cx.args, &GUARD)?;
+        let selection = select(
+            shared,
+            META.name,
+            self.protocols(),
+            &|_| CHAT_FIRST.to_vec(),
+            &[
+                ("model", shared.choices.model.as_deref()),
+                ("small model", shared.choices.small_model.as_deref()),
+            ],
+        )?;
+        notices.extend(left_out_notice(
+            META.name,
+            &selection.left_out,
+            self.protocols(),
+        ));
+        if selection.picked.is_empty() {
             return Err(PlanError::Invalid(
                 "Kenari's model list has no model Crush can use. Run: kenari models".into(),
             ));
         }
 
-        let rc = crushrc(cx, &models, &mut notices)?;
+        let rc = crushrc(cx, &selection, &mut notices)?;
 
         let real = config_dir(
             shared.env("CRUSH_GLOBAL_CONFIG"),
@@ -273,7 +245,7 @@ impl Harness for Crush {
             "crush-data",
             "kenari: this file only names the directory next to it, crush-data.d, which is this session's Crush data directory (CRUSH_GLOBAL_DATA). It is removed with the session.\n",
         );
-        put(&mut plan, "KENARI_API_KEY", EnvValue::Key);
+        put(&mut plan, KEY_ENV, EnvValue::Key);
         put(
             &mut plan,
             "CRUSH_GLOBAL_CONFIG",
@@ -351,7 +323,7 @@ fn config_dir(own: Option<&str>, xdg: Option<&str>, home: &Path) -> PathBuf {
 /// The commands appended to the user's crushrc.
 fn crushrc(
     cx: &LaunchCx<'_>,
-    models: &[&ModelSpec],
+    selection: &Selection<'_>,
     notices: &mut Vec<kenari_plan::Notice>,
 ) -> Result<String, PlanError> {
     let shared = &cx.shared;
@@ -366,9 +338,11 @@ fn crushrc(
     let mut rc =
         String::from("# Kenari, added by `kenari crush` for this session. Not saved anywhere.\n");
     for wire in [Wire::Chat, Wire::Messages] {
-        let of_wire: Vec<&&ModelSpec> = models
+        let of_wire: Vec<&ModelSpec> = selection
+            .picked
             .iter()
-            .filter(|m| wire_for(m) == Some(wire))
+            .filter(|(_, p)| Wire::of(*p) == wire)
+            .map(|(m, _)| *m)
             .collect();
         if of_wire.is_empty() {
             continue;
@@ -409,41 +383,25 @@ fn crushrc(
     ] {
         let Some(id) = id else { continue };
         let spec = shared.model(id).expect("selection checked the id");
-        let wire = wire_for(spec).expect("selection checked the wire");
+        let wire = Wire::of(
+            selection
+                .protocol_of(id)
+                .expect("selection checked the model"),
+        );
         let mut line = format!("model {slot} {}/{}", wire.provider(), sq(id));
         if let Some(effort) = pin {
-            match spec.reasoning.efforts.as_ref() {
-                Some(list) if list.is_empty() => notices.push(notice(
-                    NoticeLevel::Warning,
-                    format!(
-                        "{id} advertises no reasoning levels, so the effort \"{}\" is not sent.",
-                        effort.as_str()
-                    ),
-                )),
-                advertised => {
-                    if let Some(list) = advertised.filter(|l| !l.contains(effort)) {
-                        notices.push(notice(
-                            NoticeLevel::Warning,
-                            format!(
-                                "{id} does not advertise {}, only {}, so the gateway adjusts it.",
-                                effort.as_str(),
-                                list.iter()
-                                    .map(|e| e.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                        ));
-                    }
-                    // Crush's crushrc has no flag for reasoning levels, so Crush would not
-                    // send an effort by itself; provider options reach the request as-is.
-                    let key = match wire {
-                        Wire::Chat => "reasoning_effort",
-                        Wire::Messages => "effort",
-                    };
-                    let json = serde_json::json!({ key: effort.as_str() }).to_string();
-                    line.push_str(&format!(" --provider-options {}", sq(&json)));
-                }
+            let used = effort_use(spec, effort.as_str());
+            if used.sent() {
+                // Crush's crushrc has no flag for reasoning levels, so Crush would not
+                // send an effort by itself; provider options reach the request as-is.
+                let key = match wire {
+                    Wire::Chat => "reasoning_effort",
+                    Wire::Messages => "effort",
+                };
+                let json = serde_json::json!({ key: effort.as_str() }).to_string();
+                line.push_str(&format!(" --provider-options {}", sq(&json)));
             }
+            notices.extend(used.notice());
         }
         line.push('\n');
         rc.push_str(&line);
@@ -457,7 +415,7 @@ fn model_add(spec: &ModelSpec, wire: Wire) -> String {
         "model add {}/{} --name {}",
         wire.provider(),
         sq(&spec.id),
-        sq(spec.display_name())
+        sq(&inert_for(META.id).display(spec))
     );
     if let Some(context) = spec.context {
         line.push_str(&format!(" --context-window {context}"));
@@ -474,13 +432,7 @@ fn model_add(spec: &ModelSpec, wire: Wire) -> String {
     if let Some(max) = max {
         line.push_str(&format!(" --default-max-tokens {max}"));
     }
-    let reasoning = spec.reasoning.supported.or_else(|| {
-        spec.reasoning
-            .efforts
-            .as_ref()
-            .filter(|e| !e.is_empty())
-            .map(|_| true)
-    });
+    let reasoning = reasons(spec);
     if let Some(reasoning) = reasoning {
         line.push_str(&format!(" --can-reason {reasoning}"));
     }

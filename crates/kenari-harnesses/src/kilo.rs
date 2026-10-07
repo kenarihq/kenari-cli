@@ -21,6 +21,7 @@ use kenari_plan::{
     PlanError, Probe, SharedCx, Strategy, Tier,
 };
 
+use crate::common::Guard;
 use crate::ocfamily::{self, Flavor};
 
 pub struct Kilo;
@@ -37,12 +38,24 @@ static META: Meta = Meta {
     alternative: None,
 };
 
+/// R61. Kilo 7.8.3 (`packages/opencode/src/cli/cmd/run.ts`, yargs): `--attach <url>`
+/// (and the `attach` subcommand) hands the session to a server that is already running, with
+/// its own configuration and environment, not the inline config and key the plan sets.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "Kilo 7.8.3 cli/cmd/run.ts and attach.ts (yargs): --attach and the attach subcommand",
+    flags: &["--attach"],
+    commands: &["attach"],
+    camel_case: true,
+    ..Guard::none("")
+};
+
 pub(crate) const FLAVOR: Flavor = Flavor {
     id: "kilo",
     name: "Kilo",
     config_env: "KILO_CONFIG_CONTENT",
     binaries: &["kilo", "kilocode"],
     config_dir: "kilo",
+    guard: &GUARD,
     config_files: &["kilo.jsonc", "kilo.json", "config.json"],
 };
 

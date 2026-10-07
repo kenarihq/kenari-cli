@@ -126,9 +126,11 @@ fn the_module_identifies_itself() {
     let meta = Crush.meta();
     assert_eq!((meta.id, meta.name), ("crush", "Crush"));
     assert_eq!(meta.tier, kenari_plan::Tier::One);
+    // Env for the key, Overlay for the temp file that names the data directory,
+    // ShadowHome for the config directory (R68).
     assert_eq!(
         Crush.strategies(None),
-        &[Strategy::Env, Strategy::ShadowHome]
+        &[Strategy::Env, Strategy::Overlay, Strategy::ShadowHome]
     );
     assert!(Crush.strategies(None).iter().all(|s| s.is_launch()));
 }
@@ -467,7 +469,8 @@ fn the_per_request_token_default_is_capped_and_never_left_unset() {
 
 #[test]
 fn the_wire_follows_the_owner_and_the_protocols() {
-    let wire = |v: Value| wire_for(&spec(v));
+    let order = [Protocol::OpenAiChat, Protocol::AnthropicMessages];
+    let wire = |v: Value| crate::gwmodel::pick_protocol(&spec(v), &order).map(Wire::of);
     let all = json!(["anthropic-messages", "open-ai-chat", "open-ai-responses"]);
     assert_eq!(
         wire(json!({"id": "c", "owned_by": "anthropic", "protocols": all})),
@@ -485,7 +488,22 @@ fn the_wire_follows_the_owner_and_the_protocols() {
         wire(json!({"id": "m", "protocols": ["anthropic-messages"]})),
         Some(Wire::Messages)
     );
-    assert_eq!(wire(json!({"id": "x"})), Some(Wire::Chat));
+    // Published nothing: the catalog infers the protocols of a chat model, and Crush gets
+    // Chat; a model with no chat endpoint, or whose list is empty, gets nothing (R62).
+    let inferred = |mut m: ModelSpec| {
+        m.protocols = kenari_core::catalog::infer_protocols(&m);
+        m
+    };
+    assert_eq!(
+        crate::gwmodel::pick_protocol(&inferred(spec(json!({"id": "x"}))), &order).map(Wire::of),
+        Some(Wire::Chat)
+    );
+    assert_eq!(wire(json!({"id": "x"})), None);
+    assert_eq!(wire(json!({"id": "x", "protocols": []})), None);
+    assert_eq!(
+        wire(json!({"id": "x", "endpoints": ["images"], "protocols": ["open-ai-chat"]})),
+        None
+    );
     // Crush's `openai` type picks Responses by model id, not by what the gateway offers.
     assert_eq!(
         wire(json!({"id": "r", "protocols": ["open-ai-responses"]})),
@@ -504,13 +522,21 @@ fn a_model_that_speaks_only_responses_is_left_out_and_counted() {
     let plan = launch(&w);
     let models = model_lines(&rc(&plan));
     assert_eq!(models.len(), 1);
-    assert!(all_notice_text(&plan)
-        .contains("2 Kenari models left out: r1, r2 only speak the Responses API"));
+    assert!(
+        all_notice_text(&plan).contains(
+            "2 Kenari models left out: r1, r2 offer no protocol Crush speaks (openai-chat or anthropic-messages)"
+        ),
+        "{}",
+        all_notice_text(&plan)
+    );
     // Picked by name, it is an error that says what to do.
     w.choices.model = Some("r1".into());
     let err = w.launch(&Crush, &[]).unwrap_err().to_string();
-    assert!(err.contains("speaks only the Responses API"), "{err}");
-    assert!(err.contains("kenari models --harness crush"), "{err}");
+    assert!(
+        err.contains("model `r1` cannot be used with Crush: it is served over openai-responses, and Crush speaks openai-chat or anthropic-messages"),
+        "{err}"
+    );
+    assert!(err.contains("Choose another model: kenari models"), "{err}");
 }
 
 #[test]
@@ -524,7 +550,7 @@ fn nothing_usable_is_an_error_and_an_unknown_model_is_named() {
     w.choices.small_model = Some("nope".into());
     let err = w.launch(&Crush, &[]).unwrap_err().to_string();
     assert!(
-        err.contains("small_model \"nope\" is not in Kenari's model list"),
+        err.contains("small model `nope` is not in Kenari's catalog. Run: kenari models"),
         "{err}"
     );
 }
@@ -675,9 +701,12 @@ fn a_hostile_model_name_stays_one_argument() {
         let commands: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
         assert_eq!(commands.len(), 2, "{name:?}: {commands:?}");
         let line = words(commands[1]);
+        // The shell's own syntax is dropped from the name before it is quoted (R59), and a
+        // control character is a space.
         let expected: String = name
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
+            .filter(|c| !matches!(c, '$' | '`' | '\\'))
             .collect::<String>()
             .trim()
             .to_string();

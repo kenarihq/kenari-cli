@@ -10,7 +10,7 @@ use kenari_plan::{Depth, Harness, LaunchCx, Program};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::direct::testing::{assert_key_discipline, view};
+use crate::gwmodel::testing::{assert_key_discipline, view};
 use crate::testkit::{all_notice_text, catalog, FakeProbe, World};
 
 fn specs(values: Vec<Value>) -> Vec<ModelSpec> {
@@ -187,7 +187,11 @@ fn the_tested_range_is_the_release_the_module_ran_against_and_stops_below_the_ne
     assert!(range.matches(&"1.53.9".parse().unwrap()));
     assert!(!range.matches(&"1.54.0".parse().unwrap()));
     assert!(!range.matches(&"1.52.9".parse().unwrap()));
-    assert_eq!(Goose.strategies(None), [Strategy::ShadowHome]);
+    // Env for the key and the provider variables, ShadowHome for the config (R68).
+    assert_eq!(
+        Goose.strategies(None),
+        [Strategy::Env, Strategy::ShadowHome]
+    );
 }
 
 // ---- the plan ----
@@ -305,13 +309,19 @@ fn responses_only_models_are_left_out_with_a_note_and_refused_as_the_default() {
         listed.contains("\"g\"") && !listed.contains("\"r\""),
         "{listed}"
     );
-    assert!(all_notice_text(&plan).contains("1 Kenari model(s) are not listed"));
+    assert!(
+        all_notice_text(&plan).contains(
+            "1 Kenari model left out: r offers no protocol Goose speaks (openai-chat or anthropic-messages)"
+        ),
+        "{}",
+        all_notice_text(&plan)
+    );
 
     let mut w = w;
     w.choices.model = Some("r".into());
     let err = w.launch(&Goose, &[]).unwrap_err().to_string();
     assert!(
-        err.contains("\"kenari/r\" cannot be used with goose"),
+        err.contains("model `r` cannot be used with Goose: it is served over openai-responses, and Goose speaks openai-chat or anthropic-messages"),
         "{err}"
     );
 }
@@ -324,19 +334,19 @@ fn without_a_chosen_model_the_first_one_starts_with_a_note() {
         Some(&EnvValue::Lit("claude-fable-5".into()))
     );
     assert!(all_notice_text(&plan).contains("starting goose on kenari/claude-fable-5"));
-    let err = World::new(catalog("sparse"))
+    let err = World::new(catalog("bare"))
         .launch(&Goose, &[])
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("no Kenari model is available for goose"),
+        err.contains("no Kenari model is available for Goose"),
         "{err}"
     );
     let err = with_model("rich", "nope")
         .launch(&Goose, &[])
         .unwrap_err()
         .to_string();
-    assert!(err.contains("not in the Kenari catalog"), "{err}");
+    assert!(err.contains("not in Kenari's catalog"), "{err}");
 }
 
 #[test]
@@ -368,18 +378,30 @@ fn effort_becomes_goose_thinking_effort_and_an_unknown_level_is_dropped_with_a_w
     assert!(env_of(&plan, "GOOSE_THINKING_EFFORT").is_none());
     assert!(all_notice_text(&plan).contains("ignoring effort \"xhigh\": goose accepts off, low"));
 
-    // A level Goose has and the model does not publish is sent and said.
-    let mut w = with_model("rich", "agnes-2-0-flash:free");
-    w.choices.effort = Some(Effort("low".into()));
+    // A level Goose has and the model's list lacks is sent and said.
+    let mut w = with_model("rich", "claude-fable-5");
+    w.choices.effort = Some(Effort("off".into()));
     let plan = launch(&w, &[]);
     assert_eq!(
         env_of(&plan, "GOOSE_THINKING_EFFORT"),
-        Some(&EnvValue::Lit("low".into()))
+        Some(&EnvValue::Lit("off".into()))
     );
-    assert!(all_notice_text(&plan).contains("does not advertise effort low"));
-
+    assert!(all_notice_text(&plan).contains("does not advertise off, only low, medium"));
     w.env.insert("GOOSE_THINKING_EFFORT".into(), "max".into());
     assert!(all_notice_text(&launch(&w, &[])).contains("ignoring GOOSE_THINKING_EFFORT"));
+
+    // A model that does not reason is sent no level, and the warning names it (R62).
+    let mut w = with_model("rich", "agnes-2-0-flash:free");
+    w.choices.effort = Some(Effort("low".into()));
+    let plan = launch(&w, &[]);
+    assert!(env_of(&plan, "GOOSE_THINKING_EFFORT").is_none());
+    assert!(
+        all_notice_text(&plan).contains(
+            "agnes-2-0-flash:free advertises no reasoning levels, so effort \"low\" is not sent."
+        ),
+        "{}",
+        all_notice_text(&plan)
+    );
 }
 
 #[test]

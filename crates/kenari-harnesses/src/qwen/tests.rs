@@ -9,7 +9,7 @@ use kenari_plan::{Depth, Harness, LaunchCx, NoticeLevel, Program};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::direct::testing::{assert_key_discipline, view};
+use crate::gwmodel::testing::{assert_key_discipline, view};
 use crate::testkit::{all_notice_text, catalog, render_args, FakeProbe, World, RUN_DIR};
 
 fn spec(value: Value) -> ModelSpec {
@@ -219,7 +219,7 @@ fn a_missing_model_and_an_empty_catalog_are_refused_by_name() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("\"kenari/nope\" is not in the Kenari catalog"),
+        err.contains("model `nope` is not in Kenari's catalog. Run: kenari models"),
         "{err}"
     );
     let err = World::new(Vec::new())
@@ -227,7 +227,7 @@ fn a_missing_model_and_an_empty_catalog_are_refused_by_name() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("no Kenari model is available for qwen"),
+        err.contains("no Kenari model is available for Qwen Code"),
         "{err}"
     );
 }
@@ -562,12 +562,14 @@ fn attribution_becomes_custom_headers_and_is_absent_when_off() {
 }
 
 #[test]
-fn a_model_that_published_no_protocols_is_chat() {
+fn a_chat_model_that_published_no_protocols_is_chat_and_one_without_a_chat_endpoint_is_not_listed()
+{
+    // `mystery` has no chat endpoint, so it is not offered even by id (R62).
     let mut w = with_model("sparse", "glm-5-2");
     w.choices.preset = Preset::Ids(vec!["glm-5-2".into(), "mystery".into()]);
     let plan = launch(&w, &[]);
     let openai = entries(&plan, "openai");
-    assert_eq!(openai.len(), 2);
+    assert_eq!(openai.len(), 1);
     assert!(openai.iter().all(|e| e["wireApi"] == "chat-completions"));
 }
 

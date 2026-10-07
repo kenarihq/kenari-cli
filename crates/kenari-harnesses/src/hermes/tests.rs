@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use kenari_core::endpoint::Gateway;
 use kenari_core::paths::Os;
 use kenari_core::{Effort, Preset};
-use kenari_plan::{Arg, Depth, Format, Harness};
+use kenari_plan::{Arg, Depth, Format, Harness, NoticeLevel};
 use serde_json::{json, Value};
 
 use super::*;
@@ -226,7 +226,9 @@ fn a_model_outside_the_catalog_or_without_a_protocol_is_refused() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("not served over a protocol Hermes speaks"),
+        err.contains(
+            "model `gpt-image-2` cannot be used with Hermes Agent: it is not a chat model"
+        ),
         "{err}"
     );
 }
@@ -272,23 +274,44 @@ fn the_shadow_home_follows_hermes_home_in_the_environment() {
 
 #[test]
 fn the_chat_provider_carries_the_gateway_the_key_variable_and_the_chosen_model() {
-    let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
+    let plan = launch(&world("rich", Some("agnes-2-0-flash:free")), &[]);
     let doc = merged(&plan, "");
     assert_eq!(
         doc["model"],
-        json!({"provider": "kenari", "default": "claude-fable-5"})
+        json!({"provider": "kenari", "default": "agnes-2-0-flash:free"})
     );
     let p = &doc["providers"]["kenari"];
     assert_eq!(p["name"], "Kenari");
     assert_eq!(p["api"], "https://kenari.id/v1");
     assert_eq!(p["transport"], "chat_completions");
-    assert_eq!(p["default_model"], "claude-fable-5");
+    assert_eq!(p["default_model"], "agnes-2-0-flash:free");
     assert_eq!(
         p["extra_headers"],
         json!({"X-Kenari-Client": "kenari/0.1.0 hermes"})
     );
-    // Claude over Chat, not Messages: Chat is Hermes's default and every model speaks it.
-    assert!(doc["providers"].get("kenari-messages").is_none());
+    // Claude is in the same plan, over Messages, under its own provider (R62).
+    assert!(doc["providers"]["kenari-messages"]["models"]["claude-fable-5"].is_object());
+    assert!(doc["providers"]["kenari"]["models"]
+        .get("claude-fable-5")
+        .is_none());
+}
+
+// R62 (gd): an Anthropic-owned model takes Messages, which is native for it, instead of
+// the Chat route Hermes used for everything.
+#[test]
+fn an_anthropic_owned_model_goes_over_messages_under_the_messages_provider() {
+    let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
+    let doc = merged(&plan, "");
+    assert_eq!(
+        doc["model"],
+        json!({"provider": "kenari-messages", "default": "claude-fable-5"})
+    );
+    let p = &doc["providers"]["kenari-messages"];
+    assert_eq!(p["transport"], "anthropic_messages");
+    assert_eq!(p["api"], "https://kenari.id");
+    assert_eq!(p["default_model"], "claude-fable-5");
+    // The chat route is still there for the others.
+    assert!(doc["providers"]["kenari"]["models"]["agnes-2-0-flash:free"].is_object());
 }
 
 #[test]
@@ -406,7 +429,7 @@ model:
 agent:
   max_turns: 50
 "#;
-    let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
+    let plan = launch(&world("rich", Some("agnes-2-0-flash:free")), &[]);
     let doc = merged(&plan, user);
     assert_eq!(doc["display"]["skin"], "dark");
     assert_eq!(doc["agent"]["max_turns"], 50);
@@ -421,7 +444,7 @@ agent:
     // provider's own, so the block is replaced, not merged.
     assert_eq!(
         doc["model"],
-        json!({"provider": "kenari", "default": "claude-fable-5"})
+        json!({"provider": "kenari", "default": "agnes-2-0-flash:free"})
     );
 }
 
@@ -430,8 +453,8 @@ fn a_missing_or_empty_config_gets_a_complete_one() {
     let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
     for user in ["", "{}\n", "# only a comment\n"] {
         let doc = merged(&plan, user);
-        assert_eq!(doc["model"]["provider"], "kenari", "{user:?}");
-        assert!(doc["providers"]["kenari"]["models"]["claude-fable-5"].is_object());
+        assert_eq!(doc["model"]["provider"], "kenari-messages", "{user:?}");
+        assert!(doc["providers"]["kenari-messages"]["models"]["claude-fable-5"].is_object());
     }
 }
 
@@ -532,7 +555,13 @@ fn false_is_written_when_the_gateway_said_no() {
 fn every_listed_model_has_an_entry_under_its_provider() {
     let w = world("live", Some("glm-5-2"));
     let doc = merged(&launch(&w, &[]), "");
-    let models = doc["providers"]["kenari"]["models"].as_object().unwrap();
+    // Under whichever provider carries the model's protocol.
+    let mut models = serde_json::Map::new();
+    for provider in ["kenari", "kenari-messages", "kenari-responses"] {
+        if let Some(of) = doc["providers"][provider]["models"].as_object() {
+            models.extend(of.clone());
+        }
+    }
     let preset = w.shared().models();
     assert!(preset.len() > 50);
     assert_eq!(models.len(), preset.len());

@@ -57,17 +57,10 @@ expression: "launch(&w, &[\"-z\", \"hi\"])"
                   "api": "https://kenari.id/v1",
                   "key_env": "KENARI_API_KEY",
                   "transport": "chat_completions",
-                  "default_model": "claude-fable-5",
                   "extra_headers": {
                     "X-Kenari-Client": "kenari/0.1.0 hermes/2026.9.24"
                   },
                   "models": {
-                    "claude-fable-5": {
-                      "context_length": 1000000,
-                      "supports_vision": true,
-                      "supports_reasoning": true,
-                      "supports_tools": true
-                    },
                     "agnes-2-0-flash:free": {
                       "context_length": 256000,
                       "supports_vision": true,
@@ -79,9 +72,31 @@ expression: "launch(&w, &[\"-z\", \"hi\"])"
               },
               {
                 "op": "set",
+                "pointer": "/providers/kenari-messages",
+                "value": {
+                  "name": "Kenari (Messages)",
+                  "api": "https://kenari.id",
+                  "key_env": "KENARI_API_KEY",
+                  "transport": "anthropic_messages",
+                  "default_model": "claude-fable-5",
+                  "extra_headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 hermes/2026.9.24"
+                  },
+                  "models": {
+                    "claude-fable-5": {
+                      "context_length": 1000000,
+                      "supports_vision": true,
+                      "supports_reasoning": true,
+                      "supports_tools": true
+                    }
+                  }
+                }
+              },
+              {
+                "op": "set",
                 "pointer": "/model",
                 "value": {
-                  "provider": "kenari",
+                  "provider": "kenari-messages",
                   "default": "claude-fable-5"
                 }
               },

@@ -42,18 +42,6 @@ expression: "view(&launch(&w, &[]))"
                   "X-Kenari-Client": "kenari/0.1.0 qwen"
                 }
               }
-            },
-            {
-              "id": "mystery",
-              "name": "mystery (Kenari)",
-              "baseUrl": "https://kenari.id/v1",
-              "envKey": "KENARI_API_KEY",
-              "wireApi": "chat-completions",
-              "generationConfig": {
-                "customHeaders": {
-                  "X-Kenari-Client": "kenari/0.1.0 qwen"
-                }
-              }
             }
           ]
         },

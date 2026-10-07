@@ -32,7 +32,7 @@
 //! thinking-block format and is not used. Only the providers a model uses are written.
 
 use kenari_core::endpoint::Gateway;
-use kenari_core::{ModelSpec, Protocol, UrlStyle};
+use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
@@ -42,10 +42,11 @@ use kenari_plan::{
     ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
-use crate::common::{notice, override_notice, program};
+use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
 use crate::gwmodel::{
-    can_turn_off, detect_binary, effort_notice, efforts, models_for_run, no_model_notice,
-    pick_protocol, probe_home, real_home, reasons, takes_images, tool_notice, KEY_ENV, PROVIDER,
+    alias, base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, header_map,
+    inert_for, left_out_notice, no_model_notice, probe_home, provider_id, real_home, reasons,
+    select, takes_images, tool_notice, CHAT_FIRST, KEY_ENV,
 };
 
 pub struct Vibe;
@@ -62,11 +63,12 @@ static META: Meta = Meta {
     alternative: None,
 };
 
-const SUPPORTED: [Protocol; 3] = [
-    Protocol::OpenAiChat,
-    Protocol::OpenAiResponses,
-    Protocol::AnthropicMessages,
-];
+/// R61. Mistral Vibe 2.26.0 (`vibe/cli/entrypoint.py`, argparse): no option names an
+/// endpoint, a key, a provider or a config file. `--workdir` and `--trust` decide which
+/// project `.vibe/config.toml` applies, which is detection's business (R71).
+pub(crate) const GUARD: Guard = Guard::none(
+    "Mistral Vibe 2.26.0 cli/entrypoint.py: no option sets an endpoint, key, provider or config file",
+);
 
 const HOME_VAR: &str = "VIBE_HOME";
 const HOME_DEFAULT: &str = ".vibe";
@@ -134,21 +136,23 @@ impl Harness for Vibe {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
-        let models = models_for_run(shared, "Mistral Vibe")?;
+        guard_passthrough(META.name, cx.args, &GUARD)?;
+        let selection = select(
+            shared,
+            META.name,
+            self.protocols(),
+            &|_| CHAT_FIRST.to_vec(),
+            &[("model", shared.choices.model.as_deref())],
+        )?
+        .require_any(META.name)?;
         let headers = shared.attribution_headers("vibe", cx.detection);
         let chosen_id = shared.choices.model.as_deref();
         let mut notices = Vec::new();
 
-        let picked: Vec<(&ModelSpec, Protocol)> = models
-            .iter()
-            .map(|spec| {
-                let protocol = pick_protocol(spec, &SUPPORTED).unwrap_or(Protocol::OpenAiChat);
-                (*spec, protocol)
-            })
-            .collect();
+        let picked = &selection.picked;
 
         let mut edits = Vec::new();
-        for protocol in SUPPORTED {
+        for protocol in CHAT_FIRST {
             if picked.iter().any(|(_, p)| *p == protocol) {
                 edits.push(Edit::Upsert {
                     pointer: "/providers".into(),
@@ -157,7 +161,7 @@ impl Harness for Vibe {
                 });
             }
         }
-        for (spec, protocol) in &picked {
+        for (spec, protocol) in picked {
             let mut model = render_model(spec, *protocol);
             if Some(spec.id.as_str()) == chosen_id {
                 notices.extend(pin_effort(shared, spec, *protocol, &mut model));
@@ -214,21 +218,20 @@ impl Harness for Vibe {
             }],
         });
         plan.notices.extend(notices);
+        plan.notices.extend(left_out_notice(
+            META.name,
+            &selection.left_out,
+            self.protocols(),
+        ));
         plan.args
             .extend(cx.args.iter().map(|a| kenari_plan::Arg::Lit(a.clone())));
         Ok(plan)
     }
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
-        let chat = cx.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
-        let messages = cx
-            .gateway
-            .base_url(Protocol::AnthropicMessages, UrlStyle::Root);
-        let model = cx
-            .choices
-            .model
-            .clone()
-            .unwrap_or_else(|| "glm-5-2".to_string());
+        let chat = base_url(cx.gateway, Protocol::OpenAiChat);
+        let messages = base_url(cx.gateway, Protocol::AnthropicMessages);
+        let model = guide_model(cx);
         Guide {
             steps: vec![
                 format!(
@@ -250,20 +253,6 @@ impl Harness for Vibe {
     }
 }
 
-/// The alias Vibe selects a model by: the id under a `kenari/` prefix, so Kenari's
-/// models never collide with the user's own.
-fn alias(id: &str) -> String {
-    format!("{PROVIDER}/{id}")
-}
-
-fn provider_name(protocol: Protocol) -> &'static str {
-    match protocol {
-        Protocol::OpenAiChat => "kenari",
-        Protocol::OpenAiResponses => "kenari-responses",
-        Protocol::AnthropicMessages => "kenari-anthropic",
-    }
-}
-
 fn api_style(protocol: Protocol) -> &'static str {
     match protocol {
         Protocol::OpenAiChat => "openai",
@@ -272,30 +261,15 @@ fn api_style(protocol: Protocol) -> &'static str {
     }
 }
 
-/// Vibe appends `/chat/completions`, `/responses` or `/v1/messages` to `api_base`.
-fn url_style(protocol: Protocol) -> UrlStyle {
-    match protocol {
-        Protocol::OpenAiChat | Protocol::OpenAiResponses => UrlStyle::V1,
-        Protocol::AnthropicMessages => UrlStyle::Root,
-    }
-}
-
 /// One `[[providers]]` entry. The key is the variable's name, never its value.
 fn render_provider(gateway: &Gateway, protocol: Protocol, headers: &[(String, String)]) -> Value {
     let mut provider = Map::new();
-    provider.insert("name".into(), json!(provider_name(protocol)));
-    provider.insert(
-        "api_base".into(),
-        json!(gateway.base_url(protocol, url_style(protocol))),
-    );
+    provider.insert("name".into(), json!(provider_id(protocol)));
+    provider.insert("api_base".into(), json!(base_url(gateway, protocol)));
     provider.insert("api_key_env_var".into(), json!(KEY_ENV));
     provider.insert("api_style".into(), json!(api_style(protocol)));
     provider.insert("backend".into(), json!("generic"));
-    if !headers.is_empty() {
-        let map: Map<String, Value> = headers
-            .iter()
-            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
-            .collect();
+    if let Some(map) = header_map(headers) {
         provider.insert("extra_headers".into(), Value::Object(map));
     }
     Value::Object(provider)
@@ -305,9 +279,9 @@ fn render_provider(gateway: &Gateway, protocol: Protocol, headers: &[(String, St
 pub(crate) fn render_model(spec: &ModelSpec, protocol: Protocol) -> Value {
     let mut model = Map::new();
     model.insert("name".into(), json!(spec.id));
-    model.insert("provider".into(), json!(provider_name(protocol)));
+    model.insert("provider".into(), json!(provider_id(protocol)));
     model.insert("alias".into(), json!(alias(&spec.id)));
-    if let Some(name) = &spec.name {
+    if let Some(name) = inert_for(META.id).name(spec) {
         model.insert("display_name".into(), json!(name));
     }
     // Vibe defaults images off, so a gateway that published no modalities and one that
@@ -402,6 +376,11 @@ fn pin_effort(
     let Some(effort) = &shared.choices.effort else {
         return Vec::new();
     };
+    // A model that does not reason is sent no effort (the shared tri-state).
+    let used = effort_use(spec, effort.as_str());
+    if !used.sent() {
+        return used.notice().into_iter().collect();
+    }
     let Some(wanted) = vibe_level(effort.as_str(), protocol) else {
         return vec![notice(
             NoticeLevel::Warning,
@@ -429,7 +408,7 @@ fn pin_effort(
         )];
     }
     model["thinking"] = json!(wanted);
-    effort_notice(spec, effort.as_str()).into_iter().collect()
+    used.notice().into_iter().collect()
 }
 
 #[cfg(test)]

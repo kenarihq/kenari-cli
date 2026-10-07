@@ -1,23 +1,60 @@
-//! Readings of a `ModelSpec` and of a run that the ShadowHome harnesses (Pi, Kimi Code,
-//! Mistral Vibe) share. Pure functions over plan data, no I/O, as everywhere in this
-//! crate.
+//! Everything the model-driven harnesses share about a gateway model and a run (R62):
+//! which models a run offers and over which protocol, how a `ModelSpec` is read (images,
+//! reasoning, effort), the wording of the notices, detection of a binary, the homes the
+//! harnesses keep state in, and the renderer's guard against catalog text acting as
+//! configuration (R59, [`inert_for`]). Pure functions over plan data, no I/O, as
+//! everywhere in this crate.
 //!
 //! The tri-state rule holds for every reading here: `None` is "the gateway said
 //! nothing", which is a different fact from "no". Each harness decides what silence
 //! means for its own schema; these helpers only keep the two apart.
+//!
+//! # Truth tables
+//!
+//! **Chat model.** A model is one a harness can be given only when its `endpoints`
+//! include `chat` and its `protocols` name at least one wire the harness speaks. A
+//! `protocols` list the gateway published empty is the gateway saying "none", and a
+//! model without a chat endpoint (an image or video model) is not a conversation: neither
+//! is ever Chat. Only a chat model whose `protocols` field was absent gets a protocol
+//! list, and the catalog parser infers that before any harness sees it.
+//!
+//! **Protocol.** The harness gives its preference order (usually its supported list).
+//! An Anthropic-owned model takes Messages when the harness speaks it and the model
+//! lists it, because that route is native for it (effort, adaptive thinking, cache
+//! control); anything else takes the first protocol of the order the model lists.
+//!
+//! **Reasoning and effort.** `supported == Some(false)` or `efforts == Some([])` means
+//! the model does not reason: no effort is sent, and a warning names the model.
+//! `efforts == Some(list)` without the pinned level sends it, with a warning that the
+//! gateway adjusts it. `None` sends it.
 
 use std::path::{Path, PathBuf};
 
-use kenari_core::{Effort, Modality, ModelSpec, Protocol};
+use kenari_core::endpoint::Gateway;
+use kenari_core::model::{is_catalog_model_id, is_effort_level};
+use kenari_core::{Effort, Modality, ModelSpec, Protocol, UrlStyle};
 use kenari_plan::{Detection, Notice, NoticeLevel, PlanError, Probe, SharedCx, SMALL_OUTPUT};
+use serde_json::{Map, Value};
 
 use crate::common::{notice, parse_version};
 
 /// The environment variable every env-reference syntax points at (DESIGN.md §8).
 pub(crate) const KEY_ENV: &str = kenari_core::endpoint::KEY_ENV;
 
-/// The provider id and alias prefix the three harnesses show for Kenari models.
+/// The provider id and alias prefix the harnesses with several providers show for
+/// Kenari models.
 pub(crate) const PROVIDER: &str = "kenari";
+
+/// The order of preference when nothing says otherwise: Chat Completions is what every
+/// vendor behind the gateway answers best, and the harness-side reasoning and tool
+/// handling for it is the most exercised.
+pub(crate) const CHAT_FIRST: [Protocol; 3] = [
+    Protocol::OpenAiChat,
+    Protocol::OpenAiResponses,
+    Protocol::AnthropicMessages,
+];
+
+// ---- homes and detection ----------------------------------------------------------
 
 /// `~` and `~/x` the way the harnesses read an exported home override (Pi's
 /// `expandTildePath`, Vibe's `Path.expanduser`). Anything else is taken as given.
@@ -40,12 +77,6 @@ pub(crate) fn real_home(shared: &SharedCx<'_>, var: &str, default: &str) -> Path
     }
 }
 
-/// A JSON pointer token (RFC 6901): `~` and `/` escaped, so a model id or alias is one
-/// segment whatever it holds.
-pub(crate) fn pointer_token(key: &str) -> String {
-    key.replace('~', "~0").replace('/', "~1")
-}
-
 /// [`real_home`] for detection, which sees the machine through the probe.
 pub(crate) fn probe_home(probe: &dyn Probe, var: &str, default: &str) -> PathBuf {
     match probe
@@ -58,18 +89,26 @@ pub(crate) fn probe_home(probe: &dyn Probe, var: &str, default: &str) -> PathBuf
     }
 }
 
+/// A JSON pointer token (RFC 6901): `~` and `/` escaped, so a model id or alias is one
+/// segment whatever it holds.
+pub(crate) fn pointer_token(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
 /// Detection for a harness whose launch needs nothing beyond its binary and version:
-/// the same at both depths. `config_paths` are the files `doctor` and `status` show.
-pub(crate) fn detect_binary(
+/// the first of `binaries` on the PATH, `--version` parsed, `config_paths` for `doctor`
+/// and `status`. The base of every module's `detect`; a module that reads more at Full
+/// depth adds to the result.
+pub(crate) fn detect_binaries(
     probe: &dyn Probe,
-    binary: &str,
+    binaries: &[&str],
     config_paths: Vec<PathBuf>,
 ) -> Detection {
     let mut detection = Detection {
         config_paths,
         ..Detection::default()
     };
-    let Some(path) = probe.which(binary) else {
+    let Some(path) = binaries.iter().find_map(|name| probe.which(name)) else {
         return detection;
     };
     if let Some(output) = probe.output(&path, &["--version"], SMALL_OUTPUT) {
@@ -80,99 +119,476 @@ pub(crate) fn detect_binary(
     detection
 }
 
-/// The models a run renders: the preset's, plus the chosen model when the preset does
-/// not hold it (an explicit `--model` outside the preset is still wanted). Catalog
-/// order is kept. Refuses a run that would show nothing, because every one of these
-/// harnesses would start with an empty model list and no hint why.
-pub(crate) fn models_for_run<'a>(
-    shared: &SharedCx<'a>,
-    harness: &str,
-) -> Result<Vec<&'a ModelSpec>, PlanError> {
-    // The CLI checks the model against the catalog before any plan is built; a plan built
-    // another way must not quietly start the harness on something else.
-    if let Some(id) = &shared.choices.model {
-        if shared.chosen_model().is_none() {
-            return Err(PlanError::Invalid(format!(
-                "model `{id}` is not in Kenari's catalog. Run: kenari models"
-            )));
-        }
-    }
-    let mut models = shared.models();
-    if let Some(chosen) = shared.chosen_model() {
-        if !models.iter().any(|m| m.id == chosen.id) {
-            models.push(chosen);
-        }
-    }
-    if models.is_empty() {
-        return Err(PlanError::Invalid(format!(
-            "no Kenari models to give {harness}: the catalog is empty or the preset matches none. Run: kenari models"
-        )));
-    }
-    Ok(models)
+/// [`detect_binaries`] for a harness with one binary name.
+pub(crate) fn detect_binary(
+    probe: &dyn Probe,
+    binary: &str,
+    config_paths: Vec<PathBuf>,
+) -> Detection {
+    detect_binaries(probe, &[binary], config_paths)
 }
 
-/// Which protocol a harness should speak for `spec`, among the ones it implements.
-///
-/// Chat first, then Responses: Chat Completions is what every vendor behind the
-/// gateway answers best, and the harness-side reasoning and tool handling for it is the
-/// most exercised. Anthropic-owned models are the exception and prefer Messages when
-/// the gateway publishes it, because that route is native for them (effort, adaptive
-/// thinking, cache control). Only a protocol the gateway lists for the model is
-/// chosen; a model with no published list is a chat model, so Chat. `None` when the
-/// harness implements none of the model's protocols.
-pub(crate) fn pick_protocol(spec: &ModelSpec, supported: &[Protocol]) -> Option<Protocol> {
-    let anthropic = spec
-        .owned_by
-        .as_deref()
-        .is_some_and(|owner| owner.eq_ignore_ascii_case("anthropic"));
-    let order = if anthropic {
-        [
-            Protocol::AnthropicMessages,
-            Protocol::OpenAiChat,
-            Protocol::OpenAiResponses,
-        ]
-    } else {
-        [
-            Protocol::OpenAiChat,
-            Protocol::OpenAiResponses,
-            Protocol::AnthropicMessages,
-        ]
-    };
-    order.into_iter().find(|p| {
-        supported.contains(p)
-            && if spec.protocols.is_empty() {
-                *p == Protocol::OpenAiChat
-            } else {
-                spec.protocols.contains(p)
-            }
+// ---- small renderers every module repeats ----------------------------------------
+
+/// A JSON document as the file a harness reads: indented, one trailing newline.
+pub(crate) fn pretty(value: &Value) -> String {
+    serde_json::to_string_pretty(value).expect("a JSON value always serializes") + "\n"
+}
+
+/// The attribution headers as the JSON object every schema wants, `None` when there are
+/// none (attribution off).
+pub(crate) fn header_map(headers: &[(String, String)]) -> Option<Map<String, Value>> {
+    if headers.is_empty() {
+        return None;
+    }
+    Some(
+        headers
+            .iter()
+            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+            .collect(),
+    )
+}
+
+/// The base-URL style the OpenAI-compatible clients and Anthropic's own SDK want:
+/// `/v1` for Chat and Responses (the client appends `/chat/completions` or
+/// `/responses`), the host root for Messages (the SDK appends `/v1/messages`).
+pub(crate) fn url_style(protocol: Protocol) -> UrlStyle {
+    match protocol {
+        Protocol::OpenAiChat | Protocol::OpenAiResponses => UrlStyle::V1,
+        Protocol::AnthropicMessages => UrlStyle::Root,
+    }
+}
+
+/// `gateway.base_url` in the shared style.
+pub(crate) fn base_url(gateway: &Gateway, protocol: Protocol) -> String {
+    gateway.base_url(protocol, url_style(protocol))
+}
+
+/// The model alias Kimi and Vibe select a model by: the id under a `kenari/` prefix, so
+/// Kenari's models never collide with the user's own and read as `kenari/<id>`.
+pub(crate) fn alias(id: &str) -> String {
+    format!("{PROVIDER}/{id}")
+}
+
+/// The provider each protocol lives under in Kimi and Vibe.
+pub(crate) fn provider_id(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::OpenAiChat => "kenari",
+        Protocol::OpenAiResponses => "kenari-responses",
+        Protocol::AnthropicMessages => "kenari-anthropic",
+    }
+}
+
+/// The model a guide's example commands use: the chosen one, else a common id.
+pub(crate) fn guide_model(shared: &SharedCx<'_>) -> String {
+    shared
+        .choices
+        .model
+        .clone()
+        .unwrap_or_else(|| "glm-5-2".to_string())
+}
+
+// ---- R59: catalog text is inert --------------------------------------------------
+
+/// What one harness treats as a substitution or a command inside a config string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Syntax {
+    /// `{env:NAME}` and `{file:path}` (OpenCode, Kilo).
+    brace_refs: bool,
+    /// `$NAME` and `${NAME}` (Qwen, Hermes, Droid, Pi).
+    dollar: bool,
+    /// A leading `!` runs the rest as a command (Pi).
+    bang: bool,
+    /// A shell: `$`, backtick and `\` (Crush's crushrc).
+    shell: bool,
+}
+
+const NONE: Syntax = Syntax {
+    brace_refs: false,
+    dollar: false,
+    bang: false,
+    shell: false,
+};
+
+/// The renderer's second line of defence against catalog text (R59). The catalog parser
+/// already cleans every name, id and level; this neutralises what a harness would still
+/// read as syntax in a string a plan writes, for a catalog that did not come through
+/// the parser (a cache from before R59, a hand-built entry), without touching ordinary
+/// text. A string the harness never interprets passes unchanged.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Inert(Syntax);
+
+/// The neutraliser for `harness` (its registry id). The harnesses whose substitution
+/// syntax is known neutralise exactly that; any other id, and every harness without a
+/// documented syntax, neutralises all of them, so a new module is safe before anyone
+/// remembers to teach it.
+pub(crate) fn inert_for(harness: &str) -> Inert {
+    Inert(match harness {
+        "opencode" | "kilo" => Syntax {
+            brace_refs: true,
+            ..NONE
+        },
+        "qwen" | "hermes" | "droid" => Syntax {
+            dollar: true,
+            ..NONE
+        },
+        "pi" => Syntax {
+            dollar: true,
+            bang: true,
+            ..NONE
+        },
+        "crush" => Syntax {
+            shell: true,
+            ..NONE
+        },
+        _ => Syntax {
+            brace_refs: true,
+            dollar: true,
+            bang: true,
+            shell: true,
+        },
     })
 }
 
-/// Whether the model takes images. `false` both for "no" and for a gateway that
-/// published no modalities: every harness here defaults images off, and a model sent an
-/// image it cannot read is worse than one that is not offered the picture.
-pub(crate) fn takes_images(spec: &ModelSpec) -> bool {
-    spec.accepts(Modality::Image)
+impl Inert {
+    /// Free text (a display name) made inert: control characters become spaces, then
+    /// this harness's trigger characters are dropped.
+    pub(crate) fn text(self, text: &str) -> String {
+        let s = self.0;
+        let mut out = String::with_capacity(text.len());
+        let chars: Vec<char> = text.chars().collect();
+        for (i, &c) in chars.iter().enumerate() {
+            if c.is_control() {
+                out.push(' ');
+                continue;
+            }
+            if (s.dollar || s.shell) && c == '$' {
+                continue;
+            }
+            if s.shell && matches!(c, '`' | '\\') {
+                continue;
+            }
+            // `{env:` and `{file:` are the references; any other brace is only text.
+            if s.brace_refs && c == '{' {
+                let rest: String = chars[i + 1..]
+                    .iter()
+                    .take(5)
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if rest.starts_with("env:") || rest.starts_with("file:") {
+                    continue;
+                }
+            }
+            out.push(c);
+        }
+        if s.bang {
+            out = out.trim_start().trim_start_matches('!').to_string();
+        }
+        out
+    }
+
+    /// The display name of `spec` as this harness may show it: the cleaned name, or the
+    /// id when there is none (or nothing is left of it).
+    pub(crate) fn display(self, spec: &ModelSpec) -> String {
+        match self.name(spec) {
+            Some(name) => name,
+            None => spec.id.clone(),
+        }
+    }
+
+    /// The cleaned `name`, `None` when the gateway published none or nothing is left.
+    pub(crate) fn name(self, spec: &ModelSpec) -> Option<String> {
+        let clean = self.text(spec.name.as_deref()?);
+        let clean = clean.trim();
+        (!clean.is_empty()).then(|| clean.to_string())
+    }
 }
 
-/// The published effort levels, `None` when the gateway published none at all.
-pub(crate) fn efforts(spec: &ModelSpec) -> Option<&[Effort]> {
-    spec.reasoning.efforts.as_deref()
+// ---- which models, over which protocol -------------------------------------------
+
+/// The protocols the model is served over: nothing for a model without a chat endpoint
+/// (an image or video model), and whatever the gateway published otherwise, including
+/// nothing at all when it published an empty list.
+pub(crate) fn protocols_of(spec: &ModelSpec) -> Vec<Protocol> {
+    if !spec.is_chat() {
+        return Vec::new();
+    }
+    spec.protocols.iter().copied().collect()
+}
+
+pub(crate) fn anthropic_owned(spec: &ModelSpec) -> bool {
+    spec.owned_by
+        .as_deref()
+        .is_some_and(|owner| owner.eq_ignore_ascii_case("anthropic"))
+}
+
+/// Which protocol a harness should speak for `spec`, `order` being the harness's
+/// preference among the ones it implements. The truth table is in the module doc: an
+/// Anthropic-owned model takes Messages when the harness has it, every other model the
+/// first protocol of `order` it lists. `None` for a model the harness cannot be given.
+pub(crate) fn pick_protocol(spec: &ModelSpec, order: &[Protocol]) -> Option<Protocol> {
+    let have = protocols_of(spec);
+    if anthropic_owned(spec)
+        && order.contains(&Protocol::AnthropicMessages)
+        && have.contains(&Protocol::AnthropicMessages)
+    {
+        return Some(Protocol::AnthropicMessages);
+    }
+    order.iter().copied().find(|p| have.contains(p))
+}
+
+/// One model a run offers and the protocol it is reached over.
+pub(crate) type Picked<'a> = (&'a ModelSpec, Protocol);
+
+/// What a run offers.
+pub(crate) struct Selection<'a> {
+    /// Usable models in catalog order, each once, with their protocol.
+    pub picked: Vec<Picked<'a>>,
+    /// Chat models of the preset the harness cannot be given (no protocol it speaks).
+    pub left_out: Vec<&'a ModelSpec>,
+}
+
+impl<'a> Selection<'a> {
+    pub(crate) fn models(&self) -> Vec<&'a ModelSpec> {
+        self.picked.iter().map(|(m, _)| *m).collect()
+    }
+
+    pub(crate) fn protocol_of(&self, id: &str) -> Option<Protocol> {
+        self.picked
+            .iter()
+            .find(|(m, _)| m.id == id)
+            .map(|(_, p)| *p)
+    }
+
+    /// Refuse a run that would show nothing, because every harness here would start
+    /// with an empty model list and no hint why.
+    pub(crate) fn require_any(self, harness: &str) -> Result<Selection<'a>, PlanError> {
+        if self.picked.is_empty() {
+            return Err(PlanError::Invalid(format!(
+                "no Kenari model is available for {harness}: the catalog is empty or the preset selects nothing {harness} can use. Run: kenari models"
+            )));
+        }
+        Ok(self)
+    }
+}
+
+/// The wording of a model that is not in the catalog, shared by every harness. `what`
+/// is `model` or `small model`.
+pub(crate) fn not_in_catalog(what: &str, id: &str) -> PlanError {
+    PlanError::Invalid(format!(
+        "{what} `{id}` is not in Kenari's catalog. Run: kenari models"
+    ))
+}
+
+/// Why `spec` cannot be given to a harness that speaks `speaks`.
+fn why_unusable(spec: &ModelSpec, name: &str, speaks: &[Protocol]) -> String {
+    let wire = |list: &[Protocol]| {
+        list.iter()
+            .map(|p| p.wire_name())
+            .collect::<Vec<_>>()
+            .join(" or ")
+    };
+    if !spec.is_chat() {
+        return "it is not a chat model".to_string();
+    }
+    let offered = protocols_of(spec);
+    if offered.is_empty() {
+        return "the gateway lists no protocol for it".to_string();
+    }
+    format!(
+        "it is served over {}, and {name} speaks {}",
+        wire(&offered),
+        wire(speaks)
+    )
+}
+
+/// The models a run offers: the preset's chat models the harness can use, plus the ones
+/// the person named (`wanted`: `("model", id)`, `("small model", id)`), each in catalog
+/// order and once. A named model must be in the catalog and usable; the error says which
+/// and why. `speaks` is what the harness implements, `order` its preference for a model
+/// (see [`pick_protocol`]).
+pub(crate) fn select<'a>(
+    shared: &SharedCx<'a>,
+    name: &str,
+    speaks: &[Protocol],
+    order: &dyn Fn(&ModelSpec) -> Vec<Protocol>,
+    wanted: &[(&str, Option<&str>)],
+) -> Result<Selection<'a>, PlanError> {
+    // The harness's preference, cut to what it implements.
+    let pick = |m: &ModelSpec| {
+        let order: Vec<Protocol> = order(m)
+            .into_iter()
+            .filter(|p| speaks.contains(p))
+            .collect();
+        pick_protocol(m, &order)
+    };
+    let preset = shared.models();
+    let mut left_out = Vec::new();
+    let mut keep: Vec<&str> = Vec::new();
+    for m in &preset {
+        if !is_catalog_model_id(&m.id) {
+            continue;
+        }
+        if pick(m).is_some() {
+            keep.push(&m.id);
+        } else if m.is_chat() {
+            left_out.push(*m);
+        }
+    }
+    for (what, id) in wanted {
+        let Some(id) = id else { continue };
+        let Some(spec) = shared.model(id) else {
+            return Err(not_in_catalog(what, id));
+        };
+        if !is_catalog_model_id(&spec.id) || pick(spec).is_none() {
+            return Err(PlanError::Invalid(format!(
+                "{what} `{id}` cannot be used with {name}: {}. Choose another model: kenari models",
+                why_unusable(spec, name, speaks)
+            )));
+        }
+        keep.push(&spec.id);
+    }
+    let picked = shared
+        .catalog
+        .iter()
+        .filter(|m| keep.contains(&m.id.as_str()))
+        .filter_map(|m| pick(m).map(|p| (m, p)))
+        .collect();
+    Ok(Selection { picked, left_out })
+}
+
+/// The model a session starts on: the chosen one (which [`select`] already checked is
+/// among the usable ones), else the first usable one with a note that says so.
+pub(crate) fn default_pick<'a>(
+    shared: &SharedCx<'_>,
+    selection: &Selection<'a>,
+    harness: &str,
+) -> Result<(&'a ModelSpec, Protocol, Option<Notice>), PlanError> {
+    if let Some(id) = shared.choices.model.as_deref() {
+        let (spec, protocol) = selection
+            .picked
+            .iter()
+            .find(|(m, _)| m.id == id)
+            .ok_or_else(|| not_in_catalog("model", id))?;
+        return Ok((spec, *protocol, None));
+    }
+    let (first, protocol) = selection.picked.first().ok_or_else(|| {
+        PlanError::Invalid(format!(
+            "no Kenari model is available for {harness}: the catalog is empty or the preset selects nothing {harness} can use. Run: kenari models"
+        ))
+    })?;
+    Ok((first, *protocol, Some(first_model_note(harness, first))))
+}
+
+/// A notice that models were left out for lack of a protocol the harness speaks.
+pub(crate) fn left_out_notice(
+    name: &str,
+    left_out: &[&ModelSpec],
+    speaks: &[Protocol],
+) -> Option<Notice> {
+    if left_out.is_empty() {
+        return None;
+    }
+    let ids: Vec<&str> = left_out.iter().map(|m| m.id.as_str()).collect();
+    let wire = speaks
+        .iter()
+        .map(|p| p.wire_name())
+        .collect::<Vec<_>>()
+        .join(" or ");
+    Some(notice(
+        NoticeLevel::Info,
+        format!(
+            "{} Kenari model{} left out: {} {} no protocol {name} speaks ({wire}).",
+            left_out.len(),
+            if left_out.len() == 1 { "" } else { "s" },
+            ids.join(", "),
+            if left_out.len() == 1 {
+                "offers"
+            } else {
+                "offer"
+            },
+        ),
+    ))
+}
+
+/// The model the person chose, which a harness that has no Kenari default cannot start
+/// without: a silent pick from the catalog would send their prompts to a model they
+/// never named. `PlanError::NeedsModel` is what makes the CLI ask.
+pub(crate) fn required_model<'a>(
+    shared: &SharedCx<'a>,
+    harness_id: &'static str,
+    harness_name: &'static str,
+) -> Result<&'a ModelSpec, PlanError> {
+    let id = shared
+        .choices
+        .model
+        .as_deref()
+        .ok_or(PlanError::NeedsModel {
+            id: harness_id,
+            name: harness_name,
+        })?;
+    shared.model(id).ok_or_else(|| not_in_catalog("model", id))
+}
+
+/// The model a session starts on when the person named none: the first usable one, with
+/// a note that says so.
+pub(crate) fn first_model_note(harness: &str, first: &ModelSpec) -> Notice {
+    notice(
+        NoticeLevel::Info,
+        format!(
+            "no default model is set; starting {harness} on kenari/{}. Choose another with --model, or set model under [harness.{harness}] in config.toml",
+            first.id
+        ),
+    )
+}
+
+// ---- reading a ModelSpec ----------------------------------------------------------
+
+/// Can the model take images? `None` when the gateway published no input modalities.
+pub(crate) fn vision(spec: &ModelSpec) -> Option<bool> {
+    (!spec.input.is_empty()).then(|| spec.accepts(Modality::Image))
+}
+
+/// Whether the model takes images. `false` both for "no" and for a gateway that
+/// published no modalities: a model sent an image it cannot read is worse than one that
+/// is not offered the picture.
+pub(crate) fn takes_images(spec: &ModelSpec) -> bool {
+    vision(spec) == Some(true)
+}
+
+/// Does the model read PDFs itself? `None` when the gateway published no input
+/// modalities. `Modality::File` (Kenari reads attached documents for any chat model) is
+/// deliberately not counted: it describes the gateway, not the model.
+pub(crate) fn native_pdf(spec: &ModelSpec) -> Option<bool> {
+    (!spec.input.is_empty()).then(|| spec.accepts(Modality::Pdf))
+}
+
+/// The published effort levels that are well-formed (R59), `None` when the gateway
+/// published none at all.
+pub(crate) fn efforts(spec: &ModelSpec) -> Option<Vec<&Effort>> {
+    spec.reasoning.efforts.as_ref().map(|list| {
+        list.iter()
+            .filter(|e| is_effort_level(e.as_str()))
+            .collect()
+    })
 }
 
 pub(crate) fn has_effort(spec: &ModelSpec, level: &str) -> bool {
     efforts(spec).is_some_and(|list| list.iter().any(|e| e.as_str() == level))
 }
 
-/// Whether the model reasons: `Some(true)` when the catalog says so or publishes levels
-/// or a toggle, `Some(false)` when it says it does not (or publishes an empty list),
-/// `None` when it says nothing.
+/// Whether the model reasons: `Some(false)` when the catalog says it does not (whatever
+/// else it lists), `Some(true)` when it says it does or publishes levels or a toggle,
+/// `Some(false)` again for a published empty list of levels, `None` when it says nothing.
 pub(crate) fn reasons(spec: &ModelSpec) -> Option<bool> {
     let r = &spec.reasoning;
-    let has_levels = efforts(spec).is_some_and(|list| !list.is_empty());
-    if r.supported == Some(true) || r.toggle == Some(true) || has_levels {
+    let list = efforts(spec);
+    let has_levels = list.as_ref().is_some_and(|l| !l.is_empty());
+    if r.supported == Some(false) {
+        Some(false)
+    } else if r.supported == Some(true) || r.toggle == Some(true) || has_levels {
         Some(true)
-    } else if r.supported == Some(false) || efforts(spec).is_some() {
+    } else if list.is_some() {
         Some(false)
     } else {
         None
@@ -190,27 +606,88 @@ pub(crate) fn can_turn_off(spec: &ModelSpec) -> Option<bool> {
     (has_levels && spec.reasoning.toggle == Some(false)).then_some(false)
 }
 
-/// A warning when the effort a person pinned is not one the model advertises, in the
-/// words `capability_notices` uses for the router harnesses: the gateway adjusts it.
-/// Nothing for a model that published no levels (nothing to compare with) or that
-/// advertises it.
-pub(crate) fn effort_notice(spec: &ModelSpec, effort: &str) -> Option<Notice> {
-    let list = efforts(spec).filter(|list| !list.is_empty())?;
-    if list.iter().any(|e| e.as_str() == effort) {
-        return None;
+/// What to do with a pinned reasoning effort for a model (the tri-state of the module
+/// doc).
+#[derive(Debug)]
+pub(crate) enum EffortUse {
+    /// Send it: the model advertises it, or the gateway published no levels.
+    Send,
+    /// Send it, and tell the person the gateway will adjust it.
+    Adjusted(Notice),
+    /// The model does not reason: send nothing, and say why.
+    Unsupported(Notice),
+}
+
+impl EffortUse {
+    /// Whether the pin goes to the harness.
+    pub(crate) fn sent(&self) -> bool {
+        !matches!(self, EffortUse::Unsupported(_))
     }
-    let offered = list
-        .iter()
-        .map(|e| e.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(notice(
-        NoticeLevel::Warning,
-        format!(
-            "{} does not advertise {effort}, only {offered}, so the gateway adjusts it.",
-            spec.id
-        ),
-    ))
+
+    /// The warning to show, if any.
+    pub(crate) fn notice(self) -> Option<Notice> {
+        match self {
+            EffortUse::Send => None,
+            EffortUse::Adjusted(n) | EffortUse::Unsupported(n) => Some(n),
+        }
+    }
+}
+
+pub(crate) fn effort_use(spec: &ModelSpec, effort: &str) -> EffortUse {
+    // The model says it does not reason, or publishes no level at all.
+    let no_levels = efforts(spec).is_some_and(|list| list.is_empty());
+    if spec.reasoning.supported == Some(false) || no_levels {
+        return EffortUse::Unsupported(notice(
+            NoticeLevel::Warning,
+            format!(
+                "{} advertises no reasoning levels, so effort \"{effort}\" is not sent.",
+                spec.id
+            ),
+        ));
+    }
+    match efforts(spec) {
+        Some(list) if !list.iter().any(|e| e.as_str() == effort) => {
+            let offered = list
+                .iter()
+                .map(|e| e.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            EffortUse::Adjusted(notice(
+                NoticeLevel::Warning,
+                format!(
+                    "{} does not advertise {effort}, only {offered}, so the gateway adjusts it.",
+                    spec.id
+                ),
+            ))
+        }
+        _ => EffortUse::Send,
+    }
+}
+
+/// The chosen reasoning level when `allowed` has it. A level the harness does not know
+/// is dropped with a warning instead of being written into a config the harness may
+/// reject whole.
+pub(crate) fn effort_level(
+    shared: &SharedCx<'_>,
+    allowed: &[&str],
+    harness: &str,
+) -> (Option<String>, Option<Notice>) {
+    let Some(level) = shared.choices.effort.as_ref().map(|e| e.as_str()) else {
+        return (None, None);
+    };
+    if allowed.contains(&level) {
+        return (Some(level.to_string()), None);
+    }
+    (
+        None,
+        Some(notice(
+            NoticeLevel::Warning,
+            format!(
+                "ignoring effort \"{level}\": {harness} accepts {}",
+                allowed.join(", ")
+            ),
+        )),
+    )
 }
 
 /// A warning when the chosen model is one the gateway says cannot call tools: every
@@ -239,138 +716,38 @@ pub(crate) fn no_model_notice(harness: &str, command: &str) -> Notice {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testkit::model;
-
-    fn spec(owner: &str, protocols: &[Protocol]) -> ModelSpec {
-        let mut m = model("m", None);
-        m.owned_by = Some(owner.to_string());
-        m.protocols = protocols.iter().copied().collect();
-        m
-    }
-
-    const ALL: [Protocol; 3] = Protocol::ALL;
-
-    #[test]
-    fn chat_is_preferred_and_anthropic_models_prefer_messages() {
-        let all3 = &Protocol::ALL;
-        assert_eq!(
-            pick_protocol(&spec("openai", all3), &ALL),
-            Some(Protocol::OpenAiChat)
-        );
-        assert_eq!(
-            pick_protocol(&spec("anthropic", all3), &ALL),
-            Some(Protocol::AnthropicMessages)
-        );
-        assert_eq!(
-            pick_protocol(&spec("Anthropic", all3), &ALL),
-            Some(Protocol::AnthropicMessages),
-            "the owner is compared without case"
-        );
-    }
-
-    #[test]
-    fn only_published_protocols_are_chosen() {
-        // A Responses-only model is not sent Chat requests it would refuse.
-        assert_eq!(
-            pick_protocol(&spec("openai", &[Protocol::OpenAiResponses]), &ALL),
-            Some(Protocol::OpenAiResponses)
-        );
-        // An Anthropic model the gateway does not offer over Messages stays on Chat.
-        assert_eq!(
-            pick_protocol(&spec("anthropic", &[Protocol::OpenAiChat]), &ALL),
-            Some(Protocol::OpenAiChat)
-        );
-        // A non-Anthropic model that only has Messages still gets it.
-        assert_eq!(
-            pick_protocol(&spec("x", &[Protocol::AnthropicMessages]), &ALL),
-            Some(Protocol::AnthropicMessages)
-        );
-    }
-
-    #[test]
-    fn the_harness_limits_what_is_chosen() {
-        let only_chat = [Protocol::OpenAiChat];
-        assert_eq!(
-            pick_protocol(&spec("anthropic", &Protocol::ALL), &only_chat),
-            Some(Protocol::OpenAiChat)
-        );
-        assert_eq!(
-            pick_protocol(&spec("x", &[Protocol::AnthropicMessages]), &only_chat),
-            None
-        );
-    }
-
-    #[test]
-    fn a_model_without_a_published_list_is_a_chat_model() {
-        assert_eq!(
-            pick_protocol(&spec("anthropic", &[]), &ALL),
-            Some(Protocol::OpenAiChat)
-        );
-        assert_eq!(
-            pick_protocol(&spec("anthropic", &[]), &[Protocol::AnthropicMessages]),
-            None
-        );
-    }
-
-    #[test]
-    fn pointer_tokens_escape_tilde_before_slash() {
-        assert_eq!(pointer_token("kenari/a~b:free"), "kenari~1a~0b:free");
-    }
-
-    #[test]
-    fn home_overrides_expand_a_leading_tilde_only() {
-        let home = Path::new("/home/u");
-        assert_eq!(expand_home("~", home), PathBuf::from("/home/u"));
-        assert_eq!(expand_home("~/x/y", home), PathBuf::from("/home/u/x/y"));
-        assert_eq!(expand_home("/a/~/b", home), PathBuf::from("/a/~/b"));
-        assert_eq!(expand_home("~other/x", home), PathBuf::from("~other/x"));
-    }
-
-    #[test]
-    fn reasoning_readings_keep_unknown_apart_from_no() {
-        let mut m = model("m", None);
-        assert_eq!(reasons(&m), None);
-        assert_eq!(can_turn_off(&m), None);
-        m.reasoning.supported = Some(false);
-        assert_eq!(reasons(&m), Some(false));
-        m.reasoning.supported = None;
-        m.reasoning.efforts = Some(vec![]);
-        assert_eq!(reasons(&m), Some(false));
-        m.reasoning.efforts = Some(vec![Effort("high".into())]);
-        assert_eq!(reasons(&m), Some(true));
-        // Levels with no `none` and no toggle published: unknown, not "always on".
-        assert_eq!(can_turn_off(&m), None);
-        m.reasoning.toggle = Some(false);
-        assert_eq!(can_turn_off(&m), Some(false));
-        m.reasoning.toggle = Some(true);
-        assert_eq!(can_turn_off(&m), Some(true));
-        m.reasoning.toggle = Some(false);
-        m.reasoning.efforts = Some(vec![Effort("none".into()), Effort("high".into())]);
-        assert_eq!(can_turn_off(&m), Some(true));
-    }
-
-    #[test]
-    fn an_unadvertised_effort_is_warned_about_once_a_list_exists() {
-        let m = model("m", Some(&["low", "high"]));
-        assert!(effort_notice(&m, "high").is_none());
-        let n = effort_notice(&m, "max").unwrap();
-        assert!(
-            n.text.contains("does not advertise max, only low, high"),
-            "{}",
-            n.text
-        );
-        assert!(effort_notice(&model("m", None), "max").is_none());
-        assert!(effort_notice(&model("m", Some(&[])), "max").is_none());
-    }
+/// `1970-01-01T00:00:00.000Z` for an epoch second, for the one harness (Cline) whose
+/// settings file wants a timestamp. The civil-date arithmetic is Howard Hinnant's
+/// `civil_from_days`, so no clock or date crate is needed here.
+pub(crate) fn rfc3339_millis(epoch_secs: i64) -> String {
+    let days = epoch_secs.div_euclid(86_400);
+    let secs = epoch_secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
+        secs / 3_600,
+        secs % 3_600 / 60,
+        secs % 60
+    )
 }
 
-/// Test support shared by the Pi, Kimi Code and Mistral Vibe test modules.
+#[cfg(test)]
+mod tests;
+
+/// Test support shared by the harness test modules.
 #[cfg(test)]
 pub(crate) mod testing {
-    use kenari_plan::{EnvValue, Harness, LaunchCx, LaunchPlan, PlanError, ShadowContent};
+    use kenari_plan::{
+        EnvValue, Harness, LaunchCx, LaunchPlan, PlanError, ShadowContent, KEY_PLACEHOLDER,
+    };
     use serde_json::Value;
 
     use crate::testkit::World;
@@ -415,9 +792,32 @@ pub(crate) mod testing {
         kenari_edit::render(*format, &doc).expect("the document renders")
     }
 
+    /// The plan as JSON, with the JSON files it carries (temp files, owned shadow files)
+    /// parsed in place, so a snapshot shows the settings and not an escaped string.
+    pub fn view(plan: &LaunchPlan) -> Value {
+        let mut value = serde_json::to_value(plan).expect("a plan serializes");
+        let parse = |contents: &mut Value| {
+            if let Some(text) = contents.as_str() {
+                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                    *contents = parsed;
+                }
+            }
+        };
+        for file in value["temp_files"].as_array_mut().into_iter().flatten() {
+            parse(&mut file["contents"]);
+        }
+        for shadow in value["shadows"].as_array_mut().into_iter().flatten() {
+            let files = shadow.get_mut("files").and_then(Value::as_array_mut);
+            for file in files.into_iter().flatten() {
+                parse(&mut file["content"]["contents"]);
+            }
+        }
+        value
+    }
+
     /// The key discipline of R1, R35 and DESIGN.md §8: the key is named in the plan by
-    /// `EnvValue::Key` once, on `KENARI_API_KEY`, and nowhere else; and no literal in
-    /// the plan is key-shaped.
+    /// `EnvValue::Key` once, on `KENARI_API_KEY`, and nowhere else; no literal in the
+    /// plan is key-shaped, and no file the plan writes holds a key or its placeholder.
     pub fn assert_key_discipline(plan: &LaunchPlan) {
         let keys: Vec<&str> = plan
             .env_set
@@ -425,14 +825,27 @@ pub(crate) mod testing {
             .filter(|(_, v)| *v == EnvValue::Key)
             .map(|(n, _)| n.as_str())
             .collect();
-        assert_eq!(keys, ["KENARI_API_KEY"], "{:?}", plan.env_set);
+        assert_eq!(keys, [super::KEY_ENV], "{:?}", plan.env_set);
         let text = serde_json::to_string(plan).unwrap();
         assert!(
             !text.contains("kn-"),
             "a key-shaped string is in the plan: {text}"
         );
-        for file in &plan.temp_files {
-            assert!(!file.contents.contains("kn-"));
+        let mut texts: Vec<&str> = plan
+            .temp_files
+            .iter()
+            .map(|f| f.contents.as_str())
+            .collect();
+        for shadow in &plan.shadows {
+            for file in &shadow.files {
+                if let ShadowContent::Replace { contents } = &file.content {
+                    texts.push(contents);
+                }
+            }
+        }
+        for text in texts {
+            assert!(!text.contains(KEY_PLACEHOLDER), "placeholder in a file");
+            assert!(!text.contains("kn-"), "a key-shaped string in a file");
         }
     }
 }

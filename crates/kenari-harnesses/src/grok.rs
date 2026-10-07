@@ -25,15 +25,25 @@ use serde_json::{json, Value};
 use kenari_plan::{
     Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
     NoticeLevel, OptionSchema, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier,
-    SMALL_OUTPUT,
 };
 
 use crate::common::{
-    capability_notices, notice, override_notice, parse_version, program, put, state_dir, tidy_env,
+    capability_notices, guard_passthrough, notice, override_notice, program, put, tidy_env, Guard,
 };
+use crate::gwmodel::{detect_binary, probe_home};
 use crate::roles::{Roles, SlotDef};
 
 pub struct Grok;
+
+/// R61. Grok Build is not installed on any machine this was written on and its release
+/// has no `tested()` range, so no option table was read. The list is a fail-closed guess
+/// at the names a coding CLI gives its endpoint and key; the canary replaces it with the
+/// real option table once it has run (DESIGN.md §10).
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "UNVERIFIED: Grok Build was not available to read; fail-closed guess at the endpoint and key option names",
+    flags: &["--base-url", "--api-base", "--api-key"],
+    ..Guard::none("")
+};
 
 static META: Meta = Meta {
     id: "grok",
@@ -77,24 +87,11 @@ impl Harness for Grok {
     }
 
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
-        let home = state_dir(probe, "GROK_HOME", ".grok");
+        let home = probe_home(probe, "GROK_HOME", ".grok");
         let auth = home.join("auth.json");
-        let mut detection = Detection {
-            config_paths: vec![home.join("config.toml"), auth.clone()],
-            ..Detection::default()
-        };
-        let Some(binary) = probe.which("grok") else {
-            return detection;
-        };
-        if let Some(output) = probe
-            .output(&binary, &["--version"], SMALL_OUTPUT)
-            .map(|o| o.text)
-        {
-            (detection.version, detection.version_raw) = parse_version(&output);
-        }
-        detection.installed = true;
-        detection.binary = Some(binary);
-        if depth == Depth::Quick {
+        let mut detection =
+            detect_binary(probe, "grok", vec![home.join("config.toml"), auth.clone()]);
+        if !detection.installed || depth == Depth::Quick {
             return detection;
         }
 
@@ -150,6 +147,7 @@ impl Harness for Grok {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
+        guard_passthrough(META.name, cx.args, &GUARD)?;
         let mut roles = Roles::resolve("grok", &shared.choices.options, &slot_defs())?;
         // Grok's subagents inherit the parent session's model, so a separate slot was
         // a false choice: it always follows main. A migrated config that holds the same

@@ -27,19 +27,19 @@
 //! the 0700 per-process run dir, deleted when the session ends) holding `KEY_PLACEHOLDER`.
 //! The base URL is also passed as `--openai-api-base`, which beats everything else.
 
-use kenari_core::{ModelSpec, Protocol, UrlStyle};
+use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Arg, Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
-    NoticeLevel, PlanError, Probe, SharedCx, Strategy, TempId, Tier, KEY_PLACEHOLDER, SMALL_OUTPUT,
+    PlanError, Probe, SharedCx, Strategy, TempId, Tier, KEY_PLACEHOLDER,
 };
 
-use crate::common::{notice, override_notice, parse_version, program};
-use crate::modelmap::{
-    effort_use, native_pdf, not_in_catalog, pick_protocol, required_model, vision, with_extras,
-    EffortUse,
+use crate::common::{guard_passthrough, override_notice, program, Guard};
+use crate::gwmodel::{
+    base_url, detect_binary, effort_use, guide_model, header_map, left_out_notice, native_pdf,
+    pretty, reasons, required_model, select, vision,
 };
 
 pub struct Aider;
@@ -60,6 +60,34 @@ const METADATA: TempId = TempId("aider-metadata");
 const SETTINGS: TempId = TempId("aider-settings");
 const ENV_FILE: TempId = TempId("aider-env");
 
+/// R61. aider-chat 0.86.2 (`aider/args.py`): the options that set the endpoint, the key,
+/// an env file or `--set-env`, another config file, or the model files whose
+/// `extra_params` reach every request. Aider's parser is argparse, which takes any
+/// unambiguous prefix of a long option, so `--openai-api-ba` is `--openai-api-base`;
+/// `--model` is its own option and a prefix of `--model-settings-file`.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "aider-chat 0.86.2 aider/args.py (argparse, abbreviations on)",
+    flags: &[
+        "--openai-api-base",
+        "--openai-api-key",
+        "--anthropic-api-key",
+        "--openai-api-type",
+        "--openai-api-version",
+        "--openai-api-deployment-id",
+        "--openai-organization-id",
+        "--api-key",
+        "--set-env",
+        "--env-file",
+        "--config",
+        "-c",
+        "--model-metadata-file",
+        "--model-settings-file",
+    ],
+    abbreviations: true,
+    own: &["--model"],
+    ..Guard::none("")
+};
+
 /// What litellm calls the provider of a model named `openai/<id>`.
 const LITELLM_PROVIDER: &str = "openai";
 
@@ -72,27 +100,16 @@ impl Harness for Aider {
         // Nothing beyond the binary and its version decides a launch, so Quick and Full
         // are the same.
         let home = probe.home();
-        let mut detection = Detection {
-            config_paths: vec![
+        detect_binary(
+            probe,
+            "aider",
+            vec![
                 home.join(".aider.conf.yml"),
                 home.join(".env"),
                 home.join(".aider.model.settings.yml"),
                 home.join(".aider.model.metadata.json"),
             ],
-            ..Detection::default()
-        };
-        let Some(binary) = probe.which("aider") else {
-            return detection;
-        };
-        if let Some(output) = probe
-            .output(&binary, &["--version"], SMALL_OUTPUT)
-            .map(|o| o.text)
-        {
-            (detection.version, detection.version_raw) = parse_version(&output);
-        }
-        detection.installed = true;
-        detection.binary = Some(binary);
-        detection
+        )
     }
 
     fn protocols(&self) -> &'static [kenari_core::Protocol] {
@@ -106,31 +123,27 @@ impl Harness for Aider {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::Flags]
+        &[Strategy::Env, Strategy::Flags, Strategy::Overlay]
     }
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
+        guard_passthrough(META.name, cx.args, &GUARD)?;
         let main = required_model(shared, META.id, META.name)?;
-        ensure_chat(main)?;
-        let small = match shared.choices.small_model.as_deref() {
-            Some(id) => {
-                let spec = shared.model(id).ok_or_else(|| not_in_catalog(id))?;
-                ensure_chat(spec)?;
-                Some(spec)
-            }
-            None => None,
-        };
+        let selection = select(
+            shared,
+            META.name,
+            self.protocols(),
+            &|_| vec![Protocol::OpenAiChat],
+            &[
+                ("model", Some(&main.id)),
+                ("small model", shared.choices.small_model.as_deref()),
+            ],
+        )?;
+        let small = shared.chosen_small_model();
+        let metadata = render_metadata(&selection.models());
 
-        let mut extra = vec![main];
-        extra.extend(small);
-        let listed: Vec<&ModelSpec> = with_extras(shared.models(), &extra)
-            .into_iter()
-            .filter(|m| pick_protocol(m, &[Protocol::OpenAiChat]).is_some())
-            .collect();
-        let metadata = render_metadata(&listed);
-
-        let base = shared.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
+        let base = base_url(shared.gateway, Protocol::OpenAiChat);
         let mut plan = LaunchPlan::new(program(cx.detection, "aider"))
             .temp(
                 METADATA,
@@ -160,29 +173,29 @@ impl Harness for Aider {
         }
 
         let headers = shared.attribution_headers(META.id, cx.detection);
-        if !headers.is_empty() {
-            plan = plan.temp(SETTINGS, "model-settings.yml", pretty(&settings(&headers)));
+        if let Some(headers) = header_map(&headers) {
+            plan = plan.temp(SETTINGS, "model-settings.yml", pretty(&settings(headers)));
             plan = plan.arg("--model-settings-file");
             plan.args.push(Arg::TempPath(SETTINGS));
         }
 
         if let Some(effort) = &shared.choices.effort {
-            let used = effort_use(main, effort);
-            if let EffortUse::Unsupported(text) = &used {
-                plan.notices
-                    .push(notice(NoticeLevel::Warning, text.clone()));
-            } else {
+            let used = effort_use(main, effort.as_str());
+            if used.sent() {
                 // Aider only forwards `--reasoning-effort` for models it knows accept it,
                 // and a generic OpenAI-compatible model is not one of them.
                 plan = plan
                     .arg("--reasoning-effort")
                     .arg(effort.as_str())
                     .arg("--no-check-model-accepts-settings");
-                if let EffortUse::Adjusted(text) = used {
-                    plan.notices.push(notice(NoticeLevel::Warning, text));
-                }
             }
+            plan.notices.extend(used.notice());
         }
+        plan.notices.extend(left_out_notice(
+            META.name,
+            &selection.left_out,
+            self.protocols(),
+        ));
         plan.args
             .extend(cx.args.iter().map(|a| Arg::Lit(a.clone())));
 
@@ -204,12 +217,8 @@ impl Harness for Aider {
     }
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
-        let base = cx.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
-        let model = cx
-            .choices
-            .model
-            .clone()
-            .unwrap_or_else(|| "glm-5-2".to_string());
+        let base = base_url(cx.gateway, Protocol::OpenAiChat);
+        let model = guide_model(cx);
         Guide {
             steps: vec![
                 "Aider reaches Kenari through its OpenAI-compatible mode. Create an API key under API Keys in the Kenari dashboard.".into(),
@@ -233,18 +242,6 @@ impl Harness for Aider {
             ],
         }
     }
-}
-
-/// Aider speaks OpenAI Chat only. A model that does not (an image model, or one the
-/// gateway serves over Responses alone) cannot be its main or weak model.
-fn ensure_chat(spec: &ModelSpec) -> Result<(), PlanError> {
-    if pick_protocol(spec, &[Protocol::OpenAiChat]).is_some() {
-        return Ok(());
-    }
-    Err(PlanError::Invalid(format!(
-        "{} is not served over OpenAI Chat, which is the only API Aider speaks. Choose another model: kenari models",
-        spec.id
-    )))
 }
 
 /// The litellm model-metadata entry for one model, keyed `openai/<id>`.
@@ -285,7 +282,7 @@ pub(crate) fn render_metadata(models: &[&ModelSpec]) -> Map<String, Value> {
         if let Some(v) = spec.tool_call {
             entry.insert("supports_function_calling".into(), json!(v));
         }
-        if let Some(v) = spec.reasoning.supported {
+        if let Some(v) = reasons(spec) {
             entry.insert("supports_reasoning".into(), json!(v));
         }
         out.insert(format!("openai/{}", spec.id), Value::Object(entry));
@@ -296,8 +293,7 @@ pub(crate) fn render_metadata(models: &[&ModelSpec]) -> Map<String, Value> {
 /// Aider's model-settings file: one `aider/extra_params` entry, which Aider deep-merges
 /// into every model's request parameters, carrying the attribution header. JSON is
 /// valid YAML, and the file is read by `yaml.safe_load`.
-fn settings(headers: &[(String, String)]) -> Value {
-    let headers: Map<String, Value> = headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+fn settings(headers: Map<String, Value>) -> Value {
     json!([{
         "name": "aider/extra_params",
         "extra_params": { "extra_headers": headers },
@@ -309,10 +305,6 @@ fn env_file(base: &str) -> String {
     format!(
         "OPENAI_API_BASE={base}\nOPENAI_API_KEY={KEY_PLACEHOLDER}\nAIDER_OPENAI_API_BASE={base}\nAIDER_OPENAI_API_KEY={KEY_PLACEHOLDER}\n"
     )
-}
-
-fn pretty(value: &Value) -> String {
-    serde_json::to_string_pretty(value).expect("a JSON value always serializes") + "\n"
 }
 
 #[cfg(test)]

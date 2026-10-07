@@ -24,20 +24,20 @@
 //! file (`custom:<id>`), which also replaces the user's own default for the session.
 
 use kenari_core::endpoint::Gateway;
-use kenari_core::{Modality, ModelSpec, Protocol, UrlStyle};
+use kenari_core::{Modality, ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Arg, Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
     NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, SharedCx, Strategy,
-    TempId, Tier, SMALL_OUTPUT,
+    TempId, Tier,
 };
 
-use crate::common::{notice, parse_version, program};
-use crate::direct::{
-    anthropic_owned, default_model, effort_level, listed, pick_protocol, unadvertised_effort,
-    KEY_ENV,
+use crate::common::{guard_passthrough, notice, program, Guard};
+use crate::gwmodel::{
+    base_url, default_pick, detect_binary, effort_level, effort_use, header_map, inert_for,
+    left_out_notice, pretty, select, EffortUse, CHAT_FIRST, KEY_ENV,
 };
 
 pub struct Droid;
@@ -56,6 +56,16 @@ static META: Meta = Meta {
 
 const SETTINGS: TempId = TempId("droid-settings");
 
+/// R61. Droid 0.235.0's CLI reference (docs.factory.ai/reference/cli-reference) lists no
+/// endpoint or key flag. `--settings` merges another settings file over the user's, and
+/// over this plan's when it comes later, so a `customModels` entry or `model` in it
+/// would route the session elsewhere.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "Droid 0.235.0 CLI reference (docs.factory.ai/reference/cli-reference): --settings is the only option that names configuration",
+    flags: &["--settings"],
+    ..Guard::none("")
+};
+
 /// `reasoningEffort`'s documented values (docs.factory.com/droid-cli/settings).
 const EFFORTS: [&str; 9] = [
     "none", "dynamic", "off", "minimal", "low", "medium", "high", "xhigh", "max",
@@ -69,22 +79,11 @@ impl Harness for Droid {
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         // Nothing beyond the binary and its version is needed to launch, so Quick and
         // Full agree.
-        let mut detection = Detection {
-            config_paths: vec![probe.home().join(".factory").join("settings.json")],
-            ..Detection::default()
-        };
-        let Some(binary) = probe.which("droid") else {
-            return detection;
-        };
-        if let Some(output) = probe
-            .output(&binary, &["--version"], SMALL_OUTPUT)
-            .map(|o| o.text)
-        {
-            (detection.version, detection.version_raw) = parse_version(&output);
-        }
-        detection.installed = true;
-        detection.binary = Some(binary);
-        detection
+        detect_binary(
+            probe,
+            "droid",
+            vec![probe.home().join(".factory").join("settings.json")],
+        )
     }
 
     fn protocols(&self) -> &'static [kenari_core::Protocol] {
@@ -102,7 +101,8 @@ impl Harness for Droid {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Overlay]
+        // Env for the key, Flags for `--settings`, Overlay for the settings file.
+        &[Strategy::Env, Strategy::Flags, Strategy::Overlay]
     }
 
     fn options(&self) -> OptionSchema {
@@ -129,30 +129,41 @@ impl Harness for Droid {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
+        guard_passthrough(META.name, cx.args, &GUARD)?;
         let headers = shared.attribution_headers(META.id, cx.detection);
 
-        let usable: Vec<(&ModelSpec, Protocol)> = listed(shared)
-            .into_iter()
-            .filter_map(|m| pick_protocol(m, &protocol_order(m)).map(|p| (m, p)))
-            .collect();
-        let specs: Vec<&ModelSpec> = usable.iter().map(|(m, _)| *m).collect();
-        let (default, default_note) = default_model(
+        let selection = select(
             shared,
-            &specs,
-            META.id,
-            "it publishes no protocol Droid speaks (Chat Completions, Responses or Messages)",
-        )?;
+            META.name,
+            self.protocols(),
+            &protocol_order,
+            &[("model", shared.choices.model.as_deref())],
+        )?
+        .require_any(META.name)?;
+        let (default, _, default_note) = default_pick(shared, &selection, META.id)?;
 
         let mut settings = Map::new();
         settings.insert("model".into(), json!(format!("custom:{}", default.id)));
         let (effort, effort_note) = effort_level(shared, &EFFORTS, META.id);
+        let mut pin_note = None;
+        let effort = effort.filter(|level| match effort_use(default, level) {
+            EffortUse::Unsupported(n) => {
+                pin_note = Some(n);
+                false
+            }
+            used => {
+                pin_note = used.notice();
+                true
+            }
+        });
         if let Some(level) = &effort {
             settings.insert("reasoningEffort".into(), json!(level));
         }
         settings.insert(
             "customModels".into(),
             Value::Array(
-                usable
+                selection
+                    .picked
                     .iter()
                     .map(|(m, p)| render_custom_model(shared.gateway, m, *p, &headers))
                     .collect(),
@@ -160,11 +171,7 @@ impl Harness for Droid {
         );
 
         let mut plan = LaunchPlan::new(program(cx.detection, "droid"))
-            .temp(
-                SETTINGS,
-                "settings.json",
-                serde_json::to_string_pretty(&Value::Object(settings)).expect("plain JSON"),
-            )
+            .temp(SETTINGS, "settings.json", pretty(&Value::Object(settings)))
             .env(KEY_ENV, EnvValue::Key);
         // Before the user's words, so it parses as Droid's own option even when they
         // start a subcommand (`droid --settings f exec ...` is accepted). The path is
@@ -173,6 +180,11 @@ impl Harness for Droid {
         plan.args.push(Arg::TempPath(SETTINGS));
         plan.args.extend(cx.args.iter().cloned().map(Arg::Lit));
         plan.notices.extend(default_note);
+        plan.notices.extend(left_out_notice(
+            META.name,
+            &selection.left_out,
+            self.protocols(),
+        ));
         // Checked on 0.235.0: the interactive app stops at "Please login with your
         // Factory account to continue" however the models are configured, while
         // `droid exec` runs on custom models without a login. Said before the app takes
@@ -184,11 +196,7 @@ impl Harness for Droid {
             ));
         }
         plan.notices.extend(effort_note);
-        plan.notices.extend(
-            effort
-                .as_deref()
-                .and_then(|level| unadvertised_effort(default, level)),
-        );
+        plan.notices.extend(pin_note);
         Ok(plan)
     }
 
@@ -198,10 +206,10 @@ impl Harness for Droid {
             "Droid keeps its own login. Non-interactive runs (droid exec) work without one; the interactive app asks you to sign in to Factory first (checked on 0.235.0, even with custom models), which is Factory's requirement and not kenari's.".to_string(),
             "Kenari models appear in /model as \"Kenari <name>\"; one is selected as the default for the session. Droid has no per-model context or reasoning metadata for custom models, so its effort is one global setting: kenari run droid --effort high sets reasoningEffort.".to_string(),
         ];
-        let by_hand = cx.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
+        let by_hand = base_url(cx.gateway, Protocol::OpenAiChat);
         steps.push(format!(
             "By hand, in ~/.factory/settings.json under customModels: {{\"model\": \"<id>\", \"displayName\": \"Kenari <id>\", \"baseUrl\": \"{by_hand}\", \"apiKey\": \"${{KENARI_API_KEY}}\", \"provider\": \"generic-chat-completion-api\"}}. Use \"provider\": \"anthropic\" with baseUrl {} for Claude models, and \"openai\" (Responses) for GPT models. Export KENARI_API_KEY first.",
-            cx.gateway.base_url(Protocol::AnthropicMessages, UrlStyle::Root)
+            base_url(cx.gateway, Protocol::AnthropicMessages)
         ));
         Guide {
             steps,
@@ -216,28 +224,18 @@ impl Harness for Droid {
     }
 }
 
-/// What Droid is best at per model: Anthropic's own models over Messages and OpenAI's
-/// over Responses (the two providers Factory tests, and the one Droid documents as
-/// required for the newest GPT models), everything else over Chat Completions.
+/// What Droid is best at per model: OpenAI's models over Responses (the one Droid
+/// documents as required for the newest GPT models), everything else over Chat
+/// Completions. Anthropic's own models take Messages by the shared rule.
 fn protocol_order(spec: &ModelSpec) -> Vec<Protocol> {
-    if anthropic_owned(spec) {
-        vec![
-            Protocol::AnthropicMessages,
-            Protocol::OpenAiChat,
-            Protocol::OpenAiResponses,
-        ]
-    } else if spec.owned_by.as_deref() == Some("openai") {
+    if spec.owned_by.as_deref() == Some("openai") {
         vec![
             Protocol::OpenAiResponses,
             Protocol::OpenAiChat,
             Protocol::AnthropicMessages,
         ]
     } else {
-        vec![
-            Protocol::OpenAiChat,
-            Protocol::OpenAiResponses,
-            Protocol::AnthropicMessages,
-        ]
+        CHAT_FIRST.to_vec()
     }
 }
 
@@ -250,18 +248,18 @@ pub fn render_custom_model(
     protocol: Protocol,
     headers: &[(String, String)],
 ) -> Value {
-    let (provider, style) = match protocol {
-        Protocol::AnthropicMessages => ("anthropic", UrlStyle::Root),
-        Protocol::OpenAiResponses => ("openai", UrlStyle::V1),
-        Protocol::OpenAiChat => ("generic-chat-completion-api", UrlStyle::V1),
+    let provider = match protocol {
+        Protocol::AnthropicMessages => "anthropic",
+        Protocol::OpenAiResponses => "openai",
+        Protocol::OpenAiChat => "generic-chat-completion-api",
     };
     let mut model = Map::new();
     model.insert("model".into(), json!(spec.id));
     model.insert(
         "displayName".into(),
-        json!(format!("Kenari {}", spec.display_name())),
+        json!(format!("Kenari {}", inert_for(META.id).display(spec))),
     );
-    model.insert("baseUrl".into(), json!(gateway.base_url(protocol, style)));
+    model.insert("baseUrl".into(), json!(base_url(gateway, protocol)));
     model.insert("apiKey".into(), json!(format!("${{{KEY_ENV}}}")));
     model.insert("provider".into(), json!(provider));
     if let Some(max) = spec.max_output {
@@ -272,11 +270,7 @@ pub fn render_custom_model(
     if !spec.input.is_empty() && !spec.accepts(Modality::Image) {
         model.insert("noImageSupport".into(), json!(true));
     }
-    if !headers.is_empty() {
-        let extra: Map<String, Value> = headers
-            .iter()
-            .map(|(name, value)| (name.clone(), json!(value)))
-            .collect();
+    if let Some(extra) = header_map(headers) {
         model.insert("extraHeaders".into(), Value::Object(extra));
     }
     Value::Object(model)

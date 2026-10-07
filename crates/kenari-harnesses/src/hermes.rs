@@ -33,18 +33,21 @@ use std::path::{Path, PathBuf};
 
 use kenari_core::endpoint::Gateway;
 use kenari_core::paths::Os;
-use kenari_core::{ModelSpec, Protocol, UrlStyle};
+use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Arg, Depth, Detection, Edit, EnvValue, Format, Guide, Harness, Kind, LaunchCx, LaunchPlan,
-    Lifecycle, Meta, NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe,
-    ShadowContent, ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
+    Lifecycle, Meta, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, ShadowContent,
+    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
-use crate::common::{notice, override_notice, parse_version, program};
-use crate::modelmap::{effort_use, pick_protocol, required_model, vision, with_extras, EffortUse};
+use crate::common::{guard_passthrough, override_notice, program, Guard};
+use crate::gwmodel::{
+    base_url, detect_binary, effort_use, guide_model, header_map, left_out_notice, reasons,
+    required_model, select, vision, CHAT_FIRST, KEY_ENV,
+};
 
 pub struct Hermes;
 
@@ -60,15 +63,23 @@ static META: Meta = Meta {
     alternative: None,
 };
 
-/// Best-supported first. Chat is Hermes's default and what every Kenari model speaks.
-const PROTOCOL_ORDER: [Protocol; 3] = [
-    Protocol::OpenAiChat,
-    Protocol::AnthropicMessages,
-    Protocol::OpenAiResponses,
-];
-
-/// The variable a Hermes provider reads its key from.
-const KEY_ENV: &str = "KENARI_API_KEY";
+/// R61. Hermes 2026.9.24 (`hermes_cli/_parser.py`, `main.py`; argparse, abbreviations on):
+/// `--profile`/`-p` is read before argparse and moves `HERMES_HOME` to another profile's
+/// directory, away from the shadow home the plan sets; `--provider` selects another
+/// provider than the one in the shadow `config.yaml`; `--ignore-user-config` and
+/// `--safe-mode` drop that `config.yaml`, with the Kenari provider in it.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "Hermes 2026.9.24 hermes_cli/_parser.py and main.py (argparse): --profile/-p, --provider, --ignore-user-config, --safe-mode",
+    flags: &[
+        "--profile",
+        "-p",
+        "--provider",
+        "--ignore-user-config",
+        "--safe-mode",
+    ],
+    abbreviations: true,
+    ..Guard::none("")
+};
 
 /// Variables that choose a provider or model for the process, ahead of `config.yaml`.
 const OVERRIDES: [&str; 3] = [
@@ -83,7 +94,6 @@ struct Route {
     id: &'static str,
     name: &'static str,
     transport: &'static str,
-    style: UrlStyle,
 }
 
 const ROUTES: [Route; 3] = [
@@ -92,21 +102,18 @@ const ROUTES: [Route; 3] = [
         id: "kenari",
         name: "Kenari",
         transport: "chat_completions",
-        style: UrlStyle::V1,
     },
     Route {
         protocol: Protocol::AnthropicMessages,
         id: "kenari-messages",
         name: "Kenari (Messages)",
         transport: "anthropic_messages",
-        style: UrlStyle::Root,
     },
     Route {
         protocol: Protocol::OpenAiResponses,
         id: "kenari-responses",
         name: "Kenari (Responses)",
         transport: "codex_responses",
-        style: UrlStyle::V1,
     },
 ];
 
@@ -150,22 +157,11 @@ impl Harness for Hermes {
         // are the same.
         let env = |name: &str| probe.env(name);
         let dir = hermes_home(&env, probe.home(), probe.os());
-        let mut detection = Detection {
-            config_paths: vec![dir.join("config.yaml"), dir.join(".env")],
-            ..Detection::default()
-        };
-        let Some(binary) = probe.which("hermes") else {
-            return detection;
-        };
-        if let Some(output) = probe
-            .output(&binary, &["--version"], SMALL_OUTPUT)
-            .map(|o| o.text)
-        {
-            (detection.version, detection.version_raw) = parse_version(&output);
-        }
-        detection.installed = true;
-        detection.binary = Some(binary);
-        detection
+        detect_binary(
+            probe,
+            "hermes",
+            vec![dir.join("config.yaml"), dir.join(".env")],
+        )
     }
 
     fn protocols(&self) -> &'static [kenari_core::Protocol] {
@@ -204,24 +200,29 @@ impl Harness for Hermes {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
+        guard_passthrough(META.name, cx.args, &GUARD)?;
         let main = required_model(shared, META.id, META.name)?;
-        let main_route = pick_protocol(main, &PROTOCOL_ORDER).map(route).ok_or_else(|| {
-            PlanError::Invalid(format!(
-                "{} is not served over a protocol Hermes speaks (chat, messages or responses). Choose another model: kenari models",
-                main.id
-            ))
-        })?;
+        let selection = select(
+            shared,
+            META.name,
+            self.protocols(),
+            &|_| CHAT_FIRST.to_vec(),
+            &[("model", Some(&main.id))],
+        )?;
+        let main_route = route(
+            selection
+                .protocol_of(&main.id)
+                .expect("select checked the chosen model"),
+        );
 
         // Models grouped by the route they take, catalog order kept.
-        let listed = with_extras(shared.models(), &[main]);
         let mut edits = Vec::new();
         for r in &ROUTES {
-            let models: Vec<&ModelSpec> = listed
+            let models: Vec<&ModelSpec> = selection
+                .picked
                 .iter()
-                .copied()
-                .filter(|m| {
-                    pick_protocol(m, &PROTOCOL_ORDER).map(|p| p == r.protocol) == Some(true)
-                })
+                .filter(|(_, p)| *p == r.protocol)
+                .map(|(m, _)| *m)
                 .collect();
             if models.is_empty() {
                 continue;
@@ -238,21 +239,20 @@ impl Harness for Hermes {
         });
         let mut plan = LaunchPlan::new(program(cx.detection, "hermes"));
         if let Some(effort) = &shared.choices.effort {
-            match effort_use(main, effort) {
-                EffortUse::Unsupported(text) => {
-                    plan.notices.push(notice(NoticeLevel::Warning, text));
-                }
-                used => {
-                    edits.push(Edit::Merge {
-                        pointer: "/agent".into(),
-                        value: json!({ "reasoning_effort": effort.as_str() }),
-                    });
-                    if let EffortUse::Adjusted(text) = used {
-                        plan.notices.push(notice(NoticeLevel::Warning, text));
-                    }
-                }
+            let used = effort_use(main, effort.as_str());
+            if used.sent() {
+                edits.push(Edit::Merge {
+                    pointer: "/agent".into(),
+                    value: json!({ "reasoning_effort": effort.as_str() }),
+                });
             }
+            plan.notices.extend(used.notice());
         }
+        plan.notices.extend(left_out_notice(
+            META.name,
+            &selection.left_out,
+            self.protocols(),
+        ));
 
         let env = |name: &str| shared.env(name).map(str::to_string);
         plan.shadows.push(ShadowSpec {
@@ -286,12 +286,8 @@ impl Harness for Hermes {
     }
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
-        let base = cx.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
-        let model = cx
-            .choices
-            .model
-            .clone()
-            .unwrap_or_else(|| "glm-5-2".to_string());
+        let base = base_url(cx.gateway, Protocol::OpenAiChat);
+        let model = guide_model(cx);
         Guide {
             steps: vec![
                 "Create an API key under API Keys in the Kenari dashboard and export it where Hermes runs: export KENARI_API_KEY=kn-...".into(),
@@ -328,17 +324,13 @@ fn render_provider(
 ) -> Value {
     let mut entry = Map::new();
     entry.insert("name".into(), json!(route.name));
-    entry.insert(
-        "api".into(),
-        json!(gateway.base_url(route.protocol, route.style)),
-    );
+    entry.insert("api".into(), json!(base_url(gateway, route.protocol)));
     entry.insert("key_env".into(), json!(KEY_ENV));
     entry.insert("transport".into(), json!(route.transport));
     if let Some(id) = default {
         entry.insert("default_model".into(), json!(id));
     }
-    if !headers.is_empty() {
-        let map: Map<String, Value> = headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    if let Some(map) = header_map(headers) {
         entry.insert("extra_headers".into(), Value::Object(map));
     }
     let rendered: Map<String, Value> = models
@@ -371,7 +363,7 @@ pub(crate) fn render_model(spec: &ModelSpec) -> Value {
     if let Some(v) = vision(spec) {
         entry.insert("supports_vision".into(), json!(v));
     }
-    if let Some(v) = spec.reasoning.supported {
+    if let Some(v) = reasons(spec) {
         entry.insert("supports_reasoning".into(), json!(v));
     }
     if let Some(v) = spec.tool_call {

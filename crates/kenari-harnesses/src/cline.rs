@@ -35,19 +35,19 @@
 //! and for which fields were seen to change what Cline sends.
 
 use kenari_core::endpoint::Gateway;
-use kenari_core::{ModelSpec, Protocol, UrlStyle};
+use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Arg, Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
-    NoticeLevel, OptionSchema, OptionSpec, PlanError, Probe, SharedCx, Strategy, TempId, Tier,
-    KEY_PLACEHOLDER, SMALL_OUTPUT,
+    OptionSchema, OptionSpec, PlanError, Probe, SharedCx, Strategy, TempId, Tier, KEY_PLACEHOLDER,
 };
 
-use crate::common::{notice, override_notice, parse_version, program};
-use crate::modelmap::{
-    effort_use, pick_protocol, required_model, rfc3339_millis, vision, EffortUse,
+use crate::common::{guard_passthrough, override_notice, program, Guard};
+use crate::gwmodel::{
+    base_url, detect_binary, effort_use, guide_model, header_map, pretty, reasons, required_model,
+    rfc3339_millis, select, vision,
 };
 
 pub struct Cline;
@@ -69,6 +69,26 @@ const SETTINGS: TempId = TempId("cline-providers");
 /// The id the provider is stored and selected under (`-P kenari`).
 const PROVIDER_ID: &str = "kenari";
 
+/// R61. Cline CLI 3.0.69 (`cline --help`, `cline auth --help`; commander, no
+/// abbreviations): `-P`/`--provider` and `-k`/`--key` override the provider and key of the
+/// session for the run, `auth`'s `-b`/`--baseurl` and `-k`/`--apikey` write an endpoint
+/// and a key, and `--config`/`--data-dir` move the state the settings are read from.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "Cline CLI 3.0.69 `cline --help` and `cline auth --help`",
+    flags: &[
+        "-P",
+        "--provider",
+        "-k",
+        "--key",
+        "--apikey",
+        "-b",
+        "--baseurl",
+        "--config",
+        "--data-dir",
+    ],
+    ..Guard::none("")
+};
+
 /// Variables that choose a provider or model for the process.
 const OVERRIDES: [&str; 2] = ["CLINE_PROVIDER", "CLINE_MODEL"];
 
@@ -80,23 +100,11 @@ impl Harness for Cline {
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         // Quick and Full are the same: nothing but the binary and its version decides a
         // launch.
-        let home = probe.home();
-        let mut detection = Detection {
-            config_paths: vec![home.join(".cline/data/settings/providers.json")],
-            ..Detection::default()
-        };
-        let Some(binary) = probe.which("cline") else {
-            return detection;
-        };
-        if let Some(output) = probe
-            .output(&binary, &["--version"], SMALL_OUTPUT)
-            .map(|o| o.text)
-        {
-            (detection.version, detection.version_raw) = parse_version(&output);
-        }
-        detection.installed = true;
-        detection.binary = Some(binary);
-        detection
+        detect_binary(
+            probe,
+            "cline",
+            vec![probe.home().join(".cline/data/settings/providers.json")],
+        )
     }
 
     fn protocols(&self) -> &'static [kenari_core::Protocol] {
@@ -110,7 +118,8 @@ impl Harness for Cline {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env]
+        // Env for the settings path, Flags for `-P`/`-m`, Overlay for the settings file.
+        &[Strategy::Env, Strategy::Flags, Strategy::Overlay]
     }
 
     /// Cline has one model per session and no small one, so `small_model` is not
@@ -127,27 +136,24 @@ impl Harness for Cline {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
+        guard_passthrough(META.name, cx.args, &GUARD)?;
         let main = required_model(shared, META.id, META.name)?;
-        if pick_protocol(main, &[Protocol::OpenAiChat]).is_none() {
-            return Err(PlanError::Invalid(format!(
-                "{} is not served over OpenAI Chat, which Cline uses for Kenari. Choose another model: kenari models",
-                main.id
-            )));
-        }
+        select(
+            shared,
+            META.name,
+            self.protocols(),
+            &|_| vec![Protocol::OpenAiChat],
+            &[("model", Some(&main.id))],
+        )?;
         let headers = shared.attribution_headers(META.id, cx.detection);
         let mut warning = None;
         let effort = match &shared.choices.effort {
-            Some(e) => match effort_use(main, e) {
-                EffortUse::Unsupported(text) => {
-                    warning = Some(text);
-                    None
-                }
-                EffortUse::Adjusted(text) => {
-                    warning = Some(text);
-                    Some(e.as_str())
-                }
-                EffortUse::Send => Some(e.as_str()),
-            },
+            Some(e) => {
+                let used = effort_use(main, e.as_str());
+                let sent = used.sent();
+                warning = used.notice();
+                sent.then(|| e.as_str())
+            }
             None => None,
         };
         let settings = render_settings(main, shared.gateway, &headers, effort, shared.now);
@@ -166,11 +172,9 @@ impl Harness for Cline {
         plan.args
             .extend(cx.args.iter().map(|a| Arg::Lit(a.clone())));
 
-        if let Some(text) = warning {
-            plan.notices.push(notice(NoticeLevel::Warning, text));
-        }
-        plan.notices.push(notice(
-            NoticeLevel::Info,
+        plan.notices.extend(warning);
+        plan.notices.push(crate::common::notice(
+            kenari_plan::NoticeLevel::Info,
             "Cline runs in local session mode with Kenari as its only provider: its background hub and your other providers are not used in this session",
         ));
         let conflicts: Vec<String> = OVERRIDES
@@ -184,12 +188,8 @@ impl Harness for Cline {
     }
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
-        let base = cx.gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
-        let model = cx
-            .choices
-            .model
-            .clone()
-            .unwrap_or_else(|| "glm-5-2".to_string());
+        let base = base_url(cx.gateway, Protocol::OpenAiChat);
+        let model = guide_model(cx);
         Guide {
             steps: vec![
                 "Cline already lists Kenari as a provider, but its built-in model list is a snapshot from the last Cline release, so recent Kenari models are missing from it. Create an API key under API Keys in the Kenari dashboard.".into(),
@@ -251,10 +251,9 @@ pub(crate) fn render_settings(
     settings.insert("model".into(), json!(spec.id));
     settings.insert(
         "baseUrl".into(),
-        json!(gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1)),
+        json!(base_url(gateway, Protocol::OpenAiChat)),
     );
-    if !headers.is_empty() {
-        let map: Map<String, Value> = headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    if let Some(map) = header_map(headers) {
         settings.insert("headers".into(), Value::Object(map));
     }
     if let Some(max_output) = spec.max_output {
@@ -267,7 +266,7 @@ pub(crate) fn render_settings(
     if spec.tool_call != Some(false) {
         capabilities.push("tools");
     }
-    if spec.reasoning.supported == Some(true) {
+    if reasons(spec) == Some(true) {
         capabilities.push("reasoning");
     }
     if vision(spec) == Some(true) {
@@ -291,10 +290,6 @@ pub(crate) fn render_settings(
             }
         }
     })
-}
-
-fn pretty(value: &Value) -> String {
-    serde_json::to_string_pretty(value).expect("a JSON value always serializes") + "\n"
 }
 
 #[cfg(test)]

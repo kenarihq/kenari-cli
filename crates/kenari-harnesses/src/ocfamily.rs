@@ -59,11 +59,15 @@ use kenari_core::endpoint::Gateway;
 use kenari_core::{Modality, ModelSpec, Protocol, UrlStyle};
 use kenari_plan::{
     Depth, Detection, EnvValue, LaunchCx, LaunchPlan, NoticeLevel, OptionSchema, OptionSpec,
-    OptionValueKind, PlanError, Probe, SharedCx, SMALL_OUTPUT,
+    OptionValueKind, PlanError, Probe,
 };
 use serde_json::{json, Map, Value};
 
-use crate::common::{notice, override_notice, parse_version, program, put};
+use crate::common::{guard_passthrough, notice, override_notice, program, put, Guard};
+use crate::gwmodel::{
+    detect_binaries, efforts, header_map, inert_for, pick_protocol, reasons, select, Selection,
+    CHAT_FIRST, KEY_ENV,
+};
 
 /// The provider id both tools show: `kenari/<model>`.
 pub(crate) const PROVIDER: &str = "kenari";
@@ -80,6 +84,8 @@ pub(crate) struct Flavor {
     pub config_dir: &'static str,
     /// Config files in that directory, for `status` and `doctor`.
     pub config_files: &'static [&'static str],
+    /// What the passthrough may not carry (R61).
+    pub guard: &'static Guard,
 }
 
 /// The wire protocol a model is rendered for, and with it the AI SDK package that speaks it.
@@ -108,21 +114,17 @@ impl Wire {
     }
 }
 
-/// The protocol to use for a model. Chat is what both tools support best, and the only one
-/// the models.dev entry offers. Messages is used for Anthropic-owned models that speak it
-/// (native thinking, prompt caching, PDF), and for any model that speaks nothing else.
-/// Responses only for a model that offers no other. An unpublished list is Chat.
+/// The wire a model is rendered for: the shared rule with all three protocols, which both
+/// tools implement. Chat is what they support best, and the only one the models.dev entry
+/// offers. Messages is used for Anthropic-owned models that speak it (native thinking,
+/// prompt caching, PDF), and for any model that speaks nothing else. Responses only for
+/// a model that offers no other. A model the gateway lists no protocol for never gets
+/// here (see [`selection`]); Chat is what the renderer says if it somehow does.
 pub(crate) fn wire_for(spec: &ModelSpec) -> Wire {
-    let has = |p| spec.protocols.contains(&p);
-    let anthropic = spec.owned_by.as_deref() == Some("anthropic");
-    if anthropic && has(Protocol::AnthropicMessages) {
-        Wire::Messages
-    } else if has(Protocol::OpenAiChat) || spec.protocols.is_empty() {
-        Wire::Chat
-    } else if has(Protocol::AnthropicMessages) {
-        Wire::Messages
-    } else {
-        Wire::Responses
+    match pick_protocol(spec, &CHAT_FIRST) {
+        Some(Protocol::AnthropicMessages) => Wire::Messages,
+        Some(Protocol::OpenAiResponses) => Wire::Responses,
+        Some(Protocol::OpenAiChat) | None => Wire::Chat,
     }
 }
 
@@ -164,22 +166,11 @@ pub(crate) fn xdg_config(probe: &dyn Probe, name: &str) -> std::path::PathBuf {
 pub(crate) fn detect(flavor: &Flavor, probe: &dyn Probe, depth: Depth) -> Detection {
     let _ = depth;
     let dir = xdg_config(probe, flavor.config_dir);
-    let mut detection = Detection {
-        config_paths: flavor.config_files.iter().map(|f| dir.join(f)).collect(),
-        ..Detection::default()
-    };
-    let Some(binary) = flavor.binaries.iter().find_map(|name| probe.which(name)) else {
-        return detection;
-    };
-    if let Some(output) = probe
-        .output(&binary, &["--version"], SMALL_OUTPUT)
-        .map(|o| o.text)
-    {
-        (detection.version, detection.version_raw) = parse_version(&output);
-    }
-    detection.installed = true;
-    detection.binary = Some(binary);
-    detection
+    detect_binaries(
+        probe,
+        flavor.binaries,
+        flavor.config_files.iter().map(|f| dir.join(f)).collect(),
+    )
 }
 
 const STANDARD_EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -215,7 +206,7 @@ fn variant_for(wire: Wire, effort: &str) -> Value {
 
 /// `variants` for a model, or None to leave the tool's own derivation alone.
 fn variants(spec: &ModelSpec, wire: Wire) -> Option<Value> {
-    let efforts = spec.reasoning.efforts.as_ref()?;
+    let efforts = efforts(spec)?;
     let mut out = Map::new();
     for effort in efforts {
         out.insert(
@@ -237,7 +228,7 @@ fn variants(spec: &ModelSpec, wire: Wire) -> Option<Value> {
 pub(crate) fn render_model(spec: &ModelSpec, gateway: &Gateway, provider_wire: Wire) -> Value {
     let wire = wire_for(spec);
     let mut model = Map::new();
-    if let Some(name) = &spec.name {
+    if let Some(name) = inert_for("opencode").name(spec) {
         model.insert("name".into(), json!(name));
     }
     if !spec.input.is_empty() {
@@ -256,13 +247,7 @@ pub(crate) fn render_model(spec: &ModelSpec, gateway: &Gateway, provider_wire: W
         }
         model.insert("modalities".into(), Value::Object(modalities));
     }
-    let reasoning = spec.reasoning.supported.or_else(|| {
-        spec.reasoning
-            .efforts
-            .as_ref()
-            .filter(|e| !e.is_empty())
-            .map(|_| true)
-    });
+    let reasoning = reasons(spec);
     if let Some(reasoning) = reasoning {
         model.insert("reasoning".into(), json!(reasoning));
     }
@@ -295,32 +280,24 @@ pub(crate) fn render_model(spec: &ModelSpec, gateway: &Gateway, provider_wire: W
     Value::Object(model)
 }
 
-/// The models the overlay lists: the preset's selection, plus the chosen default and small
-/// model when the preset left them out (a person who names a model gets it).
+/// The models the overlay lists: the preset's usable ones, plus the chosen default and
+/// small model when the preset left them out (a person who names a model gets it). May
+/// be empty, which the overlay says.
 pub(crate) fn selection<'a>(
-    shared: &SharedCx<'a>,
+    cx: &LaunchCx<'a>,
     flavor: &Flavor,
-) -> Result<Vec<&'a ModelSpec>, PlanError> {
-    let mut list = shared.models();
-    for (what, id) in [
-        ("model", shared.choices.model.as_deref()),
-        ("small_model", shared.choices.small_model.as_deref()),
-    ] {
-        let Some(id) = id else { continue };
-        if list.iter().any(|m| m.id == id) {
-            continue;
-        }
-        match shared.model(id) {
-            Some(spec) => list.push(spec),
-            None => {
-                return Err(PlanError::Invalid(format!(
-                    "{} {what} \"{id}\" is not in Kenari's model list. Run: kenari models",
-                    flavor.name
-                )))
-            }
-        }
-    }
-    Ok(list)
+) -> Result<Selection<'a>, PlanError> {
+    let shared = &cx.shared;
+    select(
+        shared,
+        flavor.name,
+        &Protocol::ALL,
+        &|_| CHAT_FIRST.to_vec(),
+        &[
+            ("model", shared.choices.model.as_deref()),
+            ("small model", shared.choices.small_model.as_deref()),
+        ],
+    )
 }
 
 /// The inline config for this launch.
@@ -335,18 +312,10 @@ pub(crate) fn overlay(
     let mut notices = Vec::new();
 
     let mut options = Map::new();
-    options.insert("apiKey".into(), json!("{env:KENARI_API_KEY}"));
+    options.insert("apiKey".into(), json!(format!("{{env:{KEY_ENV}}}")));
     let headers = shared.attribution_headers(flavor.id, cx.detection);
-    if !headers.is_empty() {
-        options.insert(
-            "headers".into(),
-            Value::Object(
-                headers
-                    .into_iter()
-                    .map(|(k, v)| (k, Value::String(v)))
-                    .collect(),
-            ),
-        );
+    if let Some(headers) = header_map(&headers) {
+        options.insert("headers".into(), Value::Object(headers));
     }
 
     let mut provider = Map::new();
@@ -356,7 +325,7 @@ pub(crate) fn overlay(
         "api".into(),
         json!(gateway.base_url(provider_wire.protocol(), UrlStyle::V1)),
     );
-    provider.insert("env".into(), json!(["KENARI_API_KEY"]));
+    provider.insert("env".into(), json!([KEY_ENV]));
     provider.insert("options".into(), Value::Object(options));
     if models.is_empty() {
         notices.push(notice(
@@ -399,7 +368,8 @@ pub(crate) fn overlay(
 /// The launch plan: Env `KENARI_API_KEY`, Overlay `<config_env>`, the user's arguments
 /// untouched.
 pub(crate) fn launch(flavor: &Flavor, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
-    let models = selection(&cx.shared, flavor)?;
+    guard_passthrough(flavor.name, cx.args, flavor.guard)?;
+    let models = selection(cx, flavor)?.models();
     let (config, mut notices) = overlay(flavor, cx, &models);
 
     // The session's config is this one. An inline config the person (or a tool that starts
@@ -417,7 +387,7 @@ pub(crate) fn launch(flavor: &Flavor, cx: &LaunchCx<'_>) -> Result<LaunchPlan, P
 
     let mut plan =
         LaunchPlan::new(program(cx.detection, flavor.binaries[0])).args(cx.args.iter().cloned());
-    put(&mut plan, "KENARI_API_KEY", EnvValue::Key);
+    put(&mut plan, KEY_ENV, EnvValue::Key);
     put(
         &mut plan,
         flavor.config_env,

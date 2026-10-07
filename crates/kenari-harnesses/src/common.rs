@@ -1,13 +1,12 @@
 //! Helpers the Claude Code, Codex and Grok Build modules share. Pure functions over
 //! text and plan values: no I/O, as everywhere in this crate.
 
-use std::path::PathBuf;
-
 use kenari_core::ModelSpec;
-use kenari_plan::{Detection, EnvValue, LaunchPlan, Notice, NoticeLevel, Probe, Program};
+use kenari_plan::{Detection, EnvValue, LaunchPlan, Notice, NoticeLevel, PlanError, Program};
 use semver::Version;
 use serde_json::Value;
 
+use crate::gwmodel::efforts;
 use crate::roles::{Fixed, Roles};
 
 /// The program a plan runs: the path detection resolved, else the bare name for the
@@ -16,15 +15,6 @@ pub(crate) fn program(detection: &Detection, name: &'static str) -> Program {
     match &detection.binary {
         Some(path) => Program::Path(path.clone()),
         None => Program::Name(name),
-    }
-}
-
-/// The directory a harness keeps its state in: the env var when set, else
-/// `<home>/<default>`.
-pub(crate) fn state_dir(probe: &dyn Probe, var: &str, default: &str) -> PathBuf {
-    match probe.env(var) {
-        Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
-        _ => probe.home().join(default),
     }
 }
 
@@ -145,7 +135,7 @@ pub(crate) fn json_with_array(text: &str, key: &str) -> Option<Value> {
 /// published nothing. The tri-state rule: `None` and `Some([])` are different facts
 /// and confusing them was the most repeated defect in the Node CLI.
 pub(crate) fn format_efforts(spec: Option<&ModelSpec>, unknown: &str) -> String {
-    match spec.and_then(|m| m.reasoning.efforts.as_ref()) {
+    match spec.and_then(efforts) {
         None => unknown.to_string(),
         Some(list) if list.is_empty() => "unsupported".to_string(),
         Some(list) => list
@@ -205,7 +195,7 @@ pub(crate) fn capability_notices(
     // the same three lines six times.
     let mut warned: Vec<&str> = Vec::new();
     for f in &fixed {
-        let Some(options) = lookup(f.model).and_then(|m| m.reasoning.efforts.as_ref()) else {
+        let Some(options) = lookup(f.model).and_then(efforts) else {
             continue;
         };
         if options.is_empty() || warned.contains(&f.model) {
@@ -246,6 +236,192 @@ pub(crate) fn capability_notices(
         ));
     }
     out
+}
+
+// ---- R61: passthrough cannot redirect routing or credentials ----------------------
+
+/// A flag that carries `key=value` settings (`-c`, `--config`, `--enable`), and which
+/// keys refuse.
+pub(crate) struct Keyed {
+    /// The flag's spellings: `-c`, `--config`, `--enable`.
+    pub flags: &'static [&'static str],
+    /// Keys refused exactly.
+    pub keys: &'static [&'static str],
+    /// Keys refused by prefix.
+    pub prefixes: &'static [&'static str],
+    /// The value is a TOML key path, which may be quoted or spaced and is the same key
+    /// (Codex `-c`); otherwise it is compared as written.
+    pub toml: bool,
+}
+
+/// What a harness's own command line can do to the routing and credentials `kenari`
+/// sets (R61): the flags that set its endpoint, provider, key, config file or env file.
+/// Every module declares one, [`guard_passthrough`] enforces it before the user's
+/// arguments are appended, and the registry test plants an override of each.
+pub(crate) struct Guard {
+    /// Where the list comes from: the release and the option table it was read from, or
+    /// why a harness has none. Read by the registry test, and by whoever widens a range.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub reviewed: &'static str,
+    /// Flags refused whatever follows them: long (`--api-key`) and short (`-k`).
+    pub flags: &'static [&'static str],
+    /// Subcommands refused as the first argument (`opencode attach <url>`).
+    pub commands: &'static [&'static str],
+    /// Flags refused for some keys only.
+    pub keyed: &'static [Keyed],
+    /// The parser also takes `--camelCase` for `--camel-case` (yargs).
+    pub camel_case: bool,
+    /// The parser takes any unambiguous prefix of a long flag (Python's argparse).
+    pub abbreviations: bool,
+    /// The harness's own long flags that are a prefix of a refused one, which an
+    /// abbreviation check must not take for the longer flag.
+    pub own: &'static [&'static str],
+}
+
+impl Guard {
+    /// A harness whose command line has no such flag.
+    pub(crate) const fn none(reviewed: &'static str) -> Guard {
+        Guard {
+            reviewed,
+            flags: &[],
+            commands: &[],
+            keyed: &[],
+            camel_case: false,
+            abbreviations: false,
+            own: &[],
+        }
+    }
+}
+
+fn camel(flag: &str) -> Option<String> {
+    let name = flag.strip_prefix("--")?;
+    if !name.contains('-') {
+        return None;
+    }
+    let mut out = String::from("--");
+    let mut up = false;
+    for c in name.chars() {
+        if c == '-' {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+/// Refuse the flags `guard` lists in the user's arguments, in every spelling the parser
+/// reads: `--x v`, `--x=v`, a short flag alone, attached (`-xv`) or with `=`, an
+/// abbreviation or camelCase where the parser takes one. The error names the flag, never
+/// its value (it may be a key). Wherever it appears, including after `--`: refusing a
+/// message that happens to read like a flag costs one rephrasing, accepting a redirect
+/// costs the key.
+pub(crate) fn guard_passthrough(
+    harness: &str,
+    args: &[String],
+    guard: &Guard,
+) -> Result<(), PlanError> {
+    let refuse = |what: &str| {
+        PlanError::Invalid(format!(
+            "unsafe {harness} routing override: {what}. kenari points {harness} at the gateway with its own key for this session, and this would send it, or the key, somewhere else"
+        ))
+    };
+    let camels: Vec<String> = if guard.camel_case {
+        guard.flags.iter().filter_map(|f| camel(f)).collect()
+    } else {
+        Vec::new()
+    };
+    if let Some(first) = args.first() {
+        if guard.commands.contains(&first.as_str()) {
+            return Err(refuse(first));
+        }
+    }
+    let refused_long = |name: &str| {
+        guard.flags.contains(&name)
+            || camels.iter().any(|c| c == name)
+            || (guard.abbreviations
+                && name.len() > 3
+                && !guard.own.contains(&name)
+                && guard
+                    .flags
+                    .iter()
+                    .any(|f| f.starts_with("--") && f.starts_with(name)))
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        // `--name=value` and `--name`.
+        if let Some(long) = arg.strip_prefix("--") {
+            let name = format!("--{}", long.split('=').next().unwrap_or(""));
+            if refused_long(&name) {
+                return Err(refuse(&name));
+            }
+        } else if let Some(short) = arg.strip_prefix('-').filter(|s| !s.is_empty()) {
+            let name = format!("-{}", short.chars().next().unwrap_or('-'));
+            if guard.flags.contains(&name.as_str()) {
+                return Err(refuse(&name));
+            }
+        }
+        // `key=value` carriers.
+        for keyed in guard.keyed {
+            let (name, inline) = split_flag(arg, keyed.flags);
+            if name.is_none() {
+                continue;
+            }
+            let value = match inline {
+                Some(value) => value,
+                None => {
+                    i += 1;
+                    args.get(i).map(String::as_str).unwrap_or("")
+                }
+            };
+            let key: String = if keyed.toml {
+                // A TOML key may be quoted or spaced (`"model_provider" = ...`) and is the
+                // same key.
+                value
+                    .split('=')
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
+                    .collect()
+            } else {
+                value.to_string()
+            };
+            if keyed.keys.contains(&key.as_str())
+                || keyed.prefixes.iter().any(|p| key.starts_with(p))
+            {
+                return Err(refuse(&key));
+            }
+            break;
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// If `arg` is one of `flags`, its name and the value attached to it (`--config=k=v`,
+/// `-ck=v`, `-c=k=v`), `None` for the value when it is the next argument. clap drops
+/// the optional `=` after a short flag, so `-c=k=v` is the override `k=v`.
+fn split_flag<'a>(arg: &'a str, flags: &[&'static str]) -> (Option<&'static str>, Option<&'a str>) {
+    for flag in flags {
+        if arg == *flag {
+            return (Some(flag), None);
+        }
+        if flag.starts_with("--") {
+            if let Some(value) = arg.strip_prefix(&format!("{flag}=")) {
+                return (Some(flag), Some(value));
+            }
+        } else if let Some(rest) = arg.strip_prefix(flag) {
+            if !arg.starts_with("--") && !rest.is_empty() {
+                return (Some(flag), Some(rest.strip_prefix('=').unwrap_or(rest)));
+            }
+        }
+    }
+    (None, None)
 }
 
 #[cfg(test)]
@@ -294,5 +470,106 @@ mod tests {
         assert_eq!(list(&["a"]), "a");
         assert_eq!(list(&["a", "b"]), "a and b");
         assert_eq!(list(&["a", "b", "c"]), "a, b and c");
+    }
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| (*a).to_string()).collect()
+    }
+
+    const DEMO: Guard = Guard {
+        reviewed: "test",
+        flags: &["--openai-api-base", "--api-key", "-k", "--attach"],
+        commands: &["attach"],
+        keyed: &[Keyed {
+            flags: &["-c", "--config"],
+            keys: &["model_provider"],
+            prefixes: &["model_providers."],
+            toml: true,
+        }],
+        camel_case: true,
+        abbreviations: true,
+        own: &["--api"],
+    };
+
+    #[test]
+    fn a_guarded_flag_is_refused_in_every_spelling_without_echoing_its_value() {
+        for given in [
+            &["--api-key", "kn-secret-value"][..],
+            &["--api-key=kn-secret-value"],
+            &["-k", "kn-secret-value"],
+            &["-kkn-secret-value"],
+            &["-k=kn-secret-value"],
+            &["--openaiApiBase=kn-secret-value"],
+            &["--openaiApiBase", "kn-secret-value"],
+            &["--openai-api-ba", "kn-secret-value"],
+            &["x", "--attach", "kn-secret-value"],
+            &["attach", "http://x"],
+            &["-c", "model_provider=\"kn-secret-value\""],
+            &["--config=model_providers.x.base_url=kn-secret-value"],
+            &["-c= model_provider ='kn-secret-value'"],
+        ] {
+            let err = guard_passthrough("Demo", &args(given), &DEMO)
+                .expect_err(&format!("{given:?}"))
+                .to_string();
+            assert!(err.starts_with("unsafe Demo routing override: "), "{err}");
+            assert!(!err.contains("kn-secret-value"), "{given:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn camel_case_and_abbreviations_follow_the_parser() {
+        const YARGS: Guard = Guard {
+            camel_case: true,
+            abbreviations: false,
+            ..DEMO
+        };
+        assert!(guard_passthrough("Q", &args(&["--openaiApiBase", "x"]), &YARGS).is_err());
+        // Not camelCase of anything it lists, and not abbreviated where the parser does
+        // not abbreviate.
+        assert!(guard_passthrough("Q", &args(&["--openai-api-ba", "x"]), &YARGS).is_ok());
+        const PLAIN: Guard = Guard {
+            camel_case: false,
+            ..DEMO
+        };
+        assert!(guard_passthrough("A", &args(&["--openaiApiBase", "x"]), &PLAIN).is_ok());
+        assert!(guard_passthrough("A", &args(&["--openai-api-ba", "x"]), &PLAIN).is_err());
+    }
+
+    #[test]
+    fn the_harnesss_own_flags_that_look_like_a_prefix_pass() {
+        // `--api` is the harness's own flag, and a prefix of `--api-key`.
+        assert!(guard_passthrough("A", &args(&["--api", "x"]), &DEMO).is_ok());
+        assert!(guard_passthrough("A", &args(&["--api-k", "x"]), &DEMO).is_err());
+        // Too short to be an abbreviation of anything but everything.
+        assert!(guard_passthrough("A", &args(&["--a", "x"]), &DEMO).is_ok());
+    }
+
+    #[test]
+    fn ordinary_arguments_and_other_keys_pass() {
+        for given in [
+            &["--model", "x", "-p", "hello"][..],
+            &["-c", "sandbox_mode=\"read-only\""],
+            &["--config=sandbox_mode=1"],
+            &["-c"],
+            &["--"],
+            &["-"],
+            &["run", "attach-me"],
+            &[],
+        ] {
+            guard_passthrough("Demo", &args(given), &DEMO)
+                .unwrap_or_else(|e| panic!("{given:?}: {e}"));
+        }
+    }
+
+    #[test]
+    fn a_keyed_value_is_taken_with_its_flag_not_as_a_flag() {
+        // `-c` consumes the next argument, so a value that reads like a flag is not one.
+        assert!(guard_passthrough("D", &args(&["-c", "--attach"]), &DEMO).is_ok());
+        assert!(guard_passthrough("D", &args(&["-c", "a=b", "--attach"]), &DEMO).is_err());
+    }
+
+    #[test]
+    fn a_harness_with_no_such_flag_refuses_nothing() {
+        const NONE: Guard = Guard::none("no option names an endpoint");
+        assert!(guard_passthrough("K", &args(&["--api-key", "x", "attach"]), &NONE).is_ok());
     }
 }

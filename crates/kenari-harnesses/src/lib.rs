@@ -20,9 +20,7 @@ pub mod qwen;
 pub mod vibe;
 
 mod common;
-mod direct;
 mod gwmodel;
-mod modelmap;
 mod ocfamily;
 #[cfg(test)]
 mod registry_tests;
@@ -49,6 +47,30 @@ pub fn all() -> &'static [&'static dyn Harness] {
         &hermes::Hermes,
         &cline::Cline,
     ]
+}
+
+/// The passthrough guard each harness declares (R61), by registry id. A harness added
+/// without one fails the registry test that asks for it.
+#[cfg(test)]
+pub(crate) fn guard_of(id: &str) -> &'static common::Guard {
+    match id {
+        "claude" => &claude::GUARD,
+        "codex" => &codex::GUARD,
+        "grok" => &grok::GUARD,
+        "opencode" => &opencode::GUARD,
+        "kilo" => &kilo::GUARD,
+        "crush" => &crush::GUARD,
+        "kimi" => &kimi::GUARD,
+        "pi" => &pi::GUARD,
+        "vibe" => &vibe::GUARD,
+        "droid" => &droid::GUARD,
+        "qwen" => &qwen::GUARD,
+        "goose" => &goose::GUARD,
+        "aider" => &aider::GUARD,
+        "hermes" => &hermes::GUARD,
+        "cline" => &cline::GUARD,
+        other => panic!("{other} declares no passthrough guard: add it to `guard_of`"),
+    }
 }
 
 pub fn find(id_or_alias: &str) -> Option<&'static dyn Harness> {
