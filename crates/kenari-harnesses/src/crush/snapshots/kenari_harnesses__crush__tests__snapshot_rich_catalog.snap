@@ -1,0 +1,63 @@
+---
+source: crates/kenari-harnesses/src/crush/tests.rs
+expression: view(&launch(&w))
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "crush"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "CRUSH_GLOBAL_CONFIG",
+      {
+        "kind": "shadow-home"
+      }
+    ],
+    [
+      "CRUSH_GLOBAL_DATA",
+      {
+        "kind": "concat",
+        "value": [
+          {
+            "kind": "temp-path",
+            "value": "crush-data"
+          },
+          {
+            "kind": "lit",
+            "value": ".d"
+          }
+        ]
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [
+    {
+      "id": "crush-data",
+      "name": "crush-data",
+      "contents": "kenari: this file only names the directory next to it, crush-data.d, which is this session's Crush data directory (CRUSH_GLOBAL_DATA). It is removed with the session.\n"
+    }
+  ],
+  "shadow_real": "/home/u/.config/crush",
+  "crushrc_appended": [
+    "# Kenari, added by `kenari crush` for this session. Not saved anywhere.",
+    "provider add kenari --type openai-compat --name Kenari --base-url https://kenari.id/v1 --api-key \"$KENARI_API_KEY\" --discover-models false --extra-header X-Kenari-Client 'kenari/0.1.0 crush/0.97.1'",
+    "model add kenari/agnes-2-0-flash:free --name 'Agnes 2.0 Flash (free)' --context-window 256000 --default-max-tokens 16384 --can-reason false --supports-images true",
+    "provider add kenari-anthropic --type anthropic --name 'Kenari (Messages)' --base-url https://kenari.id --api-key \"$KENARI_API_KEY\" --extra-header X-Kenari-Client 'kenari/0.1.0 crush/0.97.1'",
+    "model add kenari-anthropic/claude-fable-5 --name 'Claude Fable 5' --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true"
+  ],
+  "notices": [
+    {
+      "level": "info",
+      "text": "no default model is set, so Crush picks one itself. Choose with ctrl+l, or set model under [harness.crush] in the kenari config. What you pick in the session is not kept after it."
+    }
+  ]
+}

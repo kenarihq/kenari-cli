@@ -1,0 +1,130 @@
+---
+source: crates/kenari-harnesses/src/crush/tests.rs
+expression: view(&launch(&w))
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "crush"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_API_KEY",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "CRUSH_GLOBAL_CONFIG",
+      {
+        "kind": "shadow-home"
+      }
+    ],
+    [
+      "CRUSH_GLOBAL_DATA",
+      {
+        "kind": "concat",
+        "value": [
+          {
+            "kind": "temp-path",
+            "value": "crush-data"
+          },
+          {
+            "kind": "lit",
+            "value": ".d"
+          }
+        ]
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [
+    {
+      "id": "crush-data",
+      "name": "crush-data",
+      "contents": "kenari: this file only names the directory next to it, crush-data.d, which is this session's Crush data directory (CRUSH_GLOBAL_DATA). It is removed with the session.\n"
+    }
+  ],
+  "shadow_real": "/home/u/cfg/crush",
+  "crushrc_appended": [
+    "# Kenari, added by `kenari crush` for this session. Not saved anywhere.",
+    "provider add kenari --type openai-compat --name Kenari --base-url https://kenari.id/v1 --api-key \"$KENARI_API_KEY\" --discover-models false --extra-header X-Kenari-Client 'kenari/0.1.0 crush/0.97.1'",
+    "model add kenari/agnes-2-0-flash:free --name agnes-2-0-flash:free --context-window 256000 --default-max-tokens 32000 --supports-images true",
+    "model add kenari/agnes-2-5-flash:free --name agnes-2-5-flash:free --context-window 512000 --default-max-tokens 32000 --supports-images true",
+    "model add kenari/agnes-3-0-flash:free --name agnes-3-0-flash:free --context-window 512000 --default-max-tokens 32000 --supports-images true",
+    "model add kenari/deepseek-v4-1-flash --name deepseek-v4-1-flash --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/deepseek-v4-flash --name deepseek-v4-flash --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/deepseek-v4-pro --name deepseek-v4-pro --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/gemini-3-1-flash-lite --name gemini-3-1-flash-lite --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gemini-3-1-pro --name gemini-3-1-pro --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gemini-3-6-flash --name gemini-3-6-flash --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gemini-3-7-flash --name gemini-3-7-flash --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gemini-3-8-flash --name gemini-3-8-flash --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gemma-4-31b-it --name gemma-4-31b-it --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/glm-4-7-flash:free --name glm-4-7-flash:free --context-window 131072 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/glm-5-2 --name glm-5-2 --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/glm-5-3 --name glm-5-3 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/glm-5-3-flash --name glm-5-3-flash --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-5-4 --name gpt-5-4 --context-window 1050000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-5-4-mini --name gpt-5-4-mini --context-window 272000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-5-5 --name gpt-5-5 --context-window 272000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-5-6-luna --name gpt-5-6-luna --context-window 872000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-5-6-sol --name gpt-5-6-sol --context-window 872000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-5-6-terra --name gpt-5-6-terra --context-window 872000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-6-1-sol --name gpt-6-1-sol --context-window 1050000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-6-astra --name gpt-6-astra --context-window 1050000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-6-luna --name gpt-6-luna --context-window 872000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-6-sol --name gpt-6-sol --context-window 1050000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/gpt-oss-120b --name gpt-oss-120b --context-window 128000 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/gpt-oss-20b --name gpt-oss-20b --context-window 128000 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/grok-4-5 --name grok-4-5 --context-window 500000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/grok-4-6 --name grok-4-6 --context-window 500000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/grok-4-7 --name grok-4-7 --context-window 500000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/hy3 --name hy3 --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/hy3:free --name hy3:free --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/hy4-preview --name hy4-preview --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/kimi-k2-6 --name kimi-k2-6 --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/kimi-k2-7-code --name kimi-k2-7-code --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/kimi-k3 --name kimi-k3 --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/laguna-s-2-1:free --name laguna-s-2-1:free --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/laguna-xs-2-1:free --name laguna-xs-2-1:free --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/mimo-v2-5 --name mimo-v2-5 --context-window 1050000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/mimo-v2-5-pro --name mimo-v2-5-pro --context-window 1050000 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/mimo-v2-6-flash --name mimo-v2-6-flash --context-window 1050000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/mimo-v2-6-flash:free --name mimo-v2-6-flash:free --context-window 1050000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/mimo-v2-6-pro --name mimo-v2-6-pro --context-window 1050000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/minimax-m2-7 --name minimax-m2-7 --context-window 204800 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/minimax-m2-7-highspeed --name minimax-m2-7-highspeed --context-window 204800 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/minimax-m3 --name minimax-m3 --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/muse-spark-1-2 --name muse-spark-1-2 --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/muse-spark-1-2-contributor --name muse-spark-1-2-contributor --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/muse-spark-1-3 --name muse-spark-1-3 --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/muse-spark-1-3-contributor --name muse-spark-1-3-contributor --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/muse-spark-1-3-contributor:free --name muse-spark-1-3-contributor:free --context-window 1048576 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/nemotron-3-super-120b-a12b --name nemotron-3-super-120b-a12b --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/nemotron-3-super-120b-a12b:free --name nemotron-3-super-120b-a12b:free --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/nemotron-3-ultra-550b-a55b --name nemotron-3-ultra-550b-a55b --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/nemotron-3-ultra-550b-a55b:free --name nemotron-3-ultra-550b-a55b:free --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/north-mini-code:free --name north-mini-code:free --context-window 256000 --default-max-tokens 32000 --can-reason true --supports-images false",
+    "model add kenari/qwen3-7-plus --name qwen3-7-plus --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/qwen3-8-27b:free --name qwen3-8-27b:free --context-window 262000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/qwen3-8-flash --name qwen3-8-flash --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/qwen3-8-max --name qwen3-8-max --default-max-tokens 32000 --supports-images false",
+    "model add kenari/space-bunny-alpha:free --name space-bunny-alpha:free --context-window 1000000 --default-max-tokens 32000 --supports-images true",
+    "model add kenari/step-3-7-flash --name step-3-7-flash --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari/step-3-7-flash:free --name step-3-7-flash:free --context-window 262144 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "provider add kenari-anthropic --type anthropic --name 'Kenari (Messages)' --base-url https://kenari.id --api-key \"$KENARI_API_KEY\" --extra-header X-Kenari-Client 'kenari/0.1.0 crush/0.97.1'",
+    "model add kenari-anthropic/claude-fable-5 --name claude-fable-5 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari-anthropic/claude-opus-4-7 --name claude-opus-4-7 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari-anthropic/claude-opus-4-8 --name claude-opus-4-8 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari-anthropic/claude-opus-5 --name claude-opus-5 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari-anthropic/claude-opus-5-5 --name claude-opus-5-5 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari-anthropic/claude-sonnet-4-6 --name claude-sonnet-4-6 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari-anthropic/claude-sonnet-5 --name claude-sonnet-5 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model add kenari-anthropic/claude-sonnet-5-5 --name claude-sonnet-5-5 --context-window 1000000 --default-max-tokens 32000 --can-reason true --supports-images true",
+    "model large kenari-anthropic/claude-sonnet-5-5 --provider-options '{\"effort\":\"high\"}'",
+    "model small kenari/gemini-3-7-flash"
+  ],
+  "notices": []
+}

@@ -5,6 +5,7 @@ use kenari_plan::Harness;
 
 pub mod claude;
 pub mod codex;
+pub mod crush;
 pub mod grok;
 pub mod kilo;
 pub mod opencode;
@@ -23,6 +24,7 @@ pub fn all() -> &'static [&'static dyn Harness] {
         &grok::Grok,
         &opencode::OpenCode,
         &kilo::Kilo,
+        &crush::Crush,
     ]
 }
 
