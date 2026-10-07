@@ -782,3 +782,330 @@ fn a_preset_that_selects_nothing_is_refused_and_not_answered_with_the_built_in_l
         }
     }
 }
+
+// --- R79: variants the user's own configs give the models kenari serves -------------------
+
+use crate::testkit::FakeProbe;
+use kenari_plan::{Depth, Probe};
+
+/// Where each tool keeps its global config, and the names of its project files and
+/// directories.
+fn layout(id: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    match id {
+        "opencode" => (
+            "opencode",
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
+            ".opencode",
+        ),
+        _ => ("kilo", "KILO_CONFIG", "KILO_CONFIG_DIR", ".kilo"),
+    }
+}
+
+fn variants_config(model: &str, names: &[&str]) -> String {
+    let variants: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|n| {
+            (
+                n.to_string(),
+                json!({"reasoningEffort": "high", "mine": true}),
+            )
+        })
+        .collect();
+    json!({"provider": {"kenari": {"models": {model: {"variants": variants}}}}}).to_string()
+}
+
+/// Both of the user's configs, a project config two directories up, the project's own
+/// directory, and one named by the environment, each giving the model a variant of its own.
+fn lived_in_probe(id: &str, model: &str) -> FakeProbe {
+    let (dir, file_env, _, project_dir) = layout(id);
+    FakeProbe::new()
+        .with_binary(id)
+        .with_cwd("/work/proj/sub")
+        .with_file(
+            &format!("/home/u/.config/{dir}/{dir}.json"),
+            &variants_config(model, &["from-global"]),
+        )
+        .with_file(
+            &format!("/work/proj/{dir}.jsonc"),
+            &format!(
+                "// mine\n{}",
+                variants_config(model, &["from-project", "from-global"])
+            ),
+        )
+        .with_file(
+            &format!("/work/proj/sub/{project_dir}/{dir}.json"),
+            &variants_config(model, &["from-dot-dir"]),
+        )
+        .with_env(file_env, "/etc/mine.json")
+        .with_file(
+            "/etc/mine.json",
+            &variants_config(model, &["from-env-file"]),
+        )
+}
+
+/// A chat model with the reasoning facts a test names: `supported` and the published
+/// levels (`None` for unpublished).
+fn reasoner(id: &str, supported: Option<bool>, efforts: Option<&[&str]>) -> ModelSpec {
+    let mut model = crate::testkit::model(id, efforts);
+    model.reasoning.supported = supported;
+    model
+}
+
+fn names_of(model: &str) -> Vec<&'static str> {
+    let _ = model;
+    vec![
+        "from-global",
+        "from-project",
+        "from-dot-dir",
+        "from-env-file",
+    ]
+}
+
+/// What the tool ends up offering for `model`: the variants it derived, the user's configs
+/// merged over them, the overlay last, `disabled` ones dropped.
+fn effective(probe: &FakeProbe, overlay: &Value, model: &str) -> Value {
+    let (dir, file_env, _, project_dir) = layout(if probe.binaries.contains_key("kilo") {
+        "kilo"
+    } else {
+        "opencode"
+    });
+    let mut user = json!({});
+    for path in [
+        format!("/home/u/.config/{dir}/{dir}.json"),
+        format!("/work/proj/{dir}.jsonc"),
+        format!("/work/proj/sub/{project_dir}/{dir}.json"),
+        probe.env(file_env).unwrap_or_default(),
+    ] {
+        if let Some(text) = probe.files.get(std::path::Path::new(&path)) {
+            let text: String = text.lines().filter(|l| !l.starts_with("//")).collect();
+            user = merge_deep(&user, &serde_json::from_str(&text).unwrap());
+        }
+    }
+    let user_model = user["provider"]["kenari"]["models"][model].clone();
+    let ours = overlay["provider"]["kenari"]["models"][model].clone();
+    let merged = merge_deep(&json!({"variants": derived_everything()}), &user_model);
+    let merged = merge_deep(&merged, &ours);
+    derived_then_config(&json!({}), &json!({"variants": merged["variants"]}))
+}
+
+fn plan_after_detection(
+    harness: &dyn Harness,
+    probe: &FakeProbe,
+    models: Vec<ModelSpec>,
+    config: &str,
+) -> (Value, LaunchPlan) {
+    let found = harness.detect(probe, Depth::Full);
+    let ids: Vec<String> = models.iter().map(|m| m.id.clone()).collect();
+    let mut w = World::new(models).detection(found);
+    w.choices.preset = Preset::Ids(ids);
+    let plan = launch(&w, harness, &[]).unwrap();
+    (config_of(&plan, config), plan)
+}
+
+#[test]
+fn an_inherited_variant_of_any_name_is_disabled_for_a_model_that_does_not_reason() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let probe = lived_in_probe(id, "quiet");
+        let (overlay, _) = plan_after_detection(
+            harness,
+            &probe,
+            vec![reasoner("quiet", Some(false), None)],
+            config,
+        );
+        assert_eq!(
+            effective(&probe, &overlay, "quiet"),
+            json!({}),
+            "{id}: {overlay}"
+        );
+    }
+}
+
+#[test]
+fn an_inherited_variant_of_any_name_is_disabled_when_the_model_lists_no_levels() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let probe = lived_in_probe(id, "flat");
+        let (overlay, _) = plan_after_detection(
+            harness,
+            &probe,
+            vec![reasoner("flat", Some(true), Some(&[]))],
+            config,
+        );
+        assert_eq!(effective(&probe, &overlay, "flat"), json!({}), "{id}");
+    }
+}
+
+#[test]
+fn only_the_advertised_levels_survive_next_to_inherited_variants() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let probe = lived_in_probe(id, "deep");
+        let (overlay, _) = plan_after_detection(
+            harness,
+            &probe,
+            vec![reasoner("deep", Some(true), Some(&["high", "xhigh"]))],
+            config,
+        );
+        let offered = effective(&probe, &overlay, "deep");
+        let mut names: Vec<&str> = offered
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["high", "xhigh"], "{id}: {offered}");
+        for name in names_of("deep") {
+            assert_eq!(
+                overlay["provider"]["kenari"]["models"]["deep"]["variants"][name],
+                json!({"disabled": true}),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_model_with_unpublished_levels_keeps_the_tools_and_the_users_variants() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let probe = lived_in_probe(id, "unknown");
+        let (overlay, _) = plan_after_detection(
+            harness,
+            &probe,
+            vec![reasoner("unknown", None, None)],
+            config,
+        );
+        assert!(overlay["provider"]["kenari"]["models"]["unknown"]
+            .get("variants")
+            .is_none());
+    }
+}
+
+#[test]
+fn variants_of_other_models_and_other_providers_are_not_written() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let (dir, ..) = layout(id);
+        let probe = FakeProbe::new().with_binary(id).with_file(
+            &format!("/home/u/.config/{dir}/{dir}.json"),
+            &json!({"provider": {
+                "kenari": {"models": {"elsewhere": {"variants": {"stray": {}}}}},
+                "openrouter": {"models": {"quiet": {"variants": {"other-provider": {}}}}},
+            }})
+            .to_string(),
+        );
+        let (overlay, _) = plan_after_detection(
+            harness,
+            &probe,
+            vec![reasoner("quiet", Some(false), None)],
+            config,
+        );
+        let variants = overlay["provider"]["kenari"]["models"]["quiet"]["variants"].to_string();
+        assert!(
+            !variants.contains("stray") && !variants.contains("other-provider"),
+            "{variants}"
+        );
+    }
+}
+
+#[test]
+fn quick_detection_reads_no_config_and_the_plan_keeps_the_fixed_list() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let probe = lived_in_probe(id, "quiet");
+        let found = harness.detect(&probe, Depth::Quick);
+        assert!(found.extra.is_null());
+        assert!(
+            probe.asked.borrow().iter().all(|q| !q.starts_with("read ")),
+            "{:?}",
+            probe.asked.borrow()
+        );
+        let mut w = World::new(vec![reasoner("quiet", Some(false), None)]).detection(found);
+        w.choices.preset = Preset::Ids(vec!["quiet".into()]);
+        let overlay = config_of(&launch(&w, harness, &[]).unwrap(), config);
+        let names: Vec<&String> = overlay["provider"]["kenari"]["models"]["quiet"]["variants"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(names.len(), DERIVED_NAMES.len());
+    }
+}
+
+#[test]
+fn a_variant_name_the_overlay_could_not_hold_as_inert_text_is_left_out_with_a_warning() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let (dir, ..) = layout(id);
+        let hostile = [
+            "{env:KENARI_API_KEY}",
+            "{{kenari:api-key}}",
+            "a b",
+            "x{file:/etc/passwd}",
+        ];
+        let probe = FakeProbe::new().with_binary(id).with_file(
+            &format!("/home/u/.config/{dir}/{dir}.json"),
+            &variants_config("quiet", &hostile),
+        );
+        let (overlay, plan) = plan_after_detection(
+            harness,
+            &probe,
+            vec![reasoner("quiet", Some(false), None)],
+            config,
+        );
+        let text = overlay["provider"]["kenari"]["models"]["quiet"]["variants"].to_string();
+        for name in hostile {
+            assert!(!text.contains(name), "{name} in {text}");
+        }
+        let said = all_notice_text(&plan);
+        assert!(
+            said.contains("variant")
+                && !said.contains("KENARI_API_KEY")
+                && !said.contains("passwd"),
+            "{said}"
+        );
+        assert!(plan.notices.iter().any(|n| n.level == NoticeLevel::Warning));
+    }
+}
+
+#[test]
+fn a_config_that_cannot_be_read_is_a_warning_because_its_variants_are_unknown() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let (dir, ..) = layout(id);
+        let probe = FakeProbe::new()
+            .with_binary(id)
+            .with_file(&format!("/home/u/.config/{dir}/{dir}.json"), "{ nope");
+        let (_, plan) = plan_after_detection(
+            harness,
+            &probe,
+            vec![reasoner("quiet", Some(false), None)],
+            config,
+        );
+        let said = all_notice_text(&plan);
+        assert!(
+            said.contains(&format!("{dir}.json")) && said.contains("variant"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn a_clean_machine_has_nothing_to_say_and_nothing_to_clear() {
+    for (harness, config) in tools() {
+        let id = harness.meta().id;
+        let probe = FakeProbe::new().with_binary(id);
+        let found = harness.detect(&probe, Depth::Full);
+        assert!(found.extra.is_null(), "{}", found.extra);
+        let (_, plan) = plan_after_detection(
+            harness,
+            &probe,
+            vec![reasoner("quiet", Some(false), None)],
+            config,
+        );
+        assert!(plan.notices.is_empty(), "{:?}", plan.notices);
+    }
+}

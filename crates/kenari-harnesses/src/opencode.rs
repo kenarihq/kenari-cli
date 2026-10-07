@@ -63,6 +63,10 @@ pub(crate) const FLAVOR: Flavor = Flavor {
     config_dir: "opencode",
     guard: &GUARD,
     config_files: &["opencode.json", "opencode.jsonc", "config.json"],
+    project_names: &["opencode"],
+    project_dirs: &[".opencode"],
+    config_file_env: "OPENCODE_CONFIG",
+    config_dir_env: "OPENCODE_CONFIG_DIR",
 };
 
 impl Harness for OpenCode {

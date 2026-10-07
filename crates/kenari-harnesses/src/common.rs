@@ -216,6 +216,13 @@ pub(crate) fn strip_trailing_commas(text: &str) -> String {
     out
 }
 
+/// JSON with comments and trailing commas (what OpenCode, Kilo and Qwen read their
+/// config files as), a leading BOM allowed. `None` when it is not that.
+pub(crate) fn parse_jsonc(text: &str) -> Option<Value> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    serde_json::from_str(&strip_trailing_commas(&strip_comments(text))).ok()
+}
+
 /// The report for variables or settings the session takes over. The manual setup in
 /// the docs exports the same variables, so a person who followed it and then reached
 /// for kenari sees exactly which of their exports stopped mattering, and the run

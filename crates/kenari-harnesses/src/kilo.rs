@@ -65,6 +65,12 @@ pub(crate) const FLAVOR: Flavor = Flavor {
         "opencode.json",
         "config.json",
     ],
+    // Kilo reads its own names and OpenCode's (`ConfigPaths.projectFiles` is run for both
+    // in 7.8.3), from `.kilocode` and `.kilo`.
+    project_names: &["kilo", "opencode"],
+    project_dirs: &[".kilocode", ".kilo", ".opencode"],
+    config_file_env: "KILO_CONFIG",
+    config_dir_env: "KILO_CONFIG_DIR",
 };
 
 impl Harness for Kilo {
