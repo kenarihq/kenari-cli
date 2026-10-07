@@ -17,8 +17,9 @@
 //! removed. The shadow therefore owns the `.env` too: the user's file parsed, with those
 //! four variables removed (the plan sets the current key itself), every other line kept.
 //! Comments and formatting of that copy are not kept, the file is rewritten from its
-//! pairs, and, as for every owned file, what Hermes changes in it during the session
-//! (`hermes config set`) is not written back. A `.env` kenari cannot read as `KEY=value`
+//! pairs. The shadow's `.env` only has values removed, so what Hermes saves in it during the
+//! session (`hermes config set`) is written back to the real file and the four variables stay
+//! as the user had them unless the session wrote them again (DESIGN.md §5.4 step 6). A `.env` kenari cannot read as `KEY=value`
 //! lines stops the launch with a message that names the file; kenari never edits it.
 //!
 //! # The key
