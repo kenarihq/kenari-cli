@@ -596,8 +596,8 @@ fn link_entry(
 ) -> Result<Option<Stamp>> {
     let is_dir = *real_stamp == Stamp::Dir;
     let copy_file = || -> Result<Option<Stamp>> {
-        fs::copy(real, shadow)
-            .map_err(|e| io_err(shadow, "copy the harness's file into the session", &e))?;
+        // Into the private session home, so only the owner can read the copy.
+        put_file(real, shadow, CopyAs::Private)?;
         Ok(Some(stamp(shadow)))
     };
     if !is_dir && matches!(real_stamp, Stamp::File { .. }) && mode == LinkMode::CopyFiles {
