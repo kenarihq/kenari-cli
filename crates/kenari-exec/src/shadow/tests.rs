@@ -1724,6 +1724,61 @@ fn a_dotenv_file_keeps_what_the_session_added_and_gets_its_removed_lines_back() 
     );
 }
 
+/// A `.env` as a person keeps it: comments, an `export`, a quoted key, odd spacing, a
+/// value python-dotenv reads with a backslash the old parser dropped, a line python-dotenv
+/// cannot read, CRLF endings, a multi-line value, no final newline.
+const LIVED_IN_ENV: &str = "# work\r\n\r\n  export  WORK_KEY = \"ab\\qcd\"   # keep\r\nKENARI_API_KEY=kn-old\r\nthis line is not an assignment\r\n'Q K'=5\r\nMULTI=\"one\r\ntwo\"\r\nVIBE_ACTIVE_MODEL=devstral-2\r\nTAIL=last";
+
+#[cfg(unix)]
+#[test]
+fn a_dotenv_copy_keeps_every_untouched_line_byte_for_byte() {
+    let f = fixture();
+    fs::write(f.real.join(".env"), LIVED_IN_ENV).unwrap();
+    let _shadow = build(
+        &f,
+        vec![without(
+            ".env",
+            Format::DotEnv,
+            &["/VIBE_ACTIVE_MODEL", "/KENARI_API_KEY"],
+        )],
+    );
+    assert_eq!(
+        read(&f.root.join(".env")),
+        LIVED_IN_ENV
+            .replace("KENARI_API_KEY=kn-old\r\n", "")
+            .replace("VIBE_ACTIVE_MODEL=devstral-2\r\n", "")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dotenv_write_back_changes_only_the_lines_the_session_changed() {
+    let f = fixture();
+    fs::write(f.real.join(".env"), LIVED_IN_ENV).unwrap();
+    let shadow = build(
+        &f,
+        vec![without(
+            ".env",
+            Format::DotEnv,
+            &["/VIBE_ACTIVE_MODEL", "/KENARI_API_KEY"],
+        )],
+    );
+    // The session adds one variable and touches nothing else.
+    let copy = f.root.join(".env");
+    let mut text = read(&copy);
+    text.push_str("\r\nOPENAI_API_KEY=sk-new\r\n");
+    fs::write(&copy, text).unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        read(&f.real.join(".env")),
+        format!("{LIVED_IN_ENV}\r\nOPENAI_API_KEY=sk-new\r\n")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_the_session_creates_where_there_was_none_is_saved_with_the_mode_it_was_given() {

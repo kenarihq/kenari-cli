@@ -3,7 +3,8 @@
 //! Two engines live here, with different promises.
 //!
 //! **The persistent editor** ([`apply`], [`revert`], [`drifted`]) edits files the user
-//! also owns (JSONC/JSON and TOML; YAML and DotEnv are read and whole-file write only).
+//! also owns (JSONC/JSON and TOML; YAML and DotEnv are read and whole-file write only;
+//! the [`dotenv`] module reads a dotenv file as python-dotenv does and edits it line by line).
 //! Its contract is deliberately narrow, because every shape it refuses is a shape whose
 //! revert would be ambiguous:
 //!
@@ -64,6 +65,7 @@
 //! `doctor`: the same four edits on a parsed value, where nothing needs to be restored,
 //! so `Remove` and array indexes are fine there.
 
+pub mod dotenv;
 mod engine;
 mod jsonc;
 mod plain;

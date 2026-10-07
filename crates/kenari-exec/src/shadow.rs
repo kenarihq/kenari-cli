@@ -407,7 +407,7 @@ impl Shadow {
             Ok(text) => text,
             Err(e) => return Some(Outcome::Failed(io_err(path, "read it", &e).to_string())),
         };
-        let session = match kenari_edit::parse(merge.format, &text) {
+        let session = match read_doc(merge.format, &text) {
             Ok(value) => value,
             Err(e) => {
                 return Some(Outcome::Failed(format!(
@@ -430,20 +430,27 @@ impl Shadow {
         // Through a link, as a native save would (R19).
         let dest = dunce::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
         let result = (|| -> Result<bool> {
-            let current = match fs::read_to_string(&dest) {
-                Ok(text) if !text.trim().is_empty() => kenari_edit::parse(merge.format, &text)
-                    .map_err(|e| file_err(&dest, e.to_string()))?,
-                Ok(_) => Value::Object(Map::new()),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Object(Map::new()),
+            let current_text = match fs::read_to_string(&dest) {
+                Ok(text) => text,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
                 Err(e) => return Err(io_err(&dest, "read it", &e)),
             };
+            let current = read_doc(merge.format, &current_text)
+                .map_err(|e| file_err(&dest, e.to_string()))?;
             let mut merged = current.clone();
             apply_changes(&merge.base, &session, &mut merged);
             if merged == current {
                 return Ok(false);
             }
-            let text = kenari_edit::render(merge.format, &merged)
-                .map_err(|e| file_err(&dest, e.to_string()))?;
+            let text = if merge.format == Format::DotEnv {
+                // Line by line (R78): the real file's other lines stay as they are, and a
+                // name the session changed is written as the session wrote it.
+                kenari_edit::dotenv::merge_session(&current_text, &merge.base, &text)
+                    .map_err(|e| file_err(&dest, e.to_string()))?
+            } else {
+                kenari_edit::render(merge.format, &merged)
+                    .map_err(|e| file_err(&dest, e.to_string()))?
+            };
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|e| io_err(parent, "create the directory", &e))?;
@@ -459,6 +466,18 @@ impl Shadow {
             Err(e) => Some(Outcome::Failed(e.to_string())),
         }
     }
+}
+
+/// The document a shadow file is compared as: an empty file is an empty object, and a
+/// dotenv file is read the way python-dotenv reads it, skipping what it cannot read (R78).
+fn read_doc(format: Format, text: &str) -> std::result::Result<Value, kenari_edit::EditError> {
+    if format == Format::DotEnv {
+        return Ok(kenari_edit::dotenv::values(text));
+    }
+    if text.trim().is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    kenari_edit::parse(format, text)
 }
 
 /// Apply to `real` what separates `session` from `base`: keys the session added or changed
@@ -806,7 +825,7 @@ pub(crate) fn build_with(
             ShadowContent::Merge { format, .. } | ShadowContent::MergeBack { format, .. },
         ) = (keeps, &file.content)
         {
-            let base = kenari_edit::parse(*format, &text)
+            let base = read_doc(*format, &text)
                 .map_err(|e| file_err(&dest, format!("cannot read what was just written ({e})")))?;
             shadow.merged.insert(
                 rel,
@@ -951,11 +970,21 @@ fn merged_text(format: Format, user_file: &Path, edits: &[Edit]) -> Result<Strin
             ),
         )
     };
-    let mut doc = match fs::read_to_string(user_file) {
-        Ok(text) if text.trim().is_empty() => Value::Object(Map::new()),
-        Ok(text) => kenari_edit::parse(format, &text).map_err(|e| from_edit("read it", e))?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Object(Map::new()),
+    let current = match fs::read_to_string(user_file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io_err(user_file, "read it", &e)),
+    };
+    if format == Format::DotEnv {
+        // Line by line (R78): every line the edits do not name is kept byte for byte,
+        // whatever the parser makes of it.
+        return kenari_edit::dotenv::apply_edits(&current, edits)
+            .map_err(|e| from_edit("apply the Kenari settings to it", e));
+    }
+    let mut doc = if current.trim().is_empty() {
+        Value::Object(Map::new())
+    } else {
+        kenari_edit::parse(format, &current).map_err(|e| from_edit("read it", e))?
     };
     kenari_edit::apply_value(&mut doc, edits)
         .map_err(|e| from_edit("apply the Kenari settings to it", e))?;
