@@ -102,6 +102,37 @@ mod unix {
     }
 
     #[test]
+    fn a_directory_warning_never_carries_a_key_in_the_link_or_its_target() {
+        // Astra core G5 (round 3): the symlink warning names both the link and the
+        // canonical target. A key-shaped directory name (a user who named a folder after
+        // their key, or a path that embeds one) went to stderr verbatim, bypassing the
+        // CLI's redacting error printer. Both the returned text and the line printed
+        // must be free of it.
+        let key = "kn-g5leak0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join(format!("shared-{key}"));
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.path().join(format!("link-{key}"));
+        std::os::unix::fs::symlink(&shared, &link).unwrap();
+
+        let warning = ensure_private_dir_reporting(&link).unwrap().unwrap();
+        assert!(
+            warning.contains("symlink") && warning.contains("chmod 700"),
+            "the advice stays useful: {warning}"
+        );
+        assert!(!warning.contains(key), "reported warning leaks: {warning}");
+
+        let line = warning_line_once(&link, &warning).expect("first sight of this path prints");
+        assert!(line.starts_with("kenari: warning: "), "{line}");
+        assert!(!line.contains(key), "stderr line leaks: {line}");
+        assert!(
+            warning_line_once(&link, &warning).is_none(),
+            "still only once per path"
+        );
+    }
+
+    #[test]
     fn a_real_loose_dir_is_tightened_and_reports_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let owned = dir.path().join("kenari");

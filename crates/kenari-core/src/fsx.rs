@@ -127,7 +127,9 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: Mode) -> Result<()> {
 /// warning to stderr, once per path per process, when it is not 0700.
 pub fn ensure_private_dir(dir: &Path) -> Result<()> {
     if let Some(warning) = ensure_private_dir_reporting(dir)? {
-        warn_once(dir, &warning);
+        if let Some(line) = warning_line_once(dir, &warning) {
+            eprintln!("{line}");
+        }
     }
     Ok(())
 }
@@ -169,7 +171,8 @@ fn tighten(dir: &Path) -> Result<Option<String>> {
         let target = fs::metadata(dir).map_err(inspect)?;
         let bits = target.permissions().mode() & 0o777;
         return Ok((bits != 0o700).then(|| {
-            format!(
+            // Paths are text we did not write and may embed a key (R5, G5).
+            crate::redact::redact(&format!(
                 "{} is a symlink to a directory with mode {bits:03o}. kenari does not change \
                  permissions through a symlink, so files kenari keeps there may be readable by \
                  others. Run: chmod 700 {}",
@@ -177,7 +180,7 @@ fn tighten(dir: &Path) -> Result<Option<String>> {
                 fs::canonicalize(dir)
                     .unwrap_or_else(|_| dir.to_path_buf())
                     .display()
-            )
+            ))
         }));
     }
     // `mode` in the builder applies only to directories we just created. One that was
@@ -209,7 +212,8 @@ fn tighten(dir: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn warn_once(dir: &Path, warning: &str) {
+/// The stderr line for `warning`, the first time `dir` is seen in this process.
+fn warning_line_once(dir: &Path, warning: &str) -> Option<String> {
     use std::collections::HashSet;
     use std::path::PathBuf;
     use std::sync::{Mutex, OnceLock};
@@ -219,9 +223,7 @@ fn warn_once(dir: &Path, warning: &str) {
         .lock()
         .map(|mut s| s.insert(dir.to_path_buf()))
         .unwrap_or(true);
-    if first {
-        eprintln!("kenari: warning: {warning}");
-    }
+    first.then(|| crate::redact::redact(&format!("kenari: warning: {warning}")))
 }
 
 /// A uniquely named sibling of the target, created exclusively so it can neither be
