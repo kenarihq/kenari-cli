@@ -660,11 +660,12 @@ fn a_linked_directory_replaced_by_a_real_one_is_never_merged_silently() {
     assert_eq!(read(&the_conflict(&f.real, "sessions").join("new")), "new");
 }
 
-// A dotfiles setup keeps the real file as a link into a repository. Replacing the
-// link would quietly detach it.
+// R19 (A8), intended behaviour: a dotfiles setup keeps the real file as a link into a
+// repository. Write-back follows the destination symlink on purpose, as a native save by
+// the harness would. Replacing the link would quietly detach it. DESIGN.md §5.4.
 #[cfg(unix)]
 #[test]
-fn write_back_goes_through_a_symlink_the_user_keeps_in_their_home() {
+fn write_back_deliberately_follows_a_destination_symlink_like_a_native_save_would() {
     let f = fixture();
     let repo = f.real.parent().unwrap().join("dotfiles");
     fs::create_dir(&repo).unwrap();

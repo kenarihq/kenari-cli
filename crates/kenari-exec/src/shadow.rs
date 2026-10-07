@@ -24,6 +24,12 @@
 //! files are never written back: they hold the Kenari block, which must not leak into
 //! the user's own config.
 //!
+//! Write-back follows a destination symlink, deliberately (R19, DESIGN.md §5.4). A real
+//! file that is a symlink (dotfile managers keep `auth.json` that way) is written through,
+//! to what it points at, and stays a symlink: that is what the harness would have done
+//! saving natively. Conflict copies are different: they are new files kenari makes, and
+//! are never written through a link.
+//!
 //! Write-back never costs the user data (R10). A file that could not be written back is
 //! copied to a private recovery directory under kenari's state, and the warning says
 //! where; only when even that fails does the launch keep the temporary home itself.
@@ -328,8 +334,11 @@ enum Outcome {
 }
 
 fn restore(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
-    // The user may keep their config as a symlink into a dotfiles repo. Replacing the
-    // link would sever it, so the write goes to what it points at.
+    // Intended (R19, DESIGN.md §5.4): the user may keep their config as a symlink into a
+    // dotfiles repo, and a native save by the harness would go through it. Replacing the
+    // link would sever it, so the write goes to what it points at. This is not an
+    // oversight of the symlink refusal that `fsx::write_atomic` makes: the destination is
+    // resolved here on purpose, and only here.
     let dest = dunce::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
     match put_file(shadow, &dest, CopyAs::Keep) {
         Ok(()) => Outcome::Done(Writeback::Restored {

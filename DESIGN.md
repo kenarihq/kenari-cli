@@ -189,6 +189,8 @@ Some harnesses can only be redirected by moving their whole config or home dir. 
 4. Launch with the env var pointing at the shadow.
 5. On exit, if the harness replaced one of our symlinks with a real file (an atomic save), copy it back to the real home, but only if the real file hasn't changed since launch. Otherwise warn and keep both.
 
+**Write-back follows a destination symlink, on purpose (R19).** Dotfile managers keep files such as `auth.json` as symlinks into a repository, and a harness saving natively would write through that link (or its own rename would replace it, which the user would then have to repair). Write-back mirrors the native save: when the real file is a symlink, the session's version is written to what it points at, and the link itself stays. This differs from §5.6, which refuses symlinked targets, because §5.6 writes files kenari chose to edit, while here the file is one the harness itself owns and was already going to write. The exceptions stay strict: a conflict copy is never written through a link, and kenari never creates or replaces a link.
+
 This is a single primitive with tests for each OS. If a harness misbehaves under it (for example, it rejects symlinked dirs), its module can mark ShadowHome unsafe for that version range and fall back to an isolated home, which hides user state, with a warning.
 
 ### 5.5 Router as an add-on
