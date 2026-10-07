@@ -779,3 +779,47 @@ fn hooks_config_carries_pins_in_roles_and_has_no_effort_pins() {
     assert_eq!(config["roles"]["main"]["effort"], "low");
     assert!(config.get("effort_pins").is_none(), "{config}");
 }
+
+// ---- R73: the native catalog is copied into the models file the key is filled into ----
+
+#[test]
+fn a_placeholder_in_the_native_catalog_never_reaches_the_models_file() {
+    // `codex debug models` is the Codex install's output, which carries text the account
+    // and the server supplied. It is copied into a file the executor fills the key into.
+    let mut native = native_models();
+    for entry in native.as_array_mut().unwrap() {
+        entry["display_name"] = json!("{{kenari:api-key}}");
+        entry["description"] = json!("x{{kenari:{{kenari:api-key}}api-key}}y");
+        entry["{{kenari:api-key}}"] = json!(1);
+        entry["supported_reasoning_levels"][0]["description"] = json!("{{kenari:api-key}}");
+    }
+    let wrapped = format!("{{\"models\":{native}}}");
+    let found = Codex.detect(
+        &probe()
+            .with_output("codex", "debug models", &wrapped)
+            .with_output("codex", "login status", "Logged in using ChatGPT\n"),
+        Depth::Full,
+    );
+    let w = World::new(catalog("sparse"))
+        .roles(json!({"main": {"model": "glm-5-2"}}))
+        .detection(found);
+    let plan = launch(&w, &[]);
+    let file = &plan.temp_files[0];
+    assert_eq!(file.key_slots, 0);
+    assert_eq!(
+        kenari_plan::count_key_slots(&file.contents),
+        0,
+        "{}",
+        file.contents
+    );
+    // The entries are still there, and the person is told, naming where it came from.
+    assert!(file.contents.contains("kenari/glm-5-2") && file.contents.contains("gpt-5.6-sol"));
+    let said = all_notice_text(&plan);
+    assert!(said.contains("codex debug models"), "{said}");
+}
+
+#[test]
+fn a_clean_native_catalog_gives_no_placeholder_notice() {
+    let w = world(catalog("sparse"), json!({"main": {"model": "glm-5-2"}}));
+    assert!(!all_notice_text(&launch(&w, &[])).contains("reserves"));
+}

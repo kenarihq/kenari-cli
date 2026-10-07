@@ -19,6 +19,9 @@ the gateway accepted it).
 | Pi | [pi.md](pi.md) | npm `@earendil-works/pi-coding-agent` 1.0.4 |
 | Kimi Code | [kimi.md](kimi.md) | npm `@moonshot-ai/kimi-code` 2.1.1 |
 | Mistral Vibe | [vibe.md](vibe.md) | PyPI `mistral-vibe` 2.26.0 |
+| Qwen Code | [qwen.md](qwen.md) | npm `@qwen-code/qwen-code` 0.25.0 |
+| OpenCode | [opencode.md](opencode.md) | npm `opencode-ai` 1.18.35 |
+| Kilo CLI | [kilo.md](kilo.md) | npm `@kilocode/cli` 7.8.3 |
 
 ## Rules the installs follow
 

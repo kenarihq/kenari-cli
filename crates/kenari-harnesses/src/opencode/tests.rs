@@ -74,12 +74,9 @@ fn detection_finds_the_binary_and_its_version() {
     assert!(detection.installed);
     assert_eq!(detection.binary, Some(PathBuf::from("/usr/bin/opencode")));
     assert_eq!(detection.version.unwrap().to_string(), "1.18.35");
-    // Launch needs nothing more, so a full detection asks the same questions.
-    let quick = probe().with_output("opencode", "--version", "1.18.35\n");
+    // A full detection also reads the user's own configs for the variants they define
+    // (R79); a machine without any has nothing to report.
     let full = probe().with_output("opencode", "--version", "1.18.35\n");
-    OpenCode.detect(&quick, Depth::Quick);
-    OpenCode.detect(&full, Depth::Full);
-    assert_eq!(*quick.asked.borrow(), *full.asked.borrow());
     assert!(OpenCode.detect(&full, Depth::Full).extra.is_null());
 }
 

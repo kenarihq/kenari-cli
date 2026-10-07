@@ -25,9 +25,16 @@
 //! the project's list replaces the user's, which is what Qwen itself would have had. An
 //! entry on the same route as one of ours (wire, id and base URL: `model-providers.md`,
 //! "Model uniqueness") is dropped, and the same model over the other wire stays. A file
-//! that cannot be read gives a warning. Qwen's workspace trust is not evaluated here: an
-//! untrusted project's providers would only be listed, never selected, and a notice says
-//! the project file is in use.
+//! that cannot be read gives a warning.
+//!
+//! The project's file is copied only where Qwen itself would read it (R77, `trust.rs`):
+//! Qwen leaves a workspace's settings out when folder trust is on and the workspace is not
+//! trusted, and the system layer these providers go into has no such exemption. Detection
+//! ports Qwen's decision through the probe; a workspace that is not trusted, or about
+//! which it cannot decide, has its providers (and its `/effort`) left out, with a notice.
+//! kenari's settings file also replaces the system layer where an administrator may have
+//! turned folder trust on, so the session writes the switch Qwen would have resolved.
+//! Everything copied has the key placeholder stripped first (R73a).
 //!
 //! Two inherited settings would otherwise beat what the plan selects, both seen on the
 //! real binary (`docs/smoke/qwen.md`): `model.name` alone does not name a route, because
@@ -69,7 +76,10 @@ use kenari_plan::{
     TempId, Tier,
 };
 
-use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
+use crate::common::{
+    guard_passthrough, notice, override_notice, placeholder_notice, program, strip_comments,
+    strip_key_placeholder_value, Guard,
+};
 use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_level, efforts, header_map, inert_for,
     left_out_notice, pretty, probe_home, select, CHAT_FIRST, KEY_ENV,
@@ -91,6 +101,9 @@ static META: Meta = Meta {
 };
 
 const SETTINGS: TempId = TempId("qwen-settings");
+
+/// How the user's own settings file is named in a notice.
+const USER_SETTINGS_NAME: &str = "~/.qwen/settings.json";
 
 /// The project layer, relative to the launch directory.
 const PROJECT_SETTINGS: &str = ".qwen/settings.json";
@@ -135,7 +148,13 @@ impl Harness for Qwen {
         } else {
             probe.read_project_file(Path::new(PROJECT_SETTINGS))
         });
+        // Whether Qwen would read the project's settings at all (R77).
+        let trust = match probe.cwd() {
+            Some(cwd) => trust::decide(probe, &home, &cwd),
+            None => trust::Decision::untrusted("kenari does not know the launch directory"),
+        };
         detection.extra = json!({
+            "workspace_trust": trust.to_json(),
             "user_settings": user.state,
             "user_model_providers": user.providers,
             "user_reasoning_effort": user.effort,
@@ -243,8 +262,21 @@ impl Harness for Qwen {
             providers.insert("anthropic".into(), Value::Array(anthropic));
         }
         let mut plan_notices = Vec::new();
-        let user = Layer::inherited(&cx.detection.extra, "user");
-        let project = Layer::inherited(&cx.detection.extra, "project");
+        let mut user = Layer::inherited(&cx.detection.extra, "user");
+        let mut project = Layer::inherited(&cx.detection.extra, "project");
+        let trust = trust::Decision::from_json(&cx.detection.extra);
+        let project_defines_providers = !project.providers.is_empty();
+        if !trust.trusted {
+            // R77: Qwen ignores the file of a workspace it does not trust, so nothing
+            // from it is used, and nothing is copied that would need cleaning below.
+            project.providers.clear();
+            project.effort = None;
+        }
+        // R73(a): the providers below are copied into a file the executor substitutes the
+        // key into, so text of theirs that holds the placeholder would become the key and
+        // show in `/model`. It is removed first, and said.
+        plan_notices.extend(user.scrub(USER_SETTINGS_NAME));
+        plan_notices.extend(project.scrub(PROJECT_SETTINGS));
         if user.state == "unreadable" {
             plan_notices.push(notice(
                 NoticeLevel::Warning,
@@ -261,25 +293,54 @@ impl Harness for Qwen {
         }
         // What Qwen would have had under the system file: the user's groups, each group
         // replaced as a whole by the project's own (Qwen merges objects and replaces
-        // arrays), so the registry keeps exactly what it would have shown.
+        // arrays), so the registry keeps exactly what it would have shown. The project's
+        // file counts only where Qwen itself would read it (R77): in an untrusted
+        // workspace it leaves that file out, and the system layer the providers go into
+        // has no such exemption.
         let mut inherited = user.providers.clone();
         for (group, entries) in &project.providers {
             inherited.insert(group.clone(), entries.clone());
         }
         merge_user_providers(&mut providers, &inherited);
-        if !project.providers.is_empty() {
+        if trust.trusted && !project.providers.is_empty() {
             plan_notices.push(notice(
                 NoticeLevel::Info,
                 format!(
-                    "this project's {PROJECT_SETTINGS} defines model providers; they are listed after Kenari's in /model (Qwen's workspace trust is not checked here)"
+                    "this project's {PROJECT_SETTINGS} defines model providers; Qwen Code trusts this workspace ({}), so they are listed after Kenari's in /model",
+                    trust.why
+                ),
+            ));
+        } else if !trust.trusted && project_defines_providers {
+            plan_notices.push(notice(
+                NoticeLevel::Warning,
+                format!(
+                    "this project's {PROJECT_SETTINGS} defines model providers, which are left out of this session: Qwen Code does not trust this workspace ({}), and ignores that file itself. Trust the folder in Qwen Code to use them",
+                    trust.why
+                ),
+            ));
+        }
+        // kenari's settings file replaces Qwen's system layer, and with it any folder
+        // trust switch an administrator set there. The session keeps the switch Qwen
+        // would have resolved (R77).
+        let mut security = Map::new();
+        security.insert(
+            "auth".into(),
+            json!({ "selectedType": selected_type(default_protocol) }),
+        );
+        if trust.native_enabled != trust.user_enabled {
+            security.insert(
+                "folderTrust".into(),
+                json!({ "enabled": trust.native_enabled }),
+            );
+            plan_notices.push(notice(
+                NoticeLevel::Info,
+                format!(
+                    "Qwen Code's system settings turn folder trust {}; this session keeps that, since kenari's settings file replaces them",
+                    if trust.native_enabled { "on" } else { "off" }
                 ),
             ));
         }
 
-        let selected = match default_protocol {
-            Protocol::AnthropicMessages => "anthropic",
-            Protocol::OpenAiChat | Protocol::OpenAiResponses => "openai",
-        };
         // `model.name` alone does not select a route: Qwen also reads the persisted
         // `model.baseUrl` of an earlier pick, and a same-id entry of the user's at that
         // address then wins over ours (R65). Both are set.
@@ -304,7 +365,7 @@ impl Harness for Qwen {
         }
         let settings = json!({
             "modelProviders": providers,
-            "security": { "auth": { "selectedType": selected } },
+            "security": security,
             "model": model,
         });
 
@@ -353,6 +414,14 @@ impl Harness for Qwen {
                 ("kenari CLI".into(), "https://kenari.id/en/docs/cli".into()),
             ],
         }
+    }
+}
+
+/// The `security.auth.selectedType` for the protocol the default model speaks.
+fn selected_type(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::AnthropicMessages => "anthropic",
+        Protocol::OpenAiChat | Protocol::OpenAiResponses => "openai",
     }
 }
 
@@ -511,6 +580,17 @@ impl Layer {
         }
     }
 
+    /// R73(a): remove the key placeholder from the providers this layer will have copied
+    /// into the settings file, and say which file had it.
+    fn scrub(&mut self, name: &str) -> Option<kenari_plan::Notice> {
+        let mut providers = Value::Object(std::mem::take(&mut self.providers));
+        let changed = strip_key_placeholder_value(&mut providers);
+        if let Value::Object(map) = providers {
+            self.providers = map;
+        }
+        changed.then(|| placeholder_notice(name))
+    }
+
     /// The layer as detection left it in `extra` (`<which>_settings` and friends). Keys
     /// that are not there mean no file.
     fn inherited(extra: &Value, which: &str) -> Layer {
@@ -584,50 +664,7 @@ fn text(entry: &Value, key: &str) -> Option<String> {
     entry.get(key)?.as_str().map(str::to_string)
 }
 
-/// `//` and `/* */` comments removed outside strings, for settings files written as
-/// JSONC (Qwen reads them with a comment stripper, so users have them).
-fn strip_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    let mut in_string = false;
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            match c {
-                '\\' => out.extend(chars.next()),
-                '"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match (c, chars.peek()) {
-            ('"', _) => {
-                in_string = true;
-                out.push(c);
-            }
-            ('/', Some('/')) => {
-                for next in chars.by_ref() {
-                    if next == '\n' {
-                        out.push('\n');
-                        break;
-                    }
-                }
-            }
-            ('/', Some('*')) => {
-                chars.next();
-                let mut prev = '\0';
-                for next in chars.by_ref() {
-                    if prev == '*' && next == '/' {
-                        break;
-                    }
-                    prev = next;
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
+mod trust;
 
 #[cfg(test)]
 mod tests;

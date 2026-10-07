@@ -73,3 +73,12 @@ Same release (`@kilocode/cli` 7.8.3) and the same two-binary method as the OpenC
 | `kenari run kilo -- models kenari --verbose` with the fixture of the OpenCode follow-up | `minimax-m3-test`: `thinking`; `glm-5-2`: `high`, `xhigh` | both none; `kimi-k2-6` keeps `high` |
 
 Kilo reads `opencode.json` and `opencode.jsonc` from its own config directory after `kilo.json(c)` (`config/config.ts`, 7.8.8), so `config_files` lists them (status and doctor name them).
+
+## Follow-up smoke: variants of any name the user's configs define (R79), 2026-10-07
+
+`@kilocode/cli` 7.8.3, same setup as the OpenCode section of opencode.md (files named `kilo.json` and `kilo.jsonc`). Driver: `spy/oc-variants-smoke <kenari> <label> kilo`.
+
+| | base `385fe54` | this branch |
+|---|---|---|
+| `kenari run kilo -- models kenari --verbose`, variants of `agnes-2-0-flash:free` | `['custom', 'fancy']` | `[]` |
+| `run -m kenari/agnes-2-0-flash:free --variant custom "say hi"`, the request | `reasoning_effort: high` | no `reasoning_effort` |

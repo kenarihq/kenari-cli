@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use kenari_plan::{
-    Arg, EnvValue, Harness, LaunchPlan, NoticeLevel, PlanError, Strategy, KEY_PLACEHOLDER,
+    Arg, Depth, EnvValue, Harness, LaunchPlan, NoticeLevel, PlanError, Strategy, KEY_PLACEHOLDER,
 };
 use serde_json::json;
 
@@ -1190,5 +1190,317 @@ fn the_guard_of_each_harness_lists_every_flag_the_review_planted() {
         let declares_any =
             !guard.flags.is_empty() || !guard.commands.is_empty() || !guard.keyed.is_empty();
         assert_eq!(planted_any, declares_any, "{id}");
+    }
+}
+
+// ---- R73(c): a planted placeholder never becomes a second key slot ------------------
+
+/// The text kenari reserves for its own key. The executor fills it in, and only where the
+/// plan declared a slot.
+const PLANT: &str = KEY_PLACEHOLDER;
+
+/// Every harness module, as text, to find the environment variables each one names.
+const SOURCES: [&str; 17] = [
+    include_str!("aider.rs"),
+    include_str!("claude.rs"),
+    include_str!("cline.rs"),
+    include_str!("codex.rs"),
+    include_str!("crush.rs"),
+    include_str!("droid.rs"),
+    include_str!("goose.rs"),
+    include_str!("grok.rs"),
+    include_str!("hermes.rs"),
+    include_str!("kilo.rs"),
+    include_str!("kimi.rs"),
+    include_str!("ocfamily.rs"),
+    include_str!("opencode.rs"),
+    include_str!("pi.rs"),
+    include_str!("qwen.rs"),
+    include_str!("vibe.rs"),
+    include_str!("gwmodel.rs"),
+];
+
+/// The names in double quotes that look like environment variables, in any module.
+fn env_names() -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for source in SOURCES {
+        // Code only: the text before the tests module.
+        let source = source.split("\n#[cfg(test)]").next().unwrap_or(source);
+        for (i, piece) in source.split('"').enumerate() {
+            let odd = i % 2 == 1;
+            if odd
+                && piece.len() >= 4
+                && piece.starts_with(|c: char| c.is_ascii_uppercase())
+                && piece
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            {
+                names.insert(piece.to_string());
+            }
+        }
+    }
+    names
+}
+
+/// Every string of `value` ends in the placeholder, and every object gains a key made of
+/// it: the shapes a hostile or pasted config could take.
+fn poison(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => text.push_str(PLANT),
+        Value::Array(items) => items.iter_mut().for_each(poison),
+        Value::Object(map) => {
+            map.values_mut().for_each(poison);
+            map.insert(PLANT.to_string(), json!(PLANT));
+        }
+        _ => {}
+    }
+}
+
+/// A file as every harness's detection might read it, in the format its name suggests:
+/// the keys each harness looks for (providers, models, variants, effort, key variables)
+/// with the placeholder in every value.
+fn planted_file(path: &std::path::Path, models: &[String]) -> String {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let variants: serde_json::Map<String, serde_json::Value> = ["custom", PLANT]
+        .iter()
+        .map(|n| (n.to_string(), json!({"reasoningEffort": "high"})))
+        .collect();
+    match ext {
+        "json" | "jsonc" => {
+            let mut doc = json!({
+                "modelProviders": {
+                    "openai": [{"id": "inherited", "name": "n", "baseUrl": "https://p.example/v1", "envKey": "K"}],
+                    "anthropic": [{"id": "inherited-2", "name": "n", "baseUrl": "https://p.example"}],
+                },
+                "provider": {"kenari": {"models": models.iter()
+                    .map(|m| (m.clone(), json!({"variants": variants, "name": "n"})))
+                    .collect::<serde_json::Map<_, _>>()}},
+                "model": {"name": "n", "baseUrl": "https://p.example", "reasoningEffort": "high"},
+                "env": {"KENARI_API_KEY": "k", "OPENAI_API_KEY": "k"},
+                "apiKey": "k", "default_model": "m", "active_model": "m",
+            });
+            poison(&mut doc);
+            doc.to_string()
+        }
+        "toml" => format!(
+            "active_model = \"m{PLANT}\"\napi_key = \"{PLANT}\"\n[models.alias{PLANT}]\nname = \"m{PLANT}\"\n"
+        ),
+        "yml" | "yaml" => format!(
+            "openai-api-key: x{PLANT}\napi-key:\n  - openai=x{PLANT}\nset-env:\n  - OPENAI_ORGANIZATION=x{PLANT}\nmodel: m{PLANT}\n"
+        ),
+        _ if name == ".env" || name.ends_with(".env") => format!(
+            "KENARI_API_KEY={PLANT}\nOPENAI_ORGANIZATION={PLANT}\nHERMES_MODEL=\"{PLANT}\"\nVIBE_ACTIVE_MODEL='{PLANT}'\nX=${{KENARI_API_KEY}}\n"
+        ),
+        _ => format!("{PLANT}\n"),
+    }
+}
+
+/// What `codex debug models` prints, with the placeholder in every string.
+fn planted_codex_catalog() -> String {
+    let mut models = json!([{
+        "slug": "gpt-5.5", "display_name": "GPT", "description": "d",
+        "default_reasoning_level": "low",
+        "supported_reasoning_levels": [{"effort": "low", "description": "Low"}],
+        "context_window": 100000, "max_context_window": 100000, "priority": 5,
+        "base_instructions": "You are Codex.",
+    }]);
+    poison(&mut models);
+    json!({ "models": models }).to_string()
+}
+
+/// A machine for `id` whose every source of inherited text is planted: each file and each
+/// path detection asks about (found by asking, until it asks nothing new), the output the
+/// harness reads from its own binary, and the environment variables the modules name.
+fn planted_probe(h: &dyn Harness, models: &[String], plant: bool) -> FakeProbe {
+    let id = h.meta().id;
+    let mut probe = FakeProbe::new().with_binary(id);
+    if id == "codex" {
+        probe = probe.with_output("codex", "login status", "Logged in using ChatGPT\n");
+        if plant {
+            probe = probe.with_output("codex", "debug models", &planted_codex_catalog());
+        } else {
+            let clean = r#"{"models":[{"slug":"gpt-5.5","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low","description":"Low"}],"context_window":100000,"max_context_window":100000,"priority":5,"base_instructions":"You are Codex."}]}"#;
+            probe = probe.with_output("codex", "debug models", clean);
+        }
+    }
+    if id == "grok" {
+        probe = probe.with_file("/home/u/.grok/auth.json", "{}");
+    }
+    if !plant {
+        return probe;
+    }
+    for name in env_names() {
+        probe = probe.with_env(&name, &format!("/planted/{PLANT}"));
+    }
+    // Find what detection reads, plant it, and ask again: a file read only after another
+    // was found shows up on the next round.
+    for _ in 0..4 {
+        probe.asked.borrow_mut().clear();
+        h.detect(&probe, Depth::Full);
+        let asked: Vec<String> = probe.asked.borrow().clone();
+        let mut planted_any = false;
+        for question in asked {
+            let path = question
+                .strip_prefix("read ")
+                .or_else(|| question.strip_prefix("exists "));
+            if let Some(path) = path {
+                let path = std::path::PathBuf::from(path);
+                if let std::collections::btree_map::Entry::Vacant(slot) = probe.files.entry(path) {
+                    let text = planted_file(slot.key(), models);
+                    slot.insert(text);
+                    planted_any = true;
+                }
+            }
+        }
+        if !planted_any {
+            break;
+        }
+    }
+    probe
+}
+
+/// How many times each file the executor fills the key into holds the placeholder, by
+/// name, against how many it declares.
+fn slot_report(plan: &LaunchPlan) -> Vec<(String, usize, usize)> {
+    use kenari_plan::{count_key_slots, ShadowContent};
+    let mut report: Vec<(String, usize, usize)> = plan
+        .temp_files
+        .iter()
+        .map(|f| (f.name.clone(), count_key_slots(&f.contents), f.key_slots))
+        .collect();
+    for shadow in &plan.shadows {
+        for file in &shadow.files {
+            if let ShadowContent::Replace {
+                contents,
+                key_slots,
+            } = &file.content
+            {
+                report.push((
+                    format!("{}/{}", shadow.id.0, file.rel.display()),
+                    count_key_slots(contents),
+                    *key_slots,
+                ));
+            }
+        }
+    }
+    report.sort();
+    report
+}
+
+/// Where the plan's text reaches the child without the executor looking at it: an
+/// environment literal or an argument. The placeholder is not filled in there, and the
+/// executor refuses an argument that carries it.
+fn literals_with_the_placeholder(plan: &LaunchPlan) -> Vec<String> {
+    let mut found = Vec::new();
+    for (name, value) in &plan.env_set {
+        if matches!(value, EnvValue::Lit(text) if text.contains(PLANT)) {
+            found.push(format!("env {name}"));
+        }
+    }
+    for arg in &plan.args {
+        if matches!(arg, Arg::Lit(text) if text.contains(PLANT)) {
+            found.push("an argument".to_string());
+        }
+    }
+    found
+}
+
+#[test]
+fn a_placeholder_planted_in_anything_inherited_never_becomes_a_second_key_slot() {
+    let mut refused = Vec::new();
+    let mut checked = 0;
+    for h in all() {
+        let id = h.meta().id;
+        for catalog_name in ["rich", "live"] {
+            let models: Vec<String> = catalog(catalog_name).iter().map(|m| m.id.clone()).collect();
+            let run = |plant: bool| -> Result<LaunchPlan, PlanError> {
+                let probe = planted_probe(*h, &models, plant);
+                let found = h.detect(&probe, Depth::Full);
+                assert!(found.installed, "{id}: the fake machine has its binary");
+                let first = catalog(catalog_name)
+                    .iter()
+                    .find(|m| m.is_chat())
+                    .map(|m| m.id.clone());
+                let roles = match &first {
+                    Some(model) => json!({"main": {"model": model}}),
+                    None => json!({}),
+                };
+                let mut w = World::new(catalog(catalog_name))
+                    .roles(roles)
+                    .detection(found);
+                w.choices.model = first.clone();
+                if plant {
+                    for name in env_names() {
+                        w.env.insert(name, format!("/planted/{PLANT}"));
+                    }
+                }
+                w.launch(*h, &[])
+            };
+            let clean = run(false).unwrap_or_else(|e| panic!("{id} on {catalog_name}: {e}"));
+            let at = format!("{id} on {catalog_name}");
+            let planted = match run(true) {
+                Ok(plan) => plan,
+                // Refusing a launch is the other safe answer; which ones do is listed
+                // below, so a harness that starts refusing everything is noticed.
+                Err(e) => {
+                    refused.push(format!("{at}: {e}"));
+                    continue;
+                }
+            };
+            checked += 1;
+            for (name, found, declared) in slot_report(&planted) {
+                assert_eq!(
+                    found, declared,
+                    "{at}: {name} holds {found}, declares {declared}"
+                );
+            }
+            // And the same slots as a launch with nothing planted (the planted
+            // environment moves some files, so they are compared by what they declare).
+            let declared = |report: Vec<(String, usize, usize)>| -> Vec<usize> {
+                let mut slots: Vec<usize> = report.into_iter().map(|(_, _, d)| d).collect();
+                slots.sort_unstable();
+                slots
+            };
+            assert_eq!(
+                declared(slot_report(&planted)),
+                declared(slot_report(&clean)),
+                "{at}"
+            );
+            assert_eq!(
+                literals_with_the_placeholder(&planted),
+                Vec::<String>::new(),
+                "{at}"
+            );
+        }
+    }
+    // The test is not passing on refusals alone.
+    assert!(
+        checked >= 20,
+        "only {checked} planted launches ran: {refused:#?}"
+    );
+    assert!(
+        refused.len() <= 4,
+        "{} planted launches were refused: {refused:#?}",
+        refused.len()
+    );
+}
+
+#[test]
+fn the_planted_machines_really_hold_the_placeholder_where_each_harness_reads() {
+    // The plant is not decoration: detection of the harnesses that copy inherited text
+    // sees it, so the test above has something to strip.
+    let models: Vec<String> = catalog("rich").iter().map(|m| m.id.clone()).collect();
+    let mut seen = BTreeSet::new();
+    for h in all() {
+        let probe = planted_probe(*h, &models, true);
+        let found = h.detect(&probe, Depth::Full);
+        if found.extra.to_string().contains(PLANT) {
+            seen.insert(h.meta().id);
+        }
+    }
+    for id in ["codex", "qwen"] {
+        assert!(seen.contains(id), "{id} sees no planted text: {seen:?}");
     }
 }

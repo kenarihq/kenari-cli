@@ -46,6 +46,21 @@
 //! provider. A preset that selects nothing from a catalog that has models is refused: the
 //! tool's built-in list would answer it with models the person did not choose.
 //!
+//! ## Variants the user's configs define (R79)
+//!
+//! A variant is deep-merged with what the tool derived, and only a `disabled` entry per name
+//! removes one, so a name the user's own config gave a Kenari model (`"custom": {
+//! "reasoningEffort": "high" }`) would stay selectable and send a level the model does not
+//! have. Full detection reads the configs the tool itself merges (`config_sources`: the global
+//! directory, `OPENCODE_CONFIG`, `<name>.json[c]` in the launch directory and every directory
+//! above it, the `.opencode`-style directories, `OPENCODE_CONFIG_DIR`, checked in 1.18.35 and
+//! Kilo 7.8.3) and keeps the names under `provider.kenari.models.<id>.variants`. The overlay
+//! disables each of them, together with the fixed list, for a model that does not reason or
+//! lists its levels (and leaves a model with unpublished levels alone, as before). Quick
+//! detection reads nothing and keeps the fixed list. A name with characters the tools treat
+//! as substitution syntax is not copied, with a warning; a config that cannot be read is
+//! named in a warning.
+//!
 //! ## What the model renderer maps
 //!
 //! | `ModelSpec` | per-model field | when the gateway said nothing |
@@ -56,13 +71,14 @@
 //! | `File` | `pdf` (and `attachment`): Kenari reads attached documents for any chat model | |
 //! | `output` | `modalities.output` | omitted |
 //! | `tool_call` | `tool_call` | omitted (the tools default to true) |
-//! | `reasoning`, `efforts` | `reasoning`, and `variants`: one per advertised effort, every other name the tools derive (`DERIVED_NAMES`) `disabled`; every name `disabled` for a model that does not reason or lists no level, because the tools reuse inherited variants whatever `reasoning` says | `efforts: None` and no negative `reasoning` leave the tools' own derivation (low, medium, high) |
+//! | `reasoning`, `efforts` | `reasoning`, and `variants`: one per advertised effort, every other name the tools derive (`DERIVED_NAMES`) `disabled`; every name `disabled` for a model that does not reason or lists no level, because the tools reuse inherited variants whatever `reasoning` says. The names the user's own configs give the model are disabled too (R79, below) | `efforts: None` and no negative `reasoning` leave the tools' own derivation (low, medium, high) |
 //! | `protocols`, `owned_by` | the wire: Messages for Anthropic-owned models that speak it, else Chat, else Responses | Chat |
 //!
 //! Not mapped: `price` (Kenari prices are IDR micro and both tools want USD), and
 //! `reasoning.toggle` (no variant switches reasoning off in a way both gateways agree on).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use kenari_core::endpoint::Gateway;
 use kenari_core::{Modality, ModelSpec, Protocol, UrlStyle};
@@ -72,10 +88,10 @@ use kenari_plan::{
 };
 use serde_json::{json, Map, Value};
 
-use crate::common::{guard_passthrough, notice, program, put, Guard};
+use crate::common::{guard_passthrough, notice, parse_jsonc, program, put, Guard};
 use crate::gwmodel::{
-    detect_binaries, efforts, header_map, inert_for, pick_protocol, reasons, select, Selection,
-    CHAT_FIRST, KEY_ENV,
+    detect_binaries, efforts, header_map, inert_for, pick_protocol, pointer_token, reasons, select,
+    Selection, CHAT_FIRST, KEY_ENV,
 };
 
 /// The provider id both tools show: `kenari/<model>`.
@@ -95,6 +111,16 @@ pub(crate) struct Flavor {
     pub config_files: &'static [&'static str],
     /// What the passthrough may not carry (R61).
     pub guard: &'static Guard,
+    /// R79: the file names the tool reads project config under (`<name>.jsonc`,
+    /// `<name>.json`), in the launch directory and every directory above it.
+    pub project_names: &'static [&'static str],
+    /// The directories it also reads those names from, in the same places and in the
+    /// home directory.
+    pub project_dirs: &'static [&'static str],
+    /// The variable naming one more config file.
+    pub config_file_env: &'static str,
+    /// The variable naming one more config directory.
+    pub config_dir_env: &'static str,
 }
 
 /// The wire protocol a model is rendered for, and with it the AI SDK package that speaks it.
@@ -170,16 +196,125 @@ pub(crate) fn xdg_config(probe: &dyn Probe, name: &str) -> std::path::PathBuf {
     }
 }
 
-/// Quick: the binary and its version. Nothing else is needed to launch, so Full adds
-/// nothing.
+/// Quick: the binary and its version. Nothing else is needed to launch. Full also reads
+/// the user's own configs for the variants they give the models kenari serves (R79), so
+/// the overlay can disable them.
 pub(crate) fn detect(flavor: &Flavor, probe: &dyn Probe, depth: Depth) -> Detection {
-    let _ = depth;
     let dir = xdg_config(probe, flavor.config_dir);
-    detect_binaries(
+    let mut detection = detect_binaries(
         probe,
         flavor.binaries,
         flavor.config_files.iter().map(|f| dir.join(f)).collect(),
-    )
+    );
+    if detection.installed && depth == Depth::Full {
+        detection.extra = inherited_variants(flavor, probe, &dir);
+    }
+    detection
+}
+
+/// Longest chain of directories above the launch directory that is searched. Real trees
+/// are far shallower; the bound keeps a pathological path from costing a read each.
+const MAX_ANCESTORS: usize = 64;
+
+/// The config files the tool would merge for a launch, in the order it loads them, as far
+/// as the probe can say. The tool stops its upward search at the project's git root; the
+/// probe cannot see where that is, so every ancestor is read, which can only add names
+/// that get disabled without having been inherited.
+fn config_sources(flavor: &Flavor, probe: &dyn Probe, global: &Path) -> Vec<PathBuf> {
+    let mut sources: Vec<PathBuf> = flavor.config_files.iter().map(|f| global.join(f)).collect();
+    let from_dir = |dir: &Path, out: &mut Vec<PathBuf>| {
+        for name in flavor.project_names {
+            out.push(dir.join(format!("{name}.json")));
+            out.push(dir.join(format!("{name}.jsonc")));
+        }
+    };
+    if let Some(file) = probe.env(flavor.config_file_env) {
+        sources.push(PathBuf::from(file));
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(cwd) = probe.cwd() {
+        roots.extend(cwd.ancestors().take(MAX_ANCESTORS).map(Path::to_path_buf));
+    }
+    roots.push(probe.home().to_path_buf());
+    // Outermost first, so a nearer file is read later, as the tool merges them.
+    for root in roots.iter().rev() {
+        from_dir(root, &mut sources);
+        for dir in flavor.project_dirs {
+            from_dir(&root.join(dir), &mut sources);
+        }
+    }
+    if let Some(dir) = probe.env(flavor.config_dir_env) {
+        from_dir(Path::new(&dir), &mut sources);
+    }
+    let mut seen = BTreeSet::new();
+    sources.retain(|path| seen.insert(path.clone()));
+    sources
+}
+
+/// `provider.kenari.models.<id>.variants.<name>` of every readable config, as
+/// `{"variants": {"<id>": ["<name>", ...]}}`, plus the files that exist and could not be
+/// read as `"unreadable"`. Null when there is nothing to report.
+fn inherited_variants(flavor: &Flavor, probe: &dyn Probe, global: &Path) -> Value {
+    let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut unreadable: Vec<String> = Vec::new();
+    for path in config_sources(flavor, probe, global) {
+        let Some(text) = probe.read_to_string(&path) else {
+            // A file that is there and cannot be read is not the same as no file.
+            if probe.exists(&path) {
+                unreadable.push(path.display().to_string());
+            }
+            continue;
+        };
+        let Some(doc) = parse_jsonc(&text) else {
+            unreadable.push(path.display().to_string());
+            continue;
+        };
+        let Some(models) = doc
+            .pointer(&format!("/provider/{PROVIDER}/models"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (model, entry) in models {
+            if let Some(variants) = entry.get("variants").and_then(Value::as_object) {
+                names
+                    .entry(model.clone())
+                    .or_default()
+                    .extend(variants.keys().cloned());
+            }
+        }
+    }
+    if names.is_empty() && unreadable.is_empty() {
+        return Value::Null;
+    }
+    json!({ "variants": names, "unreadable": unreadable })
+}
+
+/// The variant names detection found for `model`, safe to write as keys of the overlay
+/// (R79), and how many it had to leave out. Both tools substitute `{env:...}` and
+/// `{file:...}` in config text, and `{{kenari:api-key}}` is kenari's, so a name that
+/// is not plain is not copied (R73a).
+fn inherited_names(extra: &Value, model: &str) -> (Vec<String>, usize) {
+    let Some(list) = extra
+        .pointer(&format!("/variants/{}", pointer_token(model)))
+        .and_then(Value::as_array)
+    else {
+        return (Vec::new(), 0);
+    };
+    let (mut kept, mut left_out) = (Vec::new(), 0);
+    for name in list.iter().filter_map(Value::as_str) {
+        if name.len() <= 64
+            && !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '+' | '-'))
+        {
+            kept.push(name.to_string());
+        } else {
+            left_out += 1;
+        }
+    }
+    (kept, left_out)
 }
 
 /// Every variant name the tools derive on their own for a model of the three SDKs used here
@@ -227,7 +362,12 @@ fn variant_for(wire: Wire, effort: &str) -> Value {
 /// name, and they reuse the variants of a models.dev entry of the same id whatever `reasoning`
 /// says (`provider.ts`). So a model the catalog says does not reason, or lists no level, gets
 /// every name disabled, and one with levels gets the others disabled ([`DERIVED_NAMES`]).
-fn variants(spec: &ModelSpec, wire: Wire, reasoning: Option<bool>) -> Option<Value> {
+fn variants(
+    spec: &ModelSpec,
+    wire: Wire,
+    reasoning: Option<bool>,
+    inherited: &[String],
+) -> Option<Value> {
     let listed = efforts(spec);
     if reasoning != Some(false) && listed.is_none() {
         return None;
@@ -243,7 +383,12 @@ fn variants(spec: &ModelSpec, wire: Wire, reasoning: Option<bool>) -> Option<Val
             variant_for(wire, effort.as_str()),
         );
     }
-    for name in DERIVED_NAMES {
+    // The tools' own names, and every name the user's configs gave this model (R79).
+    for name in DERIVED_NAMES
+        .iter()
+        .copied()
+        .chain(inherited.iter().map(String::as_str))
+    {
         if !out.contains_key(name) {
             out.insert(name.to_string(), json!({ "disabled": true }));
         }
@@ -251,8 +396,18 @@ fn variants(spec: &ModelSpec, wire: Wire, reasoning: Option<bool>) -> Option<Val
     Some(Value::Object(out))
 }
 
-/// One model in the tool's own schema.
+/// One model in the tool's own schema, with no inherited variants.
+#[cfg(test)]
 pub(crate) fn render_model(spec: &ModelSpec, gateway: &Gateway) -> Value {
+    render_model_with(spec, gateway, &[])
+}
+
+/// [`render_model`], with the variant names the user's configs gave this model.
+pub(crate) fn render_model_with(
+    spec: &ModelSpec,
+    gateway: &Gateway,
+    inherited: &[String],
+) -> Value {
     let wire = wire_for(spec);
     let mut model = Map::new();
     // Routing is written for every model, whatever the wire (R60). Both tools deep-merge
@@ -301,7 +456,7 @@ pub(crate) fn render_model(spec: &ModelSpec, gateway: &Gateway) -> Value {
             }),
         );
     }
-    if let Some(variants) = variants(spec, wire, reasoning) {
+    if let Some(variants) = variants(spec, wire, reasoning, inherited) {
         model.insert("variants".into(), variants);
     }
     Value::Object(model)
@@ -366,21 +521,48 @@ pub(crate) fn overlay(
             ),
         ));
     } else {
+        for path in cx
+            .detection
+            .extra
+            .get("unreadable")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            notices.push(notice(
+                NoticeLevel::Warning,
+                format!(
+                    "{path} could not be read (is it valid JSON?), so kenari cannot tell which reasoning variants it gives Kenari's models, and any it defines stay selectable"
+                ),
+            ));
+        }
         // A user's own blacklist would hide models the plan lists.
         provider.insert("blacklist".into(), json!([]));
         provider.insert(
             "whitelist".into(),
             Value::Array(models.iter().map(|m| json!(m.id)).collect()),
         );
-        provider.insert(
-            "models".into(),
-            Value::Object(
-                models
-                    .iter()
-                    .map(|m| (m.id.clone(), render_model(m, gateway)))
-                    .collect(),
-            ),
-        );
+        let mut rendered = Map::new();
+        let mut left_out = 0;
+        for model in models {
+            let (inherited, skipped) = inherited_names(&cx.detection.extra, &model.id);
+            left_out += skipped;
+            rendered.insert(
+                model.id.clone(),
+                render_model_with(model, gateway, &inherited),
+            );
+        }
+        provider.insert("models".into(), Value::Object(rendered));
+        if left_out > 0 {
+            notices.push(notice(
+                NoticeLevel::Warning,
+                format!(
+                    "{left_out} reasoning variant name(s) in your {} config use characters kenari will not copy into the session's config ({{, }}, spaces and the like), so they were not disabled for Kenari's models and stay selectable. Rename them to plain letters, digits and - _ . : +",
+                    flavor.name
+                ),
+            ));
+        }
     }
 
     let mut root = Map::new();

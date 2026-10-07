@@ -504,6 +504,18 @@ impl Probe for RealProbe {
     fn cwd(&self) -> Option<PathBuf> {
         self.cwd.clone()
     }
+
+    fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+        let real = std::fs::canonicalize(path).ok()?;
+        // Windows answers `\\?\C:\x`; Node's `realpath` and every other tool print `C:\x`.
+        #[cfg(windows)]
+        if let Some(plain) = real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            if !plain.starts_with("UNC\\") {
+                return Some(PathBuf::from(plain));
+            }
+        }
+        Some(real)
+    }
 }
 
 #[cfg(test)]
