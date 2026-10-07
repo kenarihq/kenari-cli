@@ -8,6 +8,7 @@ pub mod codex;
 pub mod grok;
 pub mod kimi;
 pub mod pi;
+pub mod vibe;
 
 mod common;
 mod gwmodel;
@@ -23,6 +24,7 @@ pub fn all() -> &'static [&'static dyn Harness] {
         &grok::Grok,
         &kimi::Kimi,
         &pi::Pi,
+        &vibe::Vibe,
     ]
 }
 
