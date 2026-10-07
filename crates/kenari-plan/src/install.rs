@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::launch::{Arg, Notice, Program};
 
@@ -13,7 +13,7 @@ use crate::launch::{Arg, Notice, Program};
 /// A plan that contains it without declaring the copy is rejected by the executor.
 pub const KEY_PLACEHOLDER: &str = "{{kenari:api-key}}";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Format {
     Json,

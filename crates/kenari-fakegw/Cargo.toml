@@ -12,6 +12,7 @@ name = "kenari-fakegw"
 path = "src/main.rs"
 
 [dependencies]
+kenari-core.workspace = true
 axum.workspace = true
 futures-util.workspace = true
 serde.workspace = true
