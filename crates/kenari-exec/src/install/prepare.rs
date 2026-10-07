@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use super::run::program_name;
 use super::secret::{
-    holds_key, op_has_placeholder, placeholderize, redact, restorable, rotation, substitute,
-    substitute_edit, KEY_MASK,
+    holds_key, key_from_identity, op_has_placeholder, placeholderize, redact, restorable, rotation,
+    substitute, substitute_edit, KEY_MASK,
 };
 use super::{edit_err, Editor, InstallOpts};
 use crate::manifest::{
@@ -499,9 +499,11 @@ pub(super) struct Scan {
     pub restorable: Option<Applied>,
 }
 
-/// Compare `text` with what kenari recorded. The key a revert puts back is the current
-/// one when kenari has it (install, sync), otherwise the one found in the file where
-/// kenari had put it (remove needs no login).
+/// Compare `text` with what kenari recorded. The key a revert puts back is the one the
+/// file holds where kenari put it (found there, so it is also the key the user's own
+/// values held when kenari installed, G4), and only when the file shows none, the current
+/// one when kenari has it. A file where the key is nowhere to be seen (an upserted
+/// element identified by it) is searched by that identity (G3).
 pub(super) fn scan_drifts(
     prep: &Prep<'_>,
     format: Format,
@@ -515,12 +517,18 @@ pub(super) fn scan_drifts(
             .map_err(|e| edit_err(path, e))
     };
     let mut found = drifted(applied)?;
-    let from_file = found.iter().find_map(|d| rotation(d).flatten());
-    let key = if prep.key.is_empty() {
-        from_file.as_deref()
-    } else {
-        Some(prep.key)
-    };
+    let from_file = found
+        .iter()
+        .find_map(|d| rotation(d).flatten())
+        .or_else(|| {
+            let doc = prep.editor.parse(format, text).ok()?;
+            key_from_identity(applied, &doc)
+        });
+    // A sync under a new key must not put the new key into what the user had: their
+    // value held the key that was current when kenari installed.
+    let key = from_file
+        .as_deref()
+        .or(Some(prep.key).filter(|k| !k.is_empty()));
     let restorable = restorable(applied, key);
     // An element's identity may itself be the key: look it up under the real one.
     if let Some(usable) = restorable.as_ref().filter(|u| *u != applied) {

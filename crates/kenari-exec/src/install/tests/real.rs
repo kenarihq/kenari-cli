@@ -1154,3 +1154,130 @@ fn a_remove_that_stopped_between_an_undo_and_its_checkpoint_resumes() {
     assert_eq!(read(&target), SETTINGS);
     assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
 }
+
+// ---- round 3: resumable remove, the key in names and ids, rotation (N4, G2, A12, G3, G4) ----
+
+/// A12: a key the user's file already held as an object's member name is not in the
+/// manifest either, and remove still gives the file back exactly.
+#[test]
+fn the_key_as_a_member_name_never_reaches_the_manifest_and_remove_restores_it() {
+    let f = fx();
+    let original = format!(
+        "{{\n  \"providers\": {{ \"{KEY}\": {{ \"url\": \"old\", \"{KEY}\": 1 }} }},\n  \"mine\": true\n}}\n"
+    );
+    let target = f.write("providers.json", &original);
+    let mut p = plan(vec![jsonc(
+        &target,
+        vec![Edit::Set {
+            pointer: "/providers".into(),
+            value: json!({"kenari": {"apiKey": KEY_PLACEHOLDER}}),
+        }],
+    )]);
+    p.secret_copies = vec![secret(&target)];
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+    let manifest = fs::read_to_string(f.paths.manifest_file()).unwrap();
+    assert!(
+        !manifest.contains(KEY) && !manifest.contains("abcdef1234567890"),
+        "the key is in the manifest as a member name: {manifest}"
+    );
+    // A second install, and a rotation, keep it out too.
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+    assert!(!fs::read_to_string(f.paths.manifest_file())
+        .unwrap()
+        .contains(KEY));
+
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&target), original, "the user's own bytes come back");
+}
+
+/// The plan of G3: its only trace of the key is an upserted element's identity.
+fn identity_only_plan(target: &Path) -> InstallPlan {
+    let mut p = plan(vec![jsonc(
+        target,
+        vec![Edit::Upsert {
+            pointer: "/keys".into(),
+            key: "id",
+            value: json!({"id": KEY_PLACEHOLDER, "note": "kenari"}),
+        }],
+    )]);
+    p.secret_copies = vec![secret(target)];
+    p
+}
+
+const IDENTITY_ORIGINAL: &str = "{\n  \"keys\": [{ \"id\": \"mine\", \"note\": \"x\" }]\n}\n";
+
+/// G3: remove has no key, and the record's element identity is the placeholder. It must
+/// find the element by what the file holds, not fail for want of a key it could read.
+#[test]
+fn an_upsert_whose_identity_is_only_the_key_is_removed_without_a_key() {
+    let f = fx();
+    let target = f.write("keys.json", IDENTITY_ORIGINAL);
+    install_real(&f, "cline", &identity_only_plan(&target), &key_opts()).unwrap();
+    assert!(read(&target).contains(KEY));
+    assert!(!fs::read_to_string(f.paths.manifest_file())
+        .unwrap()
+        .contains(KEY));
+
+    install::remove("cline", &f.paths, &opts()).expect("remove finds its element without a key");
+    assert_eq!(read(&target), IDENTITY_ORIGINAL);
+    assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
+}
+
+/// G3: a sync under a rotated key must find the element the old key identifies, replace
+/// it, and leave the user's own element alone.
+#[test]
+fn an_upsert_whose_identity_is_only_the_key_syncs_under_a_rotated_key() {
+    let f = fx();
+    let target = f.write("keys.json", IDENTITY_ORIGINAL);
+    let p = identity_only_plan(&target);
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+
+    let rotated = "kn-ZZZZZZZZ99999999zzzz";
+    install::sync("cline", &p, rotated, &f.paths, &key_opts())
+        .expect("the element the old key identifies is found");
+    let text = read(&target);
+    assert!(text.contains(rotated) && !text.contains(KEY), "{text}");
+    assert!(
+        text.contains("\"mine\""),
+        "the user's element is untouched: {text}"
+    );
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(read(&target), IDENTITY_ORIGINAL);
+}
+
+/// G4: the user's own value held the key K1 when they installed; a sync under K2 must
+/// not turn that before-image into K2.
+#[test]
+fn syncing_under_a_new_key_keeps_the_users_before_image_that_held_the_old_one() {
+    let f = fx();
+    let original = format!("{{\n  \"pinned\": \"{KEY}\",\n  \"mine\": true\n}}\n");
+    let target = f.write("providers.json", &original);
+    let mut p = plan(vec![jsonc(
+        &target,
+        vec![
+            Edit::Set {
+                pointer: "/pinned".into(),
+                value: json!("kenari-owned"),
+            },
+            Edit::Merge {
+                pointer: "/providers/kenari".into(),
+                value: json!({"apiKey": KEY_PLACEHOLDER}),
+            },
+        ],
+    )]);
+    p.secret_copies = vec![secret(&target)];
+    install_real(&f, "cline", &p, &key_opts()).unwrap();
+
+    let rotated = "kn-ZZZZZZZZ99999999zzzz";
+    install::sync("cline", &p, rotated, &f.paths, &key_opts()).unwrap();
+    assert!(read(&target).contains(rotated));
+    let manifest = fs::read_to_string(f.paths.manifest_file()).unwrap();
+    assert!(!manifest.contains(rotated), "the current key: {manifest}");
+
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(
+        read(&target),
+        original,
+        "the value the user had held the old key, not the new one"
+    );
+}
