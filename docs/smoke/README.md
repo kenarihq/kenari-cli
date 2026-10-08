@@ -46,6 +46,15 @@ They need the harness installed with `npm install --prefix $P/...` and a `kenari
 
 Results: the `R90` section at the end of [opencode.md](opencode.md), [kilo.md](kilo.md), [crush.md](crush.md), [pi.md](pi.md), [kimi.md](kimi.md), [vibe.md](vibe.md). Both scripts need `P`, `REPO` and `FAKEGW` (and `FAKEGW2` for the attack) as described in their headers.
 
+## R93 and R94 on the harness side (2026-10-08, branch `r90/fix-harn`)
+
+| Page | What it shows |
+|---|---|
+| [r93-codex-grok.md](r93-codex-grok.md) | real Codex 0.144.1 and Grok Build 1.0.50 through kenari: how each sends the router an authenticator without argv (`env_http_headers`; the `GROK_CONFIG` overlay), the 403/401 a local program without it gets, and the finding that an all-Kenari Grok does not start (its `/v1/api-key` probe), with the router change it needs |
+| [r94-proxy-harnesses.md](r94-proxy-harnesses.md) | real Aider 0.86.2 and OpenCode 1.18.35 with `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set: the harness reaches the router directly, the router reaches the gateway through a CONNECT proxy; controls without kenari are captured by the proxy |
+
+Scripts: [`r90fh-codex-grok-smoke.sh`](r90fh-codex-grok-smoke.sh), [`r94-proxy-harness-smoke.sh`](r94-proxy-harness-smoke.sh), [`spy/r90fh-capture.py`](spy/r90fh-capture.py), [`spy/r90f-connect-proxy.py`](spy/r90f-connect-proxy.py).
+
 ## Rules the installs follow
 
 Nothing is installed globally and nothing is written outside a prefix. `P` is that prefix

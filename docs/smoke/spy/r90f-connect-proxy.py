@@ -7,7 +7,7 @@ Listens on 127.0.0.1:N and tunnels `CONNECT host:port`. For each tunnel it appen
 line to FILE when the tunnel closes: the target, whether the first bytes the client sent
 through it looked like a TLS ClientHello (0x16 0x03) or like plain HTTP (a method name), and
 the byte counts each way. It never writes what went through the tunnel. Anything that is
-not CONNECT is answered 405. With --require-auth the Proxy-Authorization must be that
+not CONNECT is answered 405 and logged as `{"refused": METHOD, "target": URL}`. With --require-auth the Proxy-Authorization must be that
 user:pass (Basic), else 407. Prints `listening on 127.0.0.1:<port>` once ready.
 """
 import argparse
@@ -54,6 +54,11 @@ async def handle(reader, writer, args):
             k, _, v = line.partition(":")
             headers[k.strip().lower()] = v.strip()
     if method != "CONNECT":
+        # A client that sent a plain proxied request (`POST http://host:port/path`) for a
+        # destination it should have reached directly: recorded (method and target only,
+        # never a header or a body) so a smoke can say the proxy never saw it.
+        with open(args.log, "a") as f:
+            f.write(json.dumps({"refused": method, "target": target}) + "\n")
         writer.write(b"HTTP/1.1 405 Method Not Allowed\r\ncontent-length: 0\r\n\r\n")
         await writer.drain()
         writer.close()
