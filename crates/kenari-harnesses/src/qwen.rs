@@ -86,7 +86,7 @@ use kenari_plan::{
 
 use crate::common::{
     guard_passthrough, notice, override_notice, placeholder_notice, program, strip_comments,
-    strip_key_placeholder_value, unexpressed_effort, Guard,
+    strip_placeholders_value, unexpressed_effort, Guard,
 };
 use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_level, efforts, inert_for, left_out_notice,
@@ -290,6 +290,13 @@ impl Harness for Qwen {
         // R73(a): the providers below are copied into a file the executor substitutes the
         // key into, so text of theirs that holds the placeholder would become the key and
         // show in `/model`. It is removed first, and said.
+        //
+        // R98: first, an entry of theirs that is one of ours is dropped (a copy of our own
+        // entry, router placeholder and all, is the same route and must not be listed
+        // twice), and then every `{{kenari:...}}` placeholder left in what is copied goes.
+        let origin = shared.gateway.origin();
+        user.drop_routes_of(&providers, &origin);
+        project.drop_routes_of(&providers, &origin);
         plan_notices.extend(user.scrub(USER_SETTINGS_NAME));
         plan_notices.extend(project.scrub(PROJECT_SETTINGS));
         if user.state == "unreadable" {
@@ -590,11 +597,34 @@ impl Layer {
         }
     }
 
-    /// R73(a): remove the key placeholder from the providers this layer will have copied
-    /// into the settings file, and say which file had it.
+    /// R98: remove the entries that are on a route of ours, read the way
+    /// [`merge_user_providers`] reads them but with the router placeholder of the user's
+    /// own text taken for the gateway too: a copy of our entry (a repository could carry
+    /// one) is the same model at the same place, not another model.
+    fn drop_routes_of(&mut self, ours: &Map<String, Value>, gateway_origin: &str) {
+        for (provider, entries) in &mut self.providers {
+            let taken = taken_routes(ours, provider, gateway_origin);
+            if let Value::Array(list) = entries {
+                list.retain(|e| {
+                    route(provider, e)
+                        .map(|(wire, id, url)| {
+                            (
+                                wire,
+                                id,
+                                url.replace(kenari_plan::ROUTER_URL_PLACEHOLDER, gateway_origin),
+                            )
+                        })
+                        .is_none_or(|key| !taken.contains(&key))
+                });
+            }
+        }
+    }
+
+    /// R73(a), widened by R98: remove every kenari placeholder from the providers this
+    /// layer will have copied into the settings file, and say which file had it.
     fn scrub(&mut self, name: &str) -> Option<kenari_plan::Notice> {
         let mut providers = Value::Object(std::mem::take(&mut self.providers));
-        let changed = strip_key_placeholder_value(&mut providers);
+        let changed = strip_placeholders_value(&mut providers);
         if let Value::Object(map) = providers {
             self.providers = map;
         }
@@ -642,6 +672,27 @@ fn route(group: &str, entry: &Value) -> Option<(String, String, String)> {
     ))
 }
 
+/// The routes of our entries in `provider`, with the router read as the gateway.
+fn taken_routes(
+    ours: &Map<String, Value>,
+    provider: &str,
+    gateway_origin: &str,
+) -> BTreeSet<(String, String, String)> {
+    ours.get(provider)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| route(provider, e))
+        .map(|(wire, id, url)| {
+            (
+                wire,
+                id,
+                url.replace(kenari_plan::ROUTER_URL_PLACEHOLDER, gateway_origin),
+            )
+        })
+        .collect()
+}
+
 /// Add the user's own `modelProviders` after Kenari's. An entry of theirs on the same
 /// route as one of ours (wire, id and base URL) is dropped, so a hand-written Kenari
 /// entry does not list a model twice; the same model over another wire is another route
@@ -658,20 +709,7 @@ fn merge_user_providers(
         let Some(entries) = entries.as_array() else {
             continue;
         };
-        let taken: BTreeSet<(String, String, String)> = ours
-            .get(provider)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|e| route(provider, e))
-            .map(|(wire, id, url)| {
-                (
-                    wire,
-                    id,
-                    url.replace(kenari_plan::ROUTER_URL_PLACEHOLDER, gateway_origin),
-                )
-            })
-            .collect();
+        let taken = taken_routes(ours, provider, gateway_origin);
         let kept = entries
             .iter()
             .filter(|e| route(provider, e).is_none_or(|key| !taken.contains(&key)));

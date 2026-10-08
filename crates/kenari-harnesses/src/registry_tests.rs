@@ -1990,6 +1990,256 @@ fn the_planted_machines_really_hold_the_placeholder_where_each_harness_reads() {
     }
 }
 
+// ---- R98: no kenari placeholder survives in copied text -----------------------------
+
+/// Every placeholder the executor fills in (the key's, the stand-in's, the router URL's).
+const ALL_PLACEHOLDERS: [&str; 3] = [
+    KEY_PLACEHOLDER,
+    kenari_plan::STAND_IN_PLACEHOLDER,
+    kenari_plan::ROUTER_URL_PLACEHOLDER,
+];
+
+/// R98 (Fable 3). R73(a) stripped only the key's placeholder out of text a harness copies
+/// from a file or a variable of the person's, so a repository could write
+/// `{{kenari:router-url}}` or `{{kenari:stand-in}}` into a settings file and have the
+/// executor expand it. With each placeholder planted in every source of inherited text,
+/// the text a plan writes holds no more of it than the plan of a clean machine does.
+#[test]
+fn r98_a_planted_placeholder_of_any_kind_adds_none_to_the_text_a_plan_writes() {
+    let models: Vec<String> = catalog("rich").iter().map(|m| m.id.clone()).collect();
+    let mut checked = 0;
+    let mut wrong = Vec::new();
+    for plant in ALL_PLACEHOLDERS {
+        for h in all() {
+            let id = h.meta().id;
+            let run = |plant: Option<&str>| -> Option<String> {
+                let probe = planted_probe(*h, &models, plant);
+                let found = h.detect(&probe, Depth::Full);
+                let mut w = world(id, "rich", true).detection(found);
+                if let Some(plant) = plant {
+                    for name in env_names() {
+                        w.env
+                            .entry(name)
+                            .or_insert_with(|| format!("/planted/{plant}"));
+                    }
+                }
+                w.launch(*h, &[]).ok().map(|plan| written_text(&plan))
+            };
+            let (Some(clean), Some(planted)) = (run(None), run(Some(plant))) else {
+                continue;
+            };
+            checked += 1;
+            let (a, b) = (clean.matches(plant).count(), planted.matches(plant).count());
+            if a != b {
+                wrong.push(format!("{id}: {plant} x{b} planted, x{a} clean"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+    assert!(checked >= 36, "only {checked} planted launches ran");
+}
+
+// ---- R91: no plan names kenari's own directories -----------------------------------
+
+/// An environment for `Paths::resolve`: a home directory and nothing else.
+struct HomeOnly(kenari_core::paths::Os);
+
+impl kenari_core::paths::EnvSource for HomeOnly {
+    fn var(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn home_dir(&self) -> Option<std::path::PathBuf> {
+        Some("/home/u".into())
+    }
+    fn os(&self) -> kenari_core::paths::Os {
+        self.0
+    }
+}
+
+/// Every literal path-like piece of a plan's environment and arguments (the pieces of a
+/// composite value one by one), as the child would receive them.
+fn plan_literals(plan: &LaunchPlan) -> Vec<String> {
+    use kenari_plan::Part;
+    let mut out = Vec::new();
+    let mut parts = |parts: &[Part]| {
+        for part in parts {
+            if let Part::Lit(text) = part {
+                out.push(text.clone());
+            }
+        }
+    };
+    for arg in &plan.args {
+        match arg {
+            Arg::Lit(text) => parts(&[Part::Lit(text.clone())]),
+            Arg::Concat(items) => parts(items),
+            _ => {}
+        }
+    }
+    for (_, value) in &plan.env_set {
+        match value {
+            EnvValue::Lit(text) => parts(&[Part::Lit(text.clone())]),
+            EnvValue::Concat(items) => parts(items),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What a plan names of kenari's own directories on `os` (home `/home/u`): a protected
+/// directory or something inside it in any text, argument, variable or shadow, a shadow
+/// file inside one, or a parent of one as a whole value. A shadow that mirrors a parent
+/// is fine (the builder leaves the hole).
+fn kenari_directories_named(plan: &LaunchPlan, os: kenari_core::paths::Os) -> Vec<String> {
+    use kenari_core::paths::Paths;
+    let paths = Paths::resolve(&HomeOnly(os)).expect("paths");
+    let protected = [
+        paths.config.clone(),
+        paths.state.clone(),
+        paths.cache.clone(),
+        paths.credentials_file(),
+        paths.legacy_home.clone(),
+    ];
+    // The parents that, as a whole value, would hand the directory below them over.
+    let mut parents: BTreeSet<std::path::PathBuf> = BTreeSet::new();
+    for dir in &protected {
+        let mut up = dir.parent();
+        while let Some(parent) = up {
+            if parent.components().count() > 1 {
+                parents.insert(parent.to_path_buf());
+            }
+            up = parent.parent();
+        }
+    }
+    let mut found = Vec::new();
+    let text = written_text(plan);
+    for dir in &protected {
+        let name = dir.to_string_lossy();
+        if text.contains(name.as_ref()) {
+            found.push(format!("the text names {name}"));
+        }
+        for shadow in &plan.shadows {
+            if shadow.real.starts_with(dir) {
+                found.push(format!("shadow {} is inside {name}", shadow.id.0));
+            }
+            for file in &shadow.files {
+                if shadow.real.join(&file.rel).starts_with(dir) {
+                    found.push(format!("a file of shadow {} is inside {name}", shadow.id.0));
+                }
+            }
+        }
+    }
+    for literal in plan_literals(plan) {
+        if parents.contains(std::path::Path::new(&literal)) {
+            found.push(format!(
+                "the value {literal} is a parent of a directory of kenari"
+            ));
+        }
+    }
+    found
+}
+
+/// R91 (Astra F1). The shadow builder leaves kenari's config, state, cache and credential
+/// directories out of a mirror and the executor refuses a plan that names one, but a
+/// module that wrote `~/.config/kenari` into an argument, a file or a shadow's `real`
+/// would be caught only at launch. This is the earlier check, on every platform's
+/// directories: no plan of any harness (any catalog, with and without a model chosen)
+/// names a directory of kenari.
+#[test]
+fn r91_no_plan_names_a_directory_of_kenari() {
+    use kenari_core::paths::Os;
+    let mut problems = Vec::new();
+    let mut checked = 0;
+    for os in [Os::Linux, Os::MacOs, Os::Windows] {
+        for h in all() {
+            for catalog_name in ["rich", "live"] {
+                for choose in [true, false] {
+                    let Ok(plan) = plan(*h, catalog_name, choose) else {
+                        continue;
+                    };
+                    checked += 1;
+                    for found in kenari_directories_named(&plan, os) {
+                        problems.push(format!("{} ({os:?}): {found}", h.meta().id));
+                    }
+                }
+            }
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    assert!(
+        problems.is_empty(),
+        "{} problems: {problems:#?}",
+        problems.len()
+    );
+    assert!(checked >= 150, "only {checked} plans were checked");
+}
+
+/// The check above does find what it looks for: a plan that names each kind of thing is
+/// reported, and a mirror of a parent is not.
+#[test]
+fn r91_the_check_finds_a_plan_that_names_a_directory_of_kenari() {
+    use kenari_core::paths::Os;
+    use kenari_plan::{ShadowContent, ShadowFile, ShadowId, ShadowSpec, TempId};
+    let bare = || LaunchPlan::new(kenari_plan::Program::Name("tool"));
+    let mirror = |real: &str, rel: &str| ShadowSpec {
+        id: ShadowId("home"),
+        real: real.into(),
+        files: vec![ShadowFile {
+            rel: rel.into(),
+            content: ShadowContent::ShellAppend { append: "x".into() },
+        }],
+    };
+    let mut wrong = Vec::new();
+    for (what, plan) in [
+        (
+            "an argument",
+            bare().arg("--config=/home/u/.config/kenari/config.toml"),
+        ),
+        (
+            "a variable",
+            bare().env_lit("KENARI_X", "/home/u/.local/state/kenari"),
+        ),
+        (
+            "a parent as a whole value",
+            bare().env_lit("XDG_CONFIG_HOME", "/home/u/.config"),
+        ),
+        ("a file text", {
+            let mut p = bare();
+            p = p.temp(
+                TempId("f"),
+                "f.json",
+                "{\"p\":\"/home/u/.cache/kenari\"}",
+                0,
+            );
+            p
+        }),
+        ("a shadow inside it", {
+            let mut p = bare();
+            p.shadows.push(mirror("/home/u/.config/kenari", "a.json"));
+            p
+        }),
+        ("a shadow file inside it", {
+            let mut p = bare();
+            p.shadows
+                .push(mirror("/home/u/.config", "kenari/credentials"));
+            p
+        }),
+    ] {
+        if kenari_directories_named(&plan, Os::Linux).is_empty() {
+            wrong.push(what);
+        }
+    }
+    assert!(wrong.is_empty(), "not found: {wrong:?}");
+    // Goose's shape: a mirror of the config root with a file beside kenari's directory.
+    let mut ok = bare();
+    ok.shadows
+        .push(mirror("/home/u/.config", "goose/config.yaml"));
+    assert_eq!(
+        kenari_directories_named(&ok, Os::Linux),
+        Vec::<String>::new()
+    );
+}
+
 // ---- R81: the key travels under a per-launch name -----------------------------------
 
 /// The name every harness used before R81, and which the executor now removes from the

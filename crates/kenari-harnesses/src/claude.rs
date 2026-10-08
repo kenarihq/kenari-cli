@@ -30,7 +30,8 @@ use kenari_plan::{
 };
 
 use crate::common::{
-    capability_notices, guard_passthrough, override_notice, program, put, tidy_env, Guard,
+    capability_notices, guard_passthrough, override_notice, placeholder_notice, program, put,
+    strip_placeholders, tidy_env, Guard,
 };
 use crate::gwmodel::{detect_binary, probe_home};
 use crate::roles::{Roles, SlotDef};
@@ -219,10 +220,17 @@ impl Harness for Claude {
         // The router requires its capability token on every request, so nothing else
         // on the machine can use it. Claude Code sends whatever is in this variable as
         // headers, and the person's own lines stay.
-        let existing = shared
+        // R98: their lines are copied into a value the executor fills, so a kenari
+        // placeholder in them is taken out first (and said).
+        let mut existing = shared
             .env("ANTHROPIC_CUSTOM_HEADERS")
-            .map(str::trim)
+            .map(|h| h.trim().to_string())
             .filter(|h| !h.is_empty());
+        let mut cleaned = false;
+        if let Some(headers) = existing.as_mut() {
+            cleaned = strip_placeholders(headers);
+        }
+        let existing = existing.as_deref();
         let lead = match existing {
             Some(headers) => format!("{headers}\nX-Kenari-Capability: "),
             None => "X-Kenari-Capability: ".to_string(),
@@ -232,6 +240,10 @@ impl Harness for Claude {
             "ANTHROPIC_CUSTOM_HEADERS",
             EnvValue::Concat(vec![Part::Lit(lead), Part::RouterToken]),
         );
+        if cleaned {
+            plan.notices
+                .push(placeholder_notice("ANTHROPIC_CUSTOM_HEADERS"));
+        }
         plan.env_remove.push("ANTHROPIC_AUTH_TOKEN".into());
         plan.env_remove.push("ANTHROPIC_API_KEY".into());
         // Claude Code refuses to send anything without a credential of its own, and

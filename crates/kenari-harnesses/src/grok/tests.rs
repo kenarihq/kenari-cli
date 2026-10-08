@@ -322,7 +322,9 @@ fn the_router_is_told_where_native_and_kenari_requests_go() {
     assert_eq!(spec.hooks, "grok");
     assert_eq!(spec.kenari_base, "https://kenari.id");
     assert_eq!(spec.native_base.as_deref(), Some(CHAT_PROXY_ORIGIN));
-    assert_eq!(spec.caller_auth, kenari_plan::CallerAuth::None);
+    // R93: native Grok sends its own login, so a Kenari request proves itself with the
+    // capability header; see the tests below.
+    assert_eq!(spec.caller_auth, kenari_plan::CallerAuth::KenariCapability);
     assert_eq!(WEB_SEARCH_TOOL, "kenari:web_search");
 }
 
@@ -487,4 +489,147 @@ fn hooks_config_carries_pins_in_roles_and_has_no_effort_pins() {
     assert_eq!(config["roles"]["main"]["effort"], "xhigh");
     assert_eq!(config["roles"]["subagents"]["effort"], "xhigh");
     assert!(config.get("effort_pins").is_none(), "{config}");
+}
+
+// ---- R93: the authenticator a Kenari request carries ----
+
+/// The overlay Grok reads from `GROK_CONFIG`, as the child would receive it.
+fn overlay(w: &World, plan: &LaunchPlan) -> Value {
+    let env = w.resolved_env(plan);
+    serde_json::from_str(&env["GROK_CONFIG"]).unwrap_or_else(|e| panic!("{e}: {env:?}"))
+}
+
+fn headers(overlay: &Value) -> serde_json::Map<String, Value> {
+    overlay["models"]["extra_headers"]
+        .as_object()
+        .cloned()
+        .unwrap_or_else(|| panic!("no models.extra_headers in {overlay}"))
+}
+
+/// Grok 1.0.50 (`grok_cli` docs, tried against a capturing server): `GROK_CONFIG` is an
+/// inline JSON overlay whose `models` table is allowed, and `models.extra_headers` ride on
+/// every inference request, a header named `Authorization` replacing the credential Grok
+/// would have sent (the API key or the session token of `grok login`, which the docs rank
+/// above `XAI_API_KEY`).
+#[test]
+fn r93_a_grok_with_a_native_slot_sends_the_capability_header_through_the_overlay() {
+    let w = world(&[], json!({}), Some(CHAT_PROXY_ORIGIN));
+    let plan = launch(&w, &[]);
+    assert_eq!(
+        plan.router.as_ref().unwrap().caller_auth,
+        kenari_plan::CallerAuth::KenariCapability
+    );
+    let headers = headers(&overlay(&w, &plan));
+    assert_eq!(headers.len(), 1, "{headers:?}");
+    assert_eq!(
+        headers[kenari_plan::CAPABILITY_HEADER],
+        crate::testkit::TOKEN
+    );
+    // The native login is not touched, and nothing is on the command line.
+    assert!(!w.resolved_env(&plan).contains_key("XAI_API_KEY"));
+    assert!(render_args(&plan).is_empty());
+}
+
+#[test]
+fn r93_a_grok_with_every_slot_on_kenari_sends_the_stand_in_as_its_credential() {
+    let w = world(&["glm-5-2"], fixed("glm-5-2"), None);
+    let plan = launch(&w, &[]);
+    assert_eq!(
+        plan.router.as_ref().unwrap().caller_auth,
+        kenari_plan::CallerAuth::KenariStandIn
+    );
+    let env = w.resolved_env(&plan);
+    // The model list is fetched with XAI_API_KEY alone.
+    assert_eq!(env["XAI_API_KEY"], STAND_IN);
+    // Inference would use a `grok login` session token before XAI_API_KEY, so the overlay
+    // replaces the credential on every inference request too.
+    let headers = headers(&overlay(&w, &plan));
+    assert_eq!(headers.len(), 1, "{headers:?}");
+    assert_eq!(headers["Authorization"], format!("Bearer {STAND_IN}"));
+}
+
+#[test]
+fn r93_the_overlay_keeps_what_the_person_set_and_replaces_only_our_header() {
+    let user = json!({
+        "models": {
+            "default_reasoning_effort": "high",
+            "extra_headers": {"X-Team": "blue", "X-KENARI-Capability": "spoofed"},
+        },
+        "features": {"telemetry": false},
+    });
+    let w = world(&[], json!({}), Some(CHAT_PROXY_ORIGIN)).env("GROK_CONFIG", &user.to_string());
+    let plan = launch(&w, &[]);
+    let merged = overlay(&w, &plan);
+    assert_eq!(merged["models"]["default_reasoning_effort"], "high");
+    assert_eq!(merged["features"]["telemetry"], false);
+    let h = headers(&merged);
+    assert_eq!(h["X-Team"], "blue");
+    // The spelling the person used is gone with its value: one header, ours.
+    assert_eq!(
+        h.keys()
+            .filter(|k| k.eq_ignore_ascii_case("x-kenari-capability"))
+            .count(),
+        1,
+        "{h:?}"
+    );
+    assert_eq!(h[kenari_plan::CAPABILITY_HEADER], crate::testkit::TOKEN);
+    assert!(!w.resolved_env(&plan)["GROK_CONFIG"].contains("spoofed"));
+}
+
+#[test]
+fn r93_in_an_all_kenari_session_a_credential_header_of_theirs_gives_way_to_the_stand_in() {
+    let user = json!({"models": {"extra_headers": {"authorization": "Bearer xai-theirs"}}});
+    let w = world(&["glm-5-2"], fixed("glm-5-2"), None).env("GROK_CONFIG", &user.to_string());
+    let plan = launch(&w, &[]);
+    let env = w.resolved_env(&plan);
+    assert!(!env["GROK_CONFIG"].contains("xai-theirs"));
+    assert_eq!(
+        headers(&overlay(&w, &plan))["Authorization"],
+        format!("Bearer {STAND_IN}")
+    );
+}
+
+#[test]
+fn r93_a_config_overlay_that_is_not_an_object_is_set_aside_and_said() {
+    for bad in ["not json", "[1,2]", "\"text\"", "{\"models\": 3"] {
+        let w = world(&[], json!({}), Some(CHAT_PROXY_ORIGIN)).env("GROK_CONFIG", bad);
+        let plan = launch(&w, &[]);
+        assert_eq!(
+            headers(&overlay(&w, &plan)).len(),
+            1,
+            "{bad}: {:?}",
+            w.resolved_env(&plan)
+        );
+        assert!(all_notice_text(&plan).contains("GROK_CONFIG"), "{bad}");
+    }
+}
+
+#[test]
+fn r93_an_overlay_file_of_theirs_is_set_aside_for_the_session_and_said() {
+    let w = world(&[], json!({}), Some(CHAT_PROXY_ORIGIN)).env("GROK_CONFIG_PATH", "/x/o.toml");
+    let plan = launch(&w, &[]);
+    let said = all_notice_text(&plan);
+    assert!(said.contains("GROK_CONFIG_PATH"), "{said}");
+    // And not said when they set none.
+    let w = world(&[], json!({}), Some(CHAT_PROXY_ORIGIN));
+    assert!(!all_notice_text(&launch(&w, &[])).contains("GROK_CONFIG"));
+}
+
+/// R98 on the new copier: the person's overlay is copied into a value the executor fills.
+#[test]
+fn r98_a_kenari_placeholder_in_the_users_overlay_is_left_out() {
+    for plant in [
+        "{{kenari:api-key}}",
+        "{{kenari:stand-in}}",
+        "{{kenari:router-url}}",
+    ] {
+        let user = json!({"models": {"extra_headers": {"X-A": format!("a{plant}b")}}});
+        let w =
+            world(&[], json!({}), Some(CHAT_PROXY_ORIGIN)).env("GROK_CONFIG", &user.to_string());
+        let plan = launch(&w, &[]);
+        let env = w.resolved_env(&plan);
+        assert!(!env["GROK_CONFIG"].contains("{{kenari:"), "{plant}");
+        assert_eq!(headers(&overlay(&w, &plan))["X-A"], "ab");
+        assert!(all_notice_text(&plan).contains("GROK_CONFIG"));
+    }
 }

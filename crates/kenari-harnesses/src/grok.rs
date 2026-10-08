@@ -14,6 +14,24 @@
 //! ```
 //!
 //! Router hooks `"grok"` get `{ "roles": ... }`, see [`crate::claude`].
+//!
+//! R93, who may use the router. Grok Build reads `GROK_CONFIG`, an inline JSON overlay
+//! whose `models.extra_headers` ride on every inference request (tried against 1.0.50; the
+//! docs ship inside the binary). With every slot on Kenari the router wants the stand-in
+//! (`CallerAuth::KenariStandIn`): `XAI_API_KEY` carries it, which is all the model list
+//! uses, and the overlay's `Authorization: Bearer <stand-in>` replaces whatever credential
+//! inference would have used (a `grok login` session token outranks `XAI_API_KEY`). With a
+//! native slot Grok sends its own login on every request, so the router wants the
+//! capability header (`CallerAuth::KenariCapability`) and the overlay carries
+//! `x-kenari-capability`. The person's own `GROK_CONFIG` is merged, never replaced; a
+//! `GROK_CONFIG_PATH` of theirs is set aside for the session because Grok prefers
+//! `GROK_CONFIG` to it, and the launch says so.
+//!
+//! Known gap, router side: Grok 1.0.50 probes `XAI_API_KEY` with `GET /v1/api-key` before
+//! it starts and says "Not signed in" unless that answers 200. With every slot on Kenari the
+//! router sends that request (it names no model) to the native upstream, which refuses it
+//! because it carries the stand-in, so such a launch does not start until the router
+//! answers the probe itself (docs/smoke/r93-codex-grok.md).
 //! They derive the rest: Kenari web search (`kenari:web_search`) is added to Kenari
 //! requests, and when every slot is fixed the router serves the model list itself.
 
@@ -23,12 +41,14 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Value};
 
 use kenari_plan::{
-    Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
-    NoticeLevel, OptionSchema, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier,
+    CallerAuth, Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle,
+    Meta, Notice, NoticeLevel, OptionSchema, Part, PlanError, Probe, RouterSpec, SharedCx,
+    Strategy, Tier, CAPABILITY_HEADER,
 };
 
 use crate::common::{
-    capability_notices, guard_passthrough, notice, override_notice, program, put, tidy_env, Guard,
+    capability_notices, guard_passthrough, notice, override_notice, placeholder_notice, program,
+    put, strip_placeholders_value, tidy_env, Guard,
 };
 use crate::gwmodel::{detect_binary, probe_home};
 use crate::roles::{Roles, SlotDef};
@@ -240,6 +260,27 @@ impl Harness for Grok {
             );
             overridden.push("GROK_DEFAULT_MODEL");
         }
+
+        // R93: the router attaches the Kenari key only to a request that proves it comes
+        // from this launch, and Grok can say so on every inference request through the
+        // `GROK_CONFIG` overlay (`models.extra_headers`, tried against Grok 1.0.50).
+        //
+        // - Every slot on Kenari: the stand-in is Grok's credential. `XAI_API_KEY` carries
+        //   it for the model list, which Grok fetches with that variable alone; a
+        //   `grok login` session token outranks the variable for inference, so an
+        //   `Authorization` header in the overlay replaces whichever credential Grok would
+        //   have sent with the stand-in.
+        // - A native slot: Grok sends its own login on every request and the router tells
+        //   Kenari requests from native ones by the model. The overlay adds the capability
+        //   header to inference requests; the router strips it from the native ones.
+        let caller_auth = if all_kenari {
+            CallerAuth::KenariStandIn
+        } else {
+            CallerAuth::KenariCapability
+        };
+        let (overlay, overlay_notices) = config_overlay(shared, all_kenari)?;
+        put(&mut plan, "GROK_CONFIG", overlay);
+        plan.notices.extend(overlay_notices);
         tidy_env(&mut plan);
 
         // Only variables this launch actually replaces are reported: a user's own
@@ -265,7 +306,7 @@ impl Harness for Grok {
                 .base_url(Protocol::OpenAiChat, UrlStyle::Root),
             hooks: "grok",
             hooks_config: roles.hooks_config(),
-            caller_auth: kenari_plan::CallerAuth::None,
+            caller_auth,
             trace: cx.trace,
         });
         Ok(plan)
@@ -285,6 +326,90 @@ impl Harness for Grok {
             links: vec![("kenari CLI".into(), "https://kenari.id/en/docs/cli".into())],
         }
     }
+}
+
+/// Stands where the secret goes while the overlay is built as JSON.
+const SLOT: &str = "KENARI-GROK-OVERLAY-SLOT-7c1e";
+
+/// The `GROK_CONFIG` value of this launch (R93): the person's own overlay, if they export
+/// one, with one request header added under `models.extra_headers`. Grok deep-merges the
+/// overlay over its config files and applies those headers to every inference request.
+///
+/// `all_kenari` adds `Authorization: Bearer <stand-in>`, otherwise the capability header
+/// with the router token. A header of the person's under the same name (any case) is
+/// replaced; everything else of theirs stays. Text of theirs that holds a kenari
+/// placeholder is cleaned first (R98: the executor fills the value in). An overlay that is
+/// not a JSON object is dropped, as Grok itself would ignore it, and said.
+fn config_overlay(
+    shared: &SharedCx<'_>,
+    all_kenari: bool,
+) -> Result<(EnvValue, Vec<Notice>), PlanError> {
+    let mut notices = Vec::new();
+    let mut doc = match shared.env("GROK_CONFIG") {
+        None => Value::Object(Default::default()),
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(doc @ Value::Object(_)) => doc,
+            _ => {
+                notices.push(notice(
+                    NoticeLevel::Warning,
+                    "GROK_CONFIG in your environment is not a JSON object, so Grok would have ignored it; it is left out of this session",
+                ));
+                Value::Object(Default::default())
+            }
+        },
+    };
+    if strip_placeholders_value(&mut doc) {
+        notices.push(placeholder_notice("GROK_CONFIG"));
+    }
+    if shared.env("GROK_CONFIG_PATH").is_some() {
+        // `GROK_CONFIG` wins over `GROK_CONFIG_PATH` when both are set (Grok's docs).
+        notices.push(notice(
+            NoticeLevel::Warning,
+            "GROK_CONFIG_PATH in your environment is not read in this session: kenari sets GROK_CONFIG, which Grok prefers to it. Put those settings in GROK_CONFIG or in ~/.grok/config.toml to keep them",
+        ));
+    }
+
+    let (name, prefix, secret) = if all_kenari {
+        ("Authorization", "Bearer ", Part::StandIn)
+    } else {
+        (CAPABILITY_HEADER, "", Part::RouterToken)
+    };
+    let root = doc.as_object_mut().expect("an object by construction");
+    let models = root
+        .entry("models")
+        .or_insert_with(|| Value::Object(Default::default()));
+    if !models.is_object() {
+        *models = Value::Object(Default::default());
+    }
+    let models = models.as_object_mut().expect("an object");
+    let headers = models
+        .entry("extra_headers")
+        .or_insert_with(|| Value::Object(Default::default()));
+    if !headers.is_object() {
+        *headers = Value::Object(Default::default());
+    }
+    let headers = headers.as_object_mut().expect("an object");
+    headers.retain(|k, _| !k.eq_ignore_ascii_case(name));
+    headers.insert(name.to_string(), Value::String(format!("{prefix}{SLOT}")));
+
+    let text = serde_json::to_string(&doc).expect("a JSON value always serializes");
+    let mut halves = text.split(SLOT);
+    let (before, after) = (halves.next().unwrap_or_default(), halves.next());
+    // The slot appears once. Text of theirs that held it would put the secret somewhere
+    // else, so such an overlay is refused rather than guessed at.
+    let (Some(after), None) = (after, halves.next()) else {
+        return Err(PlanError::Invalid(
+            "GROK_CONFIG in your environment contains text kenari reserves for itself; remove it and try again".into(),
+        ));
+    };
+    Ok((
+        EnvValue::Concat(vec![
+            Part::Lit(before.to_string()),
+            secret,
+            Part::Lit(after.to_string()),
+        ]),
+        notices,
+    ))
 }
 
 /// Two slots send a session to the same place: both native, or both on the same Kenari

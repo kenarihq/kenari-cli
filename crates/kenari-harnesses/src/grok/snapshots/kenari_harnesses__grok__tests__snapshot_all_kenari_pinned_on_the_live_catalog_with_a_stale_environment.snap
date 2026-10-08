@@ -48,6 +48,25 @@ expression: "launch(&w, &[])"
         "kind": "lit",
         "value": "kenari/grok-4-7"
       }
+    ],
+    [
+      "GROK_CONFIG",
+      {
+        "kind": "concat",
+        "value": [
+          {
+            "kind": "lit",
+            "value": "{\"models\":{\"extra_headers\":{\"Authorization\":\"Bearer "
+          },
+          {
+            "kind": "stand-in"
+          },
+          {
+            "kind": "lit",
+            "value": "\"}}}"
+          }
+        ]
+      }
     ]
   ],
   "env_remove": [],
@@ -71,7 +90,7 @@ expression: "launch(&w, &[])"
         }
       }
     },
-    "caller_auth": "none",
+    "caller_auth": "kenari-stand-in",
     "trace": true
   },
   "notices": [

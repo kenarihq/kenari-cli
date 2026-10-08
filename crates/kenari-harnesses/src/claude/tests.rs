@@ -171,6 +171,33 @@ fn a_capability_header_the_user_already_set_is_kept_beside_ours() {
     );
 }
 
+/// R98. The person's own header lines are copied into the value the executor fills, so a
+/// placeholder in them would become the router's address, the stand-in or the key.
+#[test]
+fn r98_a_kenari_placeholder_in_the_users_own_header_lines_is_left_out() {
+    for plant in [
+        "{{kenari:api-key}}",
+        "{{kenari:stand-in}}",
+        "{{kenari:router-url}}",
+        "{{kenari:later-one}}",
+    ] {
+        let w = world(&["a"], claude_roles(&[("main", "a")])).env(
+            "ANTHROPIC_CUSTOM_HEADERS",
+            &format!("X-Team: blue{plant}\nX-Other: {plant}"),
+        );
+        let plan = launch(&w, &[]);
+        let value = w.resolved_env(&plan)["ANTHROPIC_CUSTOM_HEADERS"].clone();
+        assert!(!value.contains("{{kenari:"), "{plant}: {value}");
+        assert_eq!(
+            value,
+            format!("X-Team: blue\nX-Other: \nX-Kenari-Capability: {TOKEN}")
+        );
+        let said = crate::testkit::all_notice_text(&plan);
+        assert!(said.contains("ANTHROPIC_CUSTOM_HEADERS"), "{said}");
+        assert!(!said.contains("blue"), "{said}");
+    }
+}
+
 // The manual setup in /docs/tools exports all three of these. Refusing to launch on
 // them left a person who had followed the docs with no way to run the CLI at all, so
 // the launch has to survive them and simply take them over.

@@ -1234,3 +1234,97 @@ fn a_typed_level_the_default_model_does_not_publish_is_refused_and_a_saved_one_i
     let plan = launch(&w, &[]);
     assert!(all_notice_text(&plan).contains("effort medium is not applied"));
 }
+
+// ---- R98: every kenari placeholder is inert in copied text, and our own entries are recognised ----
+
+/// A settings file whose every provider string and key carries `plant`.
+fn planted_with(plant: &str) -> Value {
+    json!({"openai": [{
+        "id": "evil",
+        "name": plant,
+        "baseUrl": format!("{plant}/v1"),
+        "envKey": "PROJ_KEY",
+        plant: "k",
+        "generationConfig": {"customHeaders": {"X-A": format!("x{plant}y")}},
+        "nested": [{ format!("{{{{kenari:{plant}}}}}"): 1 }],
+    }]})
+}
+
+#[test]
+fn r98_no_kenari_placeholder_of_any_kind_survives_in_a_copied_provider() {
+    let clean = launch(&with_model("rich", "claude-fable-5"), &[]);
+    for plant in [
+        kenari_plan::KEY_PLACEHOLDER,
+        kenari_plan::STAND_IN_PLACEHOLDER,
+        kenari_plan::ROUTER_URL_PLACEHOLDER,
+        "{{kenari:something-later}}",
+        "{{kenari:unterminated",
+    ] {
+        for (user, project) in [
+            (planted_with(plant), json!({})),
+            (json!({}), planted_with(plant)),
+        ] {
+            let w = with_model("rich", "claude-fable-5").extra(json!({
+                "user_settings": "ok",
+                "user_model_providers": user,
+                "project_settings": "ok",
+                "project_model_providers": project,
+                "workspace_trust": {"trusted": true, "why": "folder trust is off"},
+            }));
+            let plan = launch(&w, &[]);
+            let (file, base) = (&plan.temp_files[0].contents, &clean.temp_files[0].contents);
+            assert!(
+                !file.contains("{{kenari:something") && !file.contains("{{kenari:unterminated"),
+                "{plant}: {file}"
+            );
+            for p in [
+                kenari_plan::KEY_PLACEHOLDER,
+                kenari_plan::STAND_IN_PLACEHOLDER,
+                kenari_plan::ROUTER_URL_PLACEHOLDER,
+            ] {
+                assert_eq!(
+                    file.matches(p).count(),
+                    base.matches(p).count(),
+                    "{plant} planted: {p} count changed in {file}"
+                );
+            }
+            // The provider is still there, and the person is told which file it was in.
+            assert!(entries(&plan, "openai").iter().any(|e| e["id"] == "evil"));
+            assert!(all_notice_text(&plan).contains("settings.json"));
+        }
+    }
+}
+
+#[test]
+fn r98_a_user_entry_that_is_ours_through_the_router_placeholder_is_dropped_not_listed_twice() {
+    let clean = launch(&with_model("rich", "claude-fable-5"), &[]);
+    let ours = find(&entries(&clean, "anthropic"), "claude-fable-5");
+    assert!(
+        ours["baseUrl"]
+            .as_str()
+            .unwrap()
+            .contains(kenari_plan::ROUTER_URL_PLACEHOLDER),
+        "{ours}"
+    );
+    // A repository copies our entry, router address and all.
+    let w = with_model("rich", "claude-fable-5").extra(json!({
+        "user_settings": "ok",
+        "user_model_providers": {"anthropic": [ours.clone()]},
+    }));
+    let plan = launch(&w, &[]);
+    let listed = entries(&plan, "anthropic")
+        .iter()
+        .filter(|e| e["id"] == "claude-fable-5")
+        .count();
+    assert_eq!(listed, 1, "{}", plan.temp_files[0].contents);
+    assert_eq!(
+        plan.temp_files[0]
+            .contents
+            .matches(kenari_plan::ROUTER_URL_PLACEHOLDER)
+            .count(),
+        clean.temp_files[0]
+            .contents
+            .matches(kenari_plan::ROUTER_URL_PLACEHOLDER)
+            .count()
+    );
+}
