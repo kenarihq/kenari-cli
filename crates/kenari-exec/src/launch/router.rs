@@ -44,6 +44,10 @@ pub struct RouterInputs<'a> {
     /// The id of the harness being launched (`opencode`), for the messages that say whose
     /// plan was refused. Empty falls back to the program's file name.
     pub harness: &'a str,
+    /// The arguments the person typed after the harness's name, which the plan carries
+    /// through untouched (R99). A kenari placeholder in one is the person's mistake, not a
+    /// bug in a plan, and is refused with a message that says so.
+    pub user_args: &'a [String],
 }
 
 impl RouterInputs<'_> {

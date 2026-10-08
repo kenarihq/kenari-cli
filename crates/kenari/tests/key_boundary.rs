@@ -344,6 +344,8 @@ if [ "$1" = "--version" ]; then echo 1.0.0; exit 0; fi
   grep -RlFf "$NEEDLE_FILE" "$KENARI_HOME/run" 2>/dev/null
   echo "=== run dir text"
   find -L "$KENARI_HOME/run" -type f -exec cat {} + 2>/dev/null
+  echo "=== links"
+  find "$KENARI_HOME/run" -type l 2>/dev/null | while read -r l; do readlink -f "$l"; done
   echo "=== end"
 } > "$REPORT"
 "#;
@@ -400,6 +402,21 @@ fn every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir() {
             hits.is_empty(),
             "{id}: files under the run dir hold the key: {hits:?}"
         );
+        // R91: no link in the session's home leads into kenari's own config, state or cache.
+        let kenari_dirs: Vec<PathBuf> = ["config", "state", "cache"]
+            .iter()
+            .map(|d| home.path().join(d))
+            .collect();
+        let links = text.split("=== links\n").nth(1).unwrap_or("");
+        for line in links.lines().take_while(|l| !l.starts_with("=== ")) {
+            let target = Path::new(line);
+            assert!(
+                !kenari_dirs
+                    .iter()
+                    .any(|d| target.starts_with(d) || d.starts_with(target)),
+                "{id}: the session links kenari's own directory: {line}"
+            );
+        }
         // The harness can read the stand-in: in its environment, or in a file kenari wrote.
         assert!(
             text.contains(kenari_core::endpoint::STAND_IN_PREFIX),

@@ -725,3 +725,23 @@ fn the_gateway_router_is_what_a_module_declares() {
     assert_eq!(spec.caller_auth, CallerAuth::StandIn);
     assert!(spec.trace);
 }
+
+// R100 (Astra F7): the refusal for a key on a command line used to say the harness gets the
+// key through its environment or a private file, which R90 made false.
+#[test]
+fn r100_the_command_line_refusal_does_not_promise_the_tool_the_key() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let plan = routed(sh("true"))
+        .env("S", EnvValue::StandIn)
+        .arg(format!("--token={KEY}"));
+    let marker = sb.path("never");
+    let err = refused(&sb, plan, &marker);
+    assert!(err.contains("command line"), "{err}");
+    assert!(
+        !err.contains("gets the key"),
+        "it still says the tool gets the key: {err}"
+    );
+    assert!(err.contains("stand-in"), "{err}");
+    assert!(err.contains("remove it"), "{err}");
+}

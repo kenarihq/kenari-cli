@@ -71,8 +71,14 @@ pub(super) fn run_command(
         ProgramRecord::Path(path) => path.clone(),
         ProgramRecord::Name(n) => resolve_binary(n, &machine.env, machine.os, &machine.exclude)?,
     };
+    // R92: the key is not on a command line either, whole or inside a longer argument.
+    if !key.is_empty() && args.iter().any(|arg| arg.contains(key)) {
+        return Err(Error::msg(format!(
+            "kenari will not run {name}: one of its arguments would put the Kenari key on the command line, where any program on this machine can read it (`ps`). This is a bug in kenari, not in your setup. Please report it, naming {name}"
+        )));
+    }
     let target = SpawnTarget::new(file, args.iter().map(OsString::from));
-    // R35: the command is not handed the key it was not given.
+    // R35, R92: the command is not handed the key it was not given, nor a value that holds it.
     let env = without_key(&machine.env, Some(key), machine.os);
     let captured = run_with_timeout(&target, &env, timeout).map_err(|e| match e {
         RunFailure::Spawn(e) if e.kind() == io::ErrorKind::NotFound => Error::msg(format!(

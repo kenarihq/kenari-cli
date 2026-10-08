@@ -23,5 +23,6 @@ pub mod launch;
 pub mod lock;
 pub mod manifest;
 pub mod probe;
+pub mod protect;
 pub mod shadow;
 pub mod store;

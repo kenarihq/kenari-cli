@@ -58,6 +58,7 @@ use serde_json::{Map, Value};
 
 use crate::launch::{check_slots, substitute_key};
 use crate::lock::{Held, Locks};
+use crate::protect::Protected;
 use crate::store::{file_err, io_err};
 
 /// Files up to this size are compared by content as well as size and mtime, so an
@@ -235,6 +236,9 @@ pub struct Shadow {
     /// excluded), because an owned file lives below them.
     real_dirs: BTreeSet<PathBuf>,
     links: BTreeMap<PathBuf, LinkRecord>,
+    /// Entries of the home that are kenari's own directories (R91): left out of the mirror
+    /// and never written back, whatever the session puts there.
+    excluded: BTreeSet<PathBuf>,
 }
 
 impl Shadow {
@@ -242,15 +246,29 @@ impl Shadow {
     /// [`kenari_plan::KEY_PLACEHOLDER`] in files the plan owns whole
     /// ([`ShadowContent::Replace`]) and nowhere else (R72).
     pub fn build(spec: &ShadowSpec, root: &Path, key: Option<&ApiKey>) -> Result<Shadow> {
-        Shadow::build_with_key(spec, root, key.map(ApiKey::expose))
+        Shadow::build_with_key(spec, root, key.map(ApiKey::expose), &Protected::none())
+    }
+
+    /// [`Shadow::build`] that never links, owns or mirrors a path of `protected` (R91):
+    /// kenari's own config, state, cache and credential directories. A mirror of a
+    /// directory that holds one leaves it out, and the harness's session never writes into
+    /// it either.
+    pub fn build_protected(
+        spec: &ShadowSpec,
+        root: &Path,
+        key: Option<&ApiKey>,
+        protected: &Protected,
+    ) -> Result<Shadow> {
+        Shadow::build_with_key(spec, root, key.map(ApiKey::expose), protected)
     }
 
     pub(crate) fn build_with_key(
         spec: &ShadowSpec,
         root: &Path,
         key: Option<&str>,
+        protected: &Protected,
     ) -> Result<Shadow> {
-        build_with(spec, root, key, LinkMode::Auto)
+        build_protected(spec, root, key, LinkMode::Auto, protected)
     }
 
     /// The directory to hand to the harness (`EnvValue::ShadowPath`).
@@ -308,6 +326,10 @@ impl Shadow {
         names.sort();
         for name in names {
             let rel = rel_dir.join(&name);
+            // R91: nothing the session makes where kenari's own directory is goes there.
+            if self.excluded.contains(&rel) {
+                continue;
+            }
             if self.owned.contains(&rel) {
                 // An owned file holds kenari's edits, so it is never copied back as it
                 // is. Only a `MergeBack` file has what the session changed applied.
@@ -838,17 +860,49 @@ fn recover(shadow: &Path, rel: &Path, recovery: &Path) -> Recovery {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn build_with(
     spec: &ShadowSpec,
     root: &Path,
     key: Option<&str>,
     mode: LinkMode,
 ) -> Result<Shadow> {
+    build_protected(spec, root, key, mode, &Protected::none())
+}
+
+pub(crate) fn build_protected(
+    spec: &ShadowSpec,
+    root: &Path,
+    key: Option<&str>,
+    mode: LinkMode,
+    protected: &Protected,
+) -> Result<Shadow> {
     let real = std::path::absolute(&spec.real)
         .map_err(|e| io_err(&spec.real, "resolve the harness's home", &e))?;
+    // R91. The home is a mirror of `real`, so it is refused when `real` is kenari's own
+    // directory or inside it, and the entries of `real` that are (or lead to) one are left
+    // out. Before anything is created.
+    let bug = |what: String| {
+        Error::msg(format!(
+            "kenari will not build the session's home: {what}. This is a bug in kenari, not in your setup: a tool's session never gets kenari's own configuration, state, cache or credentials (R91). Nothing was written or started. Please report it"
+        ))
+    };
+    if protected.is_or_inside(&real) {
+        return Err(bug(format!(
+            "the plan mirrors {}, which is kenari's own directory",
+            real.display()
+        )));
+    }
+    let holes = protected.below(&real);
     let mut owned: BTreeSet<PathBuf> = BTreeSet::new();
     for file in &spec.files {
         let rel = validate_rel(&file.rel)?;
+        if holes.iter().any(|hole| rel.starts_with(hole)) {
+            return Err(bug(format!(
+                "the plan owns {}, inside kenari's own directory",
+                real.join(&rel).display()
+            )));
+        }
         if !owned.insert(rel.clone()) {
             return Err(Error::msg(format!(
                 "the plan lists {} twice",
@@ -875,8 +929,17 @@ pub(crate) fn build_with(
         merged: BTreeMap::new(),
         real_dirs: BTreeSet::new(),
         links: BTreeMap::new(),
+        excluded: holes.iter().cloned().collect(),
     };
-    mirror(&mut shadow, &real, root, Path::new(""), &owned_list, mode)?;
+    mirror(
+        &mut shadow,
+        &real,
+        root,
+        Path::new(""),
+        &owned_list,
+        &holes,
+        mode,
+    )?;
 
     for file in &spec.files {
         let rel = validate_rel(&file.rel)?;
@@ -943,6 +1006,7 @@ fn mirror(
     shadow_dir: &Path,
     rel_dir: &Path,
     owned: &[PathBuf],
+    holes: &[PathBuf],
     mode: LinkMode,
 ) -> Result<()> {
     let Ok(read) = fs::read_dir(real_dir) else {
@@ -950,23 +1014,38 @@ fn mirror(
     };
     let mut names: Vec<OsString> = read.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
     names.sort();
-    for name in names {
-        let below: Vec<PathBuf> = owned
+    let under = |paths: &[PathBuf], name: &OsString| -> Vec<PathBuf> {
+        paths
             .iter()
             .filter(|p| p.components().next().is_some_and(|c| c.as_os_str() == name))
             .map(|p| p.components().skip(1).collect::<PathBuf>())
-            .collect();
+            .collect()
+    };
+    for name in names {
+        let below = under(owned, &name);
+        let below_holes = under(holes, &name);
         let real_entry = real_dir.join(&name);
         let shadow_entry = shadow_dir.join(&name);
         let rel = rel_dir.join(&name);
         if below.iter().any(|p| p.as_os_str().is_empty()) {
             continue; // owned itself
         }
-        if !below.is_empty() {
+        if below_holes.iter().any(|p| p.as_os_str().is_empty()) {
+            continue; // one of kenari's own directories (R91): not in the mirror
+        }
+        if !below.is_empty() || !below_holes.is_empty() {
             if real_entry.is_dir() {
                 fsx::ensure_private_dir(&shadow_entry)?;
                 shadow.real_dirs.insert(rel.clone());
-                mirror(shadow, &real_entry, &shadow_entry, &rel, &below, mode)?;
+                mirror(
+                    shadow,
+                    &real_entry,
+                    &shadow_entry,
+                    &rel,
+                    &below,
+                    &below_holes,
+                    mode,
+                )?;
             }
             continue; // a file where a directory is needed: the owned file wins
         }

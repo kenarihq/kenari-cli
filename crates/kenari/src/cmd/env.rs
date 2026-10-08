@@ -1,6 +1,5 @@
 //! `kenari env`: exports that are safe to eval. The key is never printed.
 
-use kenari_core::endpoint::KEY_ENV;
 use kenari_core::Result;
 
 use crate::cli::EnvShell;
@@ -33,10 +32,15 @@ fn detect_shell(shell_var: Option<&str>) -> EnvShell {
 fn render(shell: EnvShell, vars: &[(&str, String)]) -> String {
     let mut lines = vec![
         "# kenari env prints no secrets, and never your key. Log in with: kenari login".to_string(),
-        format!(
-            "# Harnesses started with `kenari <harness>` get {KEY_ENV} for that run only; \
-             per-harness exports come with the harness modules."
-        ),
+        // R100. A tool started by `kenari <harness>` is never given the key: it holds a
+        // stand-in for that run, and kenari's own router adds the key when it forwards.
+        "# Tools started with `kenari <harness>` are never given your key: each holds a \
+         stand-in credential for that run only and talks to a router that kenari runs on \
+         this machine, which adds the key when it forwards."
+            .to_string(),
+        "# A tool you start by hand needs a key of its own, one per tool; per-harness \
+         exports come with the harness modules."
+            .to_string(),
     ];
     for (name, value) in vars {
         lines.push(match shell {
@@ -73,6 +77,19 @@ mod tests {
         assert!(render(EnvShell::Sh, &[])
             .lines()
             .all(|l| l.starts_with('#')));
+    }
+
+    // R100 (Astra F7): after R90 a tool started by kenari is never given the key. The text
+    // says what it holds instead, and does not promise a variable that no longer exists.
+    #[test]
+    fn the_comment_describes_the_stand_in_and_the_router_not_a_key_variable() {
+        let text = render(EnvShell::Sh, &[]);
+        assert!(text.contains("stand-in"), "{text}");
+        assert!(text.contains("router"), "{text}");
+        assert!(!text.contains("KENARI_API_KEY"), "{text}");
+        assert!(!text.contains("get KENARI"), "{text}");
+        assert!(text.lines().all(|l| l.starts_with('#')), "{text}");
+        assert!(!text.contains("kn-"), "{text}");
     }
 
     #[test]

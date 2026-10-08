@@ -144,11 +144,39 @@ fn launch_text(plan: &LaunchPlan) -> String {
         if let Some(native) = &router.native_base {
             let _ = writeln!(out, "  other requests go to {native}");
         }
-        if router.caller_auth == kenari_plan::CallerAuth::StandIn {
-            let _ = writeln!(
-                out,
-                "  the tool holds a stand-in credential for this run only; the router attaches your key"
-            );
+        use kenari_plan::CallerAuth;
+        match router.caller_auth {
+            CallerAuth::StandIn => {
+                let _ = writeln!(
+                    out,
+                    "  the tool holds a stand-in credential for this run only; the router attaches your key"
+                );
+            }
+            // R93: only the requests that go to Kenari must prove who sent them.
+            CallerAuth::KenariStandIn => {
+                let _ = writeln!(
+                    out,
+                    "  requests to Kenari must carry a stand-in credential for this run only; the router attaches your key"
+                );
+            }
+            CallerAuth::KenariCapability => {
+                let _ = writeln!(
+                    out,
+                    "  requests to Kenari must carry a token for this run only; the router attaches your key"
+                );
+            }
+            CallerAuth::Capability => {
+                let _ = writeln!(
+                    out,
+                    "  every request must carry a token for this run only; the router attaches your key to the ones for Kenari"
+                );
+            }
+            CallerAuth::None => {
+                let _ = writeln!(
+                    out,
+                    "  any program on this machine may use the router for Kenari requests: this tool cannot send a credential on them"
+                );
+            }
         }
         if router.trace {
             let _ = writeln!(out, "  requests are logged locally, redacted");

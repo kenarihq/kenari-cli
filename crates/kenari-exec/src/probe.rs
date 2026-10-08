@@ -60,15 +60,35 @@ pub(crate) fn is_key_name(name: &str, os: Os) -> bool {
 /// whose value is the current Kenari key. A child gets the key only from an explicit
 /// `EnvValue::Key`, never by inheriting it.
 pub(crate) fn without_key(env: &Env, key: Option<&str>, os: Os) -> Env {
+    without_key_reporting(env, key, os).0
+}
+
+/// [`without_key`], and the names of the variables dropped only because their value held the
+/// key (R92), in order. A variable dropped for its name (`KENARI_API_KEY`) is not reported:
+/// it is kenari's own and always dropped.
+pub(crate) fn without_key_reporting(env: &Env, key: Option<&str>, os: Os) -> (Env, Vec<OsString>) {
     let key = key.filter(|k| !k.is_empty());
-    env.iter()
+    let mut dropped = Vec::new();
+    let kept = env
+        .iter()
         .filter(|(name, value)| {
             let named = name.to_str().is_some_and(|n| is_key_name(n, os));
-            let copy = key.is_some_and(|k| value.to_str() == Some(k));
+            // R92: the key anywhere in the value, not only the whole value, and in a value
+            // that is not Unicode too.
+            let copy = key.is_some_and(|k| holds(value.as_encoded_bytes(), k.as_bytes()));
+            if !named && copy {
+                dropped.push((*name).clone());
+            }
             !named && !copy
         })
         .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
+        .collect();
+    (kept, dropped)
+}
+
+/// Whether `needle` occurs in `haystack`.
+pub(crate) fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 /// An environment from text pairs (tests, and callers that only have Unicode).
@@ -491,6 +511,12 @@ impl Probe for RealProbe {
     /// `codex login status` exits 1 and says why. None when the program cannot start
     /// or does not finish in 5 s.
     fn output(&self, binary: &Path, args: &[&str], limit: usize) -> Option<ProbeOutput> {
+        // R92: never run with the key on the command line, whole or inside an argument.
+        if let Some(key) = self.key.as_deref().filter(|k| !k.is_empty()) {
+            if args.iter().any(|arg| arg.contains(key)) {
+                return None;
+            }
+        }
         let target = SpawnTarget::new(binary, args.iter().map(OsString::from));
         let env = without_key(&self.env, self.key.as_deref(), self.os);
         let captured = run_with_limit(&target, &env, OUTPUT_TIMEOUT, limit).ok()?;

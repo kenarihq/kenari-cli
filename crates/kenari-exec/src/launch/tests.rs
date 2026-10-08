@@ -15,6 +15,7 @@ use kenari_plan::{NoticeLevel, ShadowContent, ShadowFile, ShadowId, ShadowSpec};
 use std::sync::{Mutex, MutexGuard};
 
 mod key_boundary;
+mod review_round;
 mod router;
 
 /// A launch registers process-wide signal handlers, and the signal tests send
@@ -34,6 +35,7 @@ struct Sandbox {
     state: PathBuf,
     env: Env,
     exclude: Vec<PathBuf>,
+    protected: Protected,
 }
 
 impl Sandbox {
@@ -55,6 +57,7 @@ impl Sandbox {
             state,
             env,
             exclude: Vec::new(),
+            protected: Protected::none(),
         }
     }
 
@@ -68,6 +71,7 @@ impl Sandbox {
             state: &self.state,
             router: RouterInputs::default(),
             exclude: &self.exclude,
+            protected: &self.protected,
         }
     }
 
@@ -595,7 +599,8 @@ fn ordinary_arguments_and_key_shaped_environment_values_are_not_mistaken_for_a_k
     let mut plan = sh(&format!("echo \"$0 $1 $2\" > {}", out.display()))
         .arg("--model=kn-x")
         .arg("kn-short")
-        .env_lit("KENARI_API_KEY", "kn-realkey1234567890");
+        // Key-shaped, and not the current key (a plan value holding that is refused, R92).
+        .env_lit("KENARI_API_KEY", "kn-someotherkey1234567890");
     plan.args.push(Arg::Concat(vec![
         Part::Lit("a=".into()),
         Part::Lit("kn-".into()),
@@ -1206,6 +1211,7 @@ fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
             state: &state,
             router: RouterInputs::default(),
             exclude: &[],
+            protected: &Protected::none(),
         };
         launch_with(&with_inert_router(first), None, &host, &mut io::sink())
     });
