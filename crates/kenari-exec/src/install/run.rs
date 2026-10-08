@@ -40,7 +40,7 @@ impl Machine {
         Machine {
             env: process_env(),
             os: host_os(),
-            exclude: own_exclusions(&[paths.legacy_home.join("bin")]),
+            exclude: own_exclusions(&[paths.shim_dir()]),
         }
     }
 }

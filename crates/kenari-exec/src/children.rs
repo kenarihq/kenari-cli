@@ -1,0 +1,108 @@
+//! The registry of per-tool child keys in the manifest (docs/m4-spec.md D1).
+//!
+//! Every function takes the manifest lock for its read-modify-write, so two kenari
+//! processes cannot lose each other's records, and none of them creates kenari's state
+//! directory on a machine that never set anything up: a registry with nothing to change is
+//! not written.
+
+use std::time::Duration;
+
+use kenari_core::childkeys::{ChildRecord, PendingRevoke};
+use kenari_core::paths::Paths;
+use kenari_core::Result;
+
+use crate::manifest::{LockedManifest, Manifest};
+
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Run `change` on the manifest under its lock and save it when `change` says it changed
+/// something (`Some`). `read_first`: look without the lock for a reason to do nothing.
+fn update<T>(
+    paths: &Paths,
+    nothing_to_do: impl FnOnce(&Manifest) -> bool,
+    change: impl FnOnce(&mut Manifest) -> (T, bool),
+) -> Result<Option<T>> {
+    if nothing_to_do(&Manifest::read(paths)?) {
+        return Ok(None);
+    }
+    let mut locked = LockedManifest::open(paths, LOCK_TIMEOUT)?;
+    let (value, changed) = change(locked.manifest_mut());
+    if changed {
+        locked.save(paths)?;
+    }
+    Ok(Some(value))
+}
+
+/// Record `child` as the key of `harness`. Returns the record it replaced, if any.
+pub fn record(paths: &Paths, harness: &str, child: ChildRecord) -> Result<Option<ChildRecord>> {
+    let id = harness.to_string();
+    Ok(update(paths, |_| false, |m| (m.children.insert(id, child), true))?.flatten())
+}
+
+/// Forget the child of `harness`. Returns it, if there was one.
+pub fn forget(paths: &Paths, harness: &str) -> Result<Option<ChildRecord>> {
+    Ok(update(
+        paths,
+        |m| !m.children.contains_key(harness),
+        |m| {
+            let gone = m.children.remove(harness);
+            (gone, true)
+        },
+    )?
+    .flatten())
+}
+
+/// A login with the key whose fingerprint is `current_parent` was stored: every child
+/// minted under another login key is orphaned. Returns the harnesses newly orphaned,
+/// sorted.
+pub fn mark_orphans(paths: &Paths, current_parent: &str) -> Result<Vec<String>> {
+    Ok(update(
+        paths,
+        |m| {
+            !m.children
+                .values()
+                .any(|c| c.parent != current_parent && !c.orphaned)
+        },
+        |m| {
+            let mut named = Vec::new();
+            for (harness, child) in &mut m.children {
+                if child.parent != current_parent && !child.orphaned {
+                    child.orphaned = true;
+                    named.push(harness.clone());
+                }
+            }
+            let changed = !named.is_empty();
+            (named, changed)
+        },
+    )?
+    .unwrap_or_default())
+}
+
+/// Remember a revoke that could not be made. A child already listed is not listed twice.
+pub fn push_pending(paths: &Paths, pending: PendingRevoke) -> Result<()> {
+    update(
+        paths,
+        |_| false,
+        |m| {
+            let new = !m.pending_revoke.iter().any(|p| p.id == pending.id);
+            if new {
+                m.pending_revoke.push(pending);
+            }
+            ((), new)
+        },
+    )?;
+    Ok(())
+}
+
+/// The revoke of `id` was made (or the server no longer knows the key).
+pub fn clear_pending(paths: &Paths, id: &str) -> Result<()> {
+    update(
+        paths,
+        |m| !m.pending_revoke.iter().any(|p| p.id == id),
+        |m| {
+            m.pending_revoke.retain(|p| p.id != id);
+            ((), true)
+        },
+    )?;
+    Ok(())
+}

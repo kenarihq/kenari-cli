@@ -199,6 +199,11 @@ pub(super) fn validate_plan(
     key: &str,
     opts: &InstallOpts,
 ) -> Result<Vec<String>> {
+    if plan.delivery_is_ambiguous() {
+        return Err(Error::msg(
+            "the plan declares more than one way to hold the key (a plain-text copy, a paste step, a variable). A target holds the key one way. This is a bug in the harness module",
+        ));
+    }
     let mut seen = HashSet::new();
     let declared: HashSet<&Path> = plan
         .secret_copies

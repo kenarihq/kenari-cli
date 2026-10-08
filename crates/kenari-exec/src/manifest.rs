@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use kenari_core::childkeys::{ChildRecord, KeyKind, PendingRevoke};
 use kenari_core::fsx::{self, Mode};
 use kenari_core::paths::Paths;
 use kenari_core::{Error, Result};
@@ -44,6 +45,15 @@ pub struct Manifest {
     /// them: `remove` and `logout` retry them until they are gone (R20).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_purge: Vec<SecretCopyRecord>,
+    /// The per-tool child key minted for each harness (docs/m4-spec.md D1), by harness id:
+    /// the server's id and a shortened prefix, never the key (that is in the credential
+    /// store). One child per (harness, host).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub children: BTreeMap<String, ChildRecord>,
+    /// Children a `remove` could not revoke. Retried by every later command that has a
+    /// connection; `doctor` lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_revoke: Vec<PendingRevoke>,
 }
 
 impl Default for Manifest {
@@ -52,6 +62,8 @@ impl Default for Manifest {
             version: MANIFEST_VERSION,
             harnesses: BTreeMap::new(),
             pending_purge: Vec::new(),
+            children: BTreeMap::new(),
+            pending_revoke: Vec::new(),
         }
     }
 }
@@ -78,6 +90,14 @@ pub struct HarnessRecord {
     /// failed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub undo_started: bool,
+    /// Whose key the target holds: a per-tool child or, after `--use-login-key`, the login
+    /// key itself (which `doctor` keeps flagging). `None`: the target holds no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_kind: Option<KeyKind>,
+    /// How the target holds it: `literal`, `paste` or `env:<VARIABLE>`. What `sync` renders
+    /// again, so a target does not change how it holds the key behind the person's back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -404,6 +424,8 @@ mod tests {
                 ],
                 removing: false,
                 undo_started: false,
+                key_kind: None,
+                placement: None,
             },
         );
         m

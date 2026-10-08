@@ -31,7 +31,7 @@ pub fn real_probe(ctx: &Ctx, key: Option<&ApiKey>) -> RealProbe {
     let home = RealEnv
         .home_dir()
         .unwrap_or_else(|| ctx.paths.legacy_home.clone());
-    let probe = RealProbe::from_process(home, &[ctx.paths.legacy_home.join("bin")]);
+    let probe = RealProbe::from_process(home, &[ctx.paths.shim_dir()]);
     match key {
         Some(key) => probe.without_key(key.expose()),
         None => probe,

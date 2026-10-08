@@ -42,6 +42,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kenari_core::childkeys::KeyKind;
 use kenari_core::fsx::{self, Mode};
 use kenari_core::paths::Paths;
 use kenari_core::{Error, Result};
@@ -81,6 +82,11 @@ pub struct InstallOpts {
     /// URL is only reported.
     pub open_browser: bool,
     pub lock_timeout: Duration,
+    /// Whose key the plan writes, recorded with the harness (docs/m4-spec.md D1). `None`
+    /// keeps what an earlier run recorded.
+    pub key_kind: Option<KeyKind>,
+    /// How the target holds it (`literal`, `paste`, `env:<VARIABLE>`), recorded the same way.
+    pub placement: Option<String>,
 }
 
 impl Default for InstallOpts {
@@ -91,6 +97,8 @@ impl Default for InstallOpts {
             force: false,
             open_browser: true,
             lock_timeout: Duration::from_secs(10),
+            key_kind: None,
+            placement: None,
         }
     }
 }
@@ -856,6 +864,30 @@ pub fn purge_key_backups(paths: &Paths, opts: &InstallOpts) -> Result<Purged> {
     Ok(out)
 }
 
+/// The values inside kenari's keys of a patched file that are not what kenari wrote, as
+/// pointers. The key rotation of a `sync` is not drift, so this needs no key. For `inspect`.
+pub(crate) fn patch_drifts(
+    manifest: &Manifest,
+    harness_id: &str,
+    path: &Path,
+    format: Format,
+    text: &str,
+    applied: &Applied,
+) -> Result<Vec<String>> {
+    let prep = Prep {
+        harness: harness_id,
+        key: "",
+        manifest,
+        editor: &KenariEdit,
+        force: false,
+        enforce_ownership: true,
+        secret_paths: secret_paths(&[], manifest.harnesses.get(harness_id)),
+        resuming: false,
+    };
+    let scan = prepare::scan_drifts(&prep, format, text, applied, path)?;
+    Ok(scan.drifts.into_iter().map(|d| d.pointer).collect())
+}
+
 /// Everything `install` would do, computed without side effects. Used by
 /// `describe_install`, which has no manifest to check ownership against.
 pub(crate) fn preview(
@@ -1094,6 +1126,11 @@ fn apply_plan(
             secret_copies,
             removing: false,
             undo_started: false,
+            key_kind: opts.key_kind.or(prep.previous().and_then(|p| p.key_kind)),
+            placement: opts
+                .placement
+                .clone()
+                .or(prep.previous().and_then(|p| p.placement.clone())),
         },
     );
     if let Err(error) = locked.save(paths) {

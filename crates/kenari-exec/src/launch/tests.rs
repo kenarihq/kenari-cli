@@ -1025,6 +1025,91 @@ fn a_named_program_is_found_on_the_path_skipping_excluded_shims() {
     assert_eq!(fs::read_to_string(&out).unwrap(), "real\n");
 }
 
+// ---- shims (D5): the loop guard ----
+
+#[cfg(unix)]
+fn plant_shim(dir: &Path, name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).unwrap();
+    let file = dir.join(name);
+    let shim = crate::shim::shim_files(dir, name, "tool", Path::new("/gone/kenari"), Os::Linux)
+        .unwrap()
+        .remove(0);
+    fs::write(&file, shim.contents).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    file
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launch_that_resolves_to_a_shim_while_the_guard_is_set_refuses_with_a_loop_message() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    let shims = sb.path("shims");
+    let shim = plant_shim(&shims, "tool");
+    // The shim directory is not excluded here (a copy of the shims somewhere else, a
+    // spelling the exclusion missed): the launcher still must not run it.
+    sb.env.insert("PATH".into(), shims.clone().into_os_string());
+    sb.env.insert("KENARI_SHIM".into(), "1".into());
+    let (result, _) = sb.run(LaunchPlan::new(Program::Name("tool")), None);
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("loop"), "{err}");
+    assert!(err.contains(&shim.display().to_string()), "{err}");
+    assert!(err.contains("kenari shim remove"), "{err}");
+    assert!(
+        sb.leftovers().is_empty(),
+        "no run directory for a launch that never starts"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launch_that_resolves_to_a_shim_without_the_guard_is_refused_too_and_not_run() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    let shims = sb.path("shims");
+    plant_shim(&shims, "tool");
+    sb.env.insert("PATH".into(), shims.clone().into_os_string());
+    sb.env.remove(std::ffi::OsStr::new("KENARI_SHIM"));
+    let (result, _) = sb.run(LaunchPlan::new(Program::Name("tool")), None);
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("kenari shim"), "{err}");
+    assert!(
+        !err.contains("loop"),
+        "no guard was set, so this is not a loop yet: {err}"
+    );
+    // A program given by path is looked at the same way.
+    let by_path = LaunchPlan::new(Program::Path(shims.join("tool")));
+    assert!(sb
+        .run(by_path, None)
+        .0
+        .unwrap_err()
+        .to_string()
+        .contains("kenari shim"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_guard_variable_is_consumed_by_the_launch_and_never_reaches_the_harness() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    let bin = sb.path("bin");
+    fs::create_dir(&bin).unwrap();
+    let out = sb.path("seen");
+    let tool = bin.join("tool");
+    fs::write(
+        &tool,
+        format!("#!/bin/sh\necho \"[$KENARI_SHIM]\" > {}\n", out.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    sb.env.insert("PATH".into(), bin.clone().into_os_string());
+    sb.env.insert("KENARI_SHIM".into(), "1".into());
+    assert_eq!(sb.run_ok(LaunchPlan::new(Program::Name("tool")), None), 0);
+    assert_eq!(fs::read_to_string(&out).unwrap(), "[]\n");
+}
+
 #[test]
 fn a_named_program_that_is_missing_says_where_it_looked() {
     let sb = Sandbox::new();

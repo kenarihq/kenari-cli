@@ -23,6 +23,7 @@ use super::*;
 use crate::manifest::{LockedManifest, ProgramRecord};
 use crate::store::test_paths;
 
+mod m4;
 mod real;
 
 pub(crate) const KEY: &str = "kn-abcdef1234567890abcd";
@@ -169,16 +170,16 @@ pub(crate) fn fx() -> Fx {
 }
 
 impl Fx {
-    fn file(&self, rel: &str) -> PathBuf {
+    pub(crate) fn file(&self, rel: &str) -> PathBuf {
         self.dir.path().join("home").join(rel)
     }
-    fn write(&self, rel: &str, text: &str) -> PathBuf {
+    pub(crate) fn write(&self, rel: &str, text: &str) -> PathBuf {
         let p = self.file(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, text).unwrap();
         p
     }
-    fn manifest(&self) -> Manifest {
+    pub(crate) fn manifest(&self) -> Manifest {
         Manifest::read(&self.paths).unwrap()
     }
     fn install(&self, id: &str, plan: &InstallPlan) -> Result<Report> {
