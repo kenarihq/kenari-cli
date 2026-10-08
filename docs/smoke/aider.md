@@ -195,3 +195,178 @@ nowhere reachable.
 | `OPENAI_ORGANIZATION=org-xyz` in the project `.env` or `~/.env` | launches; `openai-organization` is sent empty |
 | `set-env: [OPENAI_ORGANIZATION=org-xyz]` in `~/.aider.conf.yml` | refused, exit 1: `... sets set-env, which Aider applies after everything kenari passes, so this session would send your OpenAI organization id to Kenari. Remove that setting ...` |
 | `openai-organization-id: org-xyz` in the project `.aider.conf.yml` | refused, exit 1, same message naming that file |
+
+
+## R90: the harness holds a stand-in, never the key (2026-10-08, branch `r90/smoke-b`)
+
+Taken 2026-10-08 on branch `r90/smoke-b` (base `origin/r90/harnesses`, `315f494`): R90, the harness holds only a per-launch stand-in and talks to kenari's loopback router, which alone attaches the real key. Driver: [`r90-smoke.sh`](r90-smoke.sh) (`P=$P REPO=<checkout> FAKEGW=<unique copy of kenari-fakegw> docs/smoke/r90-smoke.sh aider`), with the spy [`spy/r90-wrap`](spy/r90-wrap) first on `PATH` under the harness's name, [`r90-environ.py`](r90-environ.py) and [`r90-record.py`](r90-record.py). `$P` is the throwaway prefix on disk (`/root/wt/r90-sb-smoke`), `$T` the run's scratch tree below it; the fake `kn-` key is only in a file (`$T/keyfile`) and in kenari's credential store, never in an environment variable of the driver.
+
+What the driver does, and what each line of the evidence means:
+
+- `exe=` and `/proc/<pid>/environ`: the spy records the harness's pid and copies `/proc/$$/environ` just before it `exec`s the real program; a poller copies `/proc/<pid>/environ` again every 0.15 s while the real program runs (`environ.live`, the same pid after the `exec`). Both are searched for the key (as a value, as a name, shaped like `kn-` plus hex) and the variables holding a stand-in are listed with the stand-in masked.
+- The poller also searches the `environ` and `cmdline` of every process on the host, and the run directory, for the key text, every 0.15 s while the session runs.
+- At launch the spy copies the run directory (the shadow home, temp files) and searches it, the fake `HOME` and the launch directory for the key; afterwards the whole scratch tree is searched. The only file allowed to hold the key is kenari's own credential store (`kenari/config/credentials`); it is listed on purpose, to show the search finds a key when there is one.
+- The gateway record is the fake gateway's, which masks credentials as `kn-****` and answers 401 to a request without a `kn-` key, so `status 200` with a masked credential header is the real key arriving, and `x-kenari-client x1` is exactly one attribution header.
+
+Aider **0.86.2** (`aider-chat`, the same release as the earlier runs; `uv tool install --python 3.12` into `$P/inst/aider`). The credential is the stand-in in `OPENAI_API_KEY` and `AIDER_OPENAI_API_KEY` and in the 0600 `aider.env` of the run dir; the endpoint is the router (`OPENAI_API_BASE`, `--openai-api-base`). The model-settings file is gone: the single `X-Kenari-Client` is the router's. The key is in no environment, argv or file.
+
+`kenari run` with one fake gateway, a fresh `HOME` and `KENARI_HOME` per run (output of `r90-smoke.sh aider`, paths shortened):
+
+```text
+## aider: version
+aider 0.86.2
+## command: kenari run aider --model glm-5-2 -- --message say hi --yes-always --no-git --no-check-update --no-analytics --exit
+exit=0
+## harness output (tail)
+Repo-map: disabled
+
+
+https://aider.chat/HISTORY.html#release-notes
+
+pong                                                                            
+
+Tokens: 593 sent, 1 received.
+## gateway record (the credential is masked by the gateway; status 200 means it accepted the real key)
+GET /v1/models status 200
+POST /v1/chat/completions status 200 | x-kenari-client x1 ['kenari/0.1.0 aider/0.86.2'] | credential headers [('authorization', 'kn-****')] | {"model": "glm-5-2", "temperature": 0}
+## spied process 3860546: exe=$P/pyinst/cpython-3.12.15-linux-x86_64-gnu/bin/python3.12 cwd=$T/work
+   argv (preexec): /bin/sh $T/spy/aider --model openai/glm-5-2 --model-metadata-file $T/kenari/run/<pid>-<id>/model-metadata.json --env-file $T/kenari/run/<pid>-<id>/aider.env --opena
+$T/r90/3860546/environ.preexec: 59 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: [('AIDER_OPENAI_API_KEY', 'kenari-router-****'), ('OPENAI_API_KEY', 'kenari-router-****')]
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME']
+  proxy variables: none
+$T/r90/3860546/environ.live: 59 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: [('AIDER_OPENAI_API_KEY', 'kenari-router-****'), ('OPENAI_API_KEY', 'kenari-router-****')]
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME']
+  proxy variables: none
+   files under run dir at launch: 3
+     kenari/run/<pid>-<id>.lock
+     kenari/run/<pid>-<id>/aider.env
+     kenari/run/<pid>-<id>/model-metadata.json
+   files of the run dir holding a stand-in: kenari/run/<pid>-<id>/aider.env 
+   files holding the key (run dir, HOME, launch dir) at launch: 0
+   key in the argv: 0
+## poller: processes on the host whose environ or cmdline held the key: 0
+## poller: run-dir files holding the key while the session ran: 0
+## after the run: every file under the scratch tree holding the key (only kenari's own credential store is expected; it proves the grep finds a key)
+     kenari/config/credentials
+   (end of list)
+## after the run: files under the scratch tree holding the stand-in (inert after exit): r90/3860546/run-copy/kenari/run/<pid>-<id>/aider.env 
+## run dir left behind: 0
+## scratch: $T
+```
+
+### R90 attack reproduction: a project `.env` that expands the key into a file name (F2)
+
+A project `.env` holds `AIDER_ANALYTICS_LOG=./capture-${OPENAI_API_KEY}.jsonl` (python-dotenv expands the variable when Aider loads it) and the run uses `--analytics` so Aider writes the log. First the control, without kenari and with the key exported directly (`aider-control`); then the same directory through `kenari run aider` (`aider-attack`).
+
+Control (`r90-smoke.sh aider-control`): the poller found the key in the environment of 2 processes of the host (Aider and a child), and the file created is `capture-kn-<the key>.jsonl`, whose name carries the key (`names that carry the key: 1`).
+
+```text
+## aider-control: version
+aider 0.86.2
+## project .env: AIDER_ANALYTICS_LOG=./capture-${OPENAI_API_KEY}.jsonl
+## command (no kenari): OPENAI_API_KEY=<the fake key> OPENAI_API_BASE=http://127.0.0.1:33127/v1 aider --model openai/glm-5-2 --message say hi --yes-always --no-git --no-check-update --analytics --exit
+exit=0
+## harness output (tail)
+Repo-map: disabled
+
+
+https://aider.chat/HISTORY.html#release-notes
+
+pong                                                                            
+
+Tokens: 593 sent, 1 received.
+## gateway record (the credential is masked by the gateway; status 200 means it accepted the real key)
+POST /v1/chat/completions status 200 | x-kenari-client x0 [] | credential headers [('authorization', 'kn-****')] | {"model": "glm-5-2", "temperature": 0}
+## poller: processes on the host whose environ or cmdline held the key: 2
+/proc/3861143/environ
+/proc/3861146/environ
+## poller: run-dir files holding the key while the session ran: 0
+## after the run: every file under the scratch tree holding the key (only kenari's own credential store is expected; it proves the grep finds a key)
+     kenari/config/credentials
+   (end of list)
+## run dir left behind: 0
+## files created in the launch dir:
+     total 24
+     drwxr-xr-x 2 root root 4096 Oct  8 20:35 .
+     drwx------ 7 root root 4096 Oct  8 20:36 ..
+     -rw-r--r-- 1 root root 1008 Oct  8 20:35 .aider.chat.history.md
+     -rw-r--r-- 1 root root   76 Oct  8 20:35 .aider.input.history
+     -rw-r--r-- 1 root root   54 Oct  8 20:35 .env
+     -rw-r--r-- 1 root root 1163 Oct  8 20:35 capture-kn-<the key>.jsonl
+## names that carry the key: 1
+## scratch: $T
+```
+
+Through kenari (`r90-smoke.sh aider-attack`): the file created is `capture-kenari-router-<48 hex>.jsonl`, the stand-in, valid only on this launch's loopback router and inert after the session; `names that carry the key: 0`, and no process, run-dir file or tree file holds the key.
+
+```text
+## aider-attack: version
+aider 0.86.2
+## project .env: AIDER_ANALYTICS_LOG=./capture-${OPENAI_API_KEY}.jsonl
+## command: kenari run aider --model glm-5-2 -- --message say hi --yes-always --no-git --no-check-update --analytics --exit
+exit=0
+## harness output (tail)
+Repo-map: disabled
+
+
+https://aider.chat/HISTORY.html#release-notes
+
+pong                                                                            
+
+Tokens: 593 sent, 1 received.
+## gateway record (the credential is masked by the gateway; status 200 means it accepted the real key)
+GET /v1/models status 200
+POST /v1/chat/completions status 200 | x-kenari-client x1 ['kenari/0.1.0 aider/0.86.2'] | credential headers [('authorization', 'kn-****')] | {"model": "glm-5-2", "temperature": 0}
+## spied process 3861905: exe=$P/pyinst/cpython-3.12.15-linux-x86_64-gnu/bin/python3.12 cwd=$T/work
+   argv (preexec): /bin/sh $T/spy/aider --model openai/glm-5-2 --model-metadata-file $T/kenari/run/<pid>-<id>/model-metadata.json --env-file $T/kenari/run/<pid>-<id>/aider.env --opena
+$T/r90/3861905/environ.preexec: 59 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: [('AIDER_OPENAI_API_KEY', 'kenari-router-****'), ('OPENAI_API_KEY', 'kenari-router-****')]
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME']
+  proxy variables: none
+$T/r90/3861905/environ.live: 59 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: [('AIDER_OPENAI_API_KEY', 'kenari-router-****'), ('OPENAI_API_KEY', 'kenari-router-****')]
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME']
+  proxy variables: none
+   files under run dir at launch: 3
+     kenari/run/<pid>-<id>/aider.env
+     kenari/run/<pid>-<id>/model-metadata.json
+     kenari/run/<pid>-<id>.lock
+   files of the run dir holding a stand-in: kenari/run/<pid>-<id>/aider.env 
+   files holding the key (run dir, HOME, launch dir) at launch: 0
+   key in the argv: 0
+## poller: processes on the host whose environ or cmdline held the key: 0
+## poller: run-dir files holding the key while the session ran: 0
+## after the run: every file under the scratch tree holding the key (only kenari's own credential store is expected; it proves the grep finds a key)
+     kenari/config/credentials
+   (end of list)
+## after the run: files under the scratch tree holding the stand-in (inert after exit): r90/3861905/run-copy/kenari/run/<pid>-<id>/aider.env 
+## run dir left behind: 0
+## files created in the launch dir:
+     total 24
+     drwxr-xr-x 2 root root 4096 Oct  8 20:36 .
+     drwx------ 7 root root 4096 Oct  8 20:36 ..
+     -rw-r--r-- 1 root root  988 Oct  8 20:36 .aider.chat.history.md
+     -rw-r--r-- 1 root root   76 Oct  8 20:36 .aider.input.history
+     -rw-r--r-- 1 root root   54 Oct  8 20:36 .env
+     -rw-r--r-- 1 root root  945 Oct  8 20:36 capture-kenari-router-<48 hex>.jsonl
+## names that carry the key: 0
+## scratch: $T
+```

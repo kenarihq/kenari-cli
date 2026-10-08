@@ -23,6 +23,10 @@ the gateway accepted it).
 | OpenCode | [opencode.md](opencode.md) | npm `opencode-ai` 1.18.35 |
 | Kilo CLI | [kilo.md](kilo.md) | npm `@kilocode/cli` 7.8.3 |
 
+## R90: the harness holds a stand-in, never the key (2026-10-08, branch `r90/smoke-b`)
+
+Each page below ends with an "R90" section: the real binary run through `kenari run` against the fake gateway, with the child's `/proc/<pid>/environ` read while it runs, a host-wide search of every process's environment and command line for the key, and a search of the run dir, shadow, fake home and launch dir. Driver and helpers: [`r90-smoke.sh`](r90-smoke.sh), [`spy/r90-wrap`](spy/r90-wrap), [`r90-environ.py`](r90-environ.py), [`r90-record.py`](r90-record.py). Releases: Aider 0.86.2, Hermes 2026.9.24 (`517b5e10`), Goose 1.53.0, Droid 0.236.0 (outside kenari's tested range, warned), Qwen Code 0.25.0, Cline 3.0.70. The Aider page also holds the `.env` attack reproduction with its control run without kenari. The installs went under a prefix on disk (not `/tmp`) and were deleted afterwards.
+
 ## Scripts of the second verification round (R81, R82)
 
 | Script | What it shows |

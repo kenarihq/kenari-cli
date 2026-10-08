@@ -270,3 +270,73 @@ exit=0
 ```
 
 The plan declares `LockConvention::SiblingFlock { wait_ms: 15000 }` on the shadow's `.env` (R84), the lock `hermes_cli/config.py::_env_write_lock` takes around every `save_env_value`; the platform smoke (`platform.md`) ran kenari holding that lock against the real `save_env_value`. Not covered, because kenari cannot see them: the installation's own `.env` (`PROJECT_ROOT / ".env"`) and the administrator-managed `.env`, both loaded by Hermes.
+
+
+## R90: the harness holds a stand-in, never the key (2026-10-08, branch `r90/smoke-b`)
+
+Taken 2026-10-08 on branch `r90/smoke-b` (base `origin/r90/harnesses`, `315f494`): R90, the harness holds only a per-launch stand-in and talks to kenari's loopback router, which alone attaches the real key. Driver: [`r90-smoke.sh`](r90-smoke.sh) (`P=$P REPO=<checkout> FAKEGW=<unique copy of kenari-fakegw> docs/smoke/r90-smoke.sh hermes`), with the spy [`spy/r90-wrap`](spy/r90-wrap) first on `PATH` under the harness's name, [`r90-environ.py`](r90-environ.py) and [`r90-record.py`](r90-record.py). `$P` is the throwaway prefix on disk (`/root/wt/r90-sb-smoke`), `$T` the run's scratch tree below it; the fake `kn-` key is only in a file (`$T/keyfile`) and in kenari's credential store, never in an environment variable of the driver.
+
+What the driver does, and what each line of the evidence means:
+
+- `exe=` and `/proc/<pid>/environ`: the spy records the harness's pid and copies `/proc/$$/environ` just before it `exec`s the real program; a poller copies `/proc/<pid>/environ` again every 0.15 s while the real program runs (`environ.live`, the same pid after the `exec`). Both are searched for the key (as a value, as a name, shaped like `kn-` plus hex) and the variables holding a stand-in are listed with the stand-in masked.
+- The poller also searches the `environ` and `cmdline` of every process on the host, and the run directory, for the key text, every 0.15 s while the session runs.
+- At launch the spy copies the run directory (the shadow home, temp files) and searches it, the fake `HOME` and the launch directory for the key; afterwards the whole scratch tree is searched. The only file allowed to hold the key is kenari's own credential store (`kenari/config/credentials`); it is listed on purpose, to show the search finds a key when there is one.
+- The gateway record is the fake gateway's, which masks credentials as `kn-****` and answers 401 to a request without a `kn-` key, so `status 200` with a masked credential header is the real key arriving, and `x-kenari-client x1` is exactly one attribution header.
+
+Hermes Agent **2026.9.24**, commit `517b5e10febd619ce30bb22580e29b160266eb43` of `NousResearch/hermes-agent` (the earlier smoke ran `3569fba6`; same version label), editable install into `$P/inst` (CPython 3.14.8). Hermes's discovery probes (`/api/v1/models`, `/api/tags`, `/v1/props`, `/props`, `/version`, `/models`) pass through the router as received and the gateway answers 404, as before. The second POST is Hermes's session-title call. The credential is the stand-in in the launch variable; the shadow home holds `config.yaml` and `.env` with no key.
+
+`kenari run` with one fake gateway, a fresh `HOME` and `KENARI_HOME` per run (output of `r90-smoke.sh hermes`, paths shortened):
+
+```text
+## hermes: version
+Hermes Agent vgit.517b5e1 (2026.9.24) · upstream 517b5e10
+Install directory: $P/inst/hermes-src
+## command: kenari run hermes --model glm-5-2 -- -z say hi
+exit=0
+## harness output (tail)
+pong
+## gateway record (the credential is masked by the gateway; status 200 means it accepted the real key)
+GET /v1/models status 200
+GET /api/v1/models status 404
+GET /api/tags status 404
+GET /v1/props status 404
+GET /props status 404
+GET /version status 404
+POST /v1/chat/completions status 200 | x-kenari-client x1 ['kenari/0.1.0 hermes/2026.9.24'] | credential headers [('authorization', 'kn-****')] | {"model": "glm-5-2", "reasoning_effort": "medium"}
+GET /v1/models status 200
+GET /models status 404
+POST /v1/chat/completions status 200 | x-kenari-client x1 ['kenari/0.1.0 hermes/2026.9.24'] | credential headers [('authorization', 'kn-****')] | {"model": "glm-5-2", "reasoning_effort": "none", "response_format": {"type": "json_schema", "json_sch...
+## spied process 3864144: exe=$P/pyinst/cpython-3.14.8-linux-x86_64-gnu/bin/python3.14 cwd=$T/work
+   argv (preexec): /bin/sh $T/spy/hermes -z say hi 
+$T/r90/3864144/environ.preexec: 57 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: [('KENARI_KEY_F3DF1EB38904E43C', 'kenari-router-****')]
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME', 'KENARI_KEY_F3DF1EB38904E43C']
+  proxy variables: none
+$T/r90/3864144/environ.live: 57 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: [('KENARI_KEY_F3DF1EB38904E43C', 'kenari-router-****')]
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME', 'KENARI_KEY_F3DF1EB38904E43C']
+  proxy variables: none
+   files under run dir at launch: 3
+     kenari/run/<pid>-<id>/shadow-home/.env
+     kenari/run/<pid>-<id>/shadow-home/config.yaml
+     kenari/run/<pid>-<id>.lock
+   files of the run dir holding a stand-in: 
+   files holding the key (run dir, HOME, launch dir) at launch: 0
+   key in the argv: 0
+## poller: processes on the host whose environ or cmdline held the key: 0
+## poller: run-dir files holding the key while the session ran: 0
+## after the run: every file under the scratch tree holding the key (only kenari's own credential store is expected; it proves the grep finds a key)
+     kenari/config/credentials
+   (end of list)
+## after the run: files under the scratch tree holding the stand-in (inert after exit): 
+## run dir left behind: 0
+## scratch: $T
+```

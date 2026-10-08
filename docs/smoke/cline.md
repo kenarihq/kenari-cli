@@ -182,3 +182,70 @@ id (`-m`), until the models.dev refresh of DESIGN.md §12.2; a custom registry
 directory and is not relocated by `CLINE_PROVIDER_SETTINGS_PATH`, so it is not used; the
 interactive TUI in local mode; Windows paths; Cline accounts (`cline` provider) are not
 reachable in a kenari session by design (only Kenari is in the file).
+
+
+## R90: the harness holds a stand-in, never the key (2026-10-08, branch `r90/smoke-b`)
+
+Taken 2026-10-08 on branch `r90/smoke-b` (base `origin/r90/harnesses`, `315f494`): R90, the harness holds only a per-launch stand-in and talks to kenari's loopback router, which alone attaches the real key. Driver: [`r90-smoke.sh`](r90-smoke.sh) (`P=$P REPO=<checkout> FAKEGW=<unique copy of kenari-fakegw> docs/smoke/r90-smoke.sh cline`), with the spy [`spy/r90-wrap`](spy/r90-wrap) first on `PATH` under the harness's name, [`r90-environ.py`](r90-environ.py) and [`r90-record.py`](r90-record.py). `$P` is the throwaway prefix on disk (`/root/wt/r90-sb-smoke`), `$T` the run's scratch tree below it; the fake `kn-` key is only in a file (`$T/keyfile`) and in kenari's credential store, never in an environment variable of the driver.
+
+What the driver does, and what each line of the evidence means:
+
+- `exe=` and `/proc/<pid>/environ`: the spy records the harness's pid and copies `/proc/$$/environ` just before it `exec`s the real program; a poller copies `/proc/<pid>/environ` again every 0.15 s while the real program runs (`environ.live`, the same pid after the `exec`). Both are searched for the key (as a value, as a name, shaped like `kn-` plus hex) and the variables holding a stand-in are listed with the stand-in masked.
+- The poller also searches the `environ` and `cmdline` of every process on the host, and the run directory, for the key text, every 0.15 s while the session runs.
+- At launch the spy copies the run directory (the shadow home, temp files) and searches it, the fake `HOME` and the launch directory for the key; afterwards the whole scratch tree is searched. The only file allowed to hold the key is kenari's own credential store (`kenari/config/credentials`); it is listed on purpose, to show the search finds a key when there is one.
+- The gateway record is the fake gateway's, which masks credentials as `kn-****` and answers 401 to a request without a `kn-` key, so `status 200` with a masked credential header is the real key arriving, and `x-kenari-client x1` is exactly one attribution header.
+
+Cline CLI **3.0.70** (npm `cline`, wrapper script as above; the earlier smoke ran 3.0.69). Cline has no credential variable (`key_slots = 0`): the stand-in is written literally into `providers.json` in the run dir, so `stand-in carriers` in the environment is `none` by design, and the run-dir listing shows the file that holds it. The hub is not started (`CLINE_SESSION_BACKEND_MODE=local`).
+
+`kenari run` with one fake gateway, a fresh `HOME` and `KENARI_HOME` per run (output of `r90-smoke.sh cline`, paths shortened):
+
+```text
+## cline: version
+3.0.70
+## command: kenari run cline --model glm-5-2 -- --json say hi
+exit=0
+## harness output (tail)
+{"ts":"2026-10-08T18:36:51.822Z","type":"agent_event","event":{"type":"iteration_start","iteration":1}}
+{"ts":"2026-10-08T18:36:51.887Z","type":"agent_event","event":{"type":"content_start","contentType":"text","text":"pong","accumulated":"pong"}}
+{"ts":"2026-10-08T18:36:51.891Z","type":"agent_event","event":{"type":"usage","inputTokens":5447,"outputTokens":1,"totalInputTokens":5447,"totalOutputTokens":1,"totalCost":0}}
+{"ts":"2026-10-08T18:36:51.908Z","type":"agent_event","event":{"type":"content_end","contentType":"text","text":"pong"}}
+{"ts":"2026-10-08T18:36:51.910Z","type":"agent_event","event":{"type":"iteration_end","iteration":1,"hadToolCalls":false,"toolCallCount":0}}
+{"ts":"2026-10-08T18:36:51.911Z","type":"hook_event","hookEventName":"agent_end","agentId":"agent_863b2afb-b27d-4023-800d-c8403a087b04","taskId":"conv_1791484611808_v7ozy1r","parentAgentId":null}
+{"ts":"2026-10-08T18:36:51.912Z","type":"agent_event","event":{"type":"done","reason":"completed","text":"pong","iterations":1,"usage":{"inputTokens":5447,"outputTokens":1,"totalCost":0}}}
+{"ts":"2026-10-08T18:36:51.929Z","type":"run_result","finishReason":"completed","iterations":1,"usage":{"inputTokens":5447,"outputTokens":1,"cacheReadTokens":0,"cacheWriteTokens":0,"totalCost":0},"aggregateUsage":{"inputTokens":5447,"output
+## gateway record (the credential is masked by the gateway; status 200 means it accepted the real key)
+GET /v1/models status 200
+POST /v1/chat/completions status 200 | x-kenari-client x1 ['kenari/0.1.0 cline/3.0.70'] | credential headers [('authorization', 'kn-****')] | {"model": "glm-5-2", "max_tokens": 39321, "tool_choice": "auto"}
+## spied process 3866235: exe=/usr/local/bin/node cwd=$T/work
+   argv (preexec): /bin/sh $T/spy/cline -P kenari -m glm-5-2 --json say hi 
+$T/r90/3866235/environ.preexec: 57 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: none
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME']
+  proxy variables: none
+$T/r90/3866235/environ.live: 57 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: none
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME']
+  proxy variables: none
+   files under run dir at launch: 2
+     kenari/run/<pid>-<id>/providers.json
+     kenari/run/<pid>-<id>.lock
+   files of the run dir holding a stand-in: kenari/run/<pid>-<id>/providers.json 
+   files holding the key (run dir, HOME, launch dir) at launch: 0
+   key in the argv: 0
+## poller: processes on the host whose environ or cmdline held the key: 0
+## poller: run-dir files holding the key while the session ran: 0
+## after the run: every file under the scratch tree holding the key (only kenari's own credential store is expected; it proves the grep finds a key)
+     kenari/config/credentials
+   (end of list)
+## after the run: files under the scratch tree holding the stand-in (inert after exit): r90/3866235/run-copy/kenari/run/<pid>-<id>/providers.json 
+## run dir left behind: 0
+## scratch: $T
+```
