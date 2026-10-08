@@ -417,7 +417,7 @@ fn no_proxy_is_read_from_either_case_and_matches_like_the_gateway_client() {
 fn a_proxy_the_router_cannot_use_is_a_start_error_that_names_the_variable_not_the_value() {
     for (name, value) in [
         ("HTTPS_PROXY", "socks5://user:hunter2@proxy.example:1080"),
-        ("ALL_PROXY", "https://user:hunter2@proxy.example:443"),
+        ("ALL_PROXY", "socks4a://user:hunter2@proxy.example:1080"),
         ("HTTPS_PROXY", "ftp://user:hunter2@proxy.example"),
         ("HTTPS_PROXY", "http://"),
     ] {
@@ -428,6 +428,36 @@ fn a_proxy_the_router_cannot_use_is_a_start_error_that_names_the_variable_not_th
         assert!(text.contains(name), "{text}");
         assert!(!text.contains("hunter2"), "{text}");
     }
+}
+
+#[test]
+fn an_https_proxy_is_accepted_like_the_gateway_client_accepts_it() {
+    // R105: kenari-core's ureq client takes `https://` proxies (TLS to the proxy, CONNECT
+    // inside it); the router must start where the core client works.
+    type Env<'a> = &'a [(&'a str, &'a str)];
+    let cases: &[(Env, &str)] = &[
+        (
+            &[("HTTPS_PROXY", "https://proxy.example:8443")],
+            "proxy.example:8443",
+        ),
+        (
+            &[("https_proxy", "HTTPS://proxy.example")],
+            "proxy.example:443",
+        ),
+        (&[("ALL_PROXY", "https://u:hunter2@[::1]:9")], "[::1]:9"),
+        (
+            &[("HTTP_PROXY", "https://proxy.example:1/")],
+            "proxy.example:1",
+        ),
+    ];
+    for (env, endpoint) in cases {
+        let pairs: &'static [(&str, &str)] = Box::leak(env.to_vec().into_boxed_slice());
+        let proxy =
+            UpstreamProxy::from_lookup(&lookup(pairs)).unwrap_or_else(|e| panic!("{env:?}: {e}"));
+        assert_eq!(proxy.endpoint().as_deref(), Some(*endpoint), "{env:?}");
+        assert!(!format!("{proxy:?}").contains("hunter2"));
+    }
+    assert!(UpstreamProxy::through("https://proxy.example:8443", "").is_ok());
 }
 
 #[test]

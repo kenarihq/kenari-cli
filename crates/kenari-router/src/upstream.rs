@@ -7,8 +7,11 @@
 //! a `CONNECT` tunnel, so TLS to the gateway is the router's own handshake inside it and
 //! the proxy sees ciphertext only. There is no implicit loopback exemption, as in the
 //! gateway client: a gateway on `127.0.0.1` is reached through the proxy unless
-//! `NO_PROXY` says otherwise. A proxy the router cannot use (a SOCKS or an `https://`
-//! one) is a start error naming the variable, never its value, which may hold credentials.
+//! `NO_PROXY` says otherwise. An `https://` proxy is TLS to the proxy first, verified
+//! against the bundled web roots as the gateway client verifies it, with `CONNECT` inside
+//! that and the gateway's own TLS inside the tunnel (R105). A proxy the router cannot use
+//! (a SOCKS one) is a start error naming the variable, never its value, which may hold
+//! credentials.
 
 use std::fmt;
 use std::future::Future;
@@ -191,6 +194,8 @@ struct Endpoint {
     port: u16,
     /// The value of `Proxy-Authorization`, when the URL carried credentials.
     authorization: Option<String>,
+    /// `https://`: the connection to the proxy is TLS, and `CONNECT` goes inside it.
+    tls: bool,
 }
 
 impl Endpoint {
@@ -211,6 +216,11 @@ impl fmt::Debug for Endpoint {
 pub struct UpstreamProxy {
     endpoint: Option<Endpoint>,
     bypass: Vec<Bypass>,
+    /// DER certificates trusted, besides the bundled web roots, for the TLS connection to an
+    /// `https://` proxy and for that connection only (R105). Empty for every launch of the
+    /// product: the gateway client of `kenari-core` trusts the bundled roots alone, and the
+    /// router matches it. For tests and embedders.
+    proxy_roots: Vec<Vec<u8>>,
 }
 
 fn percent_decode(text: &str) -> String {
@@ -240,14 +250,14 @@ fn parse_endpoint(value: &str) -> Result<Endpoint, &'static str> {
         Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
         None => ("http".to_string(), value),
     };
-    match scheme.as_str() {
-        "http" => {}
-        "https" => return Err("is an https:// proxy, which the router cannot use"),
+    let tls = match scheme.as_str() {
+        "http" => false,
+        "https" => true,
         "socks" | "socks4" | "socks4a" | "socks5" | "socks5h" => {
             return Err("is a SOCKS proxy, which the router cannot use")
         }
-        _ => return Err("does not name an http:// proxy"),
-    }
+        _ => return Err("does not name an http:// or https:// proxy"),
+    };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let (userinfo, hostport) = match authority.rsplit_once('@') {
         Some((userinfo, hostport)) => (Some(userinfo), hostport),
@@ -272,6 +282,7 @@ fn parse_endpoint(value: &str) -> Result<Endpoint, &'static str> {
     }
     let port = match port {
         Some(port) => port.parse::<u16>().map_err(|_| "has no valid port")?,
+        None if tls => 443,
         None => 80,
     };
     let authorization = userinfo.map(|userinfo| {
@@ -285,6 +296,7 @@ fn parse_endpoint(value: &str) -> Result<Endpoint, &'static str> {
         host,
         port,
         authorization,
+        tls,
     })
 }
 
@@ -322,29 +334,42 @@ impl UpstreamProxy {
             };
             let endpoint = parse_endpoint(&value).map_err(|why| {
                 RouterError::Config(format!(
-                    "{name} {why}. Set it to http://host:port, or unset it for kenari"
+                    "{name} {why}. Set it to http://host:port or https://host:port, or unset it for kenari"
                 ))
             })?;
             return Ok(UpstreamProxy {
                 endpoint: Some(endpoint),
                 bypass,
+                proxy_roots: Vec::new(),
             });
         }
         Ok(UpstreamProxy {
             endpoint: None,
             bypass,
+            proxy_roots: Vec::new(),
         })
     }
 
     /// A proxy given directly, with a `NO_PROXY` list, for tests and embedders.
     pub fn through(proxy: &str, no_proxy: &str) -> Result<UpstreamProxy, RouterError> {
         let endpoint = parse_endpoint(proxy).map_err(|why| {
-            RouterError::Config(format!("the upstream proxy {why}. Use http://host:port"))
+            RouterError::Config(format!(
+                "the upstream proxy {why}. Use http://host:port or https://host:port"
+            ))
         })?;
         Ok(UpstreamProxy {
             endpoint: Some(endpoint),
             bypass: no_proxy.split(',').filter_map(Bypass::parse).collect(),
+            proxy_roots: Vec::new(),
         })
+    }
+
+    /// Also trust this DER certificate (a CA, or the proxy's own) for the TLS connection to
+    /// an `https://` proxy (R105). It applies to that hop only: the gateway behind the
+    /// tunnel is verified against the bundled web roots, as ever.
+    pub fn trusting(mut self, certificate_der: &[u8]) -> UpstreamProxy {
+        self.proxy_roots.push(certificate_der.to_vec());
+        self
     }
 
     /// `host:port` of the proxy, for messages and tests. Never its credentials.
@@ -366,15 +391,19 @@ impl UpstreamProxy {
 /// The connector under the router's TLS layer: direct, or a `CONNECT` tunnel through the
 /// proxy. Whatever it returns is a byte stream to the target, and the TLS layer above it
 /// does the handshake with the target's certificate, so the proxy never sees plaintext.
+/// Through an `https://` proxy the stream is itself TLS to the proxy, the gateway's TLS
+/// running inside it.
 #[derive(Clone)]
 pub(crate) struct Connector {
     http: HttpConnector,
     proxy: Arc<UpstreamProxy>,
+    /// How the connection to an `https://` proxy is verified.
+    proxy_tls: Option<Arc<rustls::ClientConfig>>,
 }
 
 /// The longest `CONNECT` answer head the router reads.
 const MAX_CONNECT_HEAD: usize = 16 * 1024;
-/// How long the tunnel may take to be set up, the proxy's own connect included.
+/// How long the tunnel may take to be set up, the proxy's own connect and TLS included.
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Connector {
@@ -382,17 +411,157 @@ impl Connector {
         let mut http = HttpConnector::new();
         // The TLS layer above asks for https:// URIs.
         http.enforce_http(false);
+        let proxy_tls = proxy
+            .endpoint
+            .as_ref()
+            .filter(|endpoint| endpoint.tls)
+            .map(|_| Arc::new(web_roots_config(&proxy.proxy_roots)));
         Connector {
             http,
             proxy: Arc::new(proxy),
+            proxy_tls,
         }
     }
 }
 
-type Connecting = Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, BoxError>> + Send>>;
+/// A TLS client configuration that trusts the bundled web roots, which is what
+/// `kenari-core`'s gateway client verifies a server against, and any roots the embedder
+/// added. The router's upstreams use it with none added; the connection to an `https://`
+/// proxy with the embedder's.
+pub(crate) fn web_roots_config(extra: &[Vec<u8>]) -> rustls::ClientConfig {
+    let mut roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    for der in extra {
+        // A certificate that does not parse is left out: the proxy it was meant for then
+        // fails verification, loudly, where it is used.
+        let _ = roots.add(rustls::pki_types::CertificateDer::from(der.clone()));
+    }
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
+/// The stream to a target: the TCP connection, or the TLS session inside which a proxy
+/// reached over `https://` carries it.
+pub(crate) enum Tunnel {
+    Tcp(TcpStream),
+    Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+}
+
+impl tokio::io::AsyncRead for Tunnel {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Tunnel::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
+            Tunnel::Tls(stream) => Pin::new(stream.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl tokio::io::AsyncWrite for Tunnel {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Tunnel::Tcp(stream) => Pin::new(stream).poll_write(cx, data),
+            Tunnel::Tls(stream) => Pin::new(stream.as_mut()).poll_write(cx, data),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Tunnel::Tcp(stream) => Pin::new(stream).poll_flush(cx),
+            Tunnel::Tls(stream) => Pin::new(stream.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Tunnel::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
+            Tunnel::Tls(stream) => Pin::new(stream.as_mut()).poll_shutdown(cx),
+        }
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Tunnel::Tcp(stream) => Pin::new(stream).poll_write_vectored(cx, bufs),
+            Tunnel::Tls(stream) => Pin::new(stream.as_mut()).poll_write_vectored(cx, bufs),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            Tunnel::Tcp(stream) => stream.is_write_vectored(),
+            Tunnel::Tls(stream) => stream.is_write_vectored(),
+        }
+    }
+}
+
+/// What the connector hands the TLS layer above it.
+pub(crate) struct Conn(TokioIo<Tunnel>);
+
+impl hyper::rt::Read for Conn {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: hyper::rt::ReadBufCursor<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl hyper::rt::Write for Conn {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.0.is_write_vectored()
+    }
+}
+
+impl hyper_util::client::legacy::connect::Connection for Conn {
+    fn connected(&self) -> hyper_util::client::legacy::connect::Connected {
+        hyper_util::client::legacy::connect::Connected::new()
+    }
+}
+
+type Connecting = Pin<Box<dyn Future<Output = Result<Conn, BoxError>> + Send>>;
 
 impl tower_service::Service<Uri> for Connector {
-    type Response = TokioIo<TcpStream>;
+    type Response = Conn;
     type Error = BoxError;
     type Future = Connecting;
 
@@ -406,16 +575,23 @@ impl tower_service::Service<Uri> for Connector {
             .and_then(|host| self.proxy.route_for(host))
             .cloned();
         let mut http = self.http.clone();
+        let proxy_tls = self.proxy_tls.clone();
         match route {
             None => {
                 let connecting = http.call(target);
-                Box::pin(async move { connecting.await.map_err(Into::into) })
+                Box::pin(async move {
+                    let stream = connecting.await?;
+                    Ok(Conn(TokioIo::new(Tunnel::Tcp(stream.into_inner()))))
+                })
             }
             Some(endpoint) => Box::pin(async move {
-                match tokio::time::timeout(TUNNEL_TIMEOUT, tunnel(&mut http, &endpoint, &target))
-                    .await
+                match tokio::time::timeout(
+                    TUNNEL_TIMEOUT,
+                    tunnel(&mut http, proxy_tls.as_ref(), &endpoint, &target),
+                )
+                .await
                 {
-                    Ok(result) => result,
+                    Ok(result) => result.map(|stream| Conn(TokioIo::new(stream))),
                     Err(_) => Err(format!(
                         "the proxy {} did not open the tunnel within {} seconds",
                         endpoint.authority(),
@@ -430,12 +606,14 @@ impl tower_service::Service<Uri> for Connector {
 
 use tower_service::Service as _;
 
-/// `CONNECT target` through `endpoint`, then the stream is the target's.
+/// `CONNECT target` through `endpoint` (over TLS to it when it is an `https://` proxy),
+/// then the stream is the target's.
 async fn tunnel(
     http: &mut HttpConnector,
+    proxy_tls: Option<&Arc<rustls::ClientConfig>>,
     endpoint: &Endpoint,
     target: &Uri,
-) -> Result<TokioIo<TcpStream>, BoxError> {
+) -> Result<Tunnel, BoxError> {
     let proxy_uri: Uri = format!("http://{}/", endpoint.authority()).parse()?;
     let via = endpoint.authority();
     let host = target.host().ok_or("the upstream URL has no host")?;
@@ -443,11 +621,27 @@ async fn tunnel(
         Some("http") => 80,
         _ => 443,
     });
-    let stream = http
+    let tcp = http
         .call(proxy_uri)
         .await
-        .map_err(|e| format!("cannot reach the proxy {via}: {e}"))?;
-    let mut stream = stream.into_inner();
+        .map_err(|e| format!("cannot reach the proxy {via}: {e}"))?
+        .into_inner();
+    let mut stream = match (endpoint.tls, proxy_tls) {
+        (true, Some(config)) => {
+            // The proxy is verified as a server: its certificate must chain to a trusted
+            // root and name the host the proxy URL names.
+            let name = rustls::pki_types::ServerName::try_from(
+                endpoint.host.trim_matches(['[', ']']).to_string(),
+            )
+            .map_err(|_| format!("the proxy {via} has no name TLS can verify"))?;
+            let tls = tokio_rustls::TlsConnector::from(Arc::clone(config))
+                .connect(name, tcp)
+                .await
+                .map_err(|e| format!("cannot establish TLS with the proxy {via}: {e}"))?;
+            Tunnel::Tls(Box::new(tls))
+        }
+        _ => Tunnel::Tcp(tcp),
+    };
     let mut request = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
     if let Some(authorization) = &endpoint.authorization {
         request.push_str(&format!("Proxy-Authorization: {authorization}\r\n"));
@@ -455,6 +649,10 @@ async fn tunnel(
     request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
+        .await
+        .map_err(|e| format!("cannot send CONNECT to the proxy {via}: {e}"))?;
+    stream
+        .flush()
         .await
         .map_err(|e| format!("cannot send CONNECT to the proxy {via}: {e}"))?;
     // The head, a byte at a time so nothing of the tunnel behind it is consumed.
@@ -477,11 +675,14 @@ async fn tunnel(
         .nth(1)
         .and_then(|code| code.parse::<u16>().ok());
     match status {
-        Some(code) if (200..300).contains(&code) => Ok(TokioIo::new(stream)),
-        Some(407) => Err(format!(
-            "the proxy {via} wants credentials for the tunnel (407). Put them in the proxy URL: http://user:password@host:port"
-        )
-        .into()),
+        Some(code) if (200..300).contains(&code) => Ok(stream),
+        Some(407) => {
+            let scheme = if endpoint.tls { "https" } else { "http" };
+            Err(format!(
+                "the proxy {via} wants credentials for the tunnel (407). Put them in the proxy URL: {scheme}://user:password@host:port"
+            )
+            .into())
+        }
         Some(code) => {
             Err(format!("the proxy {via} refused the tunnel to {host}:{port} (HTTP {code})").into())
         }
@@ -530,7 +731,9 @@ mod tests {
             "[::1]:8080"
         );
         assert!(parse_endpoint("socks5://p:1").is_err());
-        assert!(parse_endpoint("https://p:1").is_err());
+        let tls = parse_endpoint("https://p.example").unwrap();
+        assert_eq!((tls.authority().as_str(), tls.tls), ("p.example:443", true));
+        assert!(!parse_endpoint("http://p.example").unwrap().tls);
         assert!(parse_endpoint("http://p:notaport").is_err());
         assert!(parse_endpoint("http://").is_err());
     }

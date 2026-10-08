@@ -372,6 +372,11 @@ pub fn start_with(
 ) -> Result<RouterHandle, RouterError> {
     let limits = options.limits;
     let state = build_state(spec, key, stand_in, attribution, catalog, events, options)?;
+    launch(state, limits)
+}
+
+/// Run an assembled router on its own thread and runtime.
+fn launch(state: State, limits: Limits) -> Result<RouterHandle, RouterError> {
     let token = state.token.clone();
     let state = Arc::new(state);
 
@@ -414,8 +419,27 @@ pub(crate) fn build_client_with(idle: Duration, proxy: UpstreamProxy) -> proxy::
 }
 
 fn build_client_with_connector(idle: Duration, connector: Connector) -> proxy::UpstreamClient {
+    client_over(idle, upstream::web_roots_config(&[]), connector)
+}
+
+/// [`build_client_with_connector`] verifying the upstreams against `tls` instead of the
+/// bundled roots, for a test that runs a gateway of its own.
+#[cfg(test)]
+pub(crate) fn build_client_trusting(
+    idle: Duration,
+    connector: Connector,
+    tls: rustls::ClientConfig,
+) -> proxy::UpstreamClient {
+    client_over(idle, tls, connector)
+}
+
+fn client_over(
+    idle: Duration,
+    tls: rustls::ClientConfig,
+    connector: Connector,
+) -> proxy::UpstreamClient {
     let https = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_webpki_roots()
+        .with_tls_config(tls)
         .https_or_http()
         .enable_http1()
         .wrap_connector(connector);
@@ -429,6 +453,8 @@ fn build_client_with_connector(idle: Duration, connector: Connector) -> proxy::U
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tls_tests;
 
 /// How long the accept loop waits after an accept error.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);

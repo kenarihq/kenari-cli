@@ -20,12 +20,17 @@ hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
 # TLS to the gateway and to native providers: rustls with the bundled webpki roots and
 # the ring provider. No OpenSSL, no system trust store, so the static musl builds work.
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "webpki-tokio", "tls12"] }
+# TLS to an https:// proxy (R105): the same rustls, ring provider and bundled roots as above.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util"] }
 tower-service = "0.3"
 getrandom.workspace = true
 base64.workspace = true
 
 [dev-dependencies]
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util"] }
 
 [lints]
