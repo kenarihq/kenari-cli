@@ -58,7 +58,7 @@ use serde_json::{Map, Value};
 
 use crate::launch::{check_slots, substitute_key};
 use crate::lock::{Held, Locks};
-use crate::protect::Protected;
+use crate::protect::{Protected, Reach};
 use crate::store::{file_err, io_err};
 
 /// Files up to this size are compared by content as well as size and mtime, so an
@@ -931,6 +931,7 @@ pub(crate) fn build_protected(
         links: BTreeMap::new(),
         excluded: holes.iter().cloned().collect(),
     };
+    let mut expanding = vec![fs::canonicalize(&real).unwrap_or_else(|_| real.clone())];
     mirror(
         &mut shadow,
         &real,
@@ -939,6 +940,8 @@ pub(crate) fn build_protected(
         &owned_list,
         &holes,
         mode,
+        protected,
+        &mut expanding,
     )?;
 
     for file in &spec.files {
@@ -1000,6 +1003,10 @@ pub(crate) fn build_protected(
     Ok(shadow)
 }
 
+/// How deep a mirror follows links to directories that hold one of kenari's own (R101).
+const MAX_ALIAS_DEPTH: usize = 16;
+
+#[allow(clippy::too_many_arguments)]
 fn mirror(
     shadow: &mut Shadow,
     real_dir: &Path,
@@ -1008,6 +1015,8 @@ fn mirror(
     owned: &[PathBuf],
     holes: &[PathBuf],
     mode: LinkMode,
+    protected: &Protected,
+    expanding: &mut Vec<PathBuf>,
 ) -> Result<()> {
     let Ok(read) = fs::read_dir(real_dir) else {
         return Ok(());
@@ -1023,7 +1032,7 @@ fn mirror(
     };
     for name in names {
         let below = under(owned, &name);
-        let below_holes = under(holes, &name);
+        let mut below_holes = under(holes, &name);
         let real_entry = real_dir.join(&name);
         let shadow_entry = shadow_dir.join(&name);
         let rel = rel_dir.join(&name);
@@ -1033,11 +1042,42 @@ fn mirror(
         if below_holes.iter().any(|p| p.as_os_str().is_empty()) {
             continue; // one of kenari's own directories (R91): not in the mirror
         }
-        if !below.is_empty() || !below_holes.is_empty() {
+        // R101. An entry is linked only for what it leads to. A link (or a chain of them,
+        // relative or not) into a protected directory is left out like the directory is; one
+        // to a directory that holds a protected one becomes a real directory down to the
+        // hole, as a named parent does. A link back into a directory being mirrored right
+        // now, or one nested too deep, is left out: following it would never end.
+        let mut through_alias = false;
+        if below_holes.is_empty() && !protected.is_empty() {
+            match protected.reach(&real_entry) {
+                Reach::Clear => {}
+                Reach::Inside => {
+                    shadow.excluded.insert(rel);
+                    continue;
+                }
+                Reach::Contains => {
+                    let resolved = fs::canonicalize(&real_entry).ok().filter(|r| r.is_dir());
+                    let usable = resolved.as_ref().is_some_and(|r| !expanding.contains(r))
+                        && expanding.len() < MAX_ALIAS_DEPTH;
+                    if !usable {
+                        shadow.excluded.insert(rel);
+                        continue;
+                    }
+                    below_holes = protected.below(&real_entry);
+                    for hole in &below_holes {
+                        shadow.excluded.insert(rel.join(hole));
+                    }
+                    through_alias = true;
+                }
+            }
+        }
+        if !below.is_empty() || !below_holes.is_empty() || through_alias {
             if real_entry.is_dir() {
                 fsx::ensure_private_dir(&shadow_entry)?;
                 shadow.real_dirs.insert(rel.clone());
-                mirror(
+                let resolved = fs::canonicalize(&real_entry).unwrap_or_else(|_| real_entry.clone());
+                expanding.push(resolved);
+                let done = mirror(
                     shadow,
                     &real_entry,
                     &shadow_entry,
@@ -1045,7 +1085,11 @@ fn mirror(
                     &below,
                     &below_holes,
                     mode,
-                )?;
+                    protected,
+                    expanding,
+                );
+                expanding.pop();
+                done?;
             }
             continue; // a file where a directory is needed: the owned file wins
         }

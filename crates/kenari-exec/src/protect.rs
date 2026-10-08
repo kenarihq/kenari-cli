@@ -38,6 +38,33 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// What a path leads to, as far as the protected directories go (R101).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Clear,
+    /// A protected directory, or something inside one.
+    Inside,
+    /// A directory that holds a protected one.
+    Contains,
+}
+
+/// The end of a chain of links, by name, for a chain that does not resolve on disk.
+/// `None` for a path that is not a link, or a chain that is too long or loops.
+fn follow_links(path: &Path) -> Option<PathBuf> {
+    let mut current = path.to_path_buf();
+    let mut hops = 0;
+    // The end of the chain is a path that is not a link, or is not there at all.
+    while std::fs::symlink_metadata(&current).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        hops += 1;
+        if hops > 40 {
+            return None;
+        }
+        let target = std::fs::read_link(&current).ok()?;
+        current = lexical(&current.parent()?.join(target));
+    }
+    (hops > 0).then_some(current)
+}
+
 impl Protected {
     /// Nothing protected: for callers (and tests) that build a shadow on their own.
     pub fn none() -> Protected {
@@ -105,16 +132,33 @@ impl Protected {
         Path::new(&fold(path)).starts_with(Path::new(&fold(prefix)))
     }
 
-    /// The forms of `path` to compare: as named, and where it really is.
+    /// The forms of `path` to compare: as named, and where it really is. A link that
+    /// points nowhere (yet) is followed by name, hop by hop, so a link to a protected path
+    /// that does not exist today still counts as one.
     fn forms(path: &Path) -> Vec<PathBuf> {
         let named = lexical(path);
         let mut forms = vec![named.clone()];
-        if let Ok(real) = std::fs::canonicalize(&named) {
-            if real != named {
-                forms.push(real);
-            }
+        let real = match std::fs::canonicalize(&named) {
+            Ok(real) => Some(real),
+            Err(_) => follow_links(&named),
+        };
+        if let Some(real) = real.filter(|real| *real != named) {
+            forms.push(real);
         }
         forms
+    }
+
+    /// Where the entry `path` leads (R101): inside a protected directory, to an ancestor of
+    /// one, or neither. A link, a chain of links and a relative link are followed to the end,
+    /// so an alias of kenari's directory is recognised as the directory it is.
+    pub fn reach(&self, path: &Path) -> Reach {
+        if self.is_or_inside(path) {
+            Reach::Inside
+        } else if self.is_or_contains(path) {
+            Reach::Contains
+        } else {
+            Reach::Clear
+        }
     }
 
     /// `path` is one of the protected directories or something inside one.
