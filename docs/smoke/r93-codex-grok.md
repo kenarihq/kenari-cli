@@ -149,6 +149,8 @@ an_all_kenari_grok_refuses_an_api_key_probe_that_did_not_authenticate
 a_grok_with_a_native_slot_still_sends_its_api_key_probe_to_the_native_upstream    ok before and after
 ```
 
+> **Warning for reruns:** Grok's installer writes `/usr/local/bin/grok` and `/usr/local/bin/agent` outside the scratch prefix, whatever `GROK_BIN_DIR` says. Remove both links after installing on a shared or production host.
+
 Real binary, Grok Build 1.0.50 (`https://x.ai/cli/install.sh 1.0.50` with `HOME` and
 `GROK_BIN_DIR` in a scratch prefix on disk; the installer also symlinks `/usr/local/bin/grok` and
 `agent`, which were removed again), `kenari` and a uniquely named copy of `kenari-fakegw` built
