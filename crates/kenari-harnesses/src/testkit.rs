@@ -301,6 +301,27 @@ impl World {
         }
     }
 
+    /// The persistent install plan of `harness` holding the key the way `placement` says.
+    #[allow(dead_code)] // for the persistent targets (docs/m4-platform.md)
+    pub fn install(
+        &self,
+        harness: &dyn Harness,
+        placement: kenari_plan::KeyPlacement,
+    ) -> Result<kenari_plan::InstallPlan, PlanError> {
+        harness.install(&kenari_plan::InstallCx {
+            shared: self.shared(),
+            detection: &self.detection,
+            placement,
+        })
+    }
+
+    /// This world at a different HOME, for a plan that will really be applied to one.
+    #[allow(dead_code)]
+    pub fn at_home(mut self, home: &Path) -> World {
+        self.home = home.to_path_buf();
+        self
+    }
+
     pub fn launch(&self, harness: &dyn Harness, args: &[&str]) -> Result<LaunchPlan, PlanError> {
         let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
         harness.launch(&LaunchCx {

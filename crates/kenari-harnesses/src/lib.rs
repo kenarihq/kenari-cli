@@ -20,6 +20,8 @@ pub mod qwen;
 pub mod vibe;
 
 mod common;
+#[cfg(feature = "fake-target")]
+pub mod fake_target;
 mod gwmodel;
 mod ocfamily;
 #[cfg(test)]
@@ -30,6 +32,14 @@ mod testkit;
 
 /// All harnesses, in the order `kenari harnesses` lists them.
 pub fn all() -> &'static [&'static dyn Harness] {
+    #[cfg(feature = "fake-target")]
+    if fake_target::enabled() {
+        return fake_target::registry();
+    }
+    builtin()
+}
+
+fn builtin() -> &'static [&'static dyn Harness] {
     &[
         &claude::Claude,
         &codex::Codex,

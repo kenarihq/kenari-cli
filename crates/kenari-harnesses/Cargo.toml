@@ -15,8 +15,18 @@ kenari-plan.workspace = true
 semver.workspace = true
 serde_json.workspace = true
 
+[features]
+# The fake persistent targets of docs/m4-platform.md: `fake-literal`, `fake-paste` and
+# `fake-env`, test doubles that exercise setup, sync, remove and doctor through the real
+# binary. Never in a release build; even when compiled in they are registered only when
+# KENARI_FAKE_TARGETS=1 is in the environment.
+fake-target = []
+
 [dev-dependencies]
 insta.workspace = true
+# The helpers every persistent target's tests use: Canary HOME, byte-exact snapshots, the
+# setup, sync, remove contract (docs/m4-platform.md).
+kenari-exec = { workspace = true, features = ["targetkit"] }
 
 [lints]
 workspace = true
