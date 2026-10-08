@@ -63,3 +63,47 @@ All 12 non-router harnesses, each run once through kenari against the fake gatew
 - Aider: a project `.env` with `AIDER_ANALYTICS_LOG=./capture-${OPENAI_API_KEY}.jsonl`. The file created must carry the stand-in, never the key.
 
 Installs go under `/root/wt/r90-smoke-*` (disk), never `/tmp`, and are deleted at the end; fake gateways are killed at the end.
+
+## Platform notes (branch `r90/platform`)
+
+What the platform implements and how a harness module uses it. The platform items above are done; this is the contract for `r90/harnesses`.
+
+### What a module writes
+
+```rust
+// in launch(&self, cx: &LaunchCx) -> Result<LaunchPlan, PlanError>
+let mut plan = LaunchPlan::new(program(cx.detection, "aider"));
+plan.router = Some(cx.router_spec());   // RouterSpec::gateway(gateway origin, cx.trace): StandIn, passthrough, no native upstream
+```
+
+- **Endpoint in an env var or an argument:** `EnvValue::router_url(Protocol::OpenAiChat, UrlStyle::V1)` (the `suffix` is `UrlStyle::router_suffix(protocol)`: Root empty, V1 `/v1`, Full the whole path such as `/v1/chat/completions`). Inside a composite value: `Part::router_url(protocol, style)`. The router URL is `http://127.0.0.1:<port>` and `<router URL><suffix>` equals `Gateway::base_url(protocol, style)` with the origin swapped.
+- **Endpoint inside a file or a JSON literal** (OpenCode's overlay, Pi's `models.json`, Cline's settings): the port does not exist at plan time, so write `kenari_plan::router_url_placeholder(protocol, style)` (that is `ROUTER_URL_PLACEHOLDER` plus the suffix; `{{kenari:router-url}}/v1`). It is filled in every text the plan writes: a temp file, a `ShadowContent::Replace` file, the string values of `Edit`s in a `Merge` or `MergeBack`, a `ShellAppend`, an `EnvValue::Lit`, an `Arg::Lit`, the `Part::Lit`s of a composite. It is not filled in the user's own file that a merge starts from.
+- **Credential:** `EnvValue::StandIn` (replaces `EnvValue::Key`), `Part::StandIn` in a composite value, `STAND_IN_PLACEHOLDER` in any text the plan writes (Cline: the literal in its temp file, `key_slots = 0`). One stand-in per launch, shared by all of them. `SharedCx::key_env` stays: the variable now holds the stand-in.
+- **Never** `EnvValue::Key`, `KEY_PLACEHOLDER` or `key_slots > 0` in a launch plan (they stay for install plans), and never the stand-in on argv (`Part::StandIn` or `STAND_IN_PLACEHOLDER` in an `Arg`): the executor refuses both.
+- **Attribution:** the router adds `X-Kenari-Client` from `RouterInputs::attribution` when the request does not carry one. A module only keeps writing the header into its own config where its value is more specific than `kenari/<v> <harness>/<ver>` (the router leaves a header it finds). Otherwise drop it.
+- **Trace:** `cx.router_spec()` already carries `cx.trace`; nothing else to do.
+- **A module that cannot work through the router** returns `PlanError::LaunchUnsupported` with the reason and says why in its module doc.
+
+### The transition switch
+
+`kenari_exec::launch::ENFORCE_KEY_BOUNDARY` is `false` on this branch, so the 12 unmigrated modules still compile and run. With it `true`, `launch()` refuses (before the run directory exists, naming the harness, "a bug in kenari") a plan with `EnvValue::Key`, `KEY_PLACEHOLDER` anywhere in the plan, `key_slots > 0` or no router. Always on, switch or not: the stand-in on argv is refused; a `StandIn` router whose plan hands the harness no stand-in is refused; a `StandIn` router without a key is `LoginRequired`.
+
+Flip (in the commit that moves the last module over): set the constant to `true`. Everything in `kenari-exec` stays green (rehearsed). What then fails is exactly what has to move with the modules: `crates/kenari/tests/{direct_harnesses,model_harnesses,strategy_families}.rs` (they assert the key in the child's environment or the gateway URL in the plan) and the matrix test `every_third_party_harness_launched_through_the_binary_never_holds_the_key` in `crates/kenari/tests/key_boundary.rs`, which stops being a no-op.
+
+Delete (the commit after; rehearsed, `clippy -D warnings` and the `kenari-exec` suite pass):
+
+1. `kenari-exec/src/launch.rs`: the `ENFORCE_KEY_BOUNDARY` constant and its doc, `Host::enforce_key_boundary` and its initialiser in `launch()`, the `if host.enforce_key_boundary { ... }` around `check_key_boundary(plan, &who)?`, the `TRANSITION` doc lines on `check_key_boundary`, and the module-doc sentence that mentions the constant.
+2. `kenari-exec/src/launch/tests.rs`: `mod legacy_key;`, `Sandbox::{legacy_host, run_legacy, run_ok_legacy}`, and the `enforce_key_boundary: true,` lines in `Sandbox::host` and in the concurrent-launch test. Delete `launch/tests/legacy_key.rs` (every test in it runs a plan that hands over the key or has no router).
+3. `kenari/tests/key_boundary.rs`: the `if !ENFORCE_KEY_BOUNDARY { ... return; }` guard of the matrix test and the `TRANSITION` comment. Add every kind `fake_harness` gains to `KINDS`.
+4. Optional, after no module uses them: the `EnvValue::Key` arm of `launch_with`, `check_key_slots`, and `substitute_key` for temp files; `EnvValue::Key` itself can go once no install plan uses it.
+
+### Interface changes of this branch
+
+- `RouterSpec::capability_token: bool` became `caller_auth: CallerAuth` (`None`, `Capability`, `StandIn`); claude is `Capability`, codex and grok `None`. Their snapshots changed by that one field.
+- `kenari_router::start(spec, key, stand_in, attribution, catalog, events)`: new `stand_in` argument, required exactly for `CallerAuth::StandIn`.
+- `kenari_exec::launch::RouterInputs` has a new field `harness` (the id, for the refusal messages); use `..RouterInputs::default()`.
+- The router keeps a header the request already carries for every attribution header (it used to override), and `x-goog-api-key` joins the credential headers it strips and guards against a `kn-` key on a native route.
+- `new_stand_in`, `STAND_IN_PREFIX` and `is_stand_in_shaped` moved to `kenari_core::endpoint`.
+- `Part::StandIn`, `STAND_IN_PLACEHOLDER`, `ROUTER_URL_PLACEHOLDER`, `router_url_placeholder`, `EnvValue::router_url`, `Part::router_url`, `RouterSpec::gateway`, `LaunchCx::router_spec`, `UrlStyle::router_suffix`.
+- The spec's `Part::Key` does not exist in this codebase; `EnvValue::Key` and `KEY_PLACEHOLDER` are the forms the rule covers.
+- The router is started before the run directory (its port is needed to fill the files), so a router that cannot start leaves no run directory at all.
