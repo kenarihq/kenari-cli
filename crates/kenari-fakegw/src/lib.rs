@@ -19,6 +19,7 @@
 //! are masked in the log and in the `--record` file (which is private, 0600). The
 //! recorded `status` says whether the key was accepted.
 
+mod accounts;
 mod inspect;
 mod record;
 mod server;
@@ -33,6 +34,7 @@ use std::thread::JoinHandle;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+pub use accounts::{ChildKey, LoginKind};
 pub use record::Recorded;
 pub use wire::Wire;
 
@@ -65,6 +67,7 @@ pub struct FakeGateway {
     options: Options,
     port: u16,
     record_to: Option<PathBuf>,
+    accounts: accounts::Config,
 }
 
 impl FakeGateway {
@@ -81,7 +84,28 @@ impl FakeGateway {
             options,
             port: 0,
             record_to: None,
+            accounts: accounts::Config::default(),
         }
+    }
+
+    /// What kind of key every key the gateway did not mint itself is (default
+    /// [`LoginKind::CliLogin`]). `Dashboard` starts the login key as a dashboard key, which
+    /// the real server refuses on `/v1/account/keys` with `cli_login_key_required`.
+    pub fn login_key_kind(mut self, kind: LoginKind) -> Self {
+        self.accounts.login_kind = kind;
+        self
+    }
+
+    /// Active children one login key may hold (the real server: 30).
+    pub fn child_key_cap(mut self, cap: usize) -> Self {
+        self.accounts.cap = cap;
+        self
+    }
+
+    /// Mints per minute per caller key (the real server: 20).
+    pub fn mint_limit_per_minute(mut self, limit: u32) -> Self {
+        self.accounts.mints_per_minute = limit;
+        self
     }
 
     /// Listen on this port instead of an ephemeral one (0 means ephemeral).
@@ -101,7 +125,11 @@ impl FakeGateway {
         let listener = std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], self.port)))?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
-        let state = Arc::new(server::Shared::new(self.options, self.record_to)?);
+        let state = Arc::new(server::Shared::new(
+            self.options,
+            self.record_to,
+            self.accounts,
+        )?);
 
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let served = state.clone();
@@ -155,6 +183,18 @@ impl Handle {
     /// Every request received so far, oldest first, including rejected ones.
     pub fn requests(&self) -> Vec<Recorded> {
         self.state.requests()
+    }
+
+    /// Every child key the gateway minted, oldest first, with its plaintext key (this is a
+    /// test double: the real server returns it once).
+    pub fn children(&self) -> Vec<ChildKey> {
+        self.state.children()
+    }
+
+    /// Revoke a login key, as the dashboard does: the key stops working and so does every
+    /// child it minted.
+    pub fn revoke_login_key(&self, key: &str) {
+        self.state.revoke_login_key(key);
     }
 
     pub fn shutdown(mut self) {

@@ -3,6 +3,7 @@
 //! ```text
 //! kenari-fakegw --fixture models.json [--port N] [--record out.jsonl]
 //!               [--script echo | text:<reply> | tool:<name>:<json arguments>]
+//!               [--login-key-kind cli|dashboard] [--child-key-cap N] [--mint-limit N]
 //! ```
 //!
 //! Prints `listening on http://127.0.0.1:<port>` on stdout once it accepts connections
@@ -12,11 +13,12 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use kenari_fakegw::{FakeGateway, Options, Script};
+use kenari_fakegw::{FakeGateway, LoginKind, Options, Script};
 
 const USAGE: &str =
     "usage: kenari-fakegw --fixture <models.json> [--port <n>] [--record <out.jsonl>] \
-[--script echo|text:<reply>|tool:<name>:<json arguments>]";
+[--script echo|text:<reply>|tool:<name>:<json arguments>] \
+[--login-key-kind cli|dashboard] [--child-key-cap <n>] [--mint-limit <n>]";
 
 #[derive(Debug)]
 struct Args {
@@ -24,6 +26,9 @@ struct Args {
     port: u16,
     record: Option<PathBuf>,
     script: Script,
+    login_kind: LoginKind,
+    child_cap: Option<usize>,
+    mint_limit: Option<u32>,
 }
 
 fn parse_script(s: &str) -> Result<Script, String> {
@@ -57,6 +62,9 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut port = 0u16;
     let mut record = None;
     let mut script = Script::Echo;
+    let mut login_kind = LoginKind::CliLogin;
+    let mut child_cap = None;
+    let mut mint_limit = None;
     let mut argv = argv;
     while let Some(flag) = argv.next() {
         let mut value = |name: &str| argv.next().ok_or(format!("{name} needs a value"));
@@ -70,6 +78,31 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--record" => record = Some(PathBuf::from(value("--record")?)),
             "--script" => script = parse_script(&value("--script")?)?,
+            "--login-key-kind" => {
+                login_kind = match value("--login-key-kind")?.as_str() {
+                    "cli" => LoginKind::CliLogin,
+                    "dashboard" => LoginKind::Dashboard,
+                    other => {
+                        return Err(format!(
+                            "--login-key-kind `{other}` is not cli or dashboard"
+                        ))
+                    }
+                };
+            }
+            "--child-key-cap" => {
+                let v = value("--child-key-cap")?;
+                child_cap = Some(
+                    v.parse()
+                        .map_err(|_| format!("--child-key-cap `{v}` is not a number"))?,
+                );
+            }
+            "--mint-limit" => {
+                let v = value("--mint-limit")?;
+                mint_limit = Some(
+                    v.parse()
+                        .map_err(|_| format!("--mint-limit `{v}` is not a number"))?,
+                );
+            }
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
@@ -78,6 +111,9 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         port,
         record,
         script,
+        login_kind,
+        child_cap,
+        mint_limit,
     })
 }
 
@@ -109,7 +145,14 @@ async fn run(args: Args) -> Result<(), String> {
         models_fixture,
         script: args.script,
     })
-    .port(args.port);
+    .port(args.port)
+    .login_key_kind(args.login_kind);
+    if let Some(cap) = args.child_cap {
+        gw = gw.child_key_cap(cap);
+    }
+    if let Some(limit) = args.mint_limit {
+        gw = gw.mint_limit_per_minute(limit);
+    }
     if let Some(path) = args.record {
         gw = gw.record_to(path);
     }
@@ -166,6 +209,34 @@ mod tests {
         assert_eq!(a.fixture, PathBuf::from("m.json"));
         assert_eq!(a.record, Some(PathBuf::from("o.jsonl")));
         assert_eq!(a.script, Script::Text("hi: there".into()));
+    }
+
+    #[test]
+    fn the_login_key_can_start_as_a_dashboard_key_and_the_limits_are_flags() {
+        let a = args(&[
+            "--fixture",
+            "m.json",
+            "--login-key-kind",
+            "dashboard",
+            "--child-key-cap",
+            "2",
+            "--mint-limit",
+            "5",
+        ])
+        .unwrap();
+        assert_eq!(a.login_kind, LoginKind::Dashboard);
+        assert_eq!((a.child_cap, a.mint_limit), (Some(2), Some(5)));
+        let d = args(&["--fixture", "m.json"]).unwrap();
+        assert_eq!(
+            (d.login_kind, d.child_cap, d.mint_limit),
+            (LoginKind::CliLogin, None, None)
+        );
+        assert!(args(&["--fixture", "m", "--login-key-kind", "x"])
+            .unwrap_err()
+            .contains("cli or dashboard"));
+        assert!(args(&["--fixture", "m", "--child-key-cap", "x"])
+            .unwrap_err()
+            .contains("not a number"));
     }
 
     #[test]

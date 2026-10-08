@@ -1111,3 +1111,312 @@ fn a_record_file_that_is_a_symlink_is_refused_and_its_target_untouched() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ---------------------------------------------------------------- per-tool child keys
+
+mod accounts {
+    use super::*;
+    use crate::LoginKind;
+
+    const LOGIN: &str = "kn-1091n1091n1091n1091n1091n1091n1091n1091n1091n10911";
+
+    fn call(gw: &Handle, method: &str, path: &str, key: Option<&str>, body: Option<Value>) -> Resp {
+        let auth = key.map(|k| format!("Bearer {k}"));
+        let mut headers = Vec::new();
+        if let Some(a) = &auth {
+            headers.push(("Authorization", a.as_str()));
+        }
+        request(
+            gw,
+            method,
+            path,
+            &headers,
+            body.map(|b| b.to_string()).as_deref(),
+        )
+    }
+
+    fn mint(gw: &Handle, key: &str, tool: &str, host: &str) -> Resp {
+        call(
+            gw,
+            "POST",
+            "/v1/account/keys",
+            Some(key),
+            Some(json!({"tool": tool, "host": host})),
+        )
+    }
+
+    fn code(r: &Resp) -> String {
+        r.json()["error"]["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[test]
+    fn a_login_key_mints_a_labelled_child_and_the_key_is_returned_once() {
+        let gw = gateway(Script::Echo);
+        let r = mint(&gw, LOGIN, "zed", "laptop");
+        assert_eq!(r.status, 201, "{}", r.body);
+        let v = r.json();
+        let key = v["key"].as_str().unwrap();
+        assert!(key.starts_with("kn-") && key.len() == 51, "{key}");
+        assert_ne!(key, LOGIN);
+        assert_eq!(v["label"], "kenari-cli \u{b7} zed \u{b7} laptop");
+        assert_eq!(v["prefix"], key[..11]);
+        assert!(v["id"].as_str().unwrap().len() > 3);
+        assert!(v["created_at"].as_i64().unwrap() > 1_700_000_000);
+
+        let list = call(&gw, "GET", "/v1/account/keys", Some(LOGIN), None).json();
+        assert_eq!(list["object"], "list");
+        assert_eq!(list["data"].as_array().unwrap().len(), 1);
+        let row = &list["data"][0];
+        assert_eq!(row["id"], v["id"]);
+        assert_eq!(row["label"], v["label"]);
+        assert!(row.get("key").is_none(), "a list never shows a key: {row}");
+        assert!(row["last_used_at"].is_null());
+        let children = gw.children();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].key, key);
+        assert!(children[0].active);
+    }
+
+    #[test]
+    fn only_a_cli_login_key_may_call_the_endpoints() {
+        let gw = FakeGateway::builder(Options {
+            models_fixture: fixture(),
+            script: Script::Echo,
+        })
+        .login_key_kind(LoginKind::Dashboard)
+        .spawn()
+        .unwrap();
+        for (method, path) in [
+            ("POST", "/v1/account/keys"),
+            ("GET", "/v1/account/keys"),
+            ("DELETE", "/v1/account/keys/x"),
+        ] {
+            let body = (method == "POST").then(|| json!({"tool": "zed", "host": "h"}));
+            let r = call(&gw, method, path, Some(LOGIN), body);
+            assert_eq!(r.status, 403, "{method}: {}", r.body);
+            assert_eq!(code(&r), "cli_login_key_required", "{method}");
+        }
+        assert!(gw.children().is_empty());
+    }
+
+    #[test]
+    fn a_child_can_never_mint_list_or_revoke() {
+        let gw = gateway(Script::Echo);
+        let child = mint(&gw, LOGIN, "zed", "laptop").json();
+        let key = child["key"].as_str().unwrap();
+        for (method, path) in [
+            ("POST", "/v1/account/keys".to_string()),
+            ("GET", "/v1/account/keys".to_string()),
+            (
+                "DELETE",
+                format!("/v1/account/keys/{}", child["id"].as_str().unwrap()),
+            ),
+        ] {
+            let body = (method == "POST").then(|| json!({"tool": "x", "host": "h"}));
+            let r = call(&gw, method, &path, Some(key), body);
+            assert_eq!(
+                (r.status, code(&r)),
+                (403, "cli_login_key_required".to_string()),
+                "{method}"
+            );
+        }
+        assert_eq!(gw.children().len(), 1);
+        assert!(gw.children()[0].active);
+    }
+
+    #[test]
+    fn a_missing_or_malformed_key_is_the_plain_text_401() {
+        let gw = gateway(Script::Echo);
+        let r = call(&gw, "GET", "/v1/account/keys", None, None);
+        assert_eq!((r.status, r.body.as_str()), (401, "missing authorization"));
+        let r = call(&gw, "GET", "/v1/account/keys", Some("sk-nope"), None);
+        assert_eq!((r.status, r.body.as_str()), (401, "invalid key"));
+    }
+
+    #[test]
+    fn the_body_and_the_alphabets_are_checked_like_the_server_checks_them() {
+        let gw = gateway(Script::Echo);
+        let r = call(
+            &gw,
+            "POST",
+            "/v1/account/keys",
+            Some(LOGIN),
+            Some(json!({"tool": "zed"})),
+        );
+        assert_eq!((r.status, code(&r)), (400, "bad_request".to_string()));
+        for tool in ["", "Zed", "a_b", "a b", &"a".repeat(41)] {
+            let r = mint(&gw, LOGIN, tool, "h");
+            assert_eq!(
+                (r.status, code(&r)),
+                (400, "bad_request".to_string()),
+                "{tool:?}"
+            );
+        }
+        for host in ["", "my mac", "a\u{b7}b", &"h".repeat(65)] {
+            let r = mint(&gw, LOGIN, "zed", host);
+            assert_eq!(
+                (r.status, code(&r)),
+                (400, "bad_request".to_string()),
+                "{host:?}"
+            );
+        }
+        assert!(mint(&gw, LOGIN, &"a".repeat(40), &"h".repeat(64)).status == 201);
+    }
+
+    #[test]
+    fn the_cap_stops_the_next_mint_and_a_revoke_frees_a_place() {
+        let gw = FakeGateway::builder(Options {
+            models_fixture: fixture(),
+            script: Script::Echo,
+        })
+        .child_key_cap(2)
+        .spawn()
+        .unwrap();
+        let first = mint(&gw, LOGIN, "a", "h").json();
+        assert_eq!(mint(&gw, LOGIN, "b", "h").status, 201);
+        let r = mint(&gw, LOGIN, "c", "h");
+        assert_eq!((r.status, code(&r)), (409, "child_key_cap".to_string()));
+        // Another login has its own places.
+        let other = "kn-2222n2222n2222n2222n2222n2222n2222n2222n2222n22222";
+        assert_eq!(mint(&gw, other, "a", "h").status, 201);
+        let id = first["id"].as_str().unwrap();
+        let r = call(
+            &gw,
+            "DELETE",
+            &format!("/v1/account/keys/{id}"),
+            Some(LOGIN),
+            None,
+        );
+        assert_eq!(r.status, 200);
+        assert_eq!(r.json(), json!({"id": id, "revoked": true}));
+        assert_eq!(mint(&gw, LOGIN, "c", "h").status, 201);
+    }
+
+    #[test]
+    fn minting_too_fast_is_a_429() {
+        let gw = FakeGateway::builder(Options {
+            models_fixture: fixture(),
+            script: Script::Echo,
+        })
+        .mint_limit_per_minute(2)
+        .spawn()
+        .unwrap();
+        assert_eq!(mint(&gw, LOGIN, "a", "h").status, 201);
+        assert_eq!(mint(&gw, LOGIN, "b", "h").status, 201);
+        assert_eq!(mint(&gw, LOGIN, "c", "h").status, 429);
+    }
+
+    #[test]
+    fn a_foreign_missing_or_already_revoked_id_is_a_404_and_existence_never_leaks() {
+        let gw = gateway(Script::Echo);
+        let mine = mint(&gw, LOGIN, "zed", "h").json();
+        let other = "kn-2222n2222n2222n2222n2222n2222n2222n2222n2222n22222";
+        let id = mine["id"].as_str().unwrap();
+        let path = format!("/v1/account/keys/{id}");
+        // Another login's key cannot see or revoke it.
+        let r = call(&gw, "DELETE", &path, Some(other), None);
+        assert_eq!((r.status, code(&r)), (404, "not_found".to_string()));
+        assert!(gw.children()[0].active);
+        assert_eq!(
+            call(&gw, "GET", "/v1/account/keys", Some(other), None).json()["data"],
+            json!([])
+        );
+        // Unknown id, then the real one twice.
+        assert_eq!(
+            call(&gw, "DELETE", "/v1/account/keys/nope", Some(LOGIN), None).status,
+            404
+        );
+        assert_eq!(call(&gw, "DELETE", &path, Some(LOGIN), None).status, 200);
+        assert_eq!(call(&gw, "DELETE", &path, Some(LOGIN), None).status, 404);
+        // The login key cannot revoke itself through the endpoint either.
+        assert_eq!(
+            call(&gw, "DELETE", "/v1/account/keys/self", Some(LOGIN), None).status,
+            404
+        );
+    }
+
+    #[test]
+    fn a_child_authenticates_chat_until_it_is_revoked_and_the_request_records_which_child() {
+        let gw = gateway(Script::Text("ok".into()));
+        let child = mint(&gw, LOGIN, "zed", "h").json();
+        let key = child["key"].as_str().unwrap().to_string();
+        let body = json!({"model": "glm-5", "messages": [{"role": "user", "content": "hi"}]});
+        let ok = call(
+            &gw,
+            "POST",
+            "/v1/chat/completions",
+            Some(&key),
+            Some(body.clone()),
+        );
+        assert_eq!(ok.status, 200, "{}", ok.body);
+        let seen = gw.requests().into_iter().last().unwrap();
+        assert_eq!(seen.key_id.as_deref(), child["id"].as_str());
+        // The login key's own request records no child.
+        call(
+            &gw,
+            "POST",
+            "/v1/chat/completions",
+            Some(LOGIN),
+            Some(body.clone()),
+        );
+        assert_eq!(gw.requests().into_iter().last().unwrap().key_id, None);
+        assert!(gw.children()[0].last_used_at.is_some());
+
+        let id = child["id"].as_str().unwrap();
+        assert_eq!(
+            call(
+                &gw,
+                "DELETE",
+                &format!("/v1/account/keys/{id}"),
+                Some(LOGIN),
+                None
+            )
+            .status,
+            200
+        );
+        let r = call(&gw, "POST", "/v1/chat/completions", Some(&key), Some(body));
+        assert_eq!((r.status, r.body.as_str()), (401, "invalid key"));
+        assert!(!gw.children()[0].active);
+    }
+
+    #[test]
+    fn revoking_the_login_key_revokes_its_children_and_stops_the_login_key() {
+        let gw = gateway(Script::Text("ok".into()));
+        let a = mint(&gw, LOGIN, "a", "h").json();
+        let other = "kn-2222n2222n2222n2222n2222n2222n2222n2222n2222n22222";
+        mint(&gw, other, "b", "h");
+        gw.revoke_login_key(LOGIN);
+        let body = json!({"model": "glm-5", "messages": [{"role": "user", "content": "hi"}]});
+        for key in [LOGIN, a["key"].as_str().unwrap()] {
+            let r = call(
+                &gw,
+                "POST",
+                "/v1/chat/completions",
+                Some(key),
+                Some(body.clone()),
+            );
+            assert_eq!(r.status, 401, "{key}");
+        }
+        let r = call(&gw, "GET", "/v1/account/keys", Some(LOGIN), None);
+        assert_eq!(r.status, 401);
+        let children = gw.children();
+        assert!(!children[0].active, "the child of the revoked login");
+        assert!(children[1].active, "the other login's child is untouched");
+    }
+
+    #[test]
+    fn account_requests_are_recorded_without_a_key() {
+        let gw = gateway(Script::Echo);
+        let child = mint(&gw, LOGIN, "zed", "h").json();
+        let dump = serde_json::to_string(&gw.requests()).unwrap();
+        assert!(
+            !dump.contains(LOGIN) && !dump.contains(child["key"].as_str().unwrap()),
+            "{dump}"
+        );
+        assert_eq!(gw.requests()[0].path, "/v1/account/keys");
+        assert_eq!(gw.requests()[0].status, 201);
+    }
+}
