@@ -7,17 +7,17 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | id | name | kind | lifecycle | tier | strategies | protocols | tested |
 |---|---|---|---|---|---|---|---|
 | `claude` | Claude Code | cli | active | 1 | env, router | messages | `>=2.1.206, <2.2.0` |
-| `codex` | Codex CLI | cli | active | 1 | flags, overlay, router | responses | `>=0.144.1, <0.145.0` |
+| `codex` | Codex CLI | cli | active | 1 | env, flags, overlay, router | responses | `>=0.144.1, <0.145.0` |
 | `grok` | Grok Build | cli | active | 1 | env, router | chat | not yet verified |
-| `opencode` | OpenCode | cli | active | 1 | env, overlay | chat, messages, responses | `>=1.18.35, <1.19.0` |
-| `kilo` | Kilo CLI | cli | active | 1 | env, overlay | chat, messages, responses | `>=7.8.3, <7.9.0` |
-| `crush` | Crush | cli | active | 1 | env, shadow-home | chat, messages | `>=0.97.1, <0.98.0` |
-| `kimi` | Kimi Code | cli | active | 1 | env, shadow-home | chat, messages, responses | `>=2.1.1, <2.2.0` |
-| `pi` | Pi | cli | active | 1 | env, flags, shadow-home | chat, messages, responses | `>=1.0.4, <1.1.0` |
-| `vibe` | Mistral Vibe | cli | active | 1 | env, shadow-home | chat, messages, responses | `>=2.26.0, <2.27.0` |
-| `droid` | Factory Droid | cli | active | 1 | env, flags, overlay | chat, messages, responses | `>=0.235.0, <0.236.0` |
-| `qwen` | Qwen Code | cli | active | 1 | env, overlay | chat, messages, responses | `>=0.25.0, <0.26.0` |
-| `goose` | Goose | cli | active | 1 | env, shadow-home | chat, messages, responses | `>=1.53.0, <1.54.0` |
-| `aider` | Aider | cli | maintenance | 1 | env, flags, overlay | chat | `>=0.86.0, <0.87.0` |
-| `hermes` | Hermes Agent | cli | active | 1 | env, shadow-home | chat, messages, responses | `>=2026.9.24, <2026.10.0` |
-| `cline` | Cline CLI | cli | active | 1 | env, flags, overlay | chat | `>=3.0.69, <3.1.0` |
+| `opencode` | OpenCode | cli | active | 1 | env, overlay, router | chat, messages, responses | `>=1.18.35, <1.19.0` |
+| `kilo` | Kilo CLI | cli | active | 1 | env, overlay, router | chat, messages, responses | `>=7.8.3, <7.9.0` |
+| `crush` | Crush | cli | active | 1 | env, shadow-home, router | chat, messages | `>=0.97.1, <0.98.0` |
+| `kimi` | Kimi Code | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=2.1.1, <2.2.0` |
+| `pi` | Pi | cli | active | 1 | env, flags, shadow-home, router | chat, messages, responses | `>=1.0.4, <1.1.0` |
+| `vibe` | Mistral Vibe | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=2.26.0, <2.27.0` |
+| `droid` | Factory Droid | cli | active | 1 | env, flags, overlay, router | chat, messages, responses | `>=0.235.0, <0.237.0` |
+| `qwen` | Qwen Code | cli | active | 1 | env, overlay, router | chat, messages, responses | `>=0.25.0, <0.26.0` |
+| `goose` | Goose | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=1.53.0, <1.54.0` |
+| `aider` | Aider | cli | maintenance | 1 | env, flags, overlay, router | chat | `>=0.86.0, <0.87.0` |
+| `hermes` | Hermes Agent | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=2026.9.24, <2026.10.0` |
+| `cline` | Cline CLI | cli | active | 1 | env, flags, overlay, router | chat | `>=3.0.69, <3.1.0` |

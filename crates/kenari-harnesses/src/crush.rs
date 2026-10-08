@@ -14,12 +14,15 @@
 //!   commands after it, so the user's providers, MCP servers and permissions stay, and the
 //!   Kenari provider is added on top. Legacy `crush.json` and everything else in the
 //!   directory stay visible through the links.
-//! - **Env.** The key is this launch's own variable (`SharedCx::key_env`, R81), and the
-//!   crushrc says `--api-key "$NAME"`, so it is never written to a file (R1, DESIGN.md §8).
-//!   A `$KENARI_API_KEY` in a config the person or a repository wrote (a provider with no
-//!   models that Crush would run discovery against, say) resolves to nothing. This is the one
-//!   place the plan carries `EnvValue::Key` besides OpenCode and Kilo: Crush has nothing but
-//!   the script to read it from.
+//! - **Env.** The launch's stand-in (R90) is this launch's own variable (`SharedCx::key_env`,
+//!   R81), and the crushrc says `--api-key "$NAME"`, so even it is never written to a file
+//!   (R1, DESIGN.md §8). The Kenari key is not in the process: every provider's `--base-url`
+//!   is the router's address (`{{kenari:router-url}}`, filled in by the executor once the
+//!   router is up), and the router attaches the key. A `$KENARI_API_KEY` in a config the person
+//!   or a repository wrote (a provider with no models that Crush would run discovery against,
+//!   say) resolves to nothing. Crush has nothing but the script to read the stand-in from.
+//! - **Attribution.** The router adds `X-Kenari-Client` (R90), so the `provider add` lines no
+//!   longer carry `--extra-header`.
 //! - **ShadowHome `data`, only when a model is pinned (R63).** Crush merges the machine state
 //!   in `<data>/crush.json` (the model chosen in its picker, and the keys and logins typed
 //!   into its dialogs) *after* the global crushrc, so a model the user once picked there
@@ -85,7 +88,8 @@ use kenari_plan::{
 
 use crate::common::{guard_passthrough, notice, program, put, Guard};
 use crate::gwmodel::{
-    detect_binary, effort_use, inert_for, left_out_notice, reasons, select, Selection, CHAT_FIRST,
+    detect_binary, effort_use, inert_for, left_out_notice, reasons, router_url_in, select,
+    Selection, CHAT_FIRST,
 };
 
 pub struct Crush;
@@ -202,9 +206,9 @@ impl Harness for Crush {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        // Env for the key, ShadowHome for the config directory and, with a pinned model, the
-        // data directory.
-        &[Strategy::Env, Strategy::ShadowHome]
+        // Env for the stand-in, ShadowHome for the config directory and, with a pinned model, the
+        // data directory, Router for the key (R90).
+        &[Strategy::Env, Strategy::ShadowHome, Strategy::Router]
     }
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
@@ -250,7 +254,8 @@ impl Harness for Crush {
                 content: ShadowContent::ShellAppend { append: rc },
             }],
         });
-        put(&mut plan, shared.key_env, EnvValue::Key);
+        plan.router = Some(cx.router_spec());
+        put(&mut plan, shared.key_env, EnvValue::StandIn);
         put(&mut plan, "CRUSH_GLOBAL_CONFIG", EnvValue::ShadowPath(HOME));
         // The data file's model picks beat a pinned model, so they are hidden for a session
         // that pins one (and for no other: see the module doc).
@@ -311,7 +316,7 @@ impl Harness for Crush {
         Guide {
             steps: vec![
                 "Sign in to Kenari: kenari login".into(),
-                "Start Crush through kenari: kenari crush. kenari gives Crush your key in a variable made for that run (not KENARI_API_KEY) and a temporary config directory whose crushrc first sources your own, then adds Kenari's provider and models. Nothing is written to ~/.config/crush.".into(),
+                "Start Crush through kenari: kenari crush. kenari points Crush at a local router and gives it a stand-in credential in a variable made for that run (not KENARI_API_KEY), so your Kenari key never enters Crush, and a temporary config directory whose crushrc first sources your own, then adds Kenari's provider and models. Nothing is written to ~/.config/crush.".into(),
                 "Choose the model with ctrl+l, or set model under [harness.crush] in the kenari config. Claude models use the Messages API (provider kenari-anthropic), the others Chat Completions (provider kenari).".into(),
                 "When kenari pins a model, Crush's data file (~/.local/share/crush/crush.json) is mirrored for the session with your earlier model picks hidden, so they cannot override the one kenari chose. Your provider keys and logins stay, and what you save in the session (a key, a login, a model you pick with ctrl+l) is kept afterwards, as in plain Crush. Without a pinned model that file is not touched.".into(),
                 "A .crushrc or crush.json in the project directory, and the project's own .crush/crush.json, still apply on top of this, as they do for plain Crush: one that picks a model beats the one kenari chose.".into(),
@@ -370,14 +375,6 @@ fn crushrc(
     notices: &mut Vec<kenari_plan::Notice>,
 ) -> Result<String, PlanError> {
     let shared = &cx.shared;
-    let gateway = shared.gateway;
-    let headers: Vec<String> = shared
-        .attribution_headers("crush", cx.detection)
-        .iter()
-        .map(|(k, v)| format!(" --extra-header {} {}", sq(k), sq(v)))
-        .collect();
-    let headers = headers.concat();
-
     let mut rc =
         String::from("# Kenari, added by `kenari crush` for this session. Not saved anywhere.\n");
     for wire in [Wire::Chat, Wire::Messages] {
@@ -394,12 +391,12 @@ fn crushrc(
             Wire::Chat => (
                 "openai-compat",
                 "Kenari",
-                gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1),
+                router_url_in(Protocol::OpenAiChat, UrlStyle::V1),
             ),
             Wire::Messages => (
                 "anthropic",
                 "Kenari (Messages)",
-                gateway.base_url(Protocol::AnthropicMessages, UrlStyle::Root),
+                router_url_in(Protocol::AnthropicMessages, UrlStyle::Root),
             ),
         };
         // Declared models only: discovery would add the rest of /v1/models with no
@@ -409,7 +406,7 @@ fn crushrc(
             Wire::Messages => "",
         };
         rc.push_str(&format!(
-            "provider add {} --type {kind} --name {} --base-url {} --api-key \"${}\"{discover}{headers}\n",
+            "provider add {} --type {kind} --name {} --base-url {} --api-key \"${}\"{discover}\n",
             wire.provider(),
             sq(name),
             sq(&base),

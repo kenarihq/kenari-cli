@@ -29,7 +29,7 @@ expression: plan
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -58,7 +58,7 @@ expression: plan
                 "pointer": "/providers/kenari",
                 "value": {
                   "name": "Kenari",
-                  "baseUrl": "https://kenari.id/v1",
+                  "baseUrl": "{{kenari:router-url}}/v1",
                   "api": "openai-completions",
                   "apiKey": "$KENARI_KEY_0123456789ABCDEF",
                   "models": [
@@ -101,7 +101,7 @@ expression: plan
                     {
                       "id": "claude-fable-5",
                       "api": "anthropic-messages",
-                      "baseUrl": "https://kenari.id",
+                      "baseUrl": "{{kenari:router-url}}",
                       "reasoning": true,
                       "thinkingLevelMap": {
                         "off": null,
@@ -121,7 +121,7 @@ expression: plan
                     {
                       "id": "claude-opus-4-7",
                       "api": "anthropic-messages",
-                      "baseUrl": "https://kenari.id",
+                      "baseUrl": "{{kenari:router-url}}",
                       "reasoning": true,
                       "thinkingLevelMap": {
                         "off": null,
@@ -141,7 +141,7 @@ expression: plan
                     {
                       "id": "claude-opus-4-8",
                       "api": "anthropic-messages",
-                      "baseUrl": "https://kenari.id",
+                      "baseUrl": "{{kenari:router-url}}",
                       "reasoning": true,
                       "thinkingLevelMap": {
                         "off": null,
@@ -161,7 +161,7 @@ expression: plan
                     {
                       "id": "claude-opus-5",
                       "api": "anthropic-messages",
-                      "baseUrl": "https://kenari.id",
+                      "baseUrl": "{{kenari:router-url}}",
                       "reasoning": true,
                       "thinkingLevelMap": {
                         "off": null,
@@ -181,7 +181,7 @@ expression: plan
                     {
                       "id": "claude-opus-5-5",
                       "api": "anthropic-messages",
-                      "baseUrl": "https://kenari.id",
+                      "baseUrl": "{{kenari:router-url}}",
                       "reasoning": true,
                       "thinkingLevelMap": {
                         "off": null,
@@ -201,7 +201,7 @@ expression: plan
                     {
                       "id": "claude-sonnet-4-6",
                       "api": "anthropic-messages",
-                      "baseUrl": "https://kenari.id",
+                      "baseUrl": "{{kenari:router-url}}",
                       "reasoning": true,
                       "thinkingLevelMap": {
                         "off": null,
@@ -220,7 +220,7 @@ expression: plan
                     {
                       "id": "claude-sonnet-5",
                       "api": "anthropic-messages",
-                      "baseUrl": "https://kenari.id",
+                      "baseUrl": "{{kenari:router-url}}",
                       "reasoning": true,
                       "thinkingLevelMap": {
                         "off": null,
@@ -240,7 +240,7 @@ expression: plan
                     {
                       "id": "claude-sonnet-5-5",
                       "api": "anthropic-messages",
-                      "baseUrl": "https://kenari.id",
+                      "baseUrl": "{{kenari:router-url}}",
                       "reasoning": true,
                       "thinkingLevelMap": {
                         "off": null,
@@ -1247,6 +1247,13 @@ expression: plan
       }
     }
   ],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": []
 }

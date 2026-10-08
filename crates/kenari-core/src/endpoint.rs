@@ -144,6 +144,53 @@ pub fn is_launch_key_env(name: &str) -> bool {
     })
 }
 
+impl UrlStyle {
+    /// What this style adds to an origin for `protocol`: the part of
+    /// [`Gateway::base_url`] after the origin (R90). A harness module gives its
+    /// endpoint as `EnvValue::RouterUrl { suffix }` with this suffix, and the router's
+    /// URL then differs from the gateway's only in the origin.
+    pub fn router_suffix(self, protocol: Protocol) -> &'static str {
+        match (self, protocol) {
+            (UrlStyle::Root, _) => "",
+            (UrlStyle::V1, _) => "/v1",
+            (UrlStyle::Full, Protocol::OpenAiChat) => "/v1/chat/completions",
+            (UrlStyle::Full, Protocol::OpenAiResponses) => "/v1/responses",
+            (UrlStyle::Full, Protocol::AnthropicMessages) => "/v1/messages",
+        }
+    }
+}
+
+/// The start of every per-launch stand-in credential (R90).
+pub const STAND_IN_PREFIX: &str = "kenari-router-";
+
+/// A stand-in credential for one launch: [`STAND_IN_PREFIX`] and 48 random lowercase hex
+/// characters from the OS. It is what a harness holds instead of the Kenari key. It is
+/// valid only against the launch's own router on the loopback interface and dies with the
+/// session, and it is never shaped like a Kenari key (`kn-`).
+pub fn new_stand_in() -> crate::Result<String> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|e| {
+        crate::Error::msg(format!(
+            "the system random source failed ({e}). Check that /dev/urandom is readable, then run the command again"
+        ))
+    })?;
+    let mut text = String::from(STAND_IN_PREFIX);
+    for b in bytes {
+        text.push_str(&format!("{b:02x}"));
+    }
+    Ok(text)
+}
+
+/// Whether `text` has the shape [`new_stand_in`] produces.
+pub fn is_stand_in_shaped(text: &str) -> bool {
+    text.strip_prefix(STAND_IN_PREFIX).is_some_and(|hex| {
+        hex.len() == 48
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
     /// The id the harness shows and stores, e.g. `kenari` or `kenari-anthropic`.
@@ -236,6 +283,44 @@ mod tests {
             gw.base_url(Protocol::OpenAiChat, UrlStyle::Full),
             "https://kenari.id/v1/chat/completions"
         );
+    }
+
+    // R90 item 4: a harness gets `EnvValue::RouterUrl { suffix }`, and the suffix is the part
+    // of `Gateway::base_url` after the origin, so the router's URL and the gateway's differ
+    // only in the origin.
+    #[test]
+    fn the_router_suffix_is_what_base_url_adds_to_the_origin() {
+        let gw = Gateway::default_gateway();
+        for protocol in Protocol::ALL {
+            for style in [UrlStyle::Root, UrlStyle::V1, UrlStyle::Full] {
+                assert_eq!(
+                    format!("{}{}", gw.origin(), style.router_suffix(protocol)),
+                    gw.base_url(protocol, style),
+                    "{protocol:?} {style:?}"
+                );
+            }
+        }
+        assert_eq!(UrlStyle::Root.router_suffix(Protocol::OpenAiChat), "");
+        assert_eq!(UrlStyle::V1.router_suffix(Protocol::OpenAiChat), "/v1");
+        assert_eq!(
+            UrlStyle::Full.router_suffix(Protocol::OpenAiResponses),
+            "/v1/responses"
+        );
+    }
+
+    #[test]
+    fn a_stand_in_is_the_prefix_and_forty_eight_hex_digits_and_never_key_shaped() {
+        let a = new_stand_in().unwrap();
+        let b = new_stand_in().unwrap();
+        assert!(a.starts_with(STAND_IN_PREFIX), "{a}");
+        assert_eq!(a.len(), STAND_IN_PREFIX.len() + 48, "{a}");
+        assert!(is_stand_in_shaped(&a), "{a}");
+        assert_ne!(a, b, "two launches must not share a stand-in");
+        assert!(crate::credentials::ApiKey::parse(&a).is_err());
+        assert!(!a.starts_with("kn-"));
+        assert!(!is_stand_in_shaped("kn-testkey1234abcdWXYZ"));
+        assert!(!is_stand_in_shaped(&format!("{STAND_IN_PREFIX}xyz")));
+        assert!(!is_stand_in_shaped(&format!("{a}0")));
     }
 
     #[test]

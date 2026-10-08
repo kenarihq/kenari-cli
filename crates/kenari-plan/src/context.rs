@@ -116,6 +116,15 @@ pub struct LaunchCx<'a> {
     pub trace: bool,
 }
 
+impl LaunchCx<'_> {
+    /// The router every per-run launch has (R90): `RouterSpec::gateway` with the gateway
+    /// origin and this run's `--trace`. A module sets `plan.router = Some(cx.router_spec())`
+    /// and points its endpoint at `EnvValue::router_url(protocol, style)`.
+    pub fn router_spec(&self) -> crate::RouterSpec {
+        crate::RouterSpec::gateway(self.shared.gateway.origin(), self.trace)
+    }
+}
+
 pub struct InstallCx<'a> {
     pub shared: SharedCx<'a>,
     pub detection: &'a Detection,
@@ -123,4 +132,64 @@ pub struct InstallCx<'a> {
     /// an env var (DESIGN.md §8). When false, such a harness plans a Manual step for
     /// the key instead.
     pub allow_literal_key: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use kenari_core::endpoint::{Gateway, Protocol, UrlStyle};
+
+    use super::*;
+    use crate::{CallerAuth, EnvValue, Part};
+
+    // R90 item 1 and 4: what every module builds. The router forwards to the gateway
+    // origin, takes no native upstream, and authenticates callers by the launch's stand-in;
+    // `--trace` is the plan's trace flag; the endpoint suffix is what the style adds.
+    #[test]
+    fn a_module_builds_its_router_and_endpoints_from_the_context() {
+        let gateway = Gateway::parse("https://kenari.id/", false).unwrap();
+        let choices = Choices::default();
+        let env = BTreeMap::new();
+        let detection = Detection::default();
+        let shared = SharedCx {
+            gateway: &gateway,
+            catalog: &[],
+            now: 0,
+            os: kenari_core::paths::Os::Linux,
+            home: Path::new("/home/u"),
+            cwd: Path::new("/work"),
+            env: &env,
+            choices: &choices,
+            client: "kenari/0.1.0",
+            attribution: true,
+            key_env: "KENARI_KEY_0123456789ABCDEF",
+        };
+        let cx = LaunchCx {
+            shared,
+            detection: &detection,
+            args: &[],
+            trace: true,
+        };
+        let spec = cx.router_spec();
+        assert_eq!(spec.kenari_base, "https://kenari.id");
+        assert_eq!(spec.native_base, None);
+        assert_eq!(spec.hooks, "passthrough");
+        assert_eq!(spec.caller_auth, CallerAuth::StandIn);
+        assert!(spec.trace);
+
+        assert_eq!(
+            EnvValue::router_url(Protocol::OpenAiChat, UrlStyle::V1),
+            EnvValue::RouterUrl { suffix: "/v1" }
+        );
+        assert_eq!(
+            Part::router_url(Protocol::AnthropicMessages, UrlStyle::Root),
+            Part::RouterUrl { suffix: "" }
+        );
+        assert_eq!(
+            crate::router_url_placeholder(Protocol::OpenAiResponses, UrlStyle::Full),
+            "{{kenari:router-url}}/v1/responses"
+        );
+    }
 }

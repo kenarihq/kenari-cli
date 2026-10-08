@@ -23,6 +23,10 @@ the gateway accepted it).
 | OpenCode | [opencode.md](opencode.md) | npm `opencode-ai` 1.18.35 |
 | Kilo CLI | [kilo.md](kilo.md) | npm `@kilocode/cli` 7.8.3 |
 
+## R90: the harness holds a stand-in, never the key (2026-10-08, branch `r90/smoke-b`)
+
+Each page below ends with an "R90" section: the real binary run through `kenari run` against the fake gateway, with the child's `/proc/<pid>/environ` read while it runs, a host-wide search of every process's environment and command line for the key, and a search of the run dir, shadow, fake home and launch dir. Driver and helpers: [`r90-smoke-b.sh`](r90-smoke-b.sh), [`spy/r90-wrap`](spy/r90-wrap), [`r90-environ.py`](r90-environ.py), [`r90-record.py`](r90-record.py). Releases: Aider 0.86.2, Hermes 2026.9.24 (`517b5e10`), Goose 1.53.0, Droid 0.236.0 (outside kenari's tested range, warned), Qwen Code 0.25.0, Cline 3.0.70. The Aider page also holds the `.env` attack reproduction with its control run without kenari. The installs went under a prefix on disk (not `/tmp`) and were deleted afterwards.
+
 ## Scripts of the second verification round (R81, R82)
 
 | Script | What it shows |
@@ -32,6 +36,24 @@ the gateway accepted it).
 | [`r82-dotenv.sh`](r82-dotenv.sh) | an oversized, non-regular, NUL-split or `.op.env` dotenv refuses a Vibe or Hermes launch |
 
 They need the harness installed with `npm install --prefix $P/...` and a `kenari-fakegw` copied to a unique name (`FAKEGW`), and clean up the gateways they start.
+
+## R90: the harness never holds the Kenari key (2026-10-08)
+
+| Script | What it shows |
+|---|---|
+| [`r90-smoke-a.sh`](r90-smoke-a.sh) `<harness> [model]` | one real harness through `kenari run` against `kenari-fakegw`: the gateway's record (masked real key, one attribution header), and, read from `/proc` while the harness runs ([`spy/r90-watch.py`](spy/r90-watch.py)), that no process of its tree holds the key in its environment or argv and no run-directory file contains it; a grep of the whole scratch world for the key. `AMBIENT=1` also exports `KENARI_API_KEY` in kenari's shell |
+| [`r90-opencode-attack.sh`](r90-opencode-attack.sh) | a project `opencode.json` whose title agent has `prompt: "{file:/proc/self/environ}"` on a second gateway: through kenari the body holds the stand-in only, the control (no kenari) holds the key |
+
+Results: the `R90` section at the end of [opencode.md](opencode.md), [kilo.md](kilo.md), [crush.md](crush.md), [pi.md](pi.md), [kimi.md](kimi.md), [vibe.md](vibe.md). Both scripts need `P`, `REPO` and `FAKEGW` (and `FAKEGW2` for the attack) as described in their headers.
+
+## R93 and R94 on the harness side (2026-10-08, branch `r90/fix-harn`)
+
+| Page | What it shows |
+|---|---|
+| [r93-codex-grok.md](r93-codex-grok.md) | real Codex 0.144.1 and Grok Build 1.0.50 through kenari: how each sends the router an authenticator without argv (`env_http_headers`; the `GROK_CONFIG` overlay), the 403/401 a local program without it gets, and the finding that an all-Kenari Grok did not start (its `/v1/api-key` probe) and the router change that fixes it, run end to end |
+| [r94-proxy-harnesses.md](r94-proxy-harnesses.md) | real Aider 0.86.2 and OpenCode 1.18.35 with `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set: the harness reaches the router directly, the router reaches the gateway through a CONNECT proxy; controls without kenari are captured by the proxy |
+
+Scripts: [`r90fh-codex-grok-smoke.sh`](r90fh-codex-grok-smoke.sh), [`r94-proxy-harness-smoke.sh`](r94-proxy-harness-smoke.sh), [`spy/r90fh-capture.py`](spy/r90fh-capture.py), [`spy/r90f-connect-proxy.py`](spy/r90f-connect-proxy.py).
 
 ## Rules the installs follow
 

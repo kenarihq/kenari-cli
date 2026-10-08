@@ -4,9 +4,13 @@
 //! The plan owns one file there per wire in use (up to three) and starts Goose
 //! with `GOOSE_PROVIDER` and `GOOSE_MODEL` pointing at it, so the user's own config,
 //! providers, sessions and extensions are untouched: the config directory is a mirror of
-//! the real one made of links (DESIGN.md §5.4) with the owned files added, and the key is
-//! named by reference (`api_key_env`), so the one `EnvValue::Key` is this launch's own variable
-//! (`SharedCx::key_env`, R81). Goose reads a secret from the process environment under the
+//! the real one made of links (DESIGN.md §5.4) with the owned files added, and the credential
+//! is named by reference (`api_key_env`), so the one `EnvValue::StandIn` is this launch's own
+//! variable (`SharedCx::key_env`, R81), which holds the launch's stand-in (R90). Every
+//! provider's `base_url` is the router's address (`{{kenari:router-url}}`, filled in by the
+//! executor once the router is up; the `base_path` the plan sets is forwarded to the gateway as
+//! received, `?` included), and the router alone holds the Kenari key and adds the
+//! `X-Kenari-Client` header, so the provider files carry no `headers`. Goose reads a secret from the process environment under the
 //! upper-cased name first, which the name's uppercase hex already is.
 //!
 //! # Where the shadow goes
@@ -52,11 +56,9 @@
 //! | `context` | `context_limit` |
 //! | `reasoning` | `reasoning` |
 //! | protocol | provider file: `kenari` (`engine: openai`, `base_path` Chat) for Chat, `kenari-responses` (`engine: openai`, `base_path` Responses) for the models only served over Responses and OpenAI's own, `kenari-messages` (`engine: anthropic`, root URL) for Anthropic's models |
-//! | attribution | provider `headers` |
 
 use std::path::{Path, PathBuf};
 
-use kenari_core::endpoint::Gateway;
 use kenari_core::paths::Os;
 use kenari_core::{ModelSpec, Protocol, UrlStyle};
 use semver::{Version, VersionReq};
@@ -70,8 +72,8 @@ use kenari_plan::{
 
 use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
 use crate::gwmodel::{
-    base_url, default_pick, detect_binary, effort_level, effort_use, header_map, left_out_notice,
-    pretty, reasons, select, EffortUse, CHAT_FIRST,
+    base_url, default_pick, detect_binary, effort_level, effort_use, left_out_notice, pretty,
+    reasons, router_url_in, select, EffortUse, CHAT_FIRST,
 };
 
 pub struct Goose;
@@ -222,7 +224,7 @@ impl Harness for Goose {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::ShadowHome]
+        &[Strategy::Env, Strategy::ShadowHome, Strategy::Router]
     }
 
     fn options(&self) -> OptionSchema {
@@ -250,7 +252,6 @@ impl Harness for Goose {
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
         guard_passthrough(META.name, cx.args, &GUARD)?;
-        let headers = shared.attribution_headers(META.id, cx.detection);
         let mode = Mode::of(shared.os, shared.home, &|name| {
             shared.env(name).map(str::to_string)
         });
@@ -295,15 +296,7 @@ impl Harness for Goose {
             if models.is_empty() {
                 continue;
             }
-            let provider = render_provider(
-                shared.gateway,
-                name,
-                display,
-                protocol,
-                models,
-                &headers,
-                shared.key_env,
-            );
+            let provider = render_provider(name, display, protocol, models, shared.key_env);
             files.push(ShadowFile {
                 rel: [
                     mode.config_rel(),
@@ -326,7 +319,7 @@ impl Harness for Goose {
         };
         let mut plan = LaunchPlan::new(program(cx.detection, "goose"))
             .args(cx.args.iter().cloned())
-            .env(shared.key_env, EnvValue::Key)
+            .env(shared.key_env, EnvValue::StandIn)
             .env("GOOSE_PROVIDER", EnvValue::Lit(provider.into()))
             .env("GOOSE_MODEL", EnvValue::Lit(default.id.clone()))
             .env(mode.env_name(), EnvValue::ShadowPath(ShadowId("home")));
@@ -335,6 +328,7 @@ impl Harness for Goose {
             real: mode.real().to_path_buf(),
             files,
         });
+        plan.router = Some(cx.router_spec());
 
         let (effort, effort_note) = effort_level(shared, &EFFORTS, META.id)?;
         let mut pin_note = None;
@@ -388,7 +382,7 @@ impl Harness for Goose {
         let chat = base_url(cx.gateway, Protocol::OpenAiChat);
         let origin = cx.gateway.origin();
         let steps = vec![
-            "Run Goose through kenari: kenari run goose. It adds custom provider files (kenari for Chat Completions, kenari-responses for the models served over Responses, kenari-messages for Claude models) to a mirror of your Goose config directory, with the key by reference (api_key_env naming a variable made for that run, not KENARI_API_KEY), and starts Goose with GOOSE_PROVIDER and GOOSE_MODEL set. Your own config, sessions and extensions are unchanged.".to_string(),
+            "Run Goose through kenari: kenari run goose. It adds custom provider files (kenari for Chat Completions, kenari-responses for the models served over Responses, kenari-messages for Claude models) to a mirror of your Goose config directory, pointed at a local router, with the credential by reference (api_key_env naming a variable made for that run, not KENARI_API_KEY, that holds a stand-in: your Kenari key never enters Goose, the router attaches it), and starts Goose with GOOSE_PROVIDER and GOOSE_MODEL set. Your own config, sessions and extensions are unchanged.".to_string(),
             "Goose runs one provider at a time. kenari starts on the provider of the default model, so /model lists the models of that provider; the others are available through goose configure.".to_string(),
             "Without kenari, per process and with no files (no model list, no context or reasoning metadata, Chat Completions only):".to_string(),
             format!(
@@ -416,12 +410,10 @@ impl Harness for Goose {
 /// which appends `chat/completions`, and the root for the anthropic engine, which
 /// appends `v1/messages`.
 pub fn render_provider(
-    gateway: &Gateway,
     name: &str,
     display_name: &str,
     protocol: Protocol,
     models: &[&ModelSpec],
-    headers: &[(String, String)],
     key_env: &str,
 ) -> Value {
     let engine = match protocol {
@@ -439,7 +431,7 @@ pub fn render_provider(
         Protocol::OpenAiChat | Protocol::OpenAiResponses => {
             provider.insert(
                 "base_url".into(),
-                json!(gateway.base_url(protocol, UrlStyle::Root)),
+                json!(router_url_in(protocol, UrlStyle::Root)),
             );
             let path = match protocol {
                 Protocol::OpenAiResponses => RESPONSES_PATH,
@@ -448,15 +440,15 @@ pub fn render_provider(
             provider.insert("base_path".into(), json!(path));
         }
         Protocol::AnthropicMessages => {
-            provider.insert("base_url".into(), json!(base_url(gateway, protocol)));
+            provider.insert(
+                "base_url".into(),
+                json!(router_url_in(protocol, UrlStyle::Root)),
+            );
         }
     }
     provider.insert("requires_auth".into(), json!(true));
     provider.insert("supports_streaming".into(), json!(true));
     provider.insert("dynamic_models".into(), json!(false));
-    if let Some(map) = header_map(headers) {
-        provider.insert("headers".into(), Value::Object(map));
-    }
     provider.insert(
         "models".into(),
         Value::Array(models.iter().map(|m| render_model(m)).collect()),

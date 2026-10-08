@@ -255,6 +255,9 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     let router = RouterInputs {
         catalog: &models,
         attribution: &attribution,
+        harness: meta.id,
+        // What the person typed: a kenari placeholder in it is their mistake (R99).
+        user_args: &opts.args,
     };
     launch(&plan, key.as_ref(), &ctx.paths, &router)
 }

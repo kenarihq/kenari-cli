@@ -50,7 +50,6 @@ pub(crate) const GUARD: Guard = Guard {
 };
 
 pub(crate) const FLAVOR: Flavor = Flavor {
-    id: "kilo",
     name: "Kilo",
     config_env: "KILO_CONFIG_CONTENT",
     binaries: &["kilo", "kilocode"],
@@ -97,7 +96,7 @@ impl Harness for Kilo {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::Overlay]
+        &[Strategy::Env, Strategy::Overlay, Strategy::Router]
     }
 
     fn options(&self) -> OptionSchema {
@@ -113,7 +112,7 @@ impl Harness for Kilo {
         Guide {
             steps: vec![
                 "Sign in to Kenari: kenari login".into(),
-                "Start Kilo through kenari: kenari kilo. kenari gives it your key in a variable made for that run (not KENARI_API_KEY, so a config that names KENARI_API_KEY gets nothing) and a temporary config (KILO_CONFIG_CONTENT) with Kenari's live model list. Nothing is written to ~/.config/kilo or ~/.local/share/kilo, and your own config still applies.".into(),
+                "Start Kilo through kenari: kenari kilo. kenari points it at a local router and gives it a stand-in credential in a variable made for that run (not KENARI_API_KEY, so a config that names KENARI_API_KEY gets nothing). Your Kenari key never enters the process: the router attaches it and a temporary config (KILO_CONFIG_CONTENT) with Kenari's live model list. Nothing is written to ~/.config/kilo or ~/.local/share/kilo, and your own config still applies.".into(),
                 "Choose the model with /models, or set model under [harness.kilo] in the kenari config. Claude models use the Messages API, the others Chat Completions. The list shows the models of the preset (agentic by default), not every model Kenari has: set preset = \"all\" under [harness.kilo] to see them all.".into(),
                 "Reasoning levels are variants: cycle them with ctrl+t.".into(),
                 "The Kilo extensions for VS Code and JetBrains share Kilo's config files but are not started by kenari. To use Kenari there, add the provider to ~/.config/kilo/kilo.jsonc (Settings > Providers > Custom provider), with the key in KENARI_API_KEY.".into(),

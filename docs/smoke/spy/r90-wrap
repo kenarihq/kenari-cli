@@ -1,0 +1,19 @@
+#!/bin/sh
+# R90 spy: installed under the harness's own name first on PATH. Before it execs the real program it
+# records, into $R90_OUT, what kenari handed the harness: its pid, its environment as raw bytes, and
+# which files of the run directory / shadow hold the Kenari key (names only). Nothing is printed.
+# $R90_REAL is the real program, $R90_KEYFILE a file holding the fake Kenari key (never an environment variable: the harness would inherit it).
+case "$1" in --version|-V|version) exec "$R90_REAL" "$@";; esac
+o="$R90_OUT/$$"
+mkdir -p "$o"
+echo $$ > "$o/pid"
+cp /proc/$$/environ "$o/environ.preexec"
+tr '\0' '\n' < /proc/$$/cmdline > "$o/cmdline.preexec"
+echo "$PWD" > "$o/cwd"
+# every file kenari prepared for the session (run dir, shadow) and the launch dir
+grep -rlF -f "$R90_KEYFILE" "$KENARI_HOME/run" "$HOME" "$PWD" 2>/dev/null | sed "s|$R90_T/||" > "$o/files-with-key"
+find "$KENARI_HOME/run" -type f 2>/dev/null | sed "s|$R90_T/||" > "$o/runfiles"
+for f in $(find "$KENARI_HOME/run" -type f 2>/dev/null); do
+  d="$o/run-copy/$(echo "$f" | sed "s|$R90_T/||")"; mkdir -p "$(dirname "$d")"; cp "$f" "$d"
+done
+exec "$R90_REAL" "$@"

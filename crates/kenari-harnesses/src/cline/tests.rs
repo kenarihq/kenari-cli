@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use kenari_core::endpoint::Gateway;
 use kenari_core::Effort;
-use kenari_plan::{Depth, EnvValue, Harness, NoticeLevel, KEY_PLACEHOLDER};
+use kenari_plan::{Depth, EnvValue, Harness, NoticeLevel, KEY_PLACEHOLDER, STAND_IN_PLACEHOLDER};
 use serde_json::{json, Value};
 
 use super::*;
@@ -92,10 +92,17 @@ fn the_tested_range_is_the_release_the_module_was_smoked_against() {
 fn meta_says_active_tier_one_and_the_strategies_are_env_flags_and_overlay() {
     assert_eq!(META.lifecycle, Lifecycle::Active);
     assert_eq!(META.tier, Tier::One);
-    // Env for the settings path, Flags for `-P` and `-m`, Overlay for the settings file (R68).
+    // Env for the settings path, Flags for `-P` and `-m`, Overlay for the settings file (R68),
+    // Router for the key (R90).
     assert_eq!(
         Cline.strategies(None),
-        [Strategy::Env, Strategy::Flags, Strategy::Overlay].as_slice()
+        [
+            Strategy::Env,
+            Strategy::Flags,
+            Strategy::Overlay,
+            Strategy::Router
+        ]
+        .as_slice()
     );
 }
 
@@ -174,14 +181,15 @@ fn the_plan_points_cline_at_a_temp_settings_file_and_runs_without_the_hub() {
     );
     assert_eq!(plan.temp_files.len(), 1);
     assert_eq!(plan.temp_files[0].name, "providers.json");
-    assert!(plan.shadows.is_empty() && plan.router.is_none());
+    assert!(plan.shadows.is_empty() && plan.router.is_some());
 }
 
-// Cline stores the key literally: the settings file is the one place the plan carries it,
-// as the placeholder the executor fills in. Nothing else (no variable, no argument) has
-// it, so the plan has no EnvValue::Key at all.
+// Cline stores its credential literally: the settings file is the one place the plan carries
+// it, and since R90 it is the launch's stand-in, as the placeholder the executor fills in.
+// Nothing else (no variable, no argument) has it, no key slot is declared, and the Kenari key
+// is not in the plan in any form.
 #[test]
-fn the_key_is_the_placeholder_in_the_settings_file_and_nowhere_else() {
+fn the_stand_in_is_the_placeholder_in_the_settings_file_and_nowhere_else() {
     for name in ["rich", "sparse", "live"] {
         let id = if name == "sparse" {
             "glm-5-2"
@@ -194,15 +202,20 @@ fn the_key_is_the_placeholder_in_the_settings_file_and_nowhere_else() {
             !plan.env_set.iter().any(|(_, v)| *v == EnvValue::Key),
             "{name}"
         );
+        assert!(!plan.env_set.iter().any(|(_, v)| *v == EnvValue::StandIn));
         assert_eq!(
-            settings_text(&plan).matches(KEY_PLACEHOLDER).count(),
+            settings_text(&plan).matches(STAND_IN_PLACEHOLDER).count(),
             1,
             "{name}"
         );
-        assert_eq!(provider(&plan)["apiKey"], KEY_PLACEHOLDER);
+        assert!(!settings_text(&plan).contains(KEY_PLACEHOLDER), "{name}");
+        assert_eq!(plan.temp_files[0].key_slots, 0, "{name}");
+        assert_eq!(provider(&plan)["apiKey"], STAND_IN_PLACEHOLDER);
         let rest = serde_json::to_string(&(&plan.args, &plan.env_set, &plan.notices)).unwrap();
         assert!(
-            !rest.contains(KEY_PLACEHOLDER) && !rest.contains("kn-"),
+            !rest.contains(STAND_IN_PLACEHOLDER)
+                && !rest.contains(KEY_PLACEHOLDER)
+                && !rest.contains("kn-"),
             "{rest}"
         );
         assert!(!settings_text(&plan).contains("kn-"));
@@ -210,7 +223,7 @@ fn the_key_is_the_placeholder_in_the_settings_file_and_nowhere_else() {
 }
 
 #[test]
-fn the_provider_names_the_chosen_model_and_the_gateways_chat_base() {
+fn the_provider_names_the_chosen_model_and_the_routers_chat_base() {
     let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
     let doc = settings(&plan);
     assert_eq!(doc["version"], 1);
@@ -223,29 +236,31 @@ fn the_provider_names_the_chosen_model_and_the_gateways_chat_base() {
     let s = &entry["settings"];
     assert_eq!(s["provider"], "kenari");
     assert_eq!(s["model"], "claude-fable-5");
-    assert_eq!(s["baseUrl"], "https://kenari.id/v1");
-    assert_eq!(
-        s["headers"],
-        json!({"X-Kenari-Client": "kenari/0.1.0 cline"})
-    );
+    assert_eq!(s["baseUrl"], "{{kenari:router-url}}/v1");
+    // The router adds the attribution header (R90 item 3).
+    assert!(s.get("headers").is_none(), "{s}");
 }
 
 #[test]
-fn the_base_url_follows_the_gateway() {
+fn the_gateway_is_the_routers_and_the_file_names_only_the_router() {
     let mut w = world("rich", Some("claude-fable-5"));
     w.gateway = Gateway::parse("http://127.0.0.1:9", true).unwrap();
+    let plan = launch(&w, &[]);
+    assert_eq!(provider(&plan)["baseUrl"], "{{kenari:router-url}}/v1");
+    assert!(!settings_text(&plan).contains("127.0.0.1:9"));
     assert_eq!(
-        provider(&launch(&w, &[]))["baseUrl"],
-        "http://127.0.0.1:9/v1"
+        plan.router.as_ref().unwrap().kenari_base,
+        "http://127.0.0.1:9"
     );
 }
 
 #[test]
-fn the_attribution_header_carries_the_detected_version_and_can_be_turned_off() {
+fn the_router_adds_attribution_so_the_file_has_no_header_on_or_off() {
     let mut w = world("rich", Some("claude-fable-5"));
     w.detection.version = Some("3.0.69".parse().unwrap());
+    assert!(provider(&launch(&w, &[])).get("headers").is_none());
     assert_eq!(
-        provider(&launch(&w, &[]))["headers"]["X-Kenari-Client"],
+        w.shared().attribution_headers("cline", &w.detection)[0].1,
         "kenari/0.1.0 cline/3.0.69"
     );
     let mut shared = w.shared();
@@ -484,9 +499,7 @@ fn a_zero_limit_is_not_written_because_cline_discards_the_whole_file_for_it() {
 fn render(name: &str, id: &str) -> Value {
     let models = catalog(name);
     let spec = models.iter().find(|m| m.id == id).unwrap();
-    render_settings(spec, &Gateway::default_gateway(), &[], None, 0)["providers"]["kenari"]
-        ["settings"]
-        .clone()
+    render_settings(spec, None, 0)["providers"]["kenari"]["settings"].clone()
 }
 
 #[test]
@@ -495,9 +508,9 @@ fn the_rich_model_renders_every_field() {
         render("rich", "claude-fable-5"),
         json!({
             "provider": "kenari",
-            "apiKey": KEY_PLACEHOLDER,
+            "apiKey": STAND_IN_PLACEHOLDER,
             "model": "claude-fable-5",
-            "baseUrl": "https://kenari.id/v1",
+            "baseUrl": "{{kenari:router-url}}/v1",
             "maxTokens": 128_000,
             "contextWindow": 1_000_000,
             "capabilities": ["tools", "reasoning", "vision"],
@@ -511,9 +524,9 @@ fn a_model_that_published_nothing_gets_no_claims_but_the_default_tools_capabilit
         render("sparse", "glm-5-2"),
         json!({
             "provider": "kenari",
-            "apiKey": KEY_PLACEHOLDER,
+            "apiKey": STAND_IN_PLACEHOLDER,
             "model": "glm-5-2",
-            "baseUrl": "https://kenari.id/v1",
+            "baseUrl": "{{kenari:router-url}}/v1",
             "capabilities": ["tools"],
         })
     );
@@ -547,7 +560,7 @@ fn only_capability_names_cline_knows_are_written_on_every_catalog() {
     ];
     for name in ["rich", "sparse", "live"] {
         for spec in catalog(name) {
-            let s = render_settings(&spec, &Gateway::default_gateway(), &[], None, 0);
+            let s = render_settings(&spec, None, 0);
             for cap in s["providers"]["kenari"]["settings"]["capabilities"]
                 .as_array()
                 .unwrap()
@@ -561,11 +574,8 @@ fn only_capability_names_cline_knows_are_written_on_every_catalog() {
 #[test]
 fn the_timestamp_is_the_contexts_clock() {
     let models = catalog("sparse");
-    let at = |now| {
-        render_settings(&models[0], &Gateway::default_gateway(), &[], None, now)["providers"]
-            ["kenari"]["updatedAt"]
-            .clone()
-    };
+    let at =
+        |now| render_settings(&models[0], None, now)["providers"]["kenari"]["updatedAt"].clone();
     assert_eq!(at(0), "1970-01-01T00:00:00.000Z");
     assert_eq!(at(1_790_900_000), "2026-10-02T00:13:20.000Z");
 }

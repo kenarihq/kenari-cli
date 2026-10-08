@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::Request;
+use http::{HeaderMap, Method, Request};
 use http_body_util::{BodyExt, Full};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -71,7 +71,7 @@ async fn r40_an_idle_upstream_connection_is_closed_after_the_idle_timeout() {
         let _ = closed_tx.send(eof);
     });
 
-    let client = build_client_with(Duration::from_millis(100));
+    let client = build_client_with(Duration::from_millis(100), UpstreamProxy::none());
     let request = Request::get(format!("http://{addr}/"))
         .body(Full::new(Bytes::new()))
         .unwrap();
@@ -87,4 +87,162 @@ async fn r40_an_idle_upstream_connection_is_closed_after_the_idle_timeout() {
 #[test]
 fn the_production_pool_keeps_idle_connections_for_ninety_seconds() {
     assert_eq!(UPSTREAM_IDLE_TIMEOUT, Duration::from_secs(90));
+}
+
+// R104. The bytes of a request body stay charged to the aggregate budget for as long as
+// anything holds the body, planning included. A large body is planned on a blocking thread;
+// when the client goes away the request future is dropped, but the thread keeps the body
+// until it has finished, so the reservation has to be where the body is.
+mod body_accounting {
+    use super::*;
+    use crate::hooks::RouterHooks;
+    use crate::proxy::BLOCKING_PLAN_BYTES;
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+
+    /// A hook set whose model remap parks the planning thread until the test lets it go.
+    struct Parked {
+        entered: Mutex<mpsc::Sender<()>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl RouterHooks for Parked {
+        fn remap_model(&self, model: &str, _headers: &HeaderMap) -> String {
+            let _ = self.entered.lock().unwrap().send(());
+            let _ = self.release.lock().unwrap().recv();
+            model.to_string()
+        }
+    }
+
+    pub(super) struct Rig {
+        pub state: Arc<State>,
+        pub entered: mpsc::Receiver<()>,
+        pub release: mpsc::Sender<()>,
+        pub body: Bytes,
+    }
+
+    pub(super) fn rig() -> Rig {
+        let (events, _rx) = std::sync::mpsc::sync_channel(8);
+        let spec = kenari_plan::RouterSpec {
+            native_base: None,
+            kenari_base: "https://gateway.invalid".into(),
+            hooks: "passthrough",
+            hooks_config: serde_json::Value::Null,
+            caller_auth: kenari_plan::CallerAuth::None,
+            trace: false,
+        };
+        let options = StartOptions {
+            limits: Limits {
+                max_buffered_bytes: 8 * BLOCKING_PLAN_BYTES,
+                ..Limits::default()
+            },
+            proxy: UpstreamProxy::none(),
+        };
+        let mut state = build_state(&spec, None, None, &[], &[], events, options).unwrap();
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        state.planner = Arc::new(Planner {
+            hooks: Box::new(Parked {
+                entered: Mutex::new(entered_tx),
+                release: Mutex::new(release_rx),
+            }),
+            models: Default::default(),
+            has_key: true,
+            has_native: false,
+        });
+        let mut body = br#"{"model":"glm-5-2","pad":""#.to_vec();
+        body.resize(BLOCKING_PLAN_BYTES + 4096, b'x');
+        body.extend_from_slice(br#""}"#);
+        Rig {
+            state: Arc::new(state),
+            entered,
+            release,
+            body: Bytes::from(body),
+        }
+    }
+
+    pub(super) async fn until(what: &str, mut cond: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !cond() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r104_a_cancelled_request_keeps_its_body_charged_until_planning_lets_go() {
+    let rig = body_accounting::rig();
+    let held = rig.body.len();
+    let state = Arc::clone(&rig.state);
+    let body = rig.body.clone();
+    // The request future, as `route` runs it: reserve the body, then plan it.
+    let request = tokio::spawn(async move {
+        let mut reservation = state.budget.reservation();
+        assert!(reservation.grow(body.len()));
+        let (planned, reservation) = state
+            .plan(
+                &Method::POST,
+                "/v1/messages",
+                &HeaderMap::new(),
+                body,
+                reservation,
+            )
+            .await;
+        drop(reservation);
+        planned.map(|_| ())
+    });
+    // Planning is running on its blocking thread, holding the body.
+    let entered = rig.entered;
+    tokio::task::spawn_blocking(move || entered.recv().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(rig.state.budget.used(), held);
+
+    // The client goes away: the request future is dropped.
+    request.abort();
+    let _ = request.await;
+    // The blocking thread still holds the body, so it is still charged.
+    assert_eq!(
+        rig.state.budget.used(),
+        held,
+        "the reservation was given back while planning still held the body"
+    );
+
+    // Planning ends, drops the body, and only then is the budget given back.
+    rig.release.send(()).unwrap();
+    body_accounting::until("the budget to be given back", || {
+        rig.state.budget.used() == 0
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r104_a_request_that_finishes_gives_its_body_back_once() {
+    let rig = body_accounting::rig();
+    let held = rig.body.len();
+    rig.release.send(()).unwrap();
+    let state = Arc::clone(&rig.state);
+    let body = rig.body.clone();
+    let mut reservation = state.budget.reservation();
+    assert!(reservation.grow(body.len()));
+    let (planned, reservation) = state
+        .plan(
+            &Method::POST,
+            "/v1/messages",
+            &HeaderMap::new(),
+            body,
+            reservation,
+        )
+        .await;
+    assert!(planned.is_ok());
+    assert_eq!(
+        rig.state.budget.used(),
+        held,
+        "still held until the request is done"
+    );
+    drop(reservation);
+    assert_eq!(rig.state.budget.used(), 0);
 }

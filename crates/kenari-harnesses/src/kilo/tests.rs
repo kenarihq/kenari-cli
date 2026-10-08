@@ -31,7 +31,10 @@ fn the_module_identifies_itself() {
     let meta = Kilo.meta();
     assert_eq!((meta.id, meta.name), ("kilo", "Kilo CLI"));
     assert_eq!(meta.aliases, ["kilocode"]);
-    assert_eq!(Kilo.strategies(None), &[Strategy::Env, Strategy::Overlay]);
+    assert_eq!(
+        Kilo.strategies(None),
+        &[Strategy::Env, Strategy::Overlay, Strategy::Router]
+    );
 }
 
 #[test]
@@ -96,17 +99,25 @@ fn the_plan_uses_kilos_names_and_never_opencodes() {
     let plan = launch(&w, &["run", "hi"]);
     let names: Vec<&str> = plan.env_set.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, [crate::testkit::TEST_KEY_ENV, CONFIG]);
-    assert_eq!(plan.env_set[0].1, EnvValue::Key);
+    assert_eq!(plan.env_set[0].1, EnvValue::StandIn);
+    assert!(plan.router.is_some());
     assert_eq!(plan.program, kenari_plan::Program::Name("kilo"));
     let text = serde_json::to_string(&plan).unwrap();
     assert!(!text.contains("OPENCODE") && !text.contains("opencode"));
-    // The attribution header names the tool.
+    // The attribution header that names the tool is the router's (R90): the CLI hands it
+    // `attribution_headers("kilo", ..)`, and the overlay carries none.
     let mut w = World::new(catalog("rich"));
     w.detection.version = Some("7.8.3".parse().unwrap());
-    let plan = launch(&w, &[]);
-    assert!(serde_json::to_string(&plan)
+    assert_eq!(
+        w.shared().attribution_headers("kilo", &w.detection),
+        [(
+            "X-Kenari-Client".to_string(),
+            "kenari/0.1.0 kilo/7.8.3".to_string()
+        )]
+    );
+    assert!(!serde_json::to_string(&launch(&w, &[]))
         .unwrap()
-        .contains("kenari/0.1.0 kilo/7.8.3"));
+        .contains("X-Kenari-Client"));
 }
 
 #[test]

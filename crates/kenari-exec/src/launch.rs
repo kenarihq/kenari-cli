@@ -5,6 +5,21 @@
 //! before the harness, `RouterUrl` and `RouterToken` values are resolved from it, and it
 //! is shut down again once the harness has exited, on every path (see `router`).
 //!
+//! R90: on a per-run launch no harness process receives the Kenari key. The plan points the
+//! harness at the router and hands it the launch's stand-in (`EnvValue::StandIn`,
+//! `Part::StandIn`, `STAND_IN_PLACEHOLDER`); the router alone attaches the key when it
+//! forwards. A plan that would hand the key over, or has no router to attach it, is refused
+//! before anything is created ([`check_key_boundary`]).
+//!
+//! Before anything is created the executor refuses what would break that rule or its
+//! neighbours, each with a message that says whose mistake it is: a kenari placeholder in
+//! the person's own arguments (R99, theirs); a plan that names one of kenari's own
+//! directories (R91), puts the key in a variable or a file (R92), puts the stand-in or the
+//! router's token on a command line, or does not hand over what its router demands (R93)
+//! (a bug in the harness module). Around the spawn, an inherited variable that holds the key
+//! is dropped with a note that names it (R92), and `NO_PROXY` / `no_proxy` gain the loopback
+//! names so the harness reaches the router whatever the shell's proxy says (R94).
+//!
 //! Everything a launch creates lives in one per-process directory,
 //! `<runtime>/<pid>-<random>` (mode 0700, see `rundir`), and is removed again on every
 //! path out: normal exit, spawn failure, error, panic. The one exception is a session
@@ -23,11 +38,15 @@ use kenari_core::fsx::{self, Mode};
 use kenari_core::paths::{Os, Paths};
 use kenari_core::{Error, Result};
 use kenari_plan::{
-    Arg, EnvValue, LaunchPlan, NoticeLevel, Part, ShadowId, TempId, KEY_PLACEHOLDER,
+    Arg, CallerAuth, Edit, EnvValue, LaunchPlan, NoticeLevel, Part, ShadowContent, ShadowId,
+    TempId, KEY_PLACEHOLDER, ROUTER_URL_PLACEHOLDER, STAND_IN_PLACEHOLDER,
 };
 
 use crate::lock::Locks;
-use crate::probe::{host_os, own_exclusions, process_env, resolve_program, without_key, Env};
+use crate::probe::{
+    host_os, own_exclusions, process_env, resolve_program, without_key_reporting, Env,
+};
+use crate::protect::Protected;
 use crate::shadow::Shadow;
 use crate::store::file_err;
 
@@ -59,6 +78,7 @@ pub fn launch(
 ) -> Result<i32> {
     let env = process_env();
     let exclude = own_exclusions(&[paths.legacy_home.join("bin")]);
+    let protected = Protected::of(paths, host_os());
     let recovery = paths.state.join("recovery");
     let locks = paths.locks_dir();
     let host = Host {
@@ -70,6 +90,7 @@ pub fn launch(
         state: &paths.state,
         router: *router,
         exclude: &exclude,
+        protected: &protected,
     };
     launch_with(plan, key.map(ApiKey::expose), &host, &mut io::stderr())
 }
@@ -88,6 +109,8 @@ pub(crate) struct Host<'a> {
     pub state: &'a Path,
     pub router: RouterInputs<'a>,
     pub exclude: &'a [PathBuf],
+    /// Kenari's own directories, which no shadow links and no plan names (R91).
+    pub protected: &'a Protected,
 }
 
 pub(crate) fn launch_with(
@@ -96,15 +119,55 @@ pub(crate) fn launch_with(
     host: &Host<'_>,
     diag: &mut dyn Write,
 ) -> Result<i32> {
+    let who = host.router.harness_label(plan);
+    // R99 first: a placeholder in what the person typed is their mistake, and says so,
+    // before any check that would call it a bug in a plan.
+    check_user_args(host.router.user_args, &who)?;
+    check_key_boundary(plan, &who)?;
+    check_stand_in_use(plan, &who)?;
     check_router_use(plan)?;
+    check_names_no_kenari_dir(plan, host.protected, host.router.user_args, &who)?;
     check_argv_has_no_key(plan, key)?;
+    check_plan_holds_no_key(plan, key, &who)?;
     if key.is_none() && plan.env_set.iter().any(|(_, v)| *v == EnvValue::Key) {
+        return Err(Error::LoginRequired);
+    }
+    // A router that forwards every request with the key cannot do anything without one. A
+    // router that also has a native upstream can: the native requests need no key (R93).
+    if key.is_none()
+        && plan
+            .router
+            .as_ref()
+            .is_some_and(|r| r.caller_auth == CallerAuth::StandIn)
+    {
         return Err(Error::LoginRequired);
     }
     let temp_names = temp_names(plan)?;
     check_shadow_ids(plan)?;
     check_key_slots(plan)?;
     let program = resolve_program(&plan.program, host.env, host.os, host.exclude)?;
+    // One stand-in per launch (R90), made before the router so the router can demand it
+    // and shared by every variable, part and file that carries it.
+    let stand_in = kenari_core::endpoint::new_stand_in()?;
+
+    // The router comes up first: its port is only known now, and the files below may need
+    // it. It is declared before the run directory and the shadow homes, so on an error
+    // path they are removed first and the port is closed last; on the way out of a normal
+    // run `finish` closes it before anything is written back.
+    let mut router = match &plan.router {
+        Some(spec) => Some(RouterSession::start(
+            spec,
+            key,
+            &stand_in,
+            &host.router,
+            host.state,
+        )?),
+        None => None,
+    };
+    let fill = Fill {
+        stand_in: &stand_in,
+        router_url: router.as_ref().map(|r| r.url()),
+    };
 
     let _ = sweep_stale(host.runtime);
     let run = RunDir::create(host.runtime)?;
@@ -112,23 +175,21 @@ pub(crate) fn launch_with(
     let mut temp_paths: BTreeMap<&'static str, PathBuf> = BTreeMap::new();
     for file in &plan.temp_files {
         let path = run.path().join(&temp_names[file.id.0]);
-        let text = substitute_key(&file.contents, key)?;
+        let text = fill.text(&substitute_key(&file.contents, key)?);
         fsx::write_atomic(&path, text.as_bytes(), Mode::Private)?;
         temp_paths.insert(file.id.0, path);
     }
-    // Every shadow is built before the router starts, in plan order. One that fails
-    // takes the run directory, and with it the ones already built, away on return.
+    // Every shadow is built in plan order. One that fails takes the run directory, and
+    // with it the ones already built, away on return.
     let mut shadows: Vec<(ShadowId, Shadow)> = Vec::with_capacity(plan.shadows.len());
     for spec in &plan.shadows {
         let root = run.path().join(format!("{SHADOW_PREFIX}{}", spec.id.0));
-        shadows.push((spec.id, Shadow::build_with_key(spec, &root, key)?));
+        let spec = fill.shadow(spec);
+        shadows.push((
+            spec.id,
+            Shadow::build_with_key(&spec, &root, key, host.protected)?,
+        ));
     }
-    // Declared after the run directory and the shadow home so that it is dropped
-    // first: whatever happens from here on, the port is closed before they go.
-    let mut router = match &plan.router {
-        Some(spec) => Some(RouterSession::start(spec, key, &host.router, host.state)?),
-        None => None,
-    };
     let resolver = Resolver {
         temp_paths: &temp_paths,
         shadows: shadows
@@ -136,30 +197,26 @@ pub(crate) fn launch_with(
             .map(|(id, shadow)| (id.0, shadow.path()))
             .collect(),
         router: router.as_ref().map(|r| (r.url(), r.token())),
+        fill: &fill,
     };
 
     let mut args: Vec<OsString> = Vec::with_capacity(plan.args.len());
     for arg in &plan.args {
         args.push(match arg {
-            Arg::Lit(s) => OsString::from(s),
+            Arg::Lit(s) => OsString::from(fill.text(s)),
             Arg::TempPath(id) => resolver.temp(*id)?.into(),
             Arg::ShadowPath(id) => resolver.shadow(*id)?.into(),
             Arg::Concat(parts) => resolver.concat(parts)?.into(),
         });
     }
-    // One stand-in per launch, so two variables that must agree do.
-    let mut stand_in: Option<String> = None;
     let mut env_set: Vec<(String, String)> = Vec::with_capacity(plan.env_set.len());
     for (name, value) in &plan.env_set {
         let text = match value {
-            EnvValue::Lit(s) => s.clone(),
+            EnvValue::Lit(s) => fill.text(s),
             EnvValue::Key => key.ok_or(Error::LoginRequired)?.to_string(),
             EnvValue::TempPath(id) => resolver.temp(*id)?,
             EnvValue::ShadowPath(id) => resolver.shadow(*id)?,
-            EnvValue::StandIn => match &stand_in {
-                Some(s) => s.clone(),
-                None => stand_in.insert(new_stand_in()?).clone(),
-            },
+            EnvValue::StandIn => stand_in.clone(),
             EnvValue::Concat(parts) => resolver.concat(parts)?,
             EnvValue::RouterUrl { suffix } => resolver.router_url(suffix)?,
             EnvValue::RouterToken => resolver.router_token()?.to_string(),
@@ -170,7 +227,7 @@ pub(crate) fn launch_with(
     // The inherited environment as it is, non-Unicode values included, minus the Kenari
     // key under any name (R35: the harness gets it only from an explicit `EnvValue::Key`,
     // never by inheritance), then the plan's removals, then its assignments.
-    let inherited = without_key(host.env, key, host.os);
+    let (inherited, dropped) = without_key_reporting(host.env, key, host.os);
     let mut command = std::process::Command::new(&program);
     command.args(&args).env_clear().envs(&inherited);
     for name in &plan.env_remove {
@@ -179,12 +236,28 @@ pub(crate) fn launch_with(
     for (name, value) in &env_set {
         command.env(name, value);
     }
+    // R92, the last look: nothing the child is about to get holds the key.
+    check_resolved_holds_no_key(&env_set, &args, key, &who)?;
+    // R94: loopback is never proxied, so the harness reaches the router (the plan always
+    // has one) even when the person's shell sends everything else through a proxy.
+    let no_proxy = loopback_no_proxy(&inherited, &env_set, &plan.env_remove, host.os);
+    command
+        .env("NO_PROXY", &no_proxy)
+        .env("no_proxy", &no_proxy);
     // R81: whatever the plan did, the legacy names do not reach the child, so a reference
     // to one that a user wrote in a file the harness loads resolves to nothing.
     for name in kenari_core::endpoint::LEGACY_KEY_ENVS {
         command.env_remove(name);
     }
 
+    for name in &dropped {
+        // R92: the name, never the value.
+        let _ = writeln!(
+            diag,
+            "note: not passing {} to {who}: its value contains your Kenari key. The tool is given a stand-in for this run, not the key",
+            kenari_core::redact::redact(&name.to_string_lossy())
+        );
+    }
     for notice in &plan.notices {
         let label = match notice.level {
             NoticeLevel::Info => "note",
@@ -289,6 +362,119 @@ fn spawn_error(program: &Path, e: &io::Error) -> Error {
     }
 }
 
+/// The plan, serialized once: every string a plan carries, wherever it sits (arguments,
+/// environment, temp files, shadow files and their edits, notices). Used to look for text
+/// a plan must not contain. A `LaunchPlan` is plain data and always serializes.
+fn plan_text(plan: &LaunchPlan) -> String {
+    serde_json::to_string(plan).expect("a LaunchPlan is plain data and always serializes")
+}
+
+/// R90 item 5, the hard rule. A launch plan that would hand the Kenari key to the harness
+/// process, or that has no router to attach it instead, is a bug in the harness module and
+/// is refused before the run directory exists. The key is attached by the router alone.
+/// `KEY_PLACEHOLDER` and `key_slots` remain for install plans (M4 persistent targets with
+/// per-tool child keys); a launch plan carries neither.
+fn check_key_boundary(plan: &LaunchPlan, who: &str) -> Result<()> {
+    let refuse = |what: &str| {
+        Err(Error::msg(format!(
+            "kenari will not start {who}: its launch plan {what}. This is a bug in kenari, not in your setup: the Kenari key must never reach a tool's process (R90). Nothing was written or started. Please report it, naming {who}"
+        )))
+    };
+    if plan.router.is_none() {
+        return refuse("has no router, which is what holds the Kenari key for a run");
+    }
+    if plan.env_set.iter().any(|(_, v)| *v == EnvValue::Key) {
+        return refuse("puts the Kenari key in an environment variable");
+    }
+    let temp_slots = plan.temp_files.iter().any(|f| f.key_slots > 0);
+    let shadow_slots =
+        plan.shadows.iter().flat_map(|s| &s.files).any(
+            |f| matches!(&f.content, ShadowContent::Replace { key_slots, .. } if *key_slots > 0),
+        );
+    if temp_slots || shadow_slots {
+        return refuse("declares places for the Kenari key in a file (key_slots)");
+    }
+    if plan_text(plan).contains(KEY_PLACEHOLDER) {
+        return refuse("contains the Kenari key placeholder");
+    }
+    Ok(())
+}
+
+/// What the launch hands the harness so that it can authenticate to the router, and what
+/// must stay off a command line (R67): other local users read `ps`. The stand-in is no
+/// secret beyond this launch, but the capability token is as good as the key's authority
+/// on this machine for as long as the session lives. And a router that demands the
+/// stand-in or the token is no use to a harness that is never given one (R93). All of it
+/// is a bug in the harness module, refused before anything is created.
+fn check_stand_in_use(plan: &LaunchPlan, who: &str) -> Result<()> {
+    let on_argv = |part: fn(&Part) -> bool, text: fn(&str) -> bool| {
+        plan.args.iter().any(|arg| match arg {
+            Arg::Lit(t) => text(t),
+            Arg::Concat(parts) => parts
+                .iter()
+                .any(|p| part(p) || matches!(p, Part::Lit(t) if text(t))),
+            _ => false,
+        })
+    };
+    if on_argv(
+        |p| matches!(p, Part::StandIn),
+        |t| t.contains(STAND_IN_PLACEHOLDER),
+    ) {
+        return Err(Error::msg(format!(
+            "kenari will not start {who}: its launch plan puts the launch's stand-in credential on the command line, where any program on this machine can read it (`ps`). This is a bug in kenari, not in your setup. Nothing was written or started. Please report it, naming {who}"
+        )));
+    }
+    if on_argv(|p| matches!(p, Part::RouterToken), |_| false) {
+        return Err(Error::msg(format!(
+            "kenari will not start {who}: its launch plan puts the router's capability token on the command line, where any program on this machine can read it (`ps`). This is a bug in kenari, not in your setup. Nothing was written or started. Please report it, naming {who}"
+        )));
+    }
+    let auth = plan.router.as_ref().map(|r| r.caller_auth);
+    if auth.is_some_and(CallerAuth::uses_stand_in) && !hands_over_stand_in(plan) {
+        return Err(Error::msg(format!(
+            "kenari will not start {who}: its router only answers callers that present the launch's stand-in credential, but its launch plan gives the tool none. This is a bug in kenari, not in your setup. Nothing was written or started. Please report it, naming {who}"
+        )));
+    }
+    if auth.is_some_and(CallerAuth::uses_capability) && !hands_over_token(plan) {
+        return Err(Error::msg(format!(
+            "kenari will not start {who}: its router only answers callers that present its capability token, but its launch plan gives the tool none. This is a bug in kenari, not in your setup. Nothing was written or started. Please report it, naming {who}"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether anything in the plan carries the stand-in to the harness: a variable, a part of
+/// a composite value, or the placeholder in any text the plan writes.
+fn hands_over_stand_in(plan: &LaunchPlan) -> bool {
+    plan.env_set.iter().any(|(_, v)| match v {
+        EnvValue::StandIn => true,
+        EnvValue::Concat(parts) => parts.iter().any(|p| matches!(p, Part::StandIn)),
+        _ => false,
+    }) || plan_text(plan).contains(STAND_IN_PLACEHOLDER)
+}
+
+/// Whether a variable of the plan carries the router's capability token.
+fn hands_over_token(plan: &LaunchPlan) -> bool {
+    plan.env_set.iter().any(|(_, v)| match v {
+        EnvValue::RouterToken => true,
+        EnvValue::Concat(parts) => parts.iter().any(|p| matches!(p, Part::RouterToken)),
+        _ => false,
+    })
+}
+
+/// R99. An argument the person typed that carries a kenari placeholder is their mistake,
+/// not a bug in a plan: it is refused with a message that says so, and is never filled in.
+/// Placeholders are `{{kenari:...}}`, whichever name follows, so a later one is covered.
+fn check_user_args(user_args: &[String], who: &str) -> Result<()> {
+    match user_args.iter().position(|arg| arg.contains("{{kenari:")) {
+        Some(at) => Err(Error::msg(format!(
+            "argument {} you passed to {who} contains `{{{{kenari:`, which kenari uses for its own placeholders, so it will not start {who}. Remove it from that argument, then run the command again. Nothing was written or started",
+            at + 1
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// A plan that reads the router's URL or token must also declare the router: nothing
 /// else could supply them, and a plan like that is a harness module's bug, not
 /// something to launch half configured.
@@ -300,13 +486,248 @@ fn check_router_use(plan: &LaunchPlan) -> Result<()> {
     }) || plan.args.iter().any(|a| match a {
         Arg::Concat(parts) => parts.iter().any(is_router_part),
         _ => false,
-    });
+    }) || plan_text(plan).contains(ROUTER_URL_PLACEHOLDER);
     if uses_router && plan.router.is_none() {
         return Err(Error::msg(
             "the plan refers to the router's address or token but does not declare a router. This is a bug in the harness module: please report it",
         ));
     }
     Ok(())
+}
+
+/// Every text the plan itself makes for the harness, with what to call it in a message: the
+/// literals of its variables and arguments (adjacent literal pieces of a composite value are
+/// one text, so a key cut in two is still seen), its temp files, and the files it owns in a
+/// shadow home. Of a structural edit that is everything it introduces (R102): the strings
+/// *and the object keys* of its value at any depth (a catalog model id is a key in Hermes's
+/// config), each segment of the pointer it addresses, and the field an upsert matches on.
+/// What the person typed (`user_args`), what only kenari prints (notices) and the person's
+/// own file a merge starts from are not among them.
+fn plan_made_texts(plan: &LaunchPlan, user_args: &[String]) -> Vec<(String, String)> {
+    fn runs(parts: &[Part]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut run = String::new();
+        for part in parts {
+            match part {
+                Part::Lit(text) => run.push_str(text),
+                _ => out.push(std::mem::take(&mut run)),
+            }
+        }
+        out.push(run);
+        out
+    }
+    fn strings(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    out.push(key.clone());
+                    strings(value, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    // A JSON pointer's segments, unescaped (`~1` is `/`, `~0` is `~`), one text each: a key
+    // never contains a `/`, so none is cut by the split.
+    fn segments(pointer: &str, out: &mut Vec<String>) {
+        out.extend(
+            pointer
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.replace("~1", "/").replace("~0", "~")),
+        );
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (name, value) in &plan.env_set {
+        let label = format!("the variable {name}");
+        match value {
+            EnvValue::Lit(text) => out.push((label, text.clone())),
+            EnvValue::Concat(parts) => {
+                out.extend(runs(parts).into_iter().map(|t| (label.clone(), t)))
+            }
+            _ => {}
+        }
+    }
+    for (at, arg) in plan.args.iter().enumerate() {
+        let label = format!("argument {}", at + 1);
+        match arg {
+            Arg::Lit(text) if !user_args.contains(text) => out.push((label, text.clone())),
+            Arg::Concat(parts) => out.extend(runs(parts).into_iter().map(|t| (label.clone(), t))),
+            _ => {}
+        }
+    }
+    for file in &plan.temp_files {
+        out.push((format!("the file {}", file.name), file.contents.clone()));
+    }
+    for spec in &plan.shadows {
+        for file in &spec.files {
+            let label = format!("the file {}", file.rel.display());
+            match &file.content {
+                ShadowContent::Replace { contents, .. } => out.push((label, contents.clone())),
+                ShadowContent::ShellAppend { append } => out.push((label, append.clone())),
+                ShadowContent::Merge { edits, .. } | ShadowContent::MergeBack { edits, .. } => {
+                    let mut texts = Vec::new();
+                    for edit in edits {
+                        match edit {
+                            Edit::Set { pointer, value } | Edit::Merge { pointer, value } => {
+                                segments(pointer, &mut texts);
+                                strings(value, &mut texts);
+                            }
+                            Edit::Upsert {
+                                pointer,
+                                key,
+                                value,
+                            } => {
+                                segments(pointer, &mut texts);
+                                texts.push((*key).to_string());
+                                strings(value, &mut texts);
+                            }
+                            Edit::Remove { pointer } => segments(pointer, &mut texts),
+                        }
+                    }
+                    out.extend(texts.into_iter().map(|t| (label.clone(), t)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// R91, the part of the key boundary that can be enforced: no plan names a path that is, or
+/// contains, one of kenari's own config, state, cache or credential directories. A shadow
+/// home that mirrors a directory holding one is built without it (see `shadow`); a plan that
+/// hands the harness the directory itself, in a variable, an argument or a file it writes, is
+/// a bug in the harness module. The person's own arguments are theirs.
+fn check_names_no_kenari_dir(
+    plan: &LaunchPlan,
+    protected: &Protected,
+    user_args: &[String],
+    who: &str,
+) -> Result<()> {
+    if protected.is_empty() {
+        return Ok(());
+    }
+    let refuse = |what: String| {
+        Err(Error::msg(format!(
+            "kenari will not start {who}: its launch plan {what}. This is a bug in kenari, not in your setup: a tool's session is never given kenari's own configuration, state, cache or credentials (R91). Nothing was written or started. Please report it, naming {who}"
+        )))
+    };
+    for spec in &plan.shadows {
+        if protected.is_or_inside(&spec.real) {
+            return refuse("mirrors one of kenari's own directories as the tool's home".into());
+        }
+    }
+    for (label, text) in plan_made_texts(plan, user_args) {
+        if protected.named_in(&text).is_some() {
+            return refuse(format!("names one of kenari's own directories in {label}"));
+        }
+        // A whole value that is a parent of one (XDG_CONFIG_HOME=~/.config) hands over the
+        // directory below it as surely as naming it.
+        let path = Path::new(text.trim());
+        if path.is_absolute() && path.components().count() >= 2 && protected.is_or_contains(path) {
+            return refuse(format!(
+                "gives {label} a directory that holds one of kenari's own"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// R92, before anything is created: the files and variables the plan makes do not contain
+/// the key, whole or as a substring, nor cut in two literals. A value copied out of the
+/// person's environment or config into a plan (Claude's custom headers) is how it would get
+/// there. The arguments have their own check (`check_argv_has_no_key`).
+fn check_plan_holds_no_key(plan: &LaunchPlan, key: Option<&str>, who: &str) -> Result<()> {
+    let Some(key) = key.filter(|k| !k.is_empty() && *k != kenari_core::redact::REDACTED) else {
+        return Ok(());
+    };
+    for (label, text) in plan_made_texts(plan, &[]) {
+        if label.starts_with("argument ") {
+            continue;
+        }
+        if text.contains(key) {
+            return Err(Error::msg(format!(
+                "kenari will not start {who}: its launch plan puts the Kenari key in {label}. This is a bug in kenari, not in your setup: the key must never reach a tool's process (R92). Nothing was written or started. If {label} comes from your own environment or config, take the key out of it too. Please report it, naming {who}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// R92, the last look before the spawn: no variable or argument the child is about to get
+/// holds the key, whatever put it there.
+fn check_resolved_holds_no_key(
+    env_set: &[(String, String)],
+    args: &[OsString],
+    key: Option<&str>,
+    who: &str,
+) -> Result<()> {
+    let Some(key) = key.filter(|k| !k.is_empty() && *k != kenari_core::redact::REDACTED) else {
+        return Ok(());
+    };
+    let key = key.as_bytes();
+    let holds = |bytes: &[u8]| bytes.windows(key.len()).any(|w| w == key);
+    let refuse = |what: String| {
+        Err(Error::msg(format!(
+            "kenari will not start {who}: it would give the tool {what} that contains the Kenari key. This is a bug in kenari, not in your setup. Nothing was started. Please report it, naming {who}"
+        )))
+    };
+    for (name, value) in env_set {
+        if holds(value.as_bytes()) {
+            return refuse(format!("the variable {name}, a value"));
+        }
+    }
+    for (at, arg) in args.iter().enumerate() {
+        if holds(arg.as_encoded_bytes()) {
+            return refuse(format!("argument {}, a value", at + 1));
+        }
+    }
+    Ok(())
+}
+
+/// The value of `NO_PROXY` and `no_proxy` for a child that talks to the router on
+/// loopback (R94): the person's entries first, whichever of the two names held them or the
+/// plan assigned, then the loopback names that are not already there.
+fn loopback_no_proxy(
+    inherited: &Env,
+    assigned: &[(String, String)],
+    removed: &[String],
+    os: Os,
+) -> String {
+    let same = |a: &str, b: &str| match os {
+        Os::Windows => a.eq_ignore_ascii_case(b),
+        _ => a == b,
+    };
+    let mut entries: Vec<String> = Vec::new();
+    let mut add = |list: &str| {
+        for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+            if !entries.iter().any(|have| have.eq_ignore_ascii_case(entry)) {
+                entries.push(entry.to_string());
+            }
+        }
+    };
+    for name in ["NO_PROXY", "no_proxy"] {
+        if removed.iter().any(|r| same(r, name)) {
+            continue;
+        }
+        let assigned_here = assigned.iter().rev().find(|(n, _)| same(n, name));
+        match assigned_here {
+            Some((_, value)) => add(value),
+            None => {
+                if let Some(value) = inherited
+                    .iter()
+                    .find(|(n, _)| n.to_str().is_some_and(|n| same(n, name)))
+                    .and_then(|(_, v)| v.to_str())
+                {
+                    add(value);
+                }
+            }
+        }
+    }
+    add("127.0.0.1,localhost,::1");
+    entries.join(",")
 }
 
 /// R22 for launches: the key never goes on a command line, where any program on this
@@ -337,7 +758,7 @@ fn check_argv_has_no_key(plan: &LaunchPlan, key: Option<&str>) -> Result<()> {
         };
         if carries(&text) {
             return Err(Error::msg(format!(
-                "the launch would put the Kenari key on the command line (argument {}), where any program on this machine can read it (`ps`), so kenari refuses. If you passed a value that looks like a key, remove it; the harness gets the key through its environment or a private file. Otherwise this is a bug in the harness module: please report it",
+                "the launch would put the Kenari key on the command line (argument {}), where any program on this machine can read it (`ps`), so kenari refuses. If you passed a value that looks like a key, remove it: a tool started by kenari is never given your key, it holds a stand-in for the run and kenari's local router adds the key when it forwards. Otherwise this is a bug in the harness module: please report it",
                 at + 1
             )));
         }
@@ -405,6 +826,8 @@ struct Resolver<'a> {
     shadows: BTreeMap<&'static str, &'a Path>,
     /// The running router's URL and capability token, when the plan has one.
     router: Option<(&'a str, Option<&'a str>)>,
+    /// What fills the stand-in and router-address placeholders of this launch.
+    fill: &'a Fill<'a>,
 }
 
 impl Resolver<'_> {
@@ -429,7 +852,7 @@ impl Resolver<'_> {
         match self.router {
             Some((_, Some(token))) => Ok(token),
             Some((_, None)) => Err(Error::msg(
-                "the plan refers to the router's capability token but its router does not issue one (capability_token is false). This is a bug in the harness module: please report it",
+                "the plan refers to the router's capability token but its router does not issue one (its caller_auth is not Capability). This is a bug in the harness module: please report it",
             )),
             None => Err(no_router()),
         }
@@ -440,7 +863,7 @@ impl Resolver<'_> {
         let mut text = String::new();
         for part in parts {
             match part {
-                Part::Lit(s) => text.push_str(s),
+                Part::Lit(s) => text.push_str(&self.fill.text(s)),
                 Part::TempPath(id) => text.push_str(&self.temp(*id)?),
                 Part::ShadowPath(id) => text.push_str(&self.shadow(*id)?),
                 Part::TempPathToml(id) => {
@@ -448,6 +871,7 @@ impl Resolver<'_> {
                 }
                 Part::RouterUrl { suffix } => text.push_str(&self.router_url(suffix)?),
                 Part::RouterToken => text.push_str(self.router_token()?),
+                Part::StandIn => text.push_str(self.fill.stand_in),
             }
         }
         Ok(text)
@@ -477,10 +901,6 @@ fn utf8(path: &Path) -> Result<String> {
             "is not valid UTF-8, so a harness cannot be given it. Set a runtime directory with a plain name (XDG_RUNTIME_DIR), then run the command again",
         )
     })
-}
-
-fn new_stand_in() -> Result<String> {
-    Ok(format!("kenari-router-{}", random_hex(24)?))
 }
 
 /// `bytes` random bytes as `2 * bytes` hex characters.
@@ -527,6 +947,61 @@ pub(crate) fn check_slots(name: &str, contents: &str, declared: usize) -> Result
         "kenari will not start the program: the file it generated for {name} holds the key placeholder {found} time(s) where its plan declared {declared}, so text from one of your own files (a config or a project file) has reached it. Nothing was written or started. Remove the literal {} from that file, then run the command again",
         KEY_PLACEHOLDER
     )))
+}
+
+/// What the placeholders a plan writes stand for in this launch (R90): the stand-in
+/// credential, and the router's address once the router is up. Applied to every text the
+/// plan writes itself, never to the user's own text a merge starts from.
+struct Fill<'a> {
+    stand_in: &'a str,
+    router_url: Option<&'a str>,
+}
+
+impl Fill<'_> {
+    fn text(&self, text: &str) -> String {
+        let text = text.replace(STAND_IN_PLACEHOLDER, self.stand_in);
+        match self.router_url {
+            Some(url) => text.replace(ROUTER_URL_PLACEHOLDER, url),
+            // A plan that writes the address without a router is refused before this.
+            None => text,
+        }
+    }
+
+    fn json(&self, value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::String(s) => *s = self.text(s),
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| self.json(v)),
+            serde_json::Value::Object(map) => map.values_mut().for_each(|v| self.json(v)),
+            _ => {}
+        }
+    }
+
+    fn edit(&self, edit: &mut Edit) {
+        match edit {
+            Edit::Set { value, .. } | Edit::Merge { value, .. } | Edit::Upsert { value, .. } => {
+                self.json(value)
+            }
+            Edit::Remove { .. } => {}
+        }
+    }
+
+    /// The shadow spec with the placeholders filled in, in what the plan writes: the files
+    /// it owns whole, the values of its edits and its shell lines. The text of a file a
+    /// merge starts from is the user's own and is read later, so it is never touched, as
+    /// for the key (R72).
+    fn shadow(&self, spec: &kenari_plan::ShadowSpec) -> kenari_plan::ShadowSpec {
+        let mut spec = spec.clone();
+        for file in &mut spec.files {
+            match &mut file.content {
+                ShadowContent::Replace { contents, .. } => *contents = self.text(contents),
+                ShadowContent::Merge { edits, .. } | ShadowContent::MergeBack { edits, .. } => {
+                    edits.iter_mut().for_each(|e| self.edit(e))
+                }
+                ShadowContent::ShellAppend { append } => *append = self.text(append),
+            }
+        }
+        spec
+    }
 }
 
 /// Replace [`KEY_PLACEHOLDER`] with the key. A file that wants the key when there is

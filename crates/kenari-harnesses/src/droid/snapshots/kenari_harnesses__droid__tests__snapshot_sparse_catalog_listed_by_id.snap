@@ -21,7 +21,7 @@ expression: "view(&launch(&w, &[]))"
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ]
   ],
@@ -36,12 +36,9 @@ expression: "view(&launch(&w, &[]))"
           {
             "model": "glm-5-2",
             "displayName": "Kenari glm-5-2",
-            "baseUrl": "https://kenari.id/v1",
+            "baseUrl": "{{kenari:router-url}}/v1",
             "apiKey": "${KENARI_KEY_0123456789ABCDEF}",
-            "provider": "generic-chat-completion-api",
-            "extraHeaders": {
-              "X-Kenari-Client": "kenari/0.1.0 droid"
-            }
+            "provider": "generic-chat-completion-api"
           }
         ]
       },
@@ -49,7 +46,14 @@ expression: "view(&launch(&w, &[]))"
     }
   ],
   "shadows": [],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": [
     {
       "level": "info",

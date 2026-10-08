@@ -29,7 +29,7 @@ expression: launch(&w)
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -58,12 +58,9 @@ expression: launch(&w)
                 "pointer": "/providers/kenari",
                 "value": {
                   "name": "Kenari",
-                  "baseUrl": "https://kenari.id/v1",
+                  "baseUrl": "{{kenari:router-url}}/v1",
                   "api": "openai-completions",
                   "apiKey": "$KENARI_KEY_0123456789ABCDEF",
-                  "headers": {
-                    "X-Kenari-Client": "kenari/0.1.0 pi/1.0.4"
-                  },
                   "models": [
                     {
                       "id": "glm-5-2",
@@ -108,6 +105,13 @@ expression: launch(&w)
       }
     }
   ],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": []
 }

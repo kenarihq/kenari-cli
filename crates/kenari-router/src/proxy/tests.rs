@@ -103,7 +103,11 @@ fn test_state(events: SyncSender<RouterEvent>) -> State {
         native: None,
         key: None,
         attribution: Vec::new(),
+        mode: CallerAuth::None,
         token: None,
+        stand_in: None,
+        budget: Arc::new(Budget::new(BODY_LIMIT)),
+        proxy: crate::upstream::UpstreamProxy::none(),
         events,
         trace: false,
         client: crate::build_client(),
@@ -183,4 +187,44 @@ fn r38_the_gate_update_and_the_event_are_published_in_the_same_order() {
         "the consumer must end on what the gate holds, got {requested:?}"
     );
     assert_eq!(requested.len(), 2, "{requested:?}");
+}
+
+// R90 item 1: the comparison does not depend on where two values differ or on how long
+// the presented one is. (Timing itself cannot be asserted in a unit test; this pins the
+// answers the loop must give for every position, so a refactor to an early-exit
+// comparison that gets one of them wrong is caught, and the loop is read in review.)
+#[test]
+fn the_secret_comparison_answers_the_same_wherever_the_difference_is() {
+    let secret = b"kenari-router-0123456789abcdef";
+    assert!(secret_eq(secret, secret));
+    for at in 0..secret.len() {
+        let mut other = secret.to_vec();
+        other[at] ^= 1;
+        assert!(!secret_eq(&other, secret), "differs at {at}");
+    }
+    assert!(!secret_eq(&secret[..secret.len() - 1], secret), "prefix");
+    assert!(!secret_eq(b"", secret), "empty");
+    let mut longer = secret.to_vec();
+    longer.push(b'x');
+    assert!(!secret_eq(&longer, secret), "longer");
+    // A presented value that is the secret followed by NUL bytes is not the secret.
+    let mut padded = secret.to_vec();
+    padded.push(0);
+    assert!(!secret_eq(&padded, secret), "padded with a NUL");
+}
+
+#[test]
+fn a_bearer_value_is_split_on_the_scheme_in_any_case_and_nothing_else() {
+    let token = |text: &str| {
+        bearer_token(&HeaderValue::from_str(text).unwrap())
+            .map(|t| String::from_utf8_lossy(t).into_owned())
+    };
+    assert_eq!(token("Bearer abc").as_deref(), Some("abc"));
+    assert_eq!(token("bEaReR abc").as_deref(), Some("abc"));
+    assert_eq!(token("Bearer   abc").as_deref(), Some("abc"));
+    assert_eq!(token("Bearer ").as_deref(), Some(""));
+    assert_eq!(token("Basic abc"), None);
+    assert_eq!(token("Bearerabc"), None);
+    assert_eq!(token("abc"), None);
+    assert_eq!(token("Bearer a b").as_deref(), Some("a b"));
 }

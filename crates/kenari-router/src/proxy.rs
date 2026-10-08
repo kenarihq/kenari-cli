@@ -13,26 +13,28 @@ use http::header::{self, HeaderName, HeaderValue};
 use http::uri::{Authority, Scheme};
 use http::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper_rustls::HttpsConnector;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use kenari_core::credentials::ApiKey;
+use kenari_plan::CallerAuth;
 use serde_json::{json, Value};
 
+use crate::account::is_account_path;
 use crate::plan::{prefix_kenari_catalog, Forward, Planner, Reject};
+use crate::upstream::{Budget, Connector, Reservation};
 use crate::{RouterError, RouterEvent};
 
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub(crate) type RespBody = BoxBody<Bytes, BoxError>;
-pub(crate) type UpstreamClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+pub(crate) type UpstreamClient = Client<HttpsConnector<Connector>, Full<Bytes>>;
 
 /// Request bodies above this are refused with 413 (`bodyLimit` in the Node CLI).
 pub(crate) const BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// A planned body above this is parsed and rewritten off the async workers.
-const BLOCKING_PLAN_BYTES: usize = 1024 * 1024;
-const CAPABILITY_HEADER: &str = "x-kenari-capability";
+pub(crate) const BLOCKING_PLAN_BYTES: usize = 1024 * 1024;
+const CAPABILITY_HEADER: &str = kenari_plan::CAPABILITY_HEADER;
 
 /// Never forwarded to either upstream. `host` and `content-length` are rebuilt, the
 /// rest is hop-by-hop. `accept-encoding` goes so a body the router rewrites (the
@@ -65,8 +67,18 @@ const RESPONSE_STRIP: &[&str] = &[
     "proxy-connection",
 ];
 /// Whatever the harness authenticates to its own provider with. Gone on Kenari's route.
-const NATIVE_AUTH_HEADERS: &[&str] =
-    &["authorization", "x-api-key", "api-key", "anthropic-api-key"];
+const NATIVE_AUTH_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "api-key",
+    "anthropic-api-key",
+    "x-goog-api-key",
+];
+/// R96: what a caller is told when it asks the router for an account or key path.
+const ACCOUNT_REFUSAL: &str = "The kenari router serves model requests, not the account or its keys, so this request was not forwarded. See the account with kenari whoami, or manage it at kenari.id";
+/// The headers a launch's stand-in is accepted in (R90): `Authorization: Bearer`, then
+/// the three API-key names the SDKs use.
+const STAND_IN_KEY_HEADERS: &[&str] = &["x-api-key", "api-key", "x-goog-api-key"];
 
 /// Where one side of the router sends requests.
 #[derive(Debug, Clone)]
@@ -116,12 +128,24 @@ impl Target {
         })
     }
 
+    /// The path (and query) the gateway is asked for: this target's base path, then the
+    /// request's. The one place it is built, so the account guard (R103) and the request
+    /// cannot disagree about what is requested.
+    fn effective_path(&self, request_path: &str) -> String {
+        format!("{}{}", self.base_path, request_path)
+    }
+
     fn uri(&self, request_path: &str) -> Result<Uri, http::Error> {
         Uri::builder()
             .scheme(self.scheme.clone())
             .authority(self.authority.clone())
-            .path_and_query(format!("{}{}", self.base_path, request_path))
+            .path_and_query(self.effective_path(request_path))
             .build()
+    }
+
+    /// R103: whether the gateway would be asked for an account or key-management path.
+    fn requests_account_path(&self, request_path: &str) -> bool {
+        is_account_path(&self.effective_path(request_path))
     }
 }
 
@@ -145,7 +169,16 @@ pub(crate) struct State {
     pub native: Option<Target>,
     pub key: Option<ApiKey>,
     pub attribution: Vec<(HeaderName, HeaderValue)>,
+    /// Who may use the router, and what they present (R93).
+    pub mode: CallerAuth,
+    /// The capability token callers present, in the modes that issue one.
     pub token: Option<String>,
+    /// The launch's stand-in, in the modes where callers present it.
+    pub stand_in: Option<String>,
+    /// Request-body bytes held across connections (R95).
+    pub budget: Arc<Budget>,
+    /// Where the upstream connections go (R94), for the messages.
+    pub proxy: crate::upstream::UpstreamProxy,
     pub events: SyncSender<RouterEvent>,
     pub trace: bool,
     pub client: UpstreamClient,
@@ -187,17 +220,47 @@ fn empty() -> RespBody {
     full(Bytes::new())
 }
 
-/// Constant-time, so a local process cannot recover the token one byte at a time.
-fn token_matches(given: Option<&HeaderValue>, token: &str) -> bool {
-    let Some(given) = given else {
-        return false;
-    };
-    let (a, b) = (given.as_bytes(), token.as_bytes());
-    let mut diff = a.len() ^ b.len();
-    for (i, byte) in b.iter().enumerate() {
-        diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ byte);
+/// Constant-time in the length of `secret`, so a local process cannot recover it one byte
+/// at a time from how long a refusal takes: every byte of the secret is compared, the
+/// lengths are folded into the same difference, and nothing returns early.
+fn secret_eq(given: &[u8], secret: &[u8]) -> bool {
+    let mut diff = given.len() ^ secret.len();
+    for (i, byte) in secret.iter().enumerate() {
+        diff |= usize::from(given.get(i).copied().unwrap_or(0) ^ byte);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
+}
+
+fn token_matches(given: Option<&HeaderValue>, token: &str) -> bool {
+    given.is_some_and(|given| secret_eq(given.as_bytes(), token.as_bytes()))
+}
+
+/// The token of an `Authorization: Bearer <token>` value, the scheme in any case.
+fn bearer_token(value: &HeaderValue) -> Option<&[u8]> {
+    let bytes = value.as_bytes();
+    let space = bytes.iter().position(|b| *b == b' ')?;
+    if !bytes[..space].eq_ignore_ascii_case(b"bearer") {
+        return None;
+    }
+    let rest = &bytes[space..];
+    let start = rest.iter().position(|b| *b != b' ').unwrap_or(rest.len());
+    Some(&rest[start..])
+}
+
+/// Whether one of the four credential headers carries exactly `stand_in` (R90). Every
+/// value of every header is compared, with `|=` and no early exit.
+fn presents_stand_in(headers: &HeaderMap, stand_in: &str) -> bool {
+    let secret = stand_in.as_bytes();
+    let mut found = false;
+    for value in headers.get_all(header::AUTHORIZATION) {
+        found |= bearer_token(value).is_some_and(|token| secret_eq(token, secret));
+    }
+    for name in STAND_IN_KEY_HEADERS {
+        for value in headers.get_all(*name) {
+            found |= secret_eq(value.as_bytes(), secret);
+        }
+    }
+    found
 }
 
 /// `headers` minus `strip` and whatever its own `Connection` header names.
@@ -235,6 +298,19 @@ fn has_key_shaped_token(value: &[u8]) -> bool {
         .split(|byte| !is_key_byte(*byte))
         .filter(|token| token.starts_with(b"kn-"))
         .any(|token| std::str::from_utf8(token).is_ok_and(|token| ApiKey::parse(token).is_ok()))
+}
+
+/// An error and its causes on one line, for the trace: the hyper client's own message is
+/// only "client error (Connect)" and the cause is what says what happened.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
@@ -288,14 +364,26 @@ impl State {
     /// logged in with a Kenari key as if it were its provider's would otherwise send it
     /// to OpenAI, Anthropic or xAI.
     fn kenari_credential_on_native_route(&self, headers: &HeaderMap) -> bool {
-        if let Some(key) = &self.key {
-            let key = key.expose().as_bytes();
-            if headers
-                .values()
-                .any(|value| contains_bytes(value.as_bytes(), key))
-            {
-                return true;
-            }
+        // The key, and (R93) the stand-in and the capability token: each is a Kenari
+        // credential, and none of them is ever forwarded to a provider. The capability
+        // header is stripped on every route, so it is the one place the token may be.
+        let secrets: Vec<&[u8]> = [
+            self.key.as_ref().map(|k| k.expose()),
+            self.stand_in.as_deref(),
+            self.token.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|secret| !secret.is_empty())
+        .map(str::as_bytes)
+        .collect();
+        if headers.iter().any(|(name, value)| {
+            name.as_str() != CAPABILITY_HEADER
+                && secrets
+                    .iter()
+                    .any(|secret| contains_bytes(value.as_bytes(), secret))
+        }) {
+            return true;
         }
         NATIVE_AUTH_HEADERS.iter().any(|name| {
             headers
@@ -322,11 +410,17 @@ impl State {
             "passthrough" | "" => "<harness>",
             id => id,
         };
+        let host = target.authority.host();
+        let route = match self.proxy.endpoint() {
+            Some(proxy) if !self.proxy.bypasses(host) => format!(
+                "Check the proxy {proxy} (HTTPS_PROXY / ALL_PROXY, like the rest of kenari) and the firewalls between this machine and {host}"
+            ),
+            _ => format!("Check proxies or firewalls between this machine and {host}"),
+        };
         json_response(
             502,
             &format!(
-                "{who} upstream error. Check proxies or firewalls between this machine and {host} (the router ignores proxy settings); kenari run {harness} --trace records the cause",
-                host = target.authority.host()
+                "{who} upstream error. {route}; kenari run {harness} --trace records the cause"
             ),
         )
     }
@@ -334,12 +428,17 @@ impl State {
     fn reject(&self, ctx: &Ctx, status: u16, message: &str) -> Response<RespBody> {
         self.trace(ctx, "local", status, json!({ "error": message }));
         let mut response = json_response(status, message);
-        if status == 413 {
+        if status == 413 || status == 503 {
             // The client may still be sending. Close, so the next request is not
             // read from the middle of the body we refused.
             response
                 .headers_mut()
                 .insert(header::CONNECTION, HeaderValue::from_static("close"));
+        }
+        if status == 503 {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
         }
         response
     }
@@ -381,26 +480,81 @@ impl State {
             *response.status_mut() = StatusCode::OK;
             return response;
         }
-        if let Some(token) = &self.token {
-            if !token_matches(parts.headers.get(CAPABILITY_HEADER), token) {
-                return self.reject(&ctx, 403, "invalid router capability");
-            }
+
+        // R93. Who is asking, decided before anything of the request is read. For a router
+        // whose every request is Kenari's (`Capability`, `StandIn`) a caller that fails
+        // here learns nothing and costs nothing, and nothing it sent goes upstream. For a
+        // router with a native upstream that checks Kenari requests only
+        // (`Kenari*`), the route is not known until the body has been read, so the verdict
+        // is kept and applied once it is.
+        let authenticated = self.authenticates(&parts.headers);
+        if matches!(self.mode, CallerAuth::Capability | CallerAuth::StandIn) && !authenticated {
+            return self.refuse_caller(&ctx);
         }
 
-        let raw = match self.read_body(&parts.headers, body).await {
+        // Grok Build's `GET /v1/api-key` probe, on a router whose every slot is Kenari's. It
+        // names no model, so the planner would send it to the native upstream. An
+        // authenticated caller is told 200 here, with nothing of the account in it; any
+        // other caller is refused like a Kenari request would be. Neither is forwarded,
+        // and the key is never involved.
+        if self.planner.hooks.answers_api_key_probe()
+            && path_only == "/v1/api-key"
+            && parts.method == Method::GET
+        {
+            if !authenticated {
+                return self.refuse_caller(&ctx);
+            }
+            self.trace(&ctx, "local", 200, json!({}));
+            let mut response = Response::new(full(Bytes::from_static(b"{}\n")));
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            return response;
+        }
+
+        // R96, R103: a router with no native upstream sends everything to the gateway, so an
+        // account path can be refused before the body is read. The path checked is the one
+        // the gateway would be asked for, its base path included.
+        if self.native.is_none() && self.kenari.requests_account_path(&ctx.path) {
+            return self.reject(&ctx, 403, ACCOUNT_REFUSAL);
+        }
+
+        // R95. Taken from the aggregate budget while the body is read, given back when this
+        // request is done with it.
+        let mut reservation = self.budget.reservation();
+        let raw = match self.read_body(&parts.headers, body, &mut reservation).await {
             Ok(raw) => raw,
-            Err(Reject { status, message }) => return self.reject(&ctx, status, &message),
+            Err(Reject { status, message }) => {
+                return if status != 413 && status != 503 && !authenticated {
+                    self.refuse_caller(&ctx)
+                } else {
+                    self.reject(&ctx, status, &message)
+                }
+            }
         };
         ctx.req_bytes = raw.len();
 
-        let forward = match self
-            .plan(&parts.method, &ctx.path, &parts.headers, raw)
-            .await
-        {
+        // The reservation goes with the body into planning (R104), and comes back with the
+        // plan; held for the rest of the request, which still holds the payload.
+        let (planned, reservation) = self
+            .plan(&parts.method, &ctx.path, &parts.headers, raw, reservation)
+            .await;
+        let _reservation = reservation;
+        let forward = match planned {
             Ok(forward) => forward,
+            // An unauthenticated caller is not told which models exist, or whether the
+            // router has a key: the same refusal whatever the planner thought.
+            Err(_) if !authenticated => return self.refuse_caller(&ctx),
             Err(Reject { status, message }) => return self.reject(&ctx, status, &message),
         };
         ctx.model = forward.model.clone();
+        if forward.kenari && !authenticated {
+            return self.refuse_caller(&ctx);
+        }
+        if forward.kenari && self.kenari.requests_account_path(&ctx.path) {
+            return self.reject(&ctx, 403, ACCOUNT_REFUSAL);
+        }
         if !forward.kenari && self.kenari_credential_on_native_route(&parts.headers) {
             return self.reject(&ctx, 401, &self.native_credential_refusal());
         }
@@ -425,6 +579,10 @@ impl State {
                     headers.insert(header::AUTHORIZATION, value);
                 }
             }
+            // R97: the attribution is the router's. `insert` drops every value the harness
+            // sent under that name, so a repository config that makes a harness send
+            // `X-Kenari-Client` cannot choose what Kenari sees, and the header is never
+            // doubled.
             for (name, value) in &self.attribution {
                 headers.insert(name.clone(), value.clone());
             }
@@ -442,7 +600,7 @@ impl State {
         let upstream = match self.client.request(upstream_req).await {
             Ok(response) => response,
             Err(error) => {
-                let detail = format!("{error}");
+                let detail = error_chain(&error);
                 self.trace(
                     &ctx,
                     route,
@@ -490,50 +648,126 @@ impl State {
         response
     }
 
-    async fn read_body(&self, headers: &HeaderMap, body: Incoming) -> Result<Bytes, Reject> {
+    /// Whether the request carries what this router's mode wants of a caller (R93).
+    /// `None` wants nothing. The capability header is compared in constant time, and so is
+    /// the stand-in, in each of the four headers it is accepted in.
+    fn authenticates(&self, headers: &HeaderMap) -> bool {
+        match self.mode {
+            CallerAuth::None => true,
+            CallerAuth::Capability | CallerAuth::KenariCapability => self
+                .token
+                .as_deref()
+                .is_some_and(|token| token_matches(headers.get(CAPABILITY_HEADER), token)),
+            CallerAuth::StandIn | CallerAuth::KenariStandIn => self
+                .stand_in
+                .as_deref()
+                .is_some_and(|stand_in| presents_stand_in(headers, stand_in)),
+        }
+    }
+
+    /// The answer to a caller that did not authenticate: nothing about what it presented.
+    fn refuse_caller(&self, ctx: &Ctx) -> Response<RespBody> {
+        match self.mode {
+            CallerAuth::Capability | CallerAuth::KenariCapability => {
+                self.reject(ctx, 403, "invalid router capability")
+            }
+            _ => self.reject(
+                ctx,
+                401,
+                "This request did not carry the credential kenari gave the tool for this run, so it was not forwarded. Start the tool with kenari (kenari run <harness>)",
+            ),
+        }
+    }
+
+    /// The request body, counted against the aggregate budget (R95): a declared length is
+    /// taken up front, a body without one as each piece arrives. Either way a request that
+    /// would pass the budget is answered 503 and the rest of its body is not read.
+    async fn read_body(
+        &self,
+        headers: &HeaderMap,
+        mut body: Incoming,
+        reservation: &mut Reservation,
+    ) -> Result<Bytes, Reject> {
+        let too_large = || Reject {
+            status: 413,
+            message: "request body too large".into(),
+        };
+        let busy = || {
+            Reject {
+            status: 503,
+            message: "The kenari router is holding as much request data as it allows. Try again in a moment".into(),
+        }
+        };
         let declared = headers
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse::<u64>().ok());
         if declared.is_some_and(|len| len > self.body_limit as u64) {
-            return Err(Reject {
-                status: 413,
-                message: "request body too large".into(),
-            });
+            return Err(too_large());
         }
-        match Limited::new(body, self.body_limit).collect().await {
-            Ok(collected) => Ok(collected.to_bytes()),
-            Err(error) if error.downcast_ref::<LengthLimitError>().is_some() => Err(Reject {
-                status: 413,
-                message: "request body too large".into(),
-            }),
-            Err(_) => Err(Reject {
-                status: 400,
-                message: "invalid request body".into(),
-            }),
+        if let Some(len) = declared {
+            if !reservation.grow(len as usize) {
+                return Err(busy());
+            }
         }
+        let mut buffered: Vec<u8> = Vec::new();
+        while let Some(frame) = body.frame().await {
+            let Ok(frame) = frame else {
+                return Err(Reject {
+                    status: 400,
+                    message: "invalid request body".into(),
+                });
+            };
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            if buffered.len() + data.len() > self.body_limit {
+                return Err(too_large());
+            }
+            // A declared length was taken whole; a body without one is taken piece by piece.
+            if declared.is_none() && !reservation.grow(data.len()) {
+                return Err(busy());
+            }
+            buffered.extend_from_slice(&data);
+        }
+        Ok(Bytes::from(buffered))
     }
 
-    async fn plan(
+    /// Plan a request. A large body is planned on a blocking thread, which owns the body
+    /// until it is done with it; the reservation that counts the body moves there with it
+    /// (R104), so a request dropped meanwhile (the client went away) cannot give the bytes
+    /// back to the budget before the thread has dropped them. The reservation is returned
+    /// with the plan, for the request to hold while it still holds the payload.
+    pub(crate) async fn plan(
         &self,
         method: &Method,
         path: &str,
         headers: &HeaderMap,
         raw: Bytes,
-    ) -> Result<Forward, Reject> {
+        reservation: Reservation,
+    ) -> (Result<Forward, Reject>, Reservation) {
         if raw.len() < BLOCKING_PLAN_BYTES {
-            return self.planner.plan(method, path, headers, raw);
+            return (self.planner.plan(method, path, headers, raw), reservation);
         }
         let planner = Arc::clone(&self.planner);
         let (method, path, headers) = (method.clone(), path.to_string(), headers.clone());
-        tokio::task::spawn_blocking(move || planner.plan(&method, &path, &headers, raw))
-            .await
-            .unwrap_or_else(|_| {
+        // The result comes first in the pair so that, if nobody is left to receive it, it
+        // (the payload that may be the body itself) is dropped before the reservation.
+        let planned = tokio::task::spawn_blocking(move || {
+            (planner.plan(&method, &path, &headers, raw), reservation)
+        })
+        .await;
+        match planned {
+            Ok(pair) => pair,
+            // The thread panicked: its reservation went with it, and the body.
+            Err(_) => (
                 Err(Reject {
                     status: 500,
                     message: "router failed to read the request".into(),
-                })
-            })
+                }),
+                self.budget.reservation(),
+            ),
+        }
     }
 
     /// Observe only. The gateway owns clamping and stripping and has a tested matrix

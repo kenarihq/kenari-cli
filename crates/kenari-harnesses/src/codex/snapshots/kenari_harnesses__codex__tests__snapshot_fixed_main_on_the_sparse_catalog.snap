@@ -53,6 +53,14 @@ expression: "launch(&w, &[\"exec\", \"hi\"])"
     },
     {
       "kind": "lit",
+      "value": "model_providers.kenari_router.env_http_headers={ \"x-kenari-capability\" = \"KENARI_KEY_0123456789ABCDEF\" }"
+    },
+    {
+      "kind": "lit",
+      "value": "-c"
+    },
+    {
+      "kind": "lit",
       "value": "model_providers.kenari_router.wire_api=\"responses\""
     },
     {
@@ -125,7 +133,14 @@ expression: "launch(&w, &[\"exec\", \"hi\"])"
       "value": "hi"
     }
   ],
-  "env_set": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "router-token"
+      }
+    ]
+  ],
   "env_remove": [],
   "temp_files": [
     {
@@ -154,7 +169,7 @@ expression: "launch(&w, &[\"exec\", \"hi\"])"
         }
       }
     },
-    "capability_token": false,
+    "caller_auth": "kenari-capability",
     "trace": false
   },
   "notices": [

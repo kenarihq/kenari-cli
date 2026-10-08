@@ -193,3 +193,47 @@ Not exercised here: a lock whose holder died (`stale` handling), which the unit 
 - Interactive (TUI) mode under the shadow home. Only `-p` was run.
 - The real gateway (these runs are against `kenari-fakegw`): that it takes `developer`-free system messages and the effort values as sent, and that `supportsStore: false` and `supportsDeveloperRole: false` are what it wants (they are the safe side for a multi-vendor gateway).
 - Pi 1.0.x releases other than 1.0.4.
+
+## R90: the harness never holds the Kenari key (2026-10-08, branch `r90/smoke-a`, base `r90/harnesses` `315f494`)
+
+Real Pi 1.0.4 run once through `kenari` against `kenari-fakegw`, to show what R90 promises (`docs/r90-key-boundary.md`): the harness holds only a per-launch stand-in and talks only to kenari's router on `127.0.0.1`, which attaches the real key. Driver: [`r90-smoke-a.sh`](r90-smoke-a.sh) (the process watcher is [`spy/r90-watch.py`](spy/r90-watch.py)). Install and scratch space on disk under `/root/wt/r90-sa-smoke` (never `/tmp`), deleted afterwards; fake gateway copied to a unique name.
+
+Command (fake `HOME`, `KENARI_HOME`, `KENARI_BASE_URL` = the fake gateway, file credential store, a fake `kn-` key from `kenari login --api-key`):
+
+```sh
+kenari run pi --model glm-5-2 -- -p ping --no-session
+```
+
+**What the gateway recorded** (credentials are masked by `kenari-fakegw`; the stand-in is `kenari-router-...`, not `kn-` shaped, so `kn-****` can only be the real key that the router attached):
+
+```
+POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 pi/1.0.4'
+```
+
+**What the harness held while it ran.** `r90-watch.py` polled `/proc/<pid>/environ` and `/proc/<pid>/cmdline` of every descendant of the `kenari` process every 10 ms, and read every file under kenari's run directory. Values are never printed, only whether the key (or its hex part) occurs in them:
+
+| pid | process | role | env vars | stand-in-shaped values | key in env or argv |
+|---|---|---|---|---|---|
+| 3868906 | kenari | kenari itself | 59 | none | no |
+| 3868910 | node | version probe (kenari's detection, runs before the plan is built) | 59 | none | no |
+| 3868925 | node | the harness | 61 | `KENARI_KEY_91195DB9F0D8D5A3` (62 chars) | no |
+
+Run directory files seen while it ran (4; 0 hold the stand-in, **0 hold the key**):
+
+- `3868906-8af47f7680f04b67.lock` (644, 0 B)
+- `shadow-home/auth.json` (600, 3 B)
+- `shadow-home/models-store.json` (600, 2 B)
+- `shadow-home/models.json` (600, 28543 B)
+
+After the run: `grep -rlaF <key>` and `grep -rlaF <hex part of the key>` over the whole scratch world (fake `HOME`, XDG directories, the work directory, the gateway output) found nothing; the only file with the key is kenari's own credential store (the login). The run directory was empty after exit.
+
+**Routes** (same harness, three models; every run: exit 0, every POST `200` with `kn-****` and exactly one `X-Kenari-Client`, no process but kenari held the key, no run-dir file held it):
+
+| Route | Last gateway POST | Result |
+|---|---|---|
+| Chat | `POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 pi/1.0.4'` | PASS |
+| Messages | `POST /v1/messages 200 model=claude-fable-5 authorization=kn-**** x-kenari-client='kenari/0.1.0 pi/1.0.4'` | PASS |
+| Responses | `POST /v1/responses 200 model=resp-only-1 authorization=kn-**** x-kenari-client='kenari/0.1.0 pi/1.0.4'` | PASS |
+| Chat, key also exported in kenari's shell | `POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 pi/1.0.4'` | PASS |
+
+The shadow `auth.json` is 3 bytes (`{}`): Pi has no credential on disk, the `models.json` provider reads `$VAR` and its `baseUrl` is the router.

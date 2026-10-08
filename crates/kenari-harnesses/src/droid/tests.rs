@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use kenari_core::endpoint::Gateway;
 use kenari_core::{Effort, Preset};
 use kenari_plan::{Arg, Depth, Harness, LaunchCx, NoticeLevel, Program};
 use serde_json::{json, Value};
@@ -84,16 +85,25 @@ fn detection_finds_the_binary_and_the_version_and_reads_nothing_else() {
 }
 
 #[test]
-fn the_tested_range_is_the_release_the_module_ran_against_and_stops_below_the_next_minor() {
+fn the_tested_range_is_the_releases_the_module_ran_against_and_stops_below_the_next_minor() {
     let range = Droid.tested().expect("a range");
     assert!(range.matches(&"0.235.0".parse().unwrap()));
     assert!(range.matches(&"0.235.9".parse().unwrap()));
-    assert!(!range.matches(&"0.236.0".parse().unwrap()));
+    // R100: 0.236.0 was smoked (docs/smoke/droid.md, R90 section) and is inside.
+    assert!(range.matches(&"0.236.0".parse().unwrap()));
+    assert!(range.matches(&"0.236.9".parse().unwrap()));
+    assert!(!range.matches(&"0.237.0".parse().unwrap()));
     assert!(!range.matches(&"0.234.9".parse().unwrap()));
-    // Env for the key, Flags for `--settings`, Overlay for the settings file (R68).
+    // Env for the stand-in, Flags for `--settings`, Overlay for the settings file (R68),
+    // Router for the key (R90).
     assert_eq!(
         Droid.strategies(None),
-        [Strategy::Env, Strategy::Flags, Strategy::Overlay]
+        [
+            Strategy::Env,
+            Strategy::Flags,
+            Strategy::Overlay,
+            Strategy::Router
+        ]
     );
 }
 
@@ -118,7 +128,7 @@ fn the_plan_starts_droid_with_a_settings_file_before_the_users_words() {
     assert!(matches!(plan.args[1], Arg::TempPath(_)));
     assert_eq!(plan.temp_files.len(), 1);
     assert_eq!(plan.temp_files[0].name, "settings.json");
-    assert!(plan.shadows.is_empty() && plan.router.is_none());
+    assert!(plan.shadows.is_empty() && plan.router.is_some());
     assert!(plan.env_remove.is_empty());
 }
 
@@ -133,7 +143,7 @@ fn the_plan_uses_a_detected_binary_path() {
 }
 
 #[test]
-fn the_key_is_only_ever_an_environment_reference() {
+fn the_credential_is_only_ever_an_environment_reference_to_the_stand_in() {
     for name in ["rich", "live"] {
         let w = with_model(
             name,
@@ -146,7 +156,7 @@ fn the_key_is_only_ever_an_environment_reference() {
         let plan = launch(&w, &[]);
         assert_key_discipline(&plan);
         let env = w.resolved_env(&plan);
-        assert_eq!(env[TEST_KEY_ENV], render_env(&EnvValue::Key));
+        assert_eq!(env[TEST_KEY_ENV], render_env(&EnvValue::StandIn));
         assert!(!env.contains_key("KENARI_API_KEY"));
         for model in models(&plan) {
             assert_eq!(model["apiKey"], format!("${{{TEST_KEY_ENV}}}"));
@@ -239,17 +249,6 @@ fn the_preset_decides_which_models_are_listed() {
 
 // ---- the renderer, cell by cell ----
 
-fn gateway() -> Gateway {
-    Gateway::default_gateway()
-}
-
-fn headers() -> Vec<(String, String)> {
-    vec![(
-        "X-Kenari-Client".into(),
-        "kenari/0.1.0 droid/0.235.0".into(),
-    )]
-}
-
 #[test]
 fn each_protocol_gets_droids_provider_and_the_base_url_droid_appends_its_path_to() {
     let m = spec(json!({"id": "m", "endpoints": ["chat"]}));
@@ -257,30 +256,41 @@ fn each_protocol_gets_droids_provider_and_the_base_url_droid_appends_its_path_to
         (
             Protocol::AnthropicMessages,
             "anthropic",
-            "https://kenari.id",
+            "{{kenari:router-url}}",
         ),
-        (Protocol::OpenAiResponses, "openai", "https://kenari.id/v1"),
+        (
+            Protocol::OpenAiResponses,
+            "openai",
+            "{{kenari:router-url}}/v1",
+        ),
         (
             Protocol::OpenAiChat,
             "generic-chat-completion-api",
-            "https://kenari.id/v1",
+            "{{kenari:router-url}}/v1",
         ),
     ] {
-        let v = render_custom_model(&gateway(), &m, protocol, &[], TEST_KEY_ENV);
+        let v = render_custom_model(&m, protocol, TEST_KEY_ENV);
         assert_eq!(v["provider"], provider, "{protocol:?}");
         assert_eq!(v["baseUrl"], url, "{protocol:?}");
     }
 }
 
 #[test]
-fn a_local_gateway_origin_is_used_for_every_protocol() {
-    // KENARI_BASE_URL reaches every harness through the gateway, never a literal.
-    let local = Gateway::parse("http://127.0.0.1:8123", true).unwrap();
-    let m = spec(json!({"id": "m"}));
-    let v = render_custom_model(&local, &m, Protocol::AnthropicMessages, &[], TEST_KEY_ENV);
-    assert_eq!(v["baseUrl"], "http://127.0.0.1:8123");
-    let v = render_custom_model(&local, &m, Protocol::OpenAiChat, &[], TEST_KEY_ENV);
-    assert_eq!(v["baseUrl"], "http://127.0.0.1:8123/v1");
+fn a_local_gateway_is_the_routers_and_no_model_names_it() {
+    // KENARI_BASE_URL reaches every harness through the router (R90): the file names only
+    // the router, whatever the gateway is.
+    let mut w = with_model("rich", "claude-fable-5");
+    w.gateway = kenari_core::endpoint::Gateway::parse("http://127.0.0.1:8123", true).unwrap();
+    let plan = launch(&w, &[]);
+    for model in models(&plan) {
+        let url = model["baseUrl"].as_str().unwrap();
+        assert!(url.starts_with("{{kenari:router-url}}"), "{url}");
+        assert!(!url.contains("8123"), "{url}");
+    }
+    assert_eq!(
+        plan.router.as_ref().unwrap().kenari_base,
+        "http://127.0.0.1:8123"
+    );
 }
 
 #[test]
@@ -288,8 +298,7 @@ fn the_display_name_is_prefixed_and_falls_back_to_the_id() {
     let named = spec(json!({"id": "m", "name": "Model M"}));
     let bare = spec(json!({"id": "m"}));
     let name = |s: &ModelSpec| {
-        render_custom_model(&gateway(), s, Protocol::OpenAiChat, &[], TEST_KEY_ENV)["displayName"]
-            .clone()
+        render_custom_model(s, Protocol::OpenAiChat, TEST_KEY_ENV)["displayName"].clone()
     };
     assert_eq!(name(&named), "Kenari Model M");
     assert_eq!(name(&bare), "Kenari m");
@@ -299,8 +308,7 @@ fn the_display_name_is_prefixed_and_falls_back_to_the_id() {
 fn max_output_is_written_only_when_published() {
     let with = spec(json!({"id": "m", "max_output_tokens": 64000}));
     let without = spec(json!({"id": "m"}));
-    let render =
-        |s: &ModelSpec| render_custom_model(&gateway(), s, Protocol::OpenAiChat, &[], TEST_KEY_ENV);
+    let render = |s: &ModelSpec| render_custom_model(s, Protocol::OpenAiChat, TEST_KEY_ENV);
     assert_eq!(render(&with)["maxOutputTokens"], 64000);
     assert!(render(&without).get("maxOutputTokens").is_none());
 }
@@ -309,10 +317,8 @@ fn max_output_is_written_only_when_published() {
 fn image_support_is_switched_off_only_by_a_published_list_without_it() {
     let render = |input: Value| {
         render_custom_model(
-            &gateway(),
             &spec(json!({"id": "m", "modalities": {"input": input}})),
             Protocol::OpenAiChat,
-            &[],
             TEST_KEY_ENV,
         )
     };
@@ -325,52 +331,39 @@ fn image_support_is_switched_off_only_by_a_published_list_without_it() {
     assert_eq!(render(json!(["text"]))["noImageSupport"], true);
 }
 
+// R90 item 3: the router adds `X-Kenari-Client` (the CLI hands it
+// `attribution_headers("droid", ..)`, with the detected version), so no model carries
+// `extraHeaders`, on or off.
 #[test]
-fn attribution_becomes_extra_headers_and_is_absent_when_off() {
+fn the_router_adds_attribution_so_no_model_carries_extra_headers() {
     let m = spec(json!({"id": "m"}));
-    let on = render_custom_model(
-        &gateway(),
-        &m,
-        Protocol::OpenAiChat,
-        &headers(),
-        TEST_KEY_ENV,
-    );
-    assert_eq!(
-        on["extraHeaders"],
-        json!({"X-Kenari-Client": "kenari/0.1.0 droid/0.235.0"})
-    );
-    let off = render_custom_model(&gateway(), &m, Protocol::OpenAiChat, &[], TEST_KEY_ENV);
-    assert!(off.get("extraHeaders").is_none());
+    assert!(render_custom_model(&m, Protocol::OpenAiChat, TEST_KEY_ENV)
+        .get("extraHeaders")
+        .is_none());
 
-    let w = with_model("rich", "claude-fable-5");
-    let plan = Droid
-        .launch(&LaunchCx {
-            shared: SharedCx {
-                attribution: false,
-                ..w.shared()
-            },
-            detection: &w.detection,
-            args: &[],
-            trace: false,
-        })
-        .unwrap();
-    assert!(models(&plan)
-        .iter()
-        .all(|m| m.get("extraHeaders").is_none()));
-    let w = with_model("rich", "claude-fable-5");
-    let plan = launch(&w, &[]);
-    assert!(models(&plan)
-        .iter()
-        .all(|m| m["extraHeaders"]["X-Kenari-Client"] == "kenari/0.1.0 droid"));
-}
-
-#[test]
-fn the_attribution_header_names_the_detected_version() {
     let mut w = with_model("rich", "claude-fable-5");
     w.detection.version = Some("0.235.1".parse().unwrap());
-    let plan = launch(&w, &[]);
+    for attribution in [true, false] {
+        let plan = Droid
+            .launch(&LaunchCx {
+                shared: SharedCx {
+                    attribution,
+                    ..w.shared()
+                },
+                detection: &w.detection,
+                args: &[],
+                trace: false,
+            })
+            .unwrap();
+        assert!(models(&plan)
+            .iter()
+            .all(|m| m.get("extraHeaders").is_none()));
+        assert!(!serde_json::to_string(&plan)
+            .unwrap()
+            .contains("X-Kenari-Client"));
+    }
     assert_eq!(
-        models(&plan)[0]["extraHeaders"]["X-Kenari-Client"],
+        w.shared().attribution_headers("droid", &w.detection)[0].1,
         "kenari/0.1.0 droid/0.235.1"
     );
 }
@@ -412,7 +405,7 @@ fn a_chat_model_that_published_no_protocols_is_chat_and_one_without_a_chat_endpo
     assert_eq!(m.len(), 1);
     for e in &m {
         assert_eq!(e["provider"], "generic-chat-completion-api");
-        assert_eq!(e["baseUrl"], "https://kenari.id/v1");
+        assert_eq!(e["baseUrl"], "{{kenari:router-url}}/v1");
         assert!(e.get("maxOutputTokens").is_none() && e.get("noImageSupport").is_none());
     }
 }

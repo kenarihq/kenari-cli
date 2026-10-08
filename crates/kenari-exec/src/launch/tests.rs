@@ -14,6 +14,8 @@ use kenari_core::paths::Os;
 use kenari_plan::{NoticeLevel, ShadowContent, ShadowFile, ShadowId, ShadowSpec};
 use std::sync::{Mutex, MutexGuard};
 
+mod key_boundary;
+mod review_round;
 mod router;
 
 /// A launch registers process-wide signal handlers, and the signal tests send
@@ -33,6 +35,7 @@ struct Sandbox {
     state: PathBuf,
     env: Env,
     exclude: Vec<PathBuf>,
+    protected: Protected,
 }
 
 impl Sandbox {
@@ -54,6 +57,7 @@ impl Sandbox {
             state,
             env,
             exclude: Vec::new(),
+            protected: Protected::none(),
         }
     }
 
@@ -67,6 +71,7 @@ impl Sandbox {
             state: &self.state,
             router: RouterInputs::default(),
             exclude: &self.exclude,
+            protected: &self.protected,
         }
     }
 
@@ -74,7 +79,16 @@ impl Sandbox {
         self.dir.path().join(name)
     }
 
+    /// Runs `plan`; a plan with no router gets an inert one, because the key boundary
+    /// (R90) refuses a launch without a router and these tests are about everything else.
     fn run(&self, plan: LaunchPlan, key: Option<&str>) -> (Result<i32>, String) {
+        let mut diag = Vec::new();
+        let result = launch_with(&with_inert_router(plan), key, &self.host(), &mut diag);
+        (result, String::from_utf8(diag).unwrap())
+    }
+
+    /// [`Sandbox::run`] exactly as given: no router is added.
+    fn run_as_is(&self, plan: LaunchPlan, key: Option<&str>) -> (Result<i32>, String) {
         let mut diag = Vec::new();
         let result = launch_with(&plan, key, &self.host(), &mut diag);
         (result, String::from_utf8(diag).unwrap())
@@ -90,7 +104,7 @@ impl Sandbox {
         let mut host = self.host();
         host.router = router;
         let mut diag = Vec::new();
-        let result = launch_with(&plan, key, &host, &mut diag);
+        let result = launch_with(&with_inert_router(plan), key, &host, &mut diag);
         (result, String::from_utf8(diag).unwrap())
     }
 
@@ -108,6 +122,21 @@ impl Sandbox {
             Err(_) => Vec::new(),
         }
     }
+}
+
+/// A router that nothing talks to: `plan` as it is when it has one.
+fn with_inert_router(mut plan: LaunchPlan) -> LaunchPlan {
+    if plan.router.is_none() {
+        plan.router = Some(kenari_plan::RouterSpec {
+            native_base: None,
+            kenari_base: "http://127.0.0.1:9".to_string(),
+            hooks: "passthrough",
+            hooks_config: serde_json::Value::Null,
+            caller_auth: kenari_plan::CallerAuth::None,
+            trace: false,
+        });
+    }
+    plan
 }
 
 fn sh(script: &str) -> LaunchPlan {
@@ -307,49 +336,6 @@ fn the_named_variable_is_dropped_even_when_no_key_is_known() {
     assert_eq!(fs::read_to_string(&out).unwrap(), "named=[]\n");
 }
 
-#[cfg(unix)]
-#[test]
-fn an_explicit_key_value_still_reaches_the_harness() {
-    let _guard = serial();
-    let mut sb = Sandbox::new();
-    sb.env
-        .insert("KENARI_API_KEY".into(), "kn-ambient123456789".into());
-    let out = sb.path("env.out");
-    let plan = sh(&format!(
-        "echo \"legacy=[$KENARI_API_KEY] launch=[$KENARI_KEY_0123456789ABCDEF]\" > {}",
-        out.display()
-    ))
-    .env("KENARI_KEY_0123456789ABCDEF", EnvValue::Key);
-    assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
-    assert_eq!(
-        fs::read_to_string(&out).unwrap(),
-        "legacy=[] launch=[kn-ambient123456789]\n"
-    );
-}
-
-// R81: a reference a user wrote to `KENARI_API_KEY` (`${KENARI_API_KEY}`, `{env:..}`,
-// `key_env: ..`) must resolve to nothing, so the executor removes the name from the child
-// environment whatever the plan did, including a plan that assigns the key to it.
-#[cfg(unix)]
-#[test]
-fn the_legacy_key_name_is_removed_even_when_the_plan_assigns_it() {
-    let _guard = serial();
-    let sb = Sandbox::new();
-    let out = sb.path("env.out");
-    let plan = sh(&format!(
-        "echo \"legacy=[$KENARI_API_KEY] via_value=[$VIA_VALUE] launch=[$KENARI_KEY_0123456789ABCDEF]\" > {}",
-        out.display()
-    ))
-    .env("KENARI_API_KEY", EnvValue::Key)
-    .env_lit("KENARI_API_KEY", "kn-literal-copy123456")
-    .env("KENARI_KEY_0123456789ABCDEF", EnvValue::Key);
-    assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
-    assert_eq!(
-        fs::read_to_string(&out).unwrap(),
-        "legacy=[] via_value=[] launch=[kn-ambient123456789]\n"
-    );
-}
-
 // R81: a per-launch name left in kenari's own environment (a nested `kenari` run inside a
 // harness) is not handed on to the next harness, whatever it holds.
 #[cfg(unix)]
@@ -369,53 +355,6 @@ fn a_stale_launch_key_name_is_not_inherited() {
     ));
     assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
     assert_eq!(fs::read_to_string(&out).unwrap(), "stale=[] other=[kept]\n");
-}
-
-#[cfg(unix)]
-#[test]
-fn the_key_stand_in_and_paths_resolve_into_the_env() {
-    let _guard = serial();
-    let sb = Sandbox::new();
-    let out = sb.path("env.out");
-    let plan = sh(&format!(
-        "printf '%s\\n' \"$K\" \"$S1\" \"$S2\" \"$T\" \"$H\" > {}",
-        out.display()
-    ))
-    .env("K", EnvValue::Key)
-    .env("S1", EnvValue::StandIn)
-    .env("S2", EnvValue::StandIn)
-    .env("T", EnvValue::TempPath(TempId("cfg")))
-    .env("H", EnvValue::ShadowPath(ShadowId("home")))
-    .temp(
-        TempId("cfg"),
-        "cfg.json",
-        "{\"key\":\"{{kenari:api-key}}\"}",
-        1,
-    );
-    let mut plan = plan;
-    plan.shadows.push(ShadowSpec {
-        id: ShadowId("home"),
-        real: sb.path("nohome"),
-        files: vec![],
-    });
-    plan.args.push(Arg::TempPath(TempId("cfg")));
-    plan.args.push(Arg::ShadowPath(ShadowId("home")));
-    assert_eq!(sb.run_ok(plan, Some("kn-test-key")), 0);
-    let text = fs::read_to_string(&out).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "kn-test-key");
-    // 48 hex characters after the prefix, never the key, one per launch.
-    let hex = lines[1].strip_prefix("kenari-router-").unwrap();
-    assert_eq!(hex.len(), 48);
-    assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_ne!(lines[1], "kn-test-key");
-    assert_eq!(lines[1], lines[2], "two uses in one launch agree");
-    assert!(
-        lines[3].ends_with("/cfg.json") && lines[3].contains(&std::process::id().to_string()),
-        "{}",
-        lines[3]
-    );
-    assert!(lines[4].ends_with("/shadow-home"), "{}", lines[4]);
 }
 
 #[cfg(unix)]
@@ -456,28 +395,6 @@ fn args_reach_the_harness_untouched_in_order() {
 }
 
 // ---- temp files and the run dir ----
-
-#[cfg(unix)]
-#[test]
-fn temp_files_are_private_substituted_and_gone_after_exit() {
-    use std::os::unix::fs::PermissionsExt;
-    let _guard = serial();
-    let sb = Sandbox::new();
-    let out = sb.path("report");
-    let plan = sh(&format!(
-        "d=\"$(dirname \"$CFG\")\"; printf '%s\\n%s\\n%s\\n' \"$(cat \"$CFG\")\" \"$(ls -ld \"$CFG\" | cut -c1-10)\" \"$(ls -ld \"$d\" | cut -c1-10)\" > {}",
-        out.display()
-    ))
-    .env("CFG", EnvValue::TempPath(TempId("cfg")))
-    .temp(TempId("cfg"), "settings.json", "{\"apiKey\":\"{{kenari:api-key}}\"}", 1);
-    assert_eq!(sb.run_ok(plan, Some("kn-secret")), 0);
-    assert_eq!(
-        fs::read_to_string(&out).unwrap(),
-        "{\"apiKey\":\"kn-secret\"}\n-rw-------\ndrwx------\n"
-    );
-    assert!(sb.leftovers().is_empty(), "{:?}", sb.leftovers());
-    let _ = fs::metadata(&sb.runtime).unwrap().permissions().mode();
-}
 
 #[cfg(unix)]
 #[test]
@@ -635,10 +552,6 @@ fn a_command_line_that_carries_the_key_or_anything_key_shaped_is_refused_before_
         ),
         (sh(&touch).arg(format!("--api-key={plain_key}")), plain_key),
         (
-            sh(&touch).arg(kenari_plan::KEY_PLACEHOLDER),
-            kenari_plan::KEY_PLACEHOLDER,
-        ),
-        (
             {
                 let mut plan = sh(&touch);
                 plan.args.push(Arg::Concat(vec![
@@ -686,7 +599,8 @@ fn ordinary_arguments_and_key_shaped_environment_values_are_not_mistaken_for_a_k
     let mut plan = sh(&format!("echo \"$0 $1 $2\" > {}", out.display()))
         .arg("--model=kn-x")
         .arg("kn-short")
-        .env("KENARI_API_KEY", EnvValue::Key);
+        // Key-shaped, and not the current key (a plan value holding that is refused, R92).
+        .env_lit("KENARI_API_KEY", "kn-someotherkey1234567890");
     plan.args.push(Arg::Concat(vec![
         Part::Lit("a=".into()),
         Part::Lit("kn-".into()),
@@ -954,30 +868,6 @@ fn a_key_shaped_value_in_a_notice_is_redacted_on_the_diagnostic_stream() {
 
 // ---- refusals ----
 
-#[test]
-fn a_plan_that_uses_the_router_without_declaring_one_is_refused_before_anything_is_created() {
-    let sb = Sandbox::new();
-    let with_url = sh("exit 0").env("U", EnvValue::RouterUrl { suffix: "/v1" });
-    let with_token = sh("exit 0").env("T", EnvValue::RouterToken);
-    // Inside a composite value, in an argument or in the environment.
-    let in_env = sh("exit 0").env(
-        "H",
-        EnvValue::Concat(vec![Part::Lit("a: ".into()), Part::RouterToken]),
-    );
-    let mut in_arg = sh("exit 0");
-    in_arg.args.push(Arg::Concat(vec![
-        Part::Lit("base_url=".into()),
-        Part::RouterUrl { suffix: "" },
-    ]));
-    for plan in [with_url, with_token, in_env, in_arg] {
-        let (result, diag) = sb.run(plan, Some("kn-x"));
-        let err = result.unwrap_err().to_string();
-        assert!(err.contains("does not declare a router"), "{err}");
-        assert!(diag.is_empty());
-    }
-    assert!(!sb.runtime.exists());
-}
-
 // Codex's `-c model_catalog_json="<path>"` and Claude's `ANTHROPIC_CUSTOM_HEADERS` put a
 // path or a token inside a larger string, so an argument or a variable can be several
 // pieces. The path form is escaped for a TOML basic string: on Windows every
@@ -1026,6 +916,10 @@ fn a_toml_path_escapes_backslashes_and_quotes() {
         router: None,
         temp_paths: &BTreeMap::from([("p", PathBuf::from("C:\\Users\\a \"b\"\\m.json"))]),
         shadows: BTreeMap::new(),
+        fill: &Fill {
+            stand_in: "kenari-router-x",
+            router_url: None,
+        },
     };
     let toml = resolver.concat(&[Part::TempPathToml(TempId("p"))]).unwrap();
     assert_eq!(toml, "C:\\\\Users\\\\a \\\"b\\\"\\\\m.json");
@@ -1034,129 +928,6 @@ fn a_toml_path_escapes_backslashes_and_quotes() {
     assert!(resolver
         .concat(&[Part::TempPath(TempId("missing"))])
         .is_err());
-}
-
-#[test]
-fn a_plan_that_needs_the_key_without_one_asks_for_login() {
-    let sb = Sandbox::new();
-    let (result, _) = sb.run(sh("exit 0").env("K", EnvValue::Key), None);
-    assert!(matches!(result.unwrap_err(), Error::LoginRequired));
-    let (result, _) = sb.run(
-        sh("exit 0").temp(TempId("c"), "c", "{{kenari:api-key}}", 1),
-        None,
-    );
-    assert!(matches!(result.unwrap_err(), Error::LoginRequired));
-    assert!(sb.leftovers().is_empty());
-}
-
-// ---- R73(b): the key is substituted only where the plan declared a slot ----
-
-/// A plan whose temp file or replaced shadow file holds a different number of key
-/// placeholders than it declared, with a marker the harness would create. The launch
-/// must fail without creating the run directory and without starting anything.
-#[cfg(unix)]
-fn key_slot_mismatch(plan: LaunchPlan, marker: &Path, sb: &Sandbox, key: Option<&str>) -> String {
-    let (result, _) = sb.run(plan, key);
-    let err = result
-        .expect_err("a key-slot mismatch must refuse the launch")
-        .to_string();
-    assert!(!marker.exists(), "the harness started");
-    assert!(
-        !sb.runtime.exists(),
-        "the run directory was created: {:?}",
-        sb.leftovers()
-    );
-    err
-}
-
-#[cfg(unix)]
-#[test]
-fn a_temp_file_with_more_placeholders_than_declared_is_refused_before_the_run_dir_exists() {
-    let _guard = serial();
-    let sb = Sandbox::new();
-    let marker = sb.path("started");
-    let script = format!("touch {}", marker.display());
-    // The plan wrote one slot; text copied from a user's file brought a second.
-    let plan = sh(&script).temp(
-        TempId("cfg"),
-        "settings.json",
-        "{\"apiKey\":\"{{kenari:api-key}}\",\"name\":\"{{kenari:api-key}}\"}",
-        1,
-    );
-    let err = key_slot_mismatch(plan, &marker, &sb, Some("kn-secret"));
-    assert!(err.contains("settings.json"), "{err}");
-    assert!(err.contains('1') && err.contains('2'), "{err}");
-    assert!(!err.contains("kn-secret"), "{err}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_temp_file_that_declares_no_slot_refuses_a_placeholder_that_arrived_anyway() {
-    let _guard = serial();
-    let sb = Sandbox::new();
-    let marker = sb.path("started");
-    let script = format!("touch {}", marker.display());
-    let plan = sh(&script).temp(
-        TempId("cfg"),
-        "settings.json",
-        "{\"name\":\"{{kenari:api-key}}\"}",
-        0,
-    );
-    // With and without a key: the count is checked before the key is looked at.
-    key_slot_mismatch(plan.clone(), &marker, &sb, Some("kn-secret"));
-    key_slot_mismatch(plan, &marker, &sb, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_temp_file_with_fewer_placeholders_than_declared_is_refused_too() {
-    let _guard = serial();
-    let sb = Sandbox::new();
-    let marker = sb.path("started");
-    let script = format!("touch {}", marker.display());
-    let plan = sh(&script).temp(TempId("cfg"), "settings.json", "{}", 1);
-    key_slot_mismatch(plan, &marker, &sb, Some("kn-secret"));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_replaced_shadow_file_is_held_to_its_declared_slots_before_the_run_dir_exists() {
-    let _guard = serial();
-    let sb = Sandbox::new();
-    let marker = sb.path("started");
-    let script = format!("touch {}", marker.display());
-    let mut plan = sh(&script);
-    plan.shadows.push(ShadowSpec {
-        id: ShadowId("home"),
-        real: sb.path("nohome"),
-        files: vec![ShadowFile {
-            rel: "a.json".into(),
-            content: ShadowContent::Replace {
-                contents: "{{kenari:api-key}} {{kenari:api-key}}".into(),
-                key_slots: 1,
-            },
-        }],
-    });
-    let err = key_slot_mismatch(plan, &marker, &sb, Some("kn-secret"));
-    assert!(err.contains("a.json"), "{err}");
-}
-
-#[cfg(unix)]
-#[test]
-fn declared_slots_are_filled_and_nothing_else() {
-    let _guard = serial();
-    let sb = Sandbox::new();
-    let out = sb.path("seen");
-    let plan = sh(&format!("cat \"$CFG\" > {}", out.display()))
-        .env("CFG", EnvValue::TempPath(TempId("cfg")))
-        .temp(
-            TempId("cfg"),
-            "c",
-            "a={{kenari:api-key}};b={{kenari:api-key}}",
-            2,
-        );
-    assert_eq!(sb.run_ok(plan, Some("kn-secret")), 0);
-    assert_eq!(fs::read_to_string(&out).unwrap(), "a=kn-secret;b=kn-secret");
 }
 
 #[test]
@@ -1218,7 +989,7 @@ fn a_plan_with_a_dangling_reference_or_bad_temp_name_is_rejected() {
         ),
     ];
     for (plan, expect) in cases {
-        let (result, _) = sb.run(plan, Some("kn-x"));
+        let (result, _) = sb.run(plan, None);
         let err = result.unwrap_err().to_string();
         assert!(err.contains(expect), "{expect}: {err}");
     }
@@ -1440,8 +1211,9 @@ fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
             state: &state,
             router: RouterInputs::default(),
             exclude: &[],
+            protected: &Protected::none(),
         };
-        launch_with(&first, None, &host, &mut io::sink())
+        launch_with(&with_inert_router(first), None, &host, &mut io::sink())
     });
     wait_for(&ready);
     // The second launch sweeps while the first is mid-flight and must leave it alone.
@@ -1498,7 +1270,13 @@ fn launch_runs_under_paths_runtime_with_the_process_environment() {
     .env("F", EnvValue::TempPath(TempId("f")))
     .temp(TempId("f"), "f", "", 0);
     assert_eq!(
-        launch(&plan, None, &paths, &RouterInputs::default()).unwrap(),
+        launch(
+            &with_inert_router(plan),
+            None,
+            &paths,
+            &RouterInputs::default()
+        )
+        .unwrap(),
         4
     );
     let used = fs::read_to_string(&out).unwrap();

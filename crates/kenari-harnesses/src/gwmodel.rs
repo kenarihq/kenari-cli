@@ -34,7 +34,7 @@ use kenari_core::endpoint::Gateway;
 use kenari_core::model::{is_catalog_model_id, is_effort_level};
 use kenari_core::{Effort, Modality, ModelSpec, Protocol, UrlStyle};
 use kenari_plan::{Detection, Notice, NoticeLevel, PlanError, Probe, SharedCx, SMALL_OUTPUT};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::common::{notice, parse_version, unexpressed_effort};
 
@@ -132,20 +132,6 @@ pub(crate) fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).expect("a JSON value always serializes") + "\n"
 }
 
-/// The attribution headers as the JSON object every schema wants, `None` when there are
-/// none (attribution off).
-pub(crate) fn header_map(headers: &[(String, String)]) -> Option<Map<String, Value>> {
-    if headers.is_empty() {
-        return None;
-    }
-    Some(
-        headers
-            .iter()
-            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
-            .collect(),
-    )
-}
-
 /// The base-URL style the OpenAI-compatible clients and Anthropic's own SDK want:
 /// `/v1` for Chat and Responses (the client appends `/chat/completions` or
 /// `/responses`), the host root for Messages (the SDK appends `/v1/messages`).
@@ -156,9 +142,25 @@ pub(crate) fn url_style(protocol: Protocol) -> UrlStyle {
     }
 }
 
-/// `gateway.base_url` in the shared style.
+/// `gateway.base_url` in the shared style. For the guides, which describe the person's own
+/// manual setup against the gateway; a launch never writes a gateway URL (R90), see
+/// [`router_url`].
 pub(crate) fn base_url(gateway: &Gateway, protocol: Protocol) -> String {
     gateway.base_url(protocol, url_style(protocol))
+}
+
+/// The address a launch's config text carries for `protocol` in the shared style (R90):
+/// the router placeholder plus the suffix of [`url_style`], which the executor fills with
+/// `http://127.0.0.1:<port>` once the router is up. `router_url(p)` and
+/// `base_url(gateway, p)` differ only in the origin.
+pub(crate) fn router_url(protocol: Protocol) -> String {
+    router_url_in(protocol, url_style(protocol))
+}
+
+/// [`router_url`] in an explicit style, for the harnesses that do not use the shared one
+/// (every wire at `/v1` for OpenCode and Kilo, the origin for Goose).
+pub(crate) fn router_url_in(protocol: Protocol, style: UrlStyle) -> String {
+    kenari_plan::router_url_placeholder(protocol, style)
 }
 
 /// The model alias Kimi and Vibe select a model by: the id under a `kenari/` prefix, so
@@ -817,15 +819,27 @@ pub(crate) mod testing {
         value
     }
 
-    /// The key discipline of R1, R35 and DESIGN.md §8: the key is named in the plan by
-    /// `EnvValue::Key` once, on this launch's variable (`SharedCx::key_env`, R81, which is never
-    /// `KENARI_API_KEY`), and nowhere else; no literal in the
-    /// plan is key-shaped, and no file the plan writes holds a key or its placeholder.
+    /// The key discipline of R1, R35, R90 and DESIGN.md §8: the Kenari key is in the plan in
+    /// no form (`EnvValue::Key`, `KEY_PLACEHOLDER`, a declared key slot). What the harness
+    /// holds is the launch's stand-in, named by `EnvValue::StandIn` once, on this launch's
+    /// variable (`SharedCx::key_env`, R81, which is never `KENARI_API_KEY`), and the plan has
+    /// the router that holds the key. No literal in the plan is key-shaped, and no file the
+    /// plan writes holds a key or its placeholder.
     pub fn assert_key_discipline(plan: &LaunchPlan) {
+        assert!(
+            plan.env_set.iter().all(|(_, v)| *v != EnvValue::Key),
+            "a variable is set to the Kenari key: {:?}",
+            plan.env_set
+        );
+        assert!(plan.router.is_some(), "a launch without a router");
+        assert!(
+            plan.temp_files.iter().all(|f| f.key_slots == 0),
+            "a temp file declares a key slot"
+        );
         let keys: Vec<&str> = plan
             .env_set
             .iter()
-            .filter(|(_, v)| *v == EnvValue::Key)
+            .filter(|(_, v)| *v == EnvValue::StandIn)
             .map(|(n, _)| n.as_str())
             .collect();
         assert_eq!(keys, [crate::testkit::TEST_KEY_ENV], "{:?}", plan.env_set);

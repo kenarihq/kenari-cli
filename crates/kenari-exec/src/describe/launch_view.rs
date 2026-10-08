@@ -44,7 +44,14 @@ fn redact_value(value: Value) -> Value {
 /// The whole text passes through the redactor (R36): literals in a plan are text the
 /// harness module copied, and a key-shaped one must not reach a terminal.
 pub fn describe_launch(plan: &LaunchPlan) -> String {
-    redact(&launch_text(plan))
+    // The placeholders a plan writes for values only a running launch has (R90).
+    let text = launch_text(plan)
+        .replace(kenari_plan::ROUTER_URL_PLACEHOLDER, "<router url>")
+        .replace(
+            kenari_plan::STAND_IN_PLACEHOLDER,
+            "<launch stand-in credential>",
+        );
+    redact(&text)
 }
 
 fn launch_text(plan: &LaunchPlan) -> String {
@@ -137,6 +144,40 @@ fn launch_text(plan: &LaunchPlan) -> String {
         if let Some(native) = &router.native_base {
             let _ = writeln!(out, "  other requests go to {native}");
         }
+        use kenari_plan::CallerAuth;
+        match router.caller_auth {
+            CallerAuth::StandIn => {
+                let _ = writeln!(
+                    out,
+                    "  the tool holds a stand-in credential for this run only; the router attaches your key"
+                );
+            }
+            // R93: only the requests that go to Kenari must prove who sent them.
+            CallerAuth::KenariStandIn => {
+                let _ = writeln!(
+                    out,
+                    "  requests to Kenari must carry a stand-in credential for this run only; the router attaches your key"
+                );
+            }
+            CallerAuth::KenariCapability => {
+                let _ = writeln!(
+                    out,
+                    "  requests to Kenari must carry a token for this run only; the router attaches your key"
+                );
+            }
+            CallerAuth::Capability => {
+                let _ = writeln!(
+                    out,
+                    "  every request must carry a token for this run only; the router attaches your key to the ones for Kenari"
+                );
+            }
+            CallerAuth::None => {
+                let _ = writeln!(
+                    out,
+                    "  any program on this machine may use the router for Kenari requests: this tool cannot send a credential on them"
+                );
+            }
+        }
         if router.trace {
             let _ = writeln!(out, "  requests are logged locally, redacted");
         }
@@ -171,6 +212,7 @@ fn concat_text(parts: &[Part]) -> String {
             Part::ShadowPath(id) => shadow_text(*id),
             Part::RouterUrl { suffix } => format!("<router url>{suffix}"),
             Part::RouterToken => "<router token>".to_string(),
+            Part::StandIn => "<launch stand-in credential>".to_string(),
         })
         .collect();
     quote(&joined)
@@ -382,7 +424,7 @@ mod tests {
             kenari_base: "https://kenari.id".into(),
             hooks: "claude",
             hooks_config: Value::Null,
-            capability_token: true,
+            caller_auth: kenari_plan::CallerAuth::Capability,
             trace: true,
         });
         let text = describe_launch(&plan);
@@ -395,6 +437,55 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("logged locally"), "{text}");
+    }
+
+    // R93: a dry run says what the router demands of a caller, and says plainly when it
+    // demands nothing.
+    #[test]
+    fn the_router_says_what_it_demands_of_a_caller_in_every_mode() {
+        use kenari_plan::CallerAuth;
+        let said = |auth| {
+            let mut plan = LaunchPlan::new(Program::Name("codex"));
+            plan.router = Some(kenari_plan::RouterSpec {
+                native_base: Some("https://chatgpt.com".into()),
+                kenari_base: "https://kenari.id".into(),
+                hooks: "codex",
+                hooks_config: Value::Null,
+                caller_auth: auth,
+                trace: false,
+            });
+            describe_launch(&plan)
+        };
+        assert!(said(CallerAuth::StandIn).contains("stand-in credential for this run only"));
+        assert!(said(CallerAuth::KenariStandIn)
+            .contains("requests to Kenari must carry a stand-in credential"));
+        assert!(said(CallerAuth::KenariCapability)
+            .contains("requests to Kenari must carry a token for this run only"));
+        assert!(said(CallerAuth::Capability).contains("every request must carry a token"));
+        assert!(said(CallerAuth::None).contains("any program on this machine may use the router"));
+    }
+
+    #[test]
+    fn the_placeholders_for_the_router_address_and_the_stand_in_read_as_words() {
+        let plan = LaunchPlan::new(Program::Name("pi"))
+            .env_lit(
+                "BASE",
+                format!("{}/v1", kenari_plan::ROUTER_URL_PLACEHOLDER),
+            )
+            .temp(
+                TempId("c"),
+                "c.json",
+                format!(
+                    "{{\"baseUrl\":\"{}\",\"apiKey\":\"{}\"}}",
+                    kenari_plan::ROUTER_URL_PLACEHOLDER,
+                    kenari_plan::STAND_IN_PLACEHOLDER
+                ),
+                0,
+            );
+        let text = describe_launch(&plan);
+        assert!(text.contains("BASE='<router url>/v1'"), "{text}");
+        assert!(text.contains("<launch stand-in credential>"), "{text}");
+        assert!(!text.contains("{{kenari:"), "{text}");
     }
 
     // The key is not an input to either function, so the strongest check is that a

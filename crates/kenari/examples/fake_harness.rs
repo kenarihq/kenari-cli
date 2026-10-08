@@ -29,6 +29,11 @@
 //!   it over, which replaces the link), `create` (a new file), `append_linked` (write
 //!   through a linked directory), `edit_owned` (write into the file the plan owns).
 //!
+//! A seventh kind, `gateway`, stands in for a harness under the R90 key boundary: it reads
+//! the router's address from `GW_URL` and its credential from the variable `GW_TOKEN_VAR`
+//! names (holding the launch's stand-in), and sends the scenario's `requests`, each of
+//! which may override the credential (`"key": "<text>"`) or send none (`"no_key": true`).
+//!
 //! These kinds send one chat request to the base URL they find, with the key they were
 //! given and the attribution header the plan configured, unless the scenario lists
 //! `requests` of its own.
@@ -48,7 +53,10 @@
 //! headers (Claude Code's request-class hints, for example). `auth` is `env`
 //! (the credential kenari put in the environment: Claude's `ANTHROPIC_AUTH_TOKEN` or
 //! `ANTHROPIC_API_KEY`), `native` (the user's own login, from `FAKE_NATIVE_TOKEN`) or
-//! `none`. `capability` sends the header lines of `ANTHROPIC_CUSTOM_HEADERS`.
+//! `none`. `capability` sends the header lines of `ANTHROPIC_CUSTOM_HEADERS`. For Codex it
+//! is on unless the request says `false`: Codex builds the headers of its provider's
+//! `env_http_headers` (a `-c` override naming `header = "VARIABLE"` pairs) from the
+//! environment on every request, native ones included (R93).
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -64,7 +72,7 @@ fn main() {
     let is_session = !matches!(
         (kind.as_str(), rest.first().map(String::as_str)),
         (
-            "claude" | "codex" | "opencode" | "qwen" | "aider" | "pi",
+            "claude" | "codex" | "opencode" | "qwen" | "aider" | "pi" | "gateway",
             Some("--version")
         ) | ("codex", Some("login"))
             | ("codex", Some("debug"))
@@ -79,7 +87,8 @@ fn main() {
         ("qwen", Some("--version")) => println!("0.25.0"),
         ("aider", Some("--version")) => println!("aider 0.86.2"),
         ("pi", Some("--version")) => println!("1.0.4"),
-        ("opencode" | "qwen" | "aider" | "pi", _) => family_session(&kind, &rest),
+        ("gateway", Some("--version")) => println!("1.0.0"),
+        ("opencode" | "qwen" | "aider" | "pi" | "gateway", _) => family_session(&kind, &rest),
         ("codex", Some("login")) => println!("Logged in using ChatGPT"),
         ("codex", Some("debug")) => println!("{}", native_catalog()),
         ("claude" | "codex", _) => session(&kind, &rest),
@@ -167,7 +176,7 @@ fn session(kind: &str, args: &[String]) {
         responses.push(send(kind, base, request, &env, &overrides));
     }
 
-    let report = json!({
+    let mut report = json!({
         "kind": kind,
         "args": args,
         "env": env,
@@ -175,6 +184,7 @@ fn session(kind: &str, args: &[String]) {
         "catalog": catalog,
         "responses": responses,
     });
+    boundary_probe(&mut report);
     if let Ok(path) = std::env::var("FAKE_HARNESS_REPORT") {
         let _ = std::fs::write(
             path,
@@ -288,6 +298,24 @@ fn send(
         {
             if let Some((name, value)) = line.split_once(':') {
                 headers.push((name.trim().to_string(), value.trim().to_string()));
+            }
+        }
+    }
+    if kind == "codex" && request["capability"].as_bool() != Some(false) {
+        let table = overrides
+            .get("model_providers.kenari_router.env_http_headers")
+            .map(String::as_str)
+            .unwrap_or("");
+        for pair in table
+            .trim_matches(|c| c == '{' || c == '}' || c == ' ')
+            .split(',')
+        {
+            // `"x-kenari-capability" = "VARIABLE"`
+            let quoted: Vec<&str> = pair.split('"').skip(1).step_by(2).collect();
+            if let [header, variable] = quoted[..] {
+                if let Some(value) = env.get(variable).filter(|v| !v.is_empty()) {
+                    headers.push((header.to_string(), value.clone()));
+                }
             }
         }
     }
@@ -565,6 +593,18 @@ fn family_session(kind: &str, args: &[String]) {
             }
             report["actions"] = json!(done);
         }
+        "gateway" => {
+            let token_var = env.get("GW_TOKEN_VAR").cloned().unwrap_or_default();
+            report["token_var"] = json!(token_var);
+            if let Some(base) = env.get("GW_URL") {
+                target = Some((
+                    base.clone(),
+                    "glm-5-2".to_string(),
+                    env.get(&token_var).cloned(),
+                    BTreeMap::new(),
+                ));
+            }
+        }
         _ => {}
     }
 
@@ -572,7 +612,16 @@ fn family_session(kind: &str, args: &[String]) {
     for request in scenario["requests"].as_array().into_iter().flatten() {
         if let Some((base, model, key, headers)) = &target {
             let model = request["model"].as_str().unwrap_or(model);
-            responses.push(chat_request(base, model, key.as_deref(), headers));
+            let key = if request["no_key"].as_bool().unwrap_or(false) {
+                None
+            } else {
+                request["key"].as_str().map(str::to_string).or(key.clone())
+            };
+            let mut response = chat_request(base, model, key.as_deref(), headers);
+            if let Some(name) = request.get("name") {
+                response["name"] = name.clone();
+            }
+            responses.push(response);
         }
     }
     if scenario["requests"].is_null() {
@@ -582,6 +631,7 @@ fn family_session(kind: &str, args: &[String]) {
         });
     }
     report["responses"] = json!(responses);
+    boundary_probe(&mut report);
     if let Ok(path) = std::env::var("FAKE_HARNESS_REPORT") {
         let _ = std::fs::write(
             path,
@@ -593,6 +643,35 @@ fn family_session(kind: &str, args: &[String]) {
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
     std::process::exit(code);
+}
+
+/// R90: what the session could read of the Kenari key. With `FAKE_HARNESS_NEEDLE_FILE` naming
+/// a file that holds the key (a path, not the key, so the key is not in the environment the
+/// session is checked for), the report says which files under `$KENARI_HOME/run` hold it
+/// (links not followed: a mirrored entry is the user's own file) and whether it is in this
+/// process's own `/proc/self/environ` or `/proc/self/cmdline`.
+fn boundary_probe(report: &mut Value) {
+    let Some(needle) = std::env::var("FAKE_HARNESS_NEEDLE_FILE")
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+    else {
+        return;
+    };
+    let run_dir = std::env::var("KENARI_HOME")
+        .map(|home| std::path::PathBuf::from(home).join("run"))
+        .unwrap_or_default();
+    let in_proc = |name: &str| {
+        std::fs::read(format!("/proc/self/{name}"))
+            .map(|raw| raw.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            .ok()
+    };
+    report["boundary"] = json!({
+        "run_dir_hits": files_containing(&run_dir, &needle),
+        "environ_hit": in_proc("environ"),
+        "cmdline_hit": in_proc("cmdline"),
+    });
 }
 
 fn string_map(value: &Value) -> BTreeMap<String, String> {

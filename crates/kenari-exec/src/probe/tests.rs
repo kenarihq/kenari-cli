@@ -658,6 +658,43 @@ fn a_probe_never_hands_the_kenari_key_to_the_command_it_runs() {
     assert_eq!(out, "named=[] copy=[] other=[kept]\n");
 }
 
+// R92: a probe does not get a value that holds the key, nor an argument that does.
+#[cfg(unix)]
+#[test]
+fn r92_a_probe_gets_no_value_that_contains_the_key_and_is_not_run_with_an_argument_that_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("tool");
+    write_exec(
+        &tool,
+        "#!/bin/sh\necho \"hdr=[$HDR] other=[$OTHER] args=[$*]\"\n",
+    );
+    let key = "kn-ambient123456789";
+    let probe = RealProbe::new(
+        "/home/test".into(),
+        strings(&[
+            ("PATH", dir.path().to_str().unwrap()),
+            ("HDR", "Authorization: Bearer kn-ambient123456789"),
+            ("OTHER", "kept"),
+        ]),
+        Os::Linux,
+    )
+    .without_key(key);
+    let out = output_of(&probe, &tool, &["--version"], SMALL_OUTPUT)
+        .unwrap()
+        .text;
+    assert_eq!(out, "hdr=[] other=[kept] args=[--version]\n");
+    assert!(
+        output_of(
+            &probe,
+            &tool,
+            &["--token=kn-ambient123456789"],
+            SMALL_OUTPUT
+        )
+        .is_none(),
+        "a probe with the key in an argument was run"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_probe_without_a_known_key_still_drops_the_named_variable() {
@@ -693,7 +730,8 @@ fn without_key_drops_the_named_variable_and_every_copy_of_the_key() {
     ]);
     let with_key = without_key(&e, Some("kn-aaaaaaaaaaaa"), Os::Linux);
     let names: Vec<_> = with_key.keys().map(|k| k.to_str().unwrap()).collect();
-    assert_eq!(names, ["B", "C"], "only an exact copy is a copy");
+    // R92: the key anywhere in a value makes it a copy, not only a value that is the key.
+    assert_eq!(names, ["C"], "a value that holds the key is a copy");
     let no_key = without_key(&e, None, Os::Linux);
     let names: Vec<_> = no_key.keys().map(|k| k.to_str().unwrap()).collect();
     assert_eq!(names, ["A", "B", "C"]);
@@ -704,6 +742,38 @@ fn without_key_drops_the_named_variable_and_every_copy_of_the_key() {
     // An empty key never matches empty values.
     let empty = env(&[("E", "")]);
     assert_eq!(without_key(&empty, Some(""), Os::Linux).len(), 1);
+}
+
+// R92. A value that merely contains the key (a header line, a URL with a token, a quoted
+// copy, a value that is not Unicode) is dropped like a whole copy, and the report names the
+// variable and never what it held.
+#[cfg(unix)]
+#[test]
+fn r92_without_key_drops_a_value_that_contains_the_key_anywhere_and_reports_the_name() {
+    use std::os::unix::ffi::OsStringExt;
+    let key = "kn-aaaaaaaaaaaa";
+    let mut e = env(&[
+        ("KENARI_API_KEY", key),
+        ("HDR", "Authorization: Bearer kn-aaaaaaaaaaaa"),
+        ("URL", "https://u:kn-aaaaaaaaaaaa@host/"),
+        ("QUOTED", "'kn-aaaaaaaaaaaa'"),
+        ("PARTIAL", "kn-aaaaaaaaaaa"),
+        ("OTHER", "kn-bbbbbbbbbbbb"),
+        ("PLAIN", "x"),
+    ]);
+    let mut bytes = vec![0xff, b'='];
+    bytes.extend_from_slice(key.as_bytes());
+    e.insert("BINARY".into(), std::ffi::OsString::from_vec(bytes));
+    let (kept, dropped) = without_key_reporting(&e, Some(key), Os::Linux);
+    let names: Vec<_> = kept.keys().map(|k| k.to_str().unwrap()).collect();
+    assert_eq!(names, ["OTHER", "PARTIAL", "PLAIN"]);
+    let mut dropped: Vec<_> = dropped.iter().map(|n| n.to_str().unwrap()).collect();
+    dropped.sort();
+    // The legacy name is dropped for its name and is not news.
+    assert_eq!(dropped, ["BINARY", "HDR", "QUOTED", "URL"]);
+    // Without a key (or with an empty one) nothing is looked for.
+    assert!(without_key_reporting(&e, None, Os::Linux).1.is_empty());
+    assert!(without_key_reporting(&e, Some(""), Os::Linux).1.is_empty());
 }
 
 // R81: a per-launch name is a key name too, so a stale one is never inherited.

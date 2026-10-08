@@ -127,11 +127,11 @@ fn the_module_identifies_itself() {
     let meta = Crush.meta();
     assert_eq!((meta.id, meta.name), ("crush", "Crush"));
     assert_eq!(meta.tier, kenari_plan::Tier::One);
-    // Env for the key, ShadowHome for the config directory and the data directory (R68).
-    // No temp file any more, so no Overlay.
+    // Env for the stand-in, ShadowHome for the config directory and the data directory
+    // (R68), the Router for the key (R90). No temp file any more, so no Overlay.
     assert_eq!(
         Crush.strategies(None),
-        &[Strategy::Env, Strategy::ShadowHome]
+        &[Strategy::Env, Strategy::ShadowHome, Strategy::Router]
     );
     assert!(Crush.strategies(None).iter().all(|s| s.is_launch()));
 }
@@ -217,7 +217,7 @@ fn the_plan_moves_the_config_directory_and_leaves_the_data_directory_alone_witho
     // directory is used as it is, and Crush's own migrations write where they always do.
     assert!(get("CRUSH_GLOBAL_DATA").is_none());
     assert!(plan.temp_files.is_empty());
-    assert!(plan.router.is_none());
+    assert!(plan.router.is_some());
 }
 
 #[test]
@@ -325,17 +325,18 @@ fn the_real_config_directory_follows_crushs_own_rules() {
 }
 
 #[test]
-fn the_key_is_in_the_environment_by_name_and_the_script_only_refers_to_it() {
+fn the_stand_in_is_in_the_environment_by_name_and_the_script_only_refers_to_it() {
     let secret = "kn-0123456789abcdef0123456789abcdef";
     let w = World::new(catalog("live")).env("KENARI_API_KEY", secret);
     let plan = launch(&w);
     let keys: Vec<&str> = plan
         .env_set
         .iter()
-        .filter(|(_, v)| *v == EnvValue::Key)
+        .filter(|(_, v)| *v == EnvValue::StandIn)
         .map(|(n, _)| n.as_str())
         .collect();
     assert_eq!(keys, [crate::testkit::TEST_KEY_ENV]);
+    assert!(plan.env_set.iter().all(|(_, v)| *v != EnvValue::Key));
     let text = serde_json::to_string(&plan).unwrap();
     assert!(!text.contains(secret));
     assert_eq!(
@@ -409,7 +410,7 @@ fn chat_models_go_to_an_openai_compat_provider_at_v1_and_claude_to_a_messages_on
     assert_eq!(providers.len(), 2);
     let chat = providers.iter().find(|l| l[2] == "kenari").unwrap();
     assert_eq!(flag(chat, "--type"), Some("openai-compat"));
-    assert_eq!(flag(chat, "--base-url"), Some("https://kenari.id/v1"));
+    assert_eq!(flag(chat, "--base-url"), Some("{{kenari:router-url}}/v1"));
     assert_eq!(flag(chat, "--discover-models"), Some("false"));
     let messages = providers
         .iter()
@@ -417,21 +418,30 @@ fn chat_models_go_to_an_openai_compat_provider_at_v1_and_claude_to_a_messages_on
         .unwrap();
     assert_eq!(flag(messages, "--type"), Some("anthropic"));
     // The Anthropic client adds /v1/messages itself: a /v1 here is a 405 (docs, smoke).
-    assert_eq!(flag(messages, "--base-url"), Some("https://kenari.id"));
+    assert_eq!(flag(messages, "--base-url"), Some("{{kenari:router-url}}"));
     let models = model_lines(&rc(&plan));
     assert_eq!(models.len(), 2);
     assert_eq!(models[0][2], "kenari/agnes-2-0-flash:free");
     assert_eq!(models[1][2], "kenari-anthropic/claude-fable-5");
 }
 
+// R90: a staging gateway is the router's business; both providers point at the router.
 #[test]
-fn a_staging_gateway_reaches_both_providers() {
+fn a_staging_gateway_is_the_routers_and_both_providers_point_at_the_router() {
     let mut w = World::new(catalog("rich"));
     w.gateway = Gateway::parse("http://127.0.0.1:4010", true).unwrap();
-    let text = rc(&launch(&w));
-    assert!(text.contains("--base-url http://127.0.0.1:4010/v1"));
-    assert!(text.contains("--base-url http://127.0.0.1:4010 "));
+    let plan = launch(&w);
+    let text = rc(&plan);
+    // Quoted for the shell like any word with braces; the executor fills the address in
+    // inside the quotes.
+    assert!(text.contains("--base-url '{{kenari:router-url}}/v1'"));
+    assert!(text.contains("--base-url '{{kenari:router-url}}' "));
     assert!(!text.contains("kenari.id") && !text.contains("/v1/v1"));
+    assert!(!text.contains("127.0.0.1:4010"));
+    assert_eq!(
+        plan.router.as_ref().unwrap().kenari_base,
+        "http://127.0.0.1:4010"
+    );
 }
 
 #[test]
@@ -442,19 +452,14 @@ fn a_provider_is_only_added_when_it_has_a_model() {
     assert!(text.contains("provider add kenari ") && !text.contains("kenari-anthropic"));
 }
 
+// R90 item 3: the router adds the attribution header, so no provider carries it.
 #[test]
-fn attribution_is_an_extra_header_on_every_provider_and_off_means_off() {
+fn the_router_adds_attribution_so_no_provider_carries_an_extra_header() {
     let mut w = World::new(catalog("rich"));
     w.detection.version = Some("0.97.1".parse().unwrap());
     let plan = launch(&w);
-    for line in lines(&rc(&plan))
-        .iter()
-        .filter(|l| l[..2] == ["provider", "add"])
-    {
-        let at = line.iter().position(|w| w == "--extra-header").unwrap();
-        assert_eq!(line[at + 1], "X-Kenari-Client");
-        assert_eq!(line[at + 2], "kenari/0.1.0 crush/0.97.1");
-    }
+    assert!(!rc(&plan).contains("--extra-header"));
+    assert!(!rc(&plan).contains("X-Kenari-Client"));
     let mut shared = w.shared();
     shared.attribution = false;
     let plan = Crush

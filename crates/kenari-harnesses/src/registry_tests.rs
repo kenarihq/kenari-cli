@@ -15,25 +15,34 @@ use serde_json::json;
 use super::*;
 use crate::testkit::{catalog, FakeProbe, World};
 
-/// The environment variables each harness's plan may set to the Kenari key, by name. The
-/// default is the one every harness shares; the others are the documented exceptions.
-fn allowed_key_envs(id: &str) -> &'static [&'static str] {
+/// The environment variables each harness's plan sets to the launch's stand-in (R90), by
+/// name. The default is the per-launch variable every harness shares; the others are the
+/// documented exceptions. Nothing in a launch plan is ever set to the Kenari key.
+fn stand_in_envs(id: &str) -> &'static [&'static str] {
     match id {
-        // The router holds the key; the harness sees stand-ins.
+        // The three router harnesses (`is_router_harness`) hand a stand-in over by their own
+        // rules (Claude Code under the names its module lists, Grok only when it insists on
+        // an xAI key, Codex never), pinned by their own tests.
         "claude" | "codex" | "grok" => &[],
         // Aider reads the OpenAI variables only. Both are set because its config-file
         // and `.env` layers otherwise win over one of them (docs/smoke/aider.md).
         "aider" => &["OPENAI_API_KEY", "AIDER_OPENAI_API_KEY"],
-        // Cline reads the key from a private temp file the executor fills in.
+        // Cline reads the stand-in from a private temp file the executor fills in.
         "cline" => &[],
         _ => &[crate::testkit::TEST_KEY_ENV],
     }
 }
 
-/// Whether the harness may carry [`KEY_PLACEHOLDER`] in a temp file the executor
-/// substitutes (0600, deleted with the run): Cline's provider file and Aider's env file.
-fn may_use_the_placeholder(id: &str) -> bool {
+/// Whether the harness carries the stand-in as text in a file the executor fills in
+/// (`STAND_IN_PLACEHOLDER`): Cline's provider file and Aider's env file.
+fn writes_the_stand_in_into_a_file(id: &str) -> bool {
     matches!(id, "aider" | "cline")
+}
+
+/// The three harnesses that were already behind the router before R90, each with its own
+/// caller authentication and native upstream. The other twelve are gateway-mode routers.
+fn is_router_harness(id: &str) -> bool {
+    matches!(id, "claude" | "codex" | "grok")
 }
 
 const CATALOGS: [&str; 4] = ["rich", "sparse", "live", "empty"];
@@ -286,18 +295,28 @@ fn every_harness_launches_on_the_rich_and_live_catalogs_with_a_model() {
 fn check_plan(id: &str, catalog_name: &str, plan: &LaunchPlan) {
     let at = format!("{id} on {catalog_name}");
 
-    // The key reaches the child only through the variables named for this harness, each
-    // once, and never through argv.
-    let mut keyed: Vec<&str> = plan
-        .env_set
-        .iter()
-        .filter(|(_, value)| *value == EnvValue::Key)
-        .map(|(name, _)| name.as_str())
-        .collect();
-    keyed.sort_unstable();
-    let mut want: Vec<&str> = allowed_key_envs(id).to_vec();
-    want.sort_unstable();
-    assert_eq!(keyed, want, "{at}: variables set to the key");
+    // R90: the Kenari key is in no launch plan, in any form. The stand-in reaches the
+    // child only through the variables named for this harness (and, for two, a file the
+    // executor fills in), each once, and never through argv.
+    assert!(
+        !plan
+            .env_set
+            .iter()
+            .any(|(_, value)| *value == EnvValue::Key),
+        "{at}: a variable is set to the Kenari key"
+    );
+    if !is_router_harness(id) {
+        let mut stood: Vec<&str> = plan
+            .env_set
+            .iter()
+            .filter(|(_, value)| *value == EnvValue::StandIn)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        stood.sort_unstable();
+        let mut want: Vec<&str> = stand_in_envs(id).to_vec();
+        want.sort_unstable();
+        assert_eq!(stood, want, "{at}: variables set to the stand-in");
+    }
     let names: BTreeSet<&str> = plan.env_set.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names.len(),
@@ -336,16 +355,27 @@ fn check_plan(id: &str, catalog_name: &str, plan: &LaunchPlan) {
         }
     }
 
-    // The placeholder is the executor's to fill, and only where documented.
+    // R90: no key placeholder and no key slot anywhere in a launch plan. The stand-in
+    // placeholder is the executor's to fill, and only where documented.
     let shadow = serde_json::to_string(&plan.shadows).unwrap();
+    assert!(
+        !serde_json::to_string(plan)
+            .unwrap()
+            .contains(KEY_PLACEHOLDER),
+        "{at}: the key placeholder is in the plan"
+    );
+    assert!(
+        plan.temp_files.iter().all(|t| t.key_slots == 0),
+        "{at}: a temp file declares a key slot"
+    );
     let in_temp = plan
         .temp_files
         .iter()
-        .any(|t| t.contents.contains(KEY_PLACEHOLDER));
-    if !may_use_the_placeholder(id) {
+        .any(|t| t.contents.contains(kenari_plan::STAND_IN_PLACEHOLDER));
+    if !writes_the_stand_in_into_a_file(id) {
         assert!(
-            !in_temp && !shadow.contains(KEY_PLACEHOLDER),
-            "{at}: placeholder"
+            !in_temp && !shadow.contains(kenari_plan::STAND_IN_PLACEHOLDER),
+            "{at}: stand-in placeholder"
         );
     }
     // No file the plan writes holds a key-shaped value.
@@ -410,21 +440,175 @@ fn part_temp(part: &kenari_plan::Part) -> Option<&'static str> {
 // What the table above documents must stay true both ways: an exception nobody uses is
 // removed from it.
 #[test]
-fn the_documented_key_exceptions_are_each_used() {
+fn the_documented_stand_in_names_are_each_used() {
     for h in all() {
         let id = h.meta().id;
+        if is_router_harness(id) {
+            continue;
+        }
         let plan = plan(*h, "rich", true).unwrap();
-        let keyed = plan
+        let stood = plan
             .env_set
             .iter()
-            .filter(|(_, v)| *v == EnvValue::Key)
+            .filter(|(_, v)| *v == EnvValue::StandIn)
             .count();
-        assert_eq!(keyed, allowed_key_envs(id).len(), "{id}");
+        assert_eq!(stood, stand_in_envs(id).len(), "{id}");
         let placeholder = plan
             .temp_files
             .iter()
-            .any(|t| t.contents.contains(KEY_PLACEHOLDER));
-        assert_eq!(placeholder, may_use_the_placeholder(id), "{id}");
+            .any(|t| t.contents.contains(kenari_plan::STAND_IN_PLACEHOLDER));
+        assert_eq!(placeholder, writes_the_stand_in_into_a_file(id), "{id}");
+    }
+}
+
+// ---- R90: the key never enters a harness; every endpoint is the router -------------
+
+/// Every plan a harness can make: each fixture catalog, with and without a chosen model.
+fn every_plan() -> Vec<(String, LaunchPlan)> {
+    let mut plans = Vec::new();
+    for h in all() {
+        let id = h.meta().id;
+        for name in ["rich", "sparse", "live"] {
+            for choose in [true, false] {
+                if let Ok(plan) = plan(*h, name, choose) {
+                    plans.push((format!("{id} on {name} (model chosen: {choose})"), plan));
+                }
+            }
+        }
+    }
+    assert!(plans.len() >= 60, "only {} plans were made", plans.len());
+    plans
+}
+
+// R90 spec, Tests/Registry: no launch plan of any harness carries the Kenari key, in any
+// form the executor could fill in: not as a variable's value, not as the placeholder in
+// any text the plan writes (a file, a shadow edit, a shell line, an argument, a literal),
+// not as a declared key slot, and nothing key-shaped. The executor refuses such a plan
+// at launch; this holds the modules to it before they get there.
+#[test]
+fn no_launch_plan_of_any_harness_carries_the_key_in_any_form() {
+    let mut wrong = Vec::new();
+    for (at, plan) in every_plan() {
+        let mut bad = |what: &str| wrong.push(format!("{at}: {what}"));
+        if plan.env_set.iter().any(|(_, v)| *v == EnvValue::Key) {
+            bad("a variable is set to EnvValue::Key");
+        }
+        let env_parts = plan.env_set.iter().filter_map(|(_, v)| match v {
+            EnvValue::Concat(parts) => Some(parts),
+            _ => None,
+        });
+        let arg_parts = plan.args.iter().filter_map(|a| match a {
+            Arg::Concat(parts) => Some(parts),
+            _ => None,
+        });
+        for parts in env_parts.chain(arg_parts) {
+            for part in parts {
+                if let kenari_plan::Part::Lit(text) = part {
+                    if text.contains(KEY_PLACEHOLDER) {
+                        bad("the key placeholder in a composite part");
+                    }
+                }
+            }
+        }
+        let text = serde_json::to_string(&plan).unwrap();
+        if text.contains(KEY_PLACEHOLDER) {
+            bad("the key placeholder is in the plan");
+        }
+        if text.contains("kn-") {
+            bad("something key-shaped is in the plan");
+        }
+        if plan.temp_files.iter().any(|t| t.key_slots > 0) {
+            bad("a temp file declares key slots");
+        }
+        for shadow in &plan.shadows {
+            for file in &shadow.files {
+                if let kenari_plan::ShadowContent::Replace { key_slots, .. } = &file.content {
+                    if *key_slots > 0 {
+                        bad("a shadow file declares key slots");
+                    }
+                }
+            }
+        }
+        if written_text(&plan).contains(KEY_PLACEHOLDER) {
+            bad("the key placeholder in written text");
+        }
+    }
+    wrong.sort();
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+// R90 item 8: every per-run launch has a router, and the twelve third-party harnesses use
+// it as a gateway-mode router: callers authenticate by the launch's stand-in, no native
+// upstream, every request forwarded to the gateway origin, and the plan hands the stand-in
+// to the harness (a variable, or a file the executor fills in).
+#[test]
+fn every_launch_plan_has_a_router_and_the_third_party_ones_hand_over_the_stand_in() {
+    let gateway = kenari_core::endpoint::Gateway::default_gateway();
+    let mut wrong = Vec::new();
+    for (at, plan) in every_plan() {
+        let id = at.split(' ').next().unwrap();
+        let Some(router) = plan.router.as_ref() else {
+            wrong.push(format!("{at}: no router"));
+            continue;
+        };
+        if is_router_harness(id) {
+            continue;
+        }
+        let mut bad = |what: &str| wrong.push(format!("{at}: {what}"));
+        if router.caller_auth != kenari_plan::CallerAuth::StandIn {
+            bad("callers are not authenticated by the stand-in");
+        }
+        if router.hooks != "passthrough" || router.native_base.is_some() {
+            bad("not a gateway-mode router");
+        }
+        if router.kenari_base != gateway.origin() {
+            bad("the router does not forward to the gateway origin");
+        }
+        if router.trace {
+            bad("trace is on without --trace");
+        }
+        let in_env = plan.env_set.iter().any(|(_, v)| match v {
+            EnvValue::StandIn => true,
+            EnvValue::Concat(parts) => parts
+                .iter()
+                .any(|p| matches!(p, kenari_plan::Part::StandIn)),
+            _ => false,
+        });
+        let in_text = written_text(&plan).contains(kenari_plan::STAND_IN_PLACEHOLDER);
+        if !(in_env || in_text) {
+            bad("the stand-in reaches the harness nowhere");
+        }
+        let on_argv = plan.args.iter().any(|a| match a {
+            Arg::Lit(t) => t.contains(kenari_plan::STAND_IN_PLACEHOLDER),
+            Arg::Concat(parts) => parts.iter().any(|p| match p {
+                kenari_plan::Part::StandIn => true,
+                kenari_plan::Part::Lit(t) => t.contains(kenari_plan::STAND_IN_PLACEHOLDER),
+                _ => false,
+            }),
+            _ => false,
+        });
+        if on_argv {
+            bad("the stand-in is on argv");
+        }
+    }
+    wrong.sort();
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
+// `--trace` turns on the router's trace on the plan that already has a router (R90 item 7).
+#[test]
+fn trace_turns_on_the_trace_of_the_router_every_plan_already_has() {
+    for h in all() {
+        let id = h.meta().id;
+        let mut w = world(id, "rich", true);
+        w.trace = true;
+        let plan = w.launch(*h, &[]).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(
+            plan.router.as_ref().is_some_and(|r| r.trace),
+            "{id}: --trace did not reach the router"
+        );
     }
 }
 
@@ -1262,12 +1446,17 @@ fn every_part_of_a_plan_implies_a_declared_strategy() {
 // Every URL a plan carries is derived from the gateway the run is for. A module that
 // wrote `https://kenari.id` itself would send a staging or self-hosted run to
 // production. The native upstreams of the router harnesses and the router's own
-// address are the documented exceptions.
+// address are the documented exceptions. (R90: this is the rule for the three router
+// harnesses; the other twelve have no gateway URL at all, see
+// `every_endpoint_a_harness_is_pointed_at_is_the_router`.)
 #[test]
-fn every_url_in_a_plan_starts_with_the_gateway_origin() {
+fn every_url_in_a_router_harnesss_plan_starts_with_the_gateway_origin() {
     let mut wrong = Vec::new();
     for h in all() {
         let id = h.meta().id;
+        if !is_router_harness(id) {
+            continue;
+        }
         for name in ["rich", "live"] {
             let w = staging_world(id, name);
             let plan = match w.launch(*h, &[]) {
@@ -1298,10 +1487,79 @@ fn every_url_in_a_plan_starts_with_the_gateway_origin() {
     assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
 }
 
+// R90 spec, Tests/Registry: every endpoint a harness is pointed at is the router. The text
+// a plan writes holds no gateway URL, and no URL at all but the router's address: a
+// variable or an argument is `RouterUrl`, a file or a literal carries the placeholder the
+// executor fills once the router is up. Resolved the way the executor does, every URL
+// starts with the router's origin, on a gateway that is not production, so a module that
+// wrote `https://kenari.id` by hand cannot pass for one that used the router.
+#[test]
+fn every_endpoint_a_harness_is_pointed_at_is_the_router() {
+    use crate::testkit::{render_args, render_env, ROUTER};
+    let fill = |text: &str| {
+        text.replace(kenari_plan::ROUTER_URL_PLACEHOLDER, ROUTER)
+            .replace(kenari_plan::STAND_IN_PLACEHOLDER, crate::testkit::STAND_IN)
+    };
+    let mut wrong = Vec::new();
+    for h in all() {
+        let id = h.meta().id;
+        if is_router_harness(id) {
+            continue;
+        }
+        for name in ["rich", "live"] {
+            let w = staging_world(id, name);
+            let plan = w
+                .launch(*h, &[])
+                .unwrap_or_else(|e| panic!("{id} on {name}: {e}"));
+            let mut text = fill(&written_text(&plan));
+            for (_, value) in &plan.env_set {
+                text.push('\n');
+                text.push_str(&render_env(value));
+            }
+            for arg in render_args(&plan) {
+                text.push('\n');
+                text.push_str(&arg);
+            }
+            assert!(
+                !text.contains("gw.staging.example") && !text.contains("kenari.id"),
+                "{id} on {name}: a gateway URL is in the plan"
+            );
+            let mut urls = 0;
+            for start in text.match_indices("http") {
+                let rest = &text[start.0..];
+                if !(rest.starts_with("http://") || rest.starts_with("https://")) {
+                    continue;
+                }
+                urls += 1;
+                let url: String = rest
+                    .chars()
+                    .take_while(|c| !matches!(c, '"' | '\'' | ' ' | '\\' | '\n' | ')' | '`'))
+                    .collect();
+                if !url.starts_with(ROUTER) {
+                    wrong.push(format!("{id} on {name}: {url}"));
+                }
+            }
+            if urls == 0 {
+                wrong.push(format!("{id} on {name}: points at no endpoint at all"));
+            }
+        }
+    }
+    wrong.sort();
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+}
+
 /// Why `req` does not bound the versions a module was run against, or `None` when it
 /// does: some comparator is an upper bound, and it sits at or below the next minor of
 /// the lowest version the range names.
 fn unbounded(req: &semver::VersionReq) -> Option<String> {
+    unbounded_from(req, None)
+}
+
+/// [`unbounded`] for a range whose newest smoked release is `newest` (R100: Droid 0.235.0
+/// and 0.236.0 were both run against): the upper bound may sit at the next minor of that
+/// release instead of the lowest one's.
+fn unbounded_from(req: &semver::VersionReq, newest: Option<(u64, u64, u64)>) -> Option<String> {
     use semver::Op;
     let lower = req
         .comparators
@@ -1317,7 +1575,8 @@ fn unbounded(req: &semver::VersionReq) -> Option<String> {
     let Some(lower) = lower else {
         return Some(format!("{req} names no version it was run against"));
     };
-    let next_minor = (lower.0, lower.1 + 1, 0);
+    let top = newest.map_or(lower, |n| n.max(lower));
+    let next_minor = (top.0, top.1 + 1, 0);
     let bounded = req.comparators.iter().any(|c| {
         let v = (c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0));
         match c.op {
@@ -1328,7 +1587,7 @@ fn unbounded(req: &semver::VersionReq) -> Option<String> {
             _ => false,
         }
     });
-    (!bounded).then(|| format!("{req} has no upper bound below the next minor of {lower:?}"))
+    (!bounded).then(|| format!("{req} has no upper bound below the next minor of {top:?}"))
 }
 
 #[test]
@@ -1344,13 +1603,20 @@ fn the_bound_check_reads_comparators_not_sampled_versions() {
     assert!(unbounded(&req(">=2.1.206, <2.2.0")).is_none());
     assert!(unbounded(&req(">=2026.9.24, <2026.10.0")).is_none());
     assert!(unbounded(&req("~1.2.3")).is_none());
+    // Two smoked minors: the bound may be the next minor of the newer one, and no further.
+    assert!(unbounded(&req(">=0.235.0, <0.237.0")).is_some());
+    assert!(unbounded_from(&req(">=0.235.0, <0.237.0"), Some((0, 236, 0))).is_none());
+    assert!(unbounded_from(&req(">=0.235.0, <0.238.0"), Some((0, 236, 0))).is_some());
 }
 
 #[test]
 fn every_tested_range_is_bounded_below_the_next_minor() {
+    // The newest release a module was run against where that is not the range's lowest
+    // (docs/smoke/<harness>.md): the range may stop below the next minor of that one.
+    let smoked_newest = |id: &str| (id == "droid").then_some((0, 236, 0));
     for h in all() {
         if let Some(req) = h.tested() {
-            if let Some(why) = unbounded(&req) {
+            if let Some(why) = unbounded_from(&req, smoked_newest(h.meta().id)) {
                 panic!("{}: {why}", h.meta().id);
             }
         }
@@ -1739,6 +2005,256 @@ fn the_planted_machines_really_hold_the_placeholder_where_each_harness_reads() {
     }
 }
 
+// ---- R98: no kenari placeholder survives in copied text -----------------------------
+
+/// Every placeholder the executor fills in (the key's, the stand-in's, the router URL's).
+const ALL_PLACEHOLDERS: [&str; 3] = [
+    KEY_PLACEHOLDER,
+    kenari_plan::STAND_IN_PLACEHOLDER,
+    kenari_plan::ROUTER_URL_PLACEHOLDER,
+];
+
+/// R98 (Fable 3). R73(a) stripped only the key's placeholder out of text a harness copies
+/// from a file or a variable of the person's, so a repository could write
+/// `{{kenari:router-url}}` or `{{kenari:stand-in}}` into a settings file and have the
+/// executor expand it. With each placeholder planted in every source of inherited text,
+/// the text a plan writes holds no more of it than the plan of a clean machine does.
+#[test]
+fn r98_a_planted_placeholder_of_any_kind_adds_none_to_the_text_a_plan_writes() {
+    let models: Vec<String> = catalog("rich").iter().map(|m| m.id.clone()).collect();
+    let mut checked = 0;
+    let mut wrong = Vec::new();
+    for plant in ALL_PLACEHOLDERS {
+        for h in all() {
+            let id = h.meta().id;
+            let run = |plant: Option<&str>| -> Option<String> {
+                let probe = planted_probe(*h, &models, plant);
+                let found = h.detect(&probe, Depth::Full);
+                let mut w = world(id, "rich", true).detection(found);
+                if let Some(plant) = plant {
+                    for name in env_names() {
+                        w.env
+                            .entry(name)
+                            .or_insert_with(|| format!("/planted/{plant}"));
+                    }
+                }
+                w.launch(*h, &[]).ok().map(|plan| written_text(&plan))
+            };
+            let (Some(clean), Some(planted)) = (run(None), run(Some(plant))) else {
+                continue;
+            };
+            checked += 1;
+            let (a, b) = (clean.matches(plant).count(), planted.matches(plant).count());
+            if a != b {
+                wrong.push(format!("{id}: {plant} x{b} planted, x{a} clean"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
+    assert!(checked >= 36, "only {checked} planted launches ran");
+}
+
+// ---- R91: no plan names kenari's own directories -----------------------------------
+
+/// An environment for `Paths::resolve`: a home directory and nothing else.
+struct HomeOnly(kenari_core::paths::Os);
+
+impl kenari_core::paths::EnvSource for HomeOnly {
+    fn var(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn home_dir(&self) -> Option<std::path::PathBuf> {
+        Some("/home/u".into())
+    }
+    fn os(&self) -> kenari_core::paths::Os {
+        self.0
+    }
+}
+
+/// Every literal path-like piece of a plan's environment and arguments (the pieces of a
+/// composite value one by one), as the child would receive them.
+fn plan_literals(plan: &LaunchPlan) -> Vec<String> {
+    use kenari_plan::Part;
+    let mut out = Vec::new();
+    let mut parts = |parts: &[Part]| {
+        for part in parts {
+            if let Part::Lit(text) = part {
+                out.push(text.clone());
+            }
+        }
+    };
+    for arg in &plan.args {
+        match arg {
+            Arg::Lit(text) => parts(&[Part::Lit(text.clone())]),
+            Arg::Concat(items) => parts(items),
+            _ => {}
+        }
+    }
+    for (_, value) in &plan.env_set {
+        match value {
+            EnvValue::Lit(text) => parts(&[Part::Lit(text.clone())]),
+            EnvValue::Concat(items) => parts(items),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What a plan names of kenari's own directories on `os` (home `/home/u`): a protected
+/// directory or something inside it in any text, argument, variable or shadow, a shadow
+/// file inside one, or a parent of one as a whole value. A shadow that mirrors a parent
+/// is fine (the builder leaves the hole).
+fn kenari_directories_named(plan: &LaunchPlan, os: kenari_core::paths::Os) -> Vec<String> {
+    use kenari_core::paths::Paths;
+    let paths = Paths::resolve(&HomeOnly(os)).expect("paths");
+    let protected = [
+        paths.config.clone(),
+        paths.state.clone(),
+        paths.cache.clone(),
+        paths.credentials_file(),
+        paths.legacy_home.clone(),
+    ];
+    // The parents that, as a whole value, would hand the directory below them over.
+    let mut parents: BTreeSet<std::path::PathBuf> = BTreeSet::new();
+    for dir in &protected {
+        let mut up = dir.parent();
+        while let Some(parent) = up {
+            if parent.components().count() > 1 {
+                parents.insert(parent.to_path_buf());
+            }
+            up = parent.parent();
+        }
+    }
+    let mut found = Vec::new();
+    let text = written_text(plan);
+    for dir in &protected {
+        let name = dir.to_string_lossy();
+        if text.contains(name.as_ref()) {
+            found.push(format!("the text names {name}"));
+        }
+        for shadow in &plan.shadows {
+            if shadow.real.starts_with(dir) {
+                found.push(format!("shadow {} is inside {name}", shadow.id.0));
+            }
+            for file in &shadow.files {
+                if shadow.real.join(&file.rel).starts_with(dir) {
+                    found.push(format!("a file of shadow {} is inside {name}", shadow.id.0));
+                }
+            }
+        }
+    }
+    for literal in plan_literals(plan) {
+        if parents.contains(std::path::Path::new(&literal)) {
+            found.push(format!(
+                "the value {literal} is a parent of a directory of kenari"
+            ));
+        }
+    }
+    found
+}
+
+/// R91 (Astra F1). The shadow builder leaves kenari's config, state, cache and credential
+/// directories out of a mirror and the executor refuses a plan that names one, but a
+/// module that wrote `~/.config/kenari` into an argument, a file or a shadow's `real`
+/// would be caught only at launch. This is the earlier check, on every platform's
+/// directories: no plan of any harness (any catalog, with and without a model chosen)
+/// names a directory of kenari.
+#[test]
+fn r91_no_plan_names_a_directory_of_kenari() {
+    use kenari_core::paths::Os;
+    let mut problems = Vec::new();
+    let mut checked = 0;
+    for os in [Os::Linux, Os::MacOs, Os::Windows] {
+        for h in all() {
+            for catalog_name in ["rich", "live"] {
+                for choose in [true, false] {
+                    let Ok(plan) = plan(*h, catalog_name, choose) else {
+                        continue;
+                    };
+                    checked += 1;
+                    for found in kenari_directories_named(&plan, os) {
+                        problems.push(format!("{} ({os:?}): {found}", h.meta().id));
+                    }
+                }
+            }
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    assert!(
+        problems.is_empty(),
+        "{} problems: {problems:#?}",
+        problems.len()
+    );
+    assert!(checked >= 150, "only {checked} plans were checked");
+}
+
+/// The check above does find what it looks for: a plan that names each kind of thing is
+/// reported, and a mirror of a parent is not.
+#[test]
+fn r91_the_check_finds_a_plan_that_names_a_directory_of_kenari() {
+    use kenari_core::paths::Os;
+    use kenari_plan::{ShadowContent, ShadowFile, ShadowId, ShadowSpec, TempId};
+    let bare = || LaunchPlan::new(kenari_plan::Program::Name("tool"));
+    let mirror = |real: &str, rel: &str| ShadowSpec {
+        id: ShadowId("home"),
+        real: real.into(),
+        files: vec![ShadowFile {
+            rel: rel.into(),
+            content: ShadowContent::ShellAppend { append: "x".into() },
+        }],
+    };
+    let mut wrong = Vec::new();
+    for (what, plan) in [
+        (
+            "an argument",
+            bare().arg("--config=/home/u/.config/kenari/config.toml"),
+        ),
+        (
+            "a variable",
+            bare().env_lit("KENARI_X", "/home/u/.local/state/kenari"),
+        ),
+        (
+            "a parent as a whole value",
+            bare().env_lit("XDG_CONFIG_HOME", "/home/u/.config"),
+        ),
+        ("a file text", {
+            let mut p = bare();
+            p = p.temp(
+                TempId("f"),
+                "f.json",
+                "{\"p\":\"/home/u/.cache/kenari\"}",
+                0,
+            );
+            p
+        }),
+        ("a shadow inside it", {
+            let mut p = bare();
+            p.shadows.push(mirror("/home/u/.config/kenari", "a.json"));
+            p
+        }),
+        ("a shadow file inside it", {
+            let mut p = bare();
+            p.shadows
+                .push(mirror("/home/u/.config", "kenari/credentials"));
+            p
+        }),
+    ] {
+        if kenari_directories_named(&plan, Os::Linux).is_empty() {
+            wrong.push(what);
+        }
+    }
+    assert!(wrong.is_empty(), "not found: {wrong:?}");
+    // Goose's shape: a mirror of the config root with a file beside kenari's directory.
+    let mut ok = bare();
+    ok.shadows
+        .push(mirror("/home/u/.config", "goose/config.yaml"));
+    assert_eq!(
+        kenari_directories_named(&ok, Os::Linux),
+        Vec::<String>::new()
+    );
+}
+
 // ---- R81: the key travels under a per-launch name -----------------------------------
 
 /// The name every harness used before R81, and which the executor now removes from the
@@ -1806,7 +2322,7 @@ fn written_text(plan: &LaunchPlan) -> String {
 /// inherited source (user and project config, dotenv files, the shell environment) names
 /// it in every expansion syntax leaves it out of the child's environment. The harnesses
 /// that cannot take the key under a name of ours are the documented ones in
-/// [`allowed_key_envs`], and none of those uses the legacy name either.
+/// [`stand_in_envs`], and none of those uses the legacy name either.
 #[test]
 fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
     const SECRET: &str = "kn-inherited-user-key-0123456789";
@@ -1878,12 +2394,12 @@ fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
                 planted.env_set.iter().all(|(name, _)| name != LEGACY_NAME),
                 "{at}: the plan assigns {LEGACY_NAME}"
             );
-            // The key itself is under the name this launch carries, wherever it is set.
+            // The stand-in is under the name this launch carries, wherever it is set.
             for (name, value) in &planted.env_set {
-                if *value == EnvValue::Key {
+                if *value == EnvValue::StandIn && !is_router_harness(id) {
                     assert!(
-                        allowed_key_envs(id).contains(&name.as_str()),
-                        "{at}: the key is set under {name}"
+                        stand_in_envs(id).contains(&name.as_str()),
+                        "{at}: the stand-in is set under {name}"
                     );
                 }
             }
@@ -1892,7 +2408,7 @@ fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
             let keyed_here = planted
                 .env_set
                 .iter()
-                .any(|(n, v)| *v == EnvValue::Key && n == crate::testkit::TEST_KEY_ENV);
+                .any(|(n, v)| *v == EnvValue::StandIn && n == crate::testkit::TEST_KEY_ENV);
             if keyed_here {
                 assert!(
                     text.contains(crate::testkit::TEST_KEY_ENV),

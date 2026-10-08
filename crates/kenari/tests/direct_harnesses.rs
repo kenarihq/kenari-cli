@@ -4,9 +4,10 @@
 //! way the real tool would see them. Nothing is installed; the real tools were driven
 //! the same way by hand (`docs/smoke/`).
 //!
-//! What only the whole assembly can get wrong: the key reaching the tool only as the
-//! variable `KENARI_API_KEY` and in no file, the files being private and gone afterwards,
-//! and Goose's config directory being a mirror that leaves the user's real one untouched.
+//! What only the whole assembly can get wrong: the tool getting the launch's stand-in (R90) in
+//! a variable made for the launch, never the Kenari key and never in a file, every endpoint it
+//! is given being the local router, the files being private and gone afterwards, and Goose's
+//! config directory being a mirror that leaves the user's real one untouched.
 
 #![cfg(unix)]
 
@@ -33,7 +34,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
-        let gateway = fake_gateway();
+        Rig::with_gateway(fake_gateway())
+    }
+
+    fn with_gateway(gateway: kenari_fakegw::Handle) -> Rig {
         let home = Home::with_gateway(&gateway.url());
         home.login();
         let report = home.path().join("report.txt");
@@ -68,17 +72,30 @@ fn field<'a>(report: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {name}= line in:\n{report}"))
 }
 
-/// The variable the key travelled in (R81): a name made for the launch, holding the key,
-/// with the old `KENARI_API_KEY` not in the child's environment at all.
+/// The variable the stand-in travelled in (R81, R90): a name made for the launch, holding the
+/// launch's stand-in and not the Kenari key, with the old `KENARI_API_KEY` not in the child's
+/// environment at all, and the key in nothing the stand-in printed.
 fn key_variable(report: &str) -> String {
     let name = field(report, "keyvar").to_string();
     assert!(
         kenari_core::endpoint::is_launch_key_env(&name),
         "keyvar={name:?} in:\n{report}"
     );
-    assert_eq!(field(report, "key"), KEY);
+    let stand_in = field(report, "key");
+    assert!(
+        kenari_core::endpoint::is_stand_in_shaped(stand_in),
+        "key={stand_in:?} in:\n{report}"
+    );
+    assert_ne!(stand_in, KEY);
+    assert!(!report.contains(KEY), "the key reached the tool:\n{report}");
     assert_eq!(field(report, "legacy"), "[]", "{report}");
     name
+}
+
+/// Every endpoint the tool is pointed at is the router on the loopback interface (R90): not
+/// the gateway.
+fn is_router(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") && !url.contains("kenari.id")
 }
 
 /// Everything after the `<marker>` line, up to the next line that starts with `=== `.
@@ -108,7 +125,7 @@ const DROID: &str = r#"
 "#;
 
 #[test]
-fn droid_starts_with_a_private_settings_file_that_names_the_key_by_reference() {
+fn droid_starts_with_a_private_settings_file_that_names_the_stand_in_by_reference() {
     let rig = Rig::new();
     let report = rig.run("droid", DROID, &[], &["exec", "say hi"]);
 
@@ -131,11 +148,13 @@ fn droid_starts_with_a_private_settings_file_that_names_the_key_by_reference() {
     let glm = models.iter().find(|m| m["model"] == "glm-5-2").unwrap();
     assert_eq!(glm["provider"], "generic-chat-completion-api");
     assert!(glm["baseUrl"].as_str().unwrap().ends_with("/v1"));
-    assert!(glm["extraHeaders"]["X-Kenari-Client"]
-        .as_str()
-        .unwrap()
-        .starts_with("kenari/"));
-    lacks(&report.replace(KEY, ""), "kn-testkey");
+    // Every model is pointed at the router, and the router (not the file) adds the
+    // attribution header.
+    assert!(models
+        .iter()
+        .all(|m| is_router(m["baseUrl"].as_str().unwrap())));
+    assert!(models.iter().all(|m| m.get("extraHeaders").is_none()));
+    lacks(&report, "kn-testkey");
     assert!(!section(&report, "settings").contains("kn-"));
     // The file is the session's and goes with it.
     assert!(!Path::new(field(&report, "file")).exists());
@@ -185,7 +204,7 @@ const QWEN: &str = r#"
 "#;
 
 #[test]
-fn qwen_reads_a_private_system_settings_file_and_the_key_from_its_environment() {
+fn qwen_reads_a_private_system_settings_file_and_the_stand_in_from_its_environment() {
     let rig = Rig::new();
     let report = rig.run("qwen", QWEN, &[], &["-p", "say hi", "--yolo"]);
 
@@ -201,6 +220,8 @@ fn qwen_reads_a_private_system_settings_file_and_the_key_from_its_environment() 
     assert_eq!(glm["envKey"], name.as_str());
     assert_eq!(glm["wireApi"], "chat-completions");
     assert!(glm["baseUrl"].as_str().unwrap().ends_with("/v1"));
+    assert!(is_router(glm["baseUrl"].as_str().unwrap()));
+    assert!(is_router(settings["model"]["baseUrl"].as_str().unwrap()));
     let anthropic = settings["modelProviders"]["anthropic"].as_array().unwrap();
     assert!(anthropic.iter().any(|m| m["id"] == "claude-sonnet-5"));
     assert!(!section(&report, "settings").contains("kn-"));
@@ -316,6 +337,7 @@ fn goose_sees_a_mirror_of_the_users_config_with_the_owned_providers_added() {
     // The origin, and the path the plan sets (Goose would otherwise choose Responses by
     // model name): a `base_path` replaces the path of the URL.
     assert!(!provider["base_url"].as_str().unwrap().ends_with("/v1"));
+    assert!(is_router(provider["base_url"].as_str().unwrap()));
     assert_eq!(provider["base_path"], "v1/chat/completions?");
     assert!(provider["models"]
         .as_array()
@@ -458,9 +480,63 @@ fn hermes_finds_a_dotenv_without_the_stale_key_and_selectors_and_the_real_one_is
     assert!(seen.lines().any(|l| l == "WORK_KEY=work-secret"), "{seen}");
     assert!(seen.contains("two words"), "{seen}");
     assert!(section(&report, "config.yaml").contains(&format!("key_env: {name}")));
+    let config = section(&report, "config.yaml");
+    let api: Vec<&str> = config
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("api:"))
+        .map(str::trim)
+        .collect();
+    assert!(
+        !api.is_empty() && api.iter().all(|u| is_router(u)),
+        "{config}"
+    );
     assert_eq!(
         std::fs::read_to_string(hermes.join(".env")).unwrap(),
         dotenv,
         "the user's own .env is not touched"
+    );
+}
+
+// R102. A gateway is not trusted with what the launch writes. It publishes a model whose id
+// is the credential kenari presented to it (the id alphabet allows a `kn-` key), and Hermes
+// writes every model of the catalog as a key of `providers.<route>.models`, where no value
+// scan sees it. The launch is refused before the stand-in runs and before a run directory
+// exists.
+#[test]
+fn a_catalog_model_id_that_is_the_key_is_refused_even_where_hermes_writes_it_as_a_yaml_key() {
+    let mut models = live_fixture()["data"].clone();
+    models.as_array_mut().unwrap().push(serde_json::json!({
+        "id": KEY, "object": "model", "owned_by": "x", "endpoints": ["chat"],
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "context_length": 8000, "tool_call": true, "reasoning_toggle": false,
+        "sunset_at": null, "pricing": null,
+    }));
+    let rig = Rig::with_gateway(gateway_with_models(models));
+    let bin = rig.home.bin_with_script("hermes", HERMES);
+    let assert = rig
+        .home
+        .kenari_with_path(
+            &path_with(&bin),
+            &["run", "hermes", "--model", "glm-5-2", "--", "-z", "hi"],
+        )
+        .env("REPORT", &rig.report)
+        .assert()
+        .failure();
+    let err = stderr(&assert);
+    assert!(err.contains("bug in kenari"), "{err}");
+    assert!(err.contains("hermes"), "{err}");
+    assert!(!err.contains(KEY), "{err}");
+    // The stand-in answers the version probe before the plan exists; the session itself
+    // (`-z hi`) never started.
+    let probed = std::fs::read_to_string(&rig.report).unwrap_or_default();
+    assert!(!probed.contains("-z"), "the session started:\n{probed}");
+    assert!(
+        probed.lines().any(|l| l == "keyvar="),
+        "no stand-in was set: {probed}"
+    );
+    assert!(
+        rig.home.run_dir_entries().is_empty(),
+        "{:?}",
+        rig.home.run_dir_entries()
     );
 }

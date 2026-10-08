@@ -12,7 +12,7 @@ expression: "launch(&world(\"sparse\", Some(\"glm-5-2\")), &[])"
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -45,13 +45,10 @@ expression: "launch(&world(\"sparse\", Some(\"glm-5-2\")), &[])"
                 "pointer": "/providers/kenari",
                 "value": {
                   "name": "Kenari",
-                  "api": "https://kenari.id/v1",
+                  "api": "{{kenari:router-url}}/v1",
                   "key_env": "KENARI_KEY_0123456789ABCDEF",
                   "transport": "chat_completions",
                   "default_model": "glm-5-2",
-                  "extra_headers": {
-                    "X-Kenari-Client": "kenari/0.1.0 hermes"
-                  },
                   "models": {
                     "glm-5-2": {}
                   }
@@ -106,6 +103,13 @@ expression: "launch(&world(\"sparse\", Some(\"glm-5-2\")), &[])"
       }
     }
   ],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": []
 }

@@ -217,3 +217,52 @@ exit=0
 ```
 
 Before R82 the first case launched: detection returned no facts for the oversized file, the check found nothing, and the executor, which has no size limit, then read the file and removed `KENARI_API_KEY=old-value`, leaving `MISTRAL_API_KEY="${KENARI_API_KEY}"` to expand to whatever the session set (V3A). With R81 the session's key is under another name, so the expansion would be empty; the refusal is the second line of defence the review asked for.
+
+## R90: the harness never holds the Kenari key (2026-10-08, branch `r90/smoke-a`, base `r90/harnesses` `315f494`)
+
+Real Mistral Vibe 2.26.0 run once through `kenari` against `kenari-fakegw`, to show what R90 promises (`docs/r90-key-boundary.md`): the harness holds only a per-launch stand-in and talks only to kenari's router on `127.0.0.1`, which attaches the real key. Driver: [`r90-smoke-a.sh`](r90-smoke-a.sh) (the process watcher is [`spy/r90-watch.py`](spy/r90-watch.py)). Install and scratch space on disk under `/root/wt/r90-sa-smoke` (never `/tmp`), deleted afterwards; fake gateway copied to a unique name.
+
+Command (fake `HOME`, `KENARI_HOME`, `KENARI_BASE_URL` = the fake gateway, file credential store, a fake `kn-` key from `kenari login --api-key`):
+
+```sh
+kenari run vibe --model glm-5-2 -- -p ping --trust
+```
+
+**What the gateway recorded** (credentials are masked by `kenari-fakegw`; the stand-in is `kenari-router-...`, not `kn-` shaped, so `kn-****` can only be the real key that the router attached):
+
+```
+POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 vibe/2.26.0'
+```
+
+**What the harness held while it ran.** `r90-watch.py` polled `/proc/<pid>/environ` and `/proc/<pid>/cmdline` of every descendant of the `kenari` process every 10 ms, and read every file under kenari's run directory. Values are never printed, only whether the key (or its hex part) occurs in them:
+
+| pid | process | role | env vars | stand-in-shaped values | key in env or argv |
+|---|---|---|---|---|---|
+| 3871275 | kenari | kenari itself | 56 | none | no |
+| 3871298 | vibe | version probe (kenari's detection, runs before the plan is built) | 56 | none | no |
+| 3871318 | vibe | the harness | 59 | `KENARI_KEY_BA2D6DF6070F7E57` (62 chars) | no |
+
+Run directory files seen while it ran (49; 0 hold the stand-in, **0 hold the key**):
+
+- `3871275-867348a569388370.lock` (644, 0 B)
+- `shadow-home/.env` (600, 0 B)
+- `shadow-home/config.toml` (600, 13297 B)
+- `shadow-home/logs/session/active/.registry` (600, 0 B)
+- `shadow-home/logs/session/active/811ca311-7232-b098-a6a3-a565b9533245.lock` (600, 0 B)
+- `shadow-home/logs/session/active/811ca311-7232-b098-a6a3-a565b9533245.lock.json` (600, 134 B)
+- `shadow-home/logs/session/active/process-output-cleanup.lock` (600, 0 B)
+- `shadow-home/logs/session/active/process-output-cleanup.lock.json` (600, 120 B)
+- and 41 more
+
+After the run: `grep -rlaF <key>` and `grep -rlaF <hex part of the key>` over the whole scratch world (fake `HOME`, XDG directories, the work directory, the gateway output) found nothing; the only file with the key is kenari's own credential store (the login). The run directory was empty after exit.
+
+**Routes** (same harness, three models; every run: exit 0, every POST `200` with `kn-****` and exactly one `X-Kenari-Client`, no process but kenari held the key, no run-dir file held it):
+
+| Route | Last gateway POST | Result |
+|---|---|---|
+| Chat | `POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 vibe/2.26.0'` | PASS |
+| Messages | `POST /v1/messages 200 model=claude-fable-5 authorization=kn-**** x-kenari-client='kenari/0.1.0 vibe/2.26.0'` | PASS |
+| Responses | `POST /v1/responses 200 model=resp-only-1 authorization=kn-**** x-kenari-client='kenari/0.1.0 vibe/2.26.0'` | PASS |
+| Chat, key also exported in kenari's shell | `POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 vibe/2.26.0'` | PASS |
+
+Vibe's shadow `.env` is empty (0 B) and `config.toml` holds the provider with `api_key_env_var` naming the stand-in variable; no file holds a credential.

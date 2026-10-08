@@ -310,3 +310,70 @@ GET /v1/models 200
 - Windows (the `%APPDATA%\Block\goose` mirror and its `.agents` warning) and macOS; both are from Goose's and `etcetera`'s source.
 - The desktop app and the interactive `goose session` (only `goose run` was driven).
 - That Goose's own canonical catalog knows nothing of a `kenari` provider's images: it decides vision by model name, so an image attached in a session may or may not be sent for a given model.
+
+
+## R90: the harness holds a stand-in, never the key (2026-10-08, branch `r90/smoke-b`)
+
+Taken 2026-10-08 on branch `r90/smoke-b` (base `origin/r90/harnesses`, `315f494`): R90, the harness holds only a per-launch stand-in and talks to kenari's loopback router, which alone attaches the real key. Driver: [`r90-smoke-b.sh`](r90-smoke-b.sh) (`P=$P REPO=<checkout> FAKEGW=<unique copy of kenari-fakegw> docs/smoke/r90-smoke-b.sh goose`), with the spy [`spy/r90-wrap`](spy/r90-wrap) first on `PATH` under the harness's name, [`r90-environ.py`](r90-environ.py) and [`r90-record.py`](r90-record.py). `$P` is the throwaway prefix on disk (`/root/wt/r90-sb-smoke`), `$T` the run's scratch tree below it; the fake `kn-` key is only in a file (`$T/keyfile`) and in kenari's credential store, never in an environment variable of the driver.
+
+What the driver does, and what each line of the evidence means:
+
+- `exe=` and `/proc/<pid>/environ`: the spy records the harness's pid and copies `/proc/$$/environ` just before it `exec`s the real program; a poller copies `/proc/<pid>/environ` again every 0.15 s while the real program runs (`environ.live`, the same pid after the `exec`). Both are searched for the key (as a value, as a name, shaped like `kn-` plus hex) and the variables holding a stand-in are listed with the stand-in masked.
+- The poller also searches the `environ` and `cmdline` of every process on the host, and the run directory, for the key text, every 0.15 s while the session runs.
+- At launch the spy copies the run directory (the shadow home, temp files) and searches it, the fake `HOME` and the launch directory for the key; afterwards the whole scratch tree is searched. The only file allowed to hold the key is kenari's own credential store (`kenari/config/credentials`); it is listed on purpose, to show the search finds a key when there is one.
+- The gateway record is the fake gateway's, which masks credentials as `kn-****` and answers 401 to a request without a `kn-` key, so `status 200` with a masked credential header is the real key arriving, and `x-kenari-client x1` is exactly one attribution header.
+
+Goose **1.53.0** (the release tarball into `$P/inst/goose`). The provider file `custom_providers/kenari.json` points at the router and keeps `base_path` `v1/chat/completions?`, so the request target ends in `?`: both POSTs were answered 200, which is the evidence that the router forwards that form as received. The credential is the stand-in in the launch variable named by `api_key_env`.
+
+`kenari run` with one fake gateway, a fresh `HOME` and `KENARI_HOME` per run (output of `r90-smoke-b.sh goose`, paths shortened):
+
+```text
+## goose: version
+ 1.53.0
+## command: kenari run goose --model glm-5-2 -- run -t say hi --no-session --no-profile
+exit=0
+## harness output (tail)
+
+    __( O)>  ● new session · kenari glm-5-2
+   \____)    20261008_1 · $T/work
+     L L     goose is ready
+pong
+## gateway record (the credential is masked by the gateway; status 200 means it accepted the real key)
+GET /v1/models status 200
+POST /v1/chat/completions status 200 | x-kenari-client x1 ['kenari/0.1.0 goose/1.53.0'] | credential headers [('authorization', 'kn-****')] | {"model": "glm-5-2", "max_tokens": 131072}
+POST /v1/chat/completions status 200 | x-kenari-client x1 ['kenari/0.1.0 goose/1.53.0'] | credential headers [('authorization', 'kn-****')] | {"model": "glm-5-2", "max_tokens": 131072}
+## spied process 3862581: exe=$P/inst/goose/bin/goose cwd=$T/work
+   argv (preexec): /bin/sh $T/spy/goose run -t say hi --no-session --no-profile 
+$T/r90/3862581/environ.preexec: 59 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: [('KENARI_KEY_061825027AA92249', 'kenari-router-****')]
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME', 'KENARI_KEY_061825027AA92249']
+  proxy variables: none
+$T/r90/3862581/environ.live: 59 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: [('KENARI_KEY_061825027AA92249', 'kenari-router-****')]
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME', 'KENARI_KEY_061825027AA92249']
+  proxy variables: none
+   files under run dir at launch: 4
+     kenari/run/<pid>-<id>/shadow-home/goose/custom_providers/kenari-responses.json
+     kenari/run/<pid>-<id>/shadow-home/goose/custom_providers/kenari-messages.json
+     kenari/run/<pid>-<id>/shadow-home/goose/custom_providers/kenari.json
+     kenari/run/<pid>-<id>.lock
+   files of the run dir holding a stand-in: 
+   files holding the key (run dir, HOME, launch dir) at launch: 0
+   key in the argv: 0
+## poller: processes on the host whose environ or cmdline held the key: 0
+## poller: run-dir files holding the key while the session ran: 0
+## after the run: every file under the scratch tree holding the key (only kenari's own credential store is expected; it proves the grep finds a key)
+     kenari/config/credentials
+   (end of list)
+## after the run: files under the scratch tree holding the stand-in (inert after exit): 
+## run dir left behind: 0
+## scratch: $T
+```

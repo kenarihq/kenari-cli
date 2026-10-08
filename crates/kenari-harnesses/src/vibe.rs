@@ -6,9 +6,12 @@
 //! names in `api_key_env_var`. So the plan gives Vibe a shadow of its home (every real
 //! entry linked, so `.env`, history, trusted folders and logs stay visible) whose
 //! `config.toml` is the user's file with Kenari's providers and models upserted, and
-//! gives the child the key under this launch's own variable name (`SharedCx::key_env`,
-//! R81: `KENARI_KEY_` and 16 random hex digits), which the provider names in
-//! `api_key_env_var`. The key is never written to disk. The model is
+//! gives the child the launch's stand-in (R90) under this launch's own variable name
+//! (`SharedCx::key_env`, R81: `KENARI_KEY_` and 16 random hex digits), which the provider
+//! names in `api_key_env_var`. Every provider's `api_base` is the router's address
+//! (`{{kenari:router-url}}`, filled in by the executor once the router is up); the router
+//! alone holds the Kenari key and adds the `X-Kenari-Client` header, so the providers carry
+//! no `extra_headers`. The key is never in the process or on disk. The model is
 //! pinned twice (R76): by `active_model` in that file, and by `VIBE_ACTIVE_MODEL` in the
 //! child's environment on every launch that has a model. The second is the one that
 //! holds. Vibe's layers, lowest to highest (`core/config/default_orchestrator.py`), are
@@ -58,7 +61,7 @@
 
 use std::path::Path;
 
-use kenari_core::endpoint::{Gateway, LEGACY_KEY_ENVS};
+use kenari_core::endpoint::LEGACY_KEY_ENVS;
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
@@ -76,9 +79,9 @@ use crate::common::{
 use kenari_edit::dotenv::fold_eq;
 
 use crate::gwmodel::{
-    alias, base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, header_map,
-    inert_for, left_out_notice, no_model_notice, pointer_token, probe_home, provider_id, real_home,
-    reasons, select, takes_images, tool_notice, CHAT_FIRST,
+    alias, base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, inert_for,
+    left_out_notice, no_model_notice, pointer_token, probe_home, provider_id, real_home, reasons,
+    router_url, select, takes_images, tool_notice, CHAT_FIRST,
 };
 
 pub struct Vibe;
@@ -169,7 +172,7 @@ impl Harness for Vibe {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::ShadowHome]
+        &[Strategy::Env, Strategy::ShadowHome, Strategy::Router]
     }
 
     fn options(&self) -> OptionSchema {
@@ -206,7 +209,6 @@ impl Harness for Vibe {
             &[("model", shared.choices.model.as_deref())],
         )?
         .require_any(META.name)?;
-        let headers = shared.attribution_headers("vibe", cx.detection);
         let chosen_id = shared.choices.model.as_deref();
         let mut notices = Vec::new();
 
@@ -220,7 +222,7 @@ impl Harness for Vibe {
                 edits.push(Edit::Upsert {
                     pointer: "/providers".into(),
                     key: "name",
-                    value: render_provider(shared.gateway, protocol, &headers, shared.key_env),
+                    value: render_provider(protocol, shared.key_env),
                 });
             }
         }
@@ -246,8 +248,10 @@ impl Harness for Vibe {
             });
         }
 
-        let mut plan = LaunchPlan::new(program(cx.detection, "vibe"))
-            .env(shared.key_env, EnvValue::Key)
+        let mut plan = LaunchPlan::new(program(cx.detection, "vibe"));
+        plan.router = Some(cx.router_spec());
+        plan = plan
+            .env(shared.key_env, EnvValue::StandIn)
             .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
         match shared.chosen_model() {
             Some(model) => {
@@ -356,7 +360,7 @@ impl Harness for Vibe {
                 ),
                 "Each model says what it can do: supports_images = true for a model that reads images, max_context_length for its window, and thinking_levels for the thinking levels it offers (Vibe knows off, low, medium, high and max). `kenari models` shows what each Kenari model supports.".into(),
                 format!("Pick the model with active_model in config.toml, or VIBE_ACTIVE_MODEL=kenari/{model} vibe. The variable outranks config.toml, a project's .vibe/config.toml included, and it is read without regard to case."),
-                "`kenari vibe` does this per session without editing config.toml: it gives Vibe a temporary home that links your own files and carries a generated config.toml with the live catalog, and starts Vibe with VIBE_ACTIVE_MODEL set to the chosen model (so a /model switch inside the session does not stick). The key reaches Vibe under a variable name made for that run, and kenari removes KENARI_API_KEY from Vibe's environment, so a reference to KENARI_API_KEY in your files resolves to nothing. A line in ~/.vibe/.env that refers to ${KENARI_API_KEY} or ${VIBE_ACTIVE_MODEL}, or a ~/.vibe/.env that kenari cannot read, stops the launch.".into(),
+                "`kenari vibe` does this per session without editing config.toml: it gives Vibe a temporary home that links your own files and carries a generated config.toml with the live catalog pointed at a local router that holds your key (Vibe gets a stand-in credential made for that run, never the key), and starts Vibe with VIBE_ACTIVE_MODEL set to the chosen model (so a /model switch inside the session does not stick). The key reaches Vibe under a variable name made for that run, and kenari removes KENARI_API_KEY from Vibe's environment, so a reference to KENARI_API_KEY in your files resolves to nothing. A line in ~/.vibe/.env that refers to ${KENARI_API_KEY} or ${VIBE_ACTIVE_MODEL}, or a ~/.vibe/.env that kenari cannot read, stops the launch.".into(),
             ],
             links: vec![
                 ("Mistral Vibe".into(), META.homepage.to_string()),
@@ -484,22 +488,15 @@ fn api_style(protocol: Protocol) -> &'static str {
     }
 }
 
-/// One `[[providers]]` entry. The key is the variable's name, never its value.
-fn render_provider(
-    gateway: &Gateway,
-    protocol: Protocol,
-    headers: &[(String, String)],
-    key_env: &str,
-) -> Value {
+/// One `[[providers]]` entry. The credential is the variable's name, never its value, and the
+/// URL is the router's (R90).
+fn render_provider(protocol: Protocol, key_env: &str) -> Value {
     let mut provider = Map::new();
     provider.insert("name".into(), json!(provider_id(protocol)));
-    provider.insert("api_base".into(), json!(base_url(gateway, protocol)));
+    provider.insert("api_base".into(), json!(router_url(protocol)));
     provider.insert("api_key_env_var".into(), json!(key_env));
     provider.insert("api_style".into(), json!(api_style(protocol)));
     provider.insert("backend".into(), json!("generic"));
-    if let Some(map) = header_map(headers) {
-        provider.insert("extra_headers".into(), Value::Object(map));
-    }
     Value::Object(provider)
 }
 

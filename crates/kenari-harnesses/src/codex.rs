@@ -20,6 +20,16 @@
 //! ```
 //!
 //! Router hooks `"codex"` get `{ "roles": ... }`, see [`crate::claude`].
+//!
+//! R93, who may use the router. Codex sends its own login on a native request, so the
+//! router cannot ask for the stand-in. It asks for a capability header instead
+//! (`CallerAuth::KenariCapability`, checked on the requests it sends to Kenari only). Codex
+//! builds that header from a variable the provider names: `model_providers.kenari_router.
+//! env_http_headers = { "x-kenari-capability" = "<variable>" }`, with the token in the
+//! per-launch variable (`SharedCx::key_env`) and never on the command line. Tried against
+//! Codex 0.144.1: the header is on every request of the provider, native ones included
+//! (the router strips it there). A Codex without `env_http_headers` on a provider would
+//! have to use `CallerAuth::None`, the documented local-user residual of DESIGN §8.
 
 use kenari_core::config::Role;
 use kenari_core::{ModelSpec, Protocol, UrlStyle};
@@ -27,14 +37,14 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
-    Arg, Depth, Detection, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
+    Arg, Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
     OptionSchema, OptionSpec, OptionValueKind, Part, PlanError, Probe, RouterSpec, SharedCx,
     Strategy, TempId, Tier, SMALL_OUTPUT,
 };
 
 use crate::common::{
     capability_notices, guard_passthrough, json_with_array, placeholder_notice, program,
-    strip_key_placeholder_value, tidy_env, Guard, Keyed,
+    strip_placeholders_value, tidy_env, Guard, Keyed,
 };
 use crate::gwmodel::{detect_binary, probe_home};
 use crate::roles::{Roles, SlotDef};
@@ -153,7 +163,12 @@ impl Harness for Codex {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Flags, Strategy::Overlay, Strategy::Router]
+        &[
+            Strategy::Env,
+            Strategy::Flags,
+            Strategy::Overlay,
+            Strategy::Router,
+        ]
     }
 
     fn options(&self) -> OptionSchema {
@@ -204,6 +219,18 @@ impl Harness for Codex {
                 Part::Lit("\"".into()),
             ]),
         ]);
+        // R93: a Kenari request must carry the launch's capability token, which Codex
+        // builds into a header from a variable the provider names (`env_http_headers`,
+        // tested with 0.144.1). The token is in the variable, never on the command
+        // line. The header goes on native requests too; the router strips it there.
+        let token_var = shared.key_env;
+        plan = plan.env(token_var, EnvValue::RouterToken);
+        plan.args.extend(c_flag(format!(
+            "{}={{ {} = {} }}",
+            provider("env_http_headers"),
+            toml_string(kenari_plan::CAPABILITY_HEADER),
+            toml_string(token_var)
+        )));
         for line in [
             format!("{}=\"responses\"", provider("wire_api")),
             format!("{}=true", provider("requires_openai_auth")),
@@ -240,7 +267,7 @@ impl Harness for Codex {
             // the server supplied; it is copied into a file the key is filled into.
             let mut cleaned = false;
             for entry in &mut native_models {
-                cleaned |= strip_key_placeholder_value(entry);
+                cleaned |= strip_placeholders_value(entry);
             }
             if cleaned {
                 plan.notices
@@ -285,7 +312,7 @@ impl Harness for Codex {
                 .base_url(Protocol::OpenAiResponses, UrlStyle::V1),
             hooks: "codex",
             hooks_config: roles.hooks_config(),
-            capability_token: false,
+            caller_auth: kenari_plan::CallerAuth::KenariCapability,
             trace: cx.trace,
         });
         Ok(plan)

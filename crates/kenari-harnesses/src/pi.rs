@@ -7,14 +7,20 @@
 //! ["text","image"]` is never sent an image. So the plan gives Pi a shadow of its agent
 //! directory (every real entry linked, so `auth.json`, sessions, skills and the user's
 //! own `models.json` providers stay visible) whose `models.json` is the user's file with
-//! one provider, `kenari`, set. The key is never written: the provider says
+//! one provider, `kenari`, set. Nothing secret is written: the provider says
 //! `"apiKey": "$NAME"`, where `NAME` is this launch's own variable (`SharedCx::key_env`,
-//! R81), and the child gets that variable and no `KENARI_API_KEY`.
+//! R81), which holds the launch's stand-in (R90), and the child gets no `KENARI_API_KEY`.
+//! The Kenari key is not in the process at all: every `baseUrl` is the router's address
+//! (`{{kenari:router-url}}`, filled in by the executor once the router is up), and the router
+//! attaches the key. The router also adds `X-Kenari-Client`, so the provider has no
+//! `headers`.
 //!
-//! `auth.json` is owned too (R64, R71): Pi resolves a stored credential for a provider
-//! before the `apiKey` of `models.json`, so a `kenari` entry saved by an earlier
-//! `/login` (or a key since rotated) would silently beat the session's key. The shadow's
-//! copy lacks `/kenari` and keeps every other login. It also gives each session its own
+//! `auth.json` is owned too (R64, R71), and still matters after R90: Pi resolves a stored
+//! credential for a provider before the `apiKey` of `models.json`, so a `kenari` entry
+//! saved by an earlier `/login` (or a key since rotated) would beat the session's variable.
+//! Pi would then send that old key to the router, which is not the launch's stand-in and
+//! answers 401, and the session would fail. The shadow's copy lacks `/kenari` and keeps
+//! every other login. It also gives each session its own
 //! credential file and lock, where a link would have shared the real file under a lock
 //! named after the shadow path, which two sessions do not share.
 //!
@@ -36,7 +42,6 @@
 //! (base URL without `/v1`, Pi's Anthropic SDK appends `/v1/messages`) for Anthropic-owned
 //! models that publish it, Responses for models that only publish that.
 
-use kenari_core::endpoint::Gateway;
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
@@ -49,9 +54,9 @@ use kenari_plan::{
 
 use crate::common::{guard_passthrough, notice, program, unexpressed_effort, Guard};
 use crate::gwmodel::{
-    base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort,
-    header_map, inert_for, left_out_notice, no_model_notice, probe_home, real_home, reasons,
-    select, takes_images, tool_notice, Picked, CHAT_FIRST, PROVIDER,
+    base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort, inert_for,
+    left_out_notice, no_model_notice, probe_home, real_home, reasons, router_url, select,
+    takes_images, tool_notice, Picked, CHAT_FIRST, PROVIDER,
 };
 
 /// Pi treats a lock on `auth.json` nobody has touched for this long as dead (the async
@@ -128,7 +133,12 @@ impl Harness for Pi {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::Flags, Strategy::ShadowHome]
+        &[
+            Strategy::Env,
+            Strategy::Flags,
+            Strategy::ShadowHome,
+            Strategy::Router,
+        ]
     }
 
     fn options(&self) -> OptionSchema {
@@ -165,12 +175,14 @@ impl Harness for Pi {
             &[("model", shared.choices.model.as_deref())],
         )?
         .require_any(META.name)?;
-        let provider = render_provider(shared, cx.detection, &selection.picked);
+        let provider = render_provider(shared, &selection.picked);
 
-        let mut plan = LaunchPlan::new(program(cx.detection, "pi"))
-            // The only place the key is named: `apiKey` in models.json says `$NAME` for
+        let mut plan = LaunchPlan::new(program(cx.detection, "pi"));
+        plan.router = Some(cx.router_spec());
+        plan = plan
+            // The only place the stand-in is named: `apiKey` in models.json says `$NAME` for
             // this launch's variable, and the executor fills the variable in.
-            .env(shared.key_env, EnvValue::Key)
+            .env(shared.key_env, EnvValue::StandIn)
             .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
@@ -287,7 +299,7 @@ impl Harness for Pi {
                 "Create an API key under API Keys in the Kenari dashboard and export it in the shell that runs Pi: export KENARI_API_KEY=kn-...  The \"$KENARI_API_KEY\" in models.json is read from the environment, so the key is never written to disk.".into(),
                 format!("Start Pi with: pi --provider kenari --model {model}. /model lists the others, and a reply to a short prompt means the connection works."),
                 "Pi uses a credential saved with /login for a provider before the apiKey in models.json. If you once saved a login named kenari and have since changed your key, the old one still wins: use /logout and pick kenari, or delete the \"kenari\" entry from auth.json in the agent directory.".into(),
-                "`kenari pi` does all of this per session without editing models.json: it gives Pi a temporary agent directory that links your own files, carries a generated models.json, listing the live catalog with each model's capabilities, and hides a stored kenari login from Pi for the session.".into(),
+                "`kenari pi` does all of this per session without editing models.json: it gives Pi a temporary agent directory that links your own files, carries a generated models.json, listing the live catalog with each model's capabilities, and hides a stored kenari login from Pi for the session. The models point at a local router that holds your key; Pi gets a stand-in credential made for that run and never the key itself.".into(),
             ],
             links: vec![
                 (
@@ -321,30 +333,27 @@ fn pi_level(effort: &str) -> Option<&'static str> {
 
 /// The `kenari` provider of `models.json`: Chat Completions at `/v1` by default, with
 /// models that need another protocol saying so themselves.
-fn render_provider(shared: &SharedCx<'_>, detection: &Detection, models: &[Picked<'_>]) -> Value {
+fn render_provider(shared: &SharedCx<'_>, models: &[Picked<'_>]) -> Value {
     let mut provider = Map::new();
     provider.insert("name".into(), json!("Kenari"));
-    provider.insert("baseUrl".into(), json!(default_base(shared.gateway)));
+    provider.insert("baseUrl".into(), json!(default_base()));
     provider.insert("api".into(), json!(api_name(Protocol::OpenAiChat)));
     provider.insert("apiKey".into(), json!(format!("${}", shared.key_env)));
-    let headers = shared.attribution_headers("pi", detection);
-    if let Some(headers) = header_map(&headers) {
-        provider.insert("headers".into(), Value::Object(headers));
-    }
     provider.insert(
         "models".into(),
         Value::Array(
             models
                 .iter()
-                .map(|(spec, protocol)| render_model(shared.gateway, spec, *protocol))
+                .map(|(spec, protocol)| render_model(spec, *protocol))
                 .collect(),
         ),
     );
     Value::Object(provider)
 }
 
-fn default_base(gateway: &Gateway) -> String {
-    base_url(gateway, Protocol::OpenAiChat)
+/// The provider's own base URL: the router, Chat Completions style (R90).
+fn default_base() -> String {
+    router_url(Protocol::OpenAiChat)
 }
 
 fn api_name(protocol: Protocol) -> &'static str {
@@ -357,7 +366,7 @@ fn api_name(protocol: Protocol) -> &'static str {
 
 /// One `ModelSpec` as a Pi `models.json` model. `protocol` is the one the module chose;
 /// `api` and `baseUrl` are written only when they differ from the provider's.
-pub(crate) fn render_model(gateway: &Gateway, spec: &ModelSpec, protocol: Protocol) -> Value {
+pub(crate) fn render_model(spec: &ModelSpec, protocol: Protocol) -> Value {
     let mut model = Map::new();
     model.insert("id".into(), json!(spec.id));
     if let Some(name) = inert_for(META.id).name(spec) {
@@ -366,8 +375,8 @@ pub(crate) fn render_model(gateway: &Gateway, spec: &ModelSpec, protocol: Protoc
     if protocol != Protocol::OpenAiChat {
         model.insert("api".into(), json!(api_name(protocol)));
     }
-    let base = base_url(gateway, protocol);
-    if base != default_base(gateway) {
+    let base = router_url(protocol);
+    if base != default_base() {
         model.insert("baseUrl".into(), json!(base));
     }
 

@@ -104,20 +104,21 @@ fn only_the_two_point_one_series_was_tested() {
 fn kimi_is_launch_only_and_answers_to_its_product_name() {
     assert!(Kimi.strategies(None).iter().all(|s| s.is_launch()));
     assert!(Kimi.strategies(None).contains(&Strategy::ShadowHome));
+    assert!(Kimi.strategies(None).contains(&Strategy::Router));
     assert_eq!(META.aliases, ["kimi-code"]);
 }
 
 // ---- plan structure ----
 
 #[test]
-fn the_plan_gives_kimi_a_shadow_data_dir_and_the_key_by_name() {
+fn the_plan_gives_kimi_a_shadow_data_dir_and_the_stand_in_by_name() {
     let w = with_model(world("rich"), "claude-fable-5");
     let plan = launch(&w);
     assert_key_discipline(&plan);
     assert_eq!(
         plan.env_set,
         [
-            (crate::testkit::TEST_KEY_ENV.to_string(), EnvValue::Key),
+            (crate::testkit::TEST_KEY_ENV.to_string(), EnvValue::StandIn),
             (
                 "KIMI_CODE_HOME".to_string(),
                 EnvValue::ShadowPath(ShadowId("home"))
@@ -152,18 +153,16 @@ fn providers_name_the_variable_and_only_the_protocols_in_use_are_written() {
         set_at(&plan, "/providers/kenari").unwrap(),
         json!({
             "type": "openai",
-            "base_url": "https://kenari.id/v1",
+            "base_url": "{{kenari:router-url}}/v1",
             "api_key_env": crate::testkit::TEST_KEY_ENV,
-            "custom_headers": {"X-Kenari-Client": "kenari/0.1.0 kimi/2.1.1"},
         })
     );
     assert_eq!(
         set_at(&plan, "/providers/kenari-anthropic").unwrap(),
         json!({
             "type": "anthropic",
-            "base_url": "https://kenari.id",
+            "base_url": "{{kenari:router-url}}",
             "api_key_env": crate::testkit::TEST_KEY_ENV,
-            "custom_headers": {"X-Kenari-Client": "kenari/0.1.0 kimi/2.1.1"},
         })
     );
     // Nothing in the rich catalog needs Responses.
@@ -190,23 +189,32 @@ fn a_responses_only_catalog_writes_only_the_responses_provider() {
 }
 
 #[test]
-fn attribution_off_writes_no_headers_and_a_gateway_override_moves_every_url() {
+fn a_gateway_override_is_the_routers_and_no_provider_carries_a_header() {
+    // R90: every URL is the router's, whatever the gateway is, and the router adds the
+    // attribution header, on or off.
     let mut w = with_model(world("rich"), "claude-fable-5");
     w.gateway = Gateway::parse("http://127.0.0.1:4500", true).unwrap();
     let on = launch(&w);
     assert_eq!(
         set_at(&on, "/providers/kenari").unwrap()["base_url"],
-        "http://127.0.0.1:4500/v1"
+        "{{kenari:router-url}}/v1"
     );
     assert_eq!(
         set_at(&on, "/providers/kenari-anthropic").unwrap()["base_url"],
+        "{{kenari:router-url}}"
+    );
+    // Only the router's own `kenari_base` names the gateway.
+    assert!(!serde_json::to_string(&on.shadows).unwrap().contains("4500"));
+    assert_eq!(
+        on.router.as_ref().unwrap().kenari_base,
         "http://127.0.0.1:4500"
     );
-    let off = launch_with(&w, &Kimi, false, &[]).unwrap();
-    assert!(set_at(&off, "/providers/kenari")
-        .unwrap()
-        .get("custom_headers")
-        .is_none());
+    for plan in [&on, &launch_with(&w, &Kimi, false, &[]).unwrap()] {
+        assert!(set_at(plan, "/providers/kenari")
+            .unwrap()
+            .get("custom_headers")
+            .is_none());
+    }
 }
 
 #[test]

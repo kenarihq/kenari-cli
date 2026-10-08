@@ -217,7 +217,7 @@ expression: "launch(&w, &[\"--bare\", \"-p\", \"hi\"])"
         }
       }
     },
-    "capability_token": true,
+    "caller_auth": "capability",
     "trace": false
   },
   "notices": [

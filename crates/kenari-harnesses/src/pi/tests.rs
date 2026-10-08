@@ -38,7 +38,7 @@ fn launch(w: &World) -> LaunchPlan {
 }
 
 fn render(model: Value, protocol: Protocol) -> Value {
-    render_model(&Gateway::default_gateway(), &spec(model), protocol)
+    render_model(&spec(model), protocol)
 }
 
 /// The `models` array of the plan's provider.
@@ -110,6 +110,7 @@ fn a_version_outside_the_range_is_outside_it() {
 #[test]
 fn pi_is_a_launch_only_harness() {
     assert!(Pi.strategies(None).iter().all(|s| s.is_launch()));
+    assert!(Pi.strategies(None).contains(&Strategy::Router));
     assert!(Pi.strategies(None).contains(&Strategy::ShadowHome));
     assert!(Pi
         .install(&kenari_plan::InstallCx {
@@ -123,14 +124,14 @@ fn pi_is_a_launch_only_harness() {
 // ---- plan structure ----
 
 #[test]
-fn the_plan_points_pi_at_a_shadow_of_its_agent_dir_and_passes_the_key_by_name() {
+fn the_plan_points_pi_at_a_shadow_of_its_agent_dir_and_passes_the_stand_in_by_name() {
     let w = with_model(world("rich"), "claude-fable-5");
     let plan = launch(&w);
     assert_key_discipline(&plan);
     assert_eq!(
         plan.env_set,
         [
-            (crate::testkit::TEST_KEY_ENV.to_string(), EnvValue::Key),
+            (crate::testkit::TEST_KEY_ENV.to_string(), EnvValue::StandIn),
             (
                 "PI_CODING_AGENT_DIR".to_string(),
                 EnvValue::ShadowPath(ShadowId("home"))
@@ -143,7 +144,7 @@ fn the_plan_points_pi_at_a_shadow_of_its_agent_dir_and_passes_the_key_by_name() 
     assert_eq!(shadow.files[0].rel, PathBuf::from("models.json"));
     assert_eq!(shadow.files[1].rel, PathBuf::from("auth.json"));
     assert!(plan.temp_files.is_empty());
-    assert!(plan.router.is_none());
+    assert!(plan.router.is_some());
     assert_eq!(
         render_args(&plan),
         ["--provider", "kenari", "--model", "claude-fable-5"]
@@ -169,7 +170,7 @@ fn the_apikey_is_an_env_reference_never_the_key() {
         provider["apiKey"],
         format!("${}", crate::testkit::TEST_KEY_ENV)
     );
-    assert_eq!(provider["baseUrl"], "https://kenari.id/v1");
+    assert_eq!(provider["baseUrl"], "{{kenari:router-url}}/v1");
     assert_eq!(provider["api"], "openai-completions");
 }
 
@@ -193,31 +194,44 @@ fn passthrough_arguments_come_after_the_flags_so_the_persons_own_win() {
 }
 
 #[test]
-fn a_gateway_override_changes_every_base_url() {
+fn a_gateway_override_is_the_routers_and_every_base_url_is_the_router() {
+    // R90: the gateway is whatever the router forwards to; the file names only the router.
     let mut w = with_model(world("rich"), "claude-fable-5");
     w.gateway = Gateway::parse("http://127.0.0.1:4500", true).unwrap();
-    let provider = provider_of(&launch(&w));
-    assert_eq!(provider["baseUrl"], "http://127.0.0.1:4500/v1");
+    let plan = launch(&w);
+    let provider = provider_of(&plan);
+    assert_eq!(provider["baseUrl"], "{{kenari:router-url}}/v1");
     let fable = &provider["models"][0];
-    assert_eq!(fable["baseUrl"], "http://127.0.0.1:4500");
+    assert_eq!(fable["baseUrl"], "{{kenari:router-url}}");
     assert_eq!(fable["api"], "anthropic-messages");
+    assert!(!provider.to_string().contains("4500"));
+    assert_eq!(
+        plan.router.as_ref().unwrap().kenari_base,
+        "http://127.0.0.1:4500"
+    );
 }
 
 #[test]
-fn attribution_is_a_provider_header_and_off_means_none() {
+fn the_router_adds_attribution_so_the_provider_has_no_headers() {
+    // R90 item 3: the router adds `X-Kenari-Client` (the CLI hands it
+    // `attribution_headers("pi", ..)`), so the provider carries none, on or off.
     let w = with_model(world("rich"), "claude-fable-5");
     let on = provider_of(&launch(&w));
-    assert_eq!(
-        on["headers"],
-        json!({"X-Kenari-Client": "kenari/0.1.0 pi/1.0.4"})
-    );
+    assert!(on.get("headers").is_none(), "{on}");
     let off = provider_of(&launch_with(&w, &Pi, false, &[]).unwrap());
     assert!(off.get("headers").is_none(), "{off}");
+    assert_eq!(
+        w.shared().attribution_headers("pi", &w.detection),
+        [(
+            "X-Kenari-Client".to_string(),
+            "kenari/0.1.0 pi/1.0.4".to_string()
+        )]
+    );
     // Without a detected version the header still names the harness.
     let mut bare = with_model(world("rich"), "claude-fable-5");
     bare.detection.version = None;
     assert_eq!(
-        provider_of(&launch(&bare))["headers"]["X-Kenari-Client"],
+        bare.shared().attribution_headers("pi", &bare.detection)[0].1,
         "kenari/0.1.0 pi"
     );
 }
@@ -340,7 +354,7 @@ fn an_anthropic_model_over_messages_gets_the_root_url_adaptive_thinking_and_its_
             "id": "claude-fable-5",
             "name": "Claude Fable 5",
             "api": "anthropic-messages",
-            "baseUrl": "https://kenari.id",
+            "baseUrl": "{{kenari:router-url}}",
             "reasoning": true,
             "thinkingLevelMap": {"off": null, "minimal": null, "xhigh": "xhigh", "max": "max"},
             "input": ["text", "image"],
@@ -548,7 +562,7 @@ fn the_merged_models_json_keeps_the_users_providers_and_replaces_only_kenari() {
     );
     assert_eq!(
         doc["providers"]["kenari"]["baseUrl"],
-        "https://kenari.id/v1"
+        "{{kenari:router-url}}/v1"
     );
     assert_eq!(
         doc["providers"]["kenari"]["apiKey"],

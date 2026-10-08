@@ -510,7 +510,8 @@ async fn the_attribution_header_is_added_to_kenari_requests_only() {
         .attribution("X-Kenari-Client", "kenari/0.1.0 claude")
         .attribution("x-extra", "2")
         .start();
-    // A client that sends its own X-Kenari-Client does not get to choose what Kenari sees.
+    // R97, the ported M2 test: a client that sends its own X-Kenari-Client does not get to
+    // choose what Kenari sees.
     let spoof = [("x-kenari-client", "spoofed")];
     for model in ["gpt-5-6-luna", "kenari/glm-5-2"] {
         let response = post(rig.url(), "/v1/messages", &spoof, json!({ "model": model })).await;
@@ -523,6 +524,36 @@ async fn the_attribution_header_is_added_to_kenari_requests_only() {
     // Native is not attributed: whatever the client sent is its own business.
     assert_eq!(n.header("x-extra"), None);
     assert_eq!(n.header("x-kenari-client"), Some("spoofed"));
+}
+
+// R97: every attribution header the plan names is the router's to set on a Kenari request,
+// whatever case the client spelled it in and however many it sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_attribution_header_is_replaced_on_kenari_requests_whatever_the_client_sent() {
+    let native = upstream(|_| async { json_ok() }).await;
+    let kenari = upstream(|_| async { json_ok() }).await;
+    let rig = Setup::new(&native.url, &kenari.url)
+        .attribution("X-Kenari-Client", "kenari/0.1.0 claude")
+        .attribution("x-extra", "2")
+        .start();
+    let spoof = [
+        ("X-KENARI-CLIENT", "spoofed-1"),
+        ("x-kenari-client", "spoofed-2"),
+        ("x-extra", "spoofed-extra"),
+    ];
+    let response = post(
+        rig.url(),
+        "/v1/messages",
+        &spoof,
+        json!({ "model": "kenari/glm-5-2" }),
+    )
+    .await;
+    let _ = response.bytes().await;
+    let k = &kenari.seen()[0];
+    assert_eq!(k.headers.get_all("x-kenari-client").iter().count(), 1);
+    assert_eq!(k.header("x-kenari-client"), Some("kenari/0.1.0 claude"));
+    assert_eq!(k.headers.get_all("x-extra").iter().count(), 1);
+    assert_eq!(k.header("x-extra"), Some("2"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

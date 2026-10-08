@@ -26,6 +26,25 @@ expression: "launch(&w, &[])"
           "suffix": "/v1"
         }
       }
+    ],
+    [
+      "GROK_CONFIG",
+      {
+        "kind": "concat",
+        "value": [
+          {
+            "kind": "lit",
+            "value": "{\"models\":{\"extra_headers\":{\"x-kenari-capability\":\""
+          },
+          {
+            "kind": "router-token"
+          },
+          {
+            "kind": "lit",
+            "value": "\"}}}"
+          }
+        ]
+      }
     ]
   ],
   "env_remove": [],
@@ -45,7 +64,7 @@ expression: "launch(&w, &[])"
         }
       }
     },
-    "capability_token": false,
+    "caller_auth": "kenari-capability",
     "trace": false
   },
   "notices": []

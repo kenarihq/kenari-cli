@@ -224,9 +224,17 @@ pub struct Setup {
     pub key: Option<ApiKey>,
     pub models: Vec<&'static str>,
     pub capability: bool,
+    /// An explicit `CallerAuth`, for the modes `capability` and `stand_in` do not pick.
+    pub auth: Option<kenari_plan::CallerAuth>,
+    /// The launch's stand-in: callers must present it (`CallerAuth::StandIn`).
+    pub stand_in: Option<String>,
+    /// The spec asks for `CallerAuth::StandIn` but `start` is given no stand-in.
+    pub stand_in_value_withheld: bool,
     pub trace: bool,
     pub attribution: Vec<(String, String)>,
     pub channel: usize,
+    pub limits: kenari_router::Limits,
+    pub proxy: kenari_router::UpstreamProxy,
 }
 
 impl Setup {
@@ -239,10 +247,24 @@ impl Setup {
             key: Some(api_key()),
             models: vec!["glm-5-2", "gpt-5-6-luna"],
             capability: false,
+            auth: None,
+            stand_in: None,
+            stand_in_value_withheld: false,
             trace: false,
             attribution: Vec::new(),
             channel: 256,
+            limits: kenari_router::Limits::default(),
+            // Never the developer's shell: a test that wants a proxy says so.
+            proxy: kenari_router::UpstreamProxy::none(),
         }
+    }
+    pub fn limits(mut self, limits: kenari_router::Limits) -> Setup {
+        self.limits = limits;
+        self
+    }
+    pub fn proxy(mut self, proxy: kenari_router::UpstreamProxy) -> Setup {
+        self.proxy = proxy;
+        self
     }
     pub fn hooks(mut self, hooks: &'static str, config: Value) -> Setup {
         self.hooks = hooks;
@@ -259,6 +281,23 @@ impl Setup {
     }
     pub fn capability(mut self) -> Setup {
         self.capability = true;
+        self
+    }
+    /// Pick the `CallerAuth` (R93): the stand-in, when the mode wants one, is given with
+    /// [`Setup::with_stand_in`], which leaves the native upstream alone.
+    pub fn auth(mut self, auth: kenari_plan::CallerAuth) -> Setup {
+        self.auth = Some(auth);
+        self
+    }
+    /// The stand-in handed to `start`, for a mode that is not gateway mode.
+    pub fn with_stand_in(mut self, stand_in: &str) -> Setup {
+        self.stand_in = Some(stand_in.to_string());
+        self
+    }
+    /// Gateway mode: no native upstream, callers authenticate with `stand_in`.
+    pub fn stand_in(mut self, stand_in: &str) -> Setup {
+        self.stand_in = Some(stand_in.to_string());
+        self.native = None;
         self
     }
     pub fn trace(mut self) -> Setup {
@@ -289,7 +328,15 @@ impl Setup {
             kenari_base: self.kenari,
             hooks: self.hooks,
             hooks_config: self.config,
-            capability_token: self.capability,
+            caller_auth: if let Some(auth) = self.auth {
+                auth
+            } else if self.capability {
+                kenari_plan::CallerAuth::Capability
+            } else if self.stand_in.is_some() {
+                kenari_plan::CallerAuth::StandIn
+            } else {
+                kenari_plan::CallerAuth::None
+            },
             trace: self.trace,
         };
         let catalog: Vec<ModelSpec> = self
@@ -298,8 +345,22 @@ impl Setup {
             .map(|id| serde_json::from_value(json!({ "id": id })).unwrap())
             .collect();
         let (tx, events) = sync_channel(self.channel);
-        let router =
-            kenari_router::start(&spec, self.key.as_ref(), &self.attribution, &catalog, tx)?;
+        let router = kenari_router::start_with(
+            &spec,
+            self.key.as_ref(),
+            if self.stand_in_value_withheld {
+                None
+            } else {
+                self.stand_in.as_deref()
+            },
+            &self.attribution,
+            &catalog,
+            tx,
+            kenari_router::StartOptions {
+                limits: self.limits,
+                proxy: self.proxy,
+            },
+        )?;
         Ok(Rig { router, events })
     }
 }

@@ -114,20 +114,21 @@ fn only_the_two_twenty_six_series_was_tested() {
 fn vibe_is_launch_only() {
     assert!(Vibe.strategies(None).iter().all(|s| s.is_launch()));
     assert!(Vibe.strategies(None).contains(&Strategy::ShadowHome));
+    assert!(Vibe.strategies(None).contains(&Strategy::Router));
     assert_eq!(META.aliases, ["mistral-vibe"]);
 }
 
 // ---- plan structure ----
 
 #[test]
-fn the_plan_gives_vibe_a_shadow_home_the_key_by_name_and_the_active_model_in_the_config() {
+fn the_plan_gives_vibe_a_shadow_home_the_stand_in_by_name_and_the_active_model_in_the_config() {
     let w = with_model(world("rich"), "claude-fable-5");
     let plan = launch(&w);
     assert_key_discipline(&plan);
     assert_eq!(
         plan.env_set,
         [
-            (crate::testkit::TEST_KEY_ENV.to_string(), EnvValue::Key),
+            (crate::testkit::TEST_KEY_ENV.to_string(), EnvValue::StandIn),
             (
                 "VIBE_HOME".to_string(),
                 EnvValue::ShadowPath(ShadowId("home"))
@@ -190,22 +191,20 @@ fn providers_name_the_variable_and_only_the_protocols_in_use_are_upserted() {
         upserted(&plan, "/providers", "name", "kenari").unwrap(),
         json!({
             "name": "kenari",
-            "api_base": "https://kenari.id/v1",
+            "api_base": "{{kenari:router-url}}/v1",
             "api_key_env_var": crate::testkit::TEST_KEY_ENV,
             "api_style": "openai",
             "backend": "generic",
-            "extra_headers": {"X-Kenari-Client": "kenari/0.1.0 vibe/2.26.0"},
         })
     );
     assert_eq!(
         upserted(&plan, "/providers", "name", "kenari-anthropic").unwrap(),
         json!({
             "name": "kenari-anthropic",
-            "api_base": "https://kenari.id",
+            "api_base": "{{kenari:router-url}}",
             "api_key_env_var": crate::testkit::TEST_KEY_ENV,
             "api_style": "anthropic",
             "backend": "generic",
-            "extra_headers": {"X-Kenari-Client": "kenari/0.1.0 vibe/2.26.0"},
         })
     );
     assert!(upserted(&plan, "/providers", "name", "kenari-responses").is_none());
@@ -220,7 +219,7 @@ fn a_responses_only_catalog_upserts_only_the_responses_provider() {
     let plan = launch(&w);
     let provider = upserted(&plan, "/providers", "name", "kenari-responses").unwrap();
     assert_eq!(provider["api_style"], "openai-responses");
-    assert_eq!(provider["api_base"], "https://kenari.id/v1");
+    assert_eq!(provider["api_base"], "{{kenari:router-url}}/v1");
     assert!(upserted(&plan, "/providers", "name", "kenari").is_none());
     assert_eq!(
         upserted(&plan, "/models", "alias", "kenari/r1").unwrap()["provider"],
@@ -229,23 +228,32 @@ fn a_responses_only_catalog_upserts_only_the_responses_provider() {
 }
 
 #[test]
-fn attribution_off_writes_no_headers_and_a_gateway_override_moves_every_url() {
+fn a_gateway_override_is_the_routers_and_no_provider_carries_a_header() {
+    // R90: every URL is the router's, whatever the gateway is, and the router adds the
+    // attribution header, on or off.
     let mut w = with_model(world("rich"), "claude-fable-5");
     w.gateway = Gateway::parse("http://127.0.0.1:4500", true).unwrap();
     let on = launch(&w);
     assert_eq!(
         upserted(&on, "/providers", "name", "kenari").unwrap()["api_base"],
-        "http://127.0.0.1:4500/v1"
+        "{{kenari:router-url}}/v1"
     );
     assert_eq!(
         upserted(&on, "/providers", "name", "kenari-anthropic").unwrap()["api_base"],
+        "{{kenari:router-url}}"
+    );
+    assert!(!serde_json::to_string(&on.shadows).unwrap().contains("4500"));
+    assert_eq!(
+        on.router.as_ref().unwrap().kenari_base,
         "http://127.0.0.1:4500"
     );
     let off = launch_with(&w, &Vibe, false, &[]).unwrap();
-    assert!(upserted(&off, "/providers", "name", "kenari")
-        .unwrap()
-        .get("extra_headers")
-        .is_none());
+    for plan in [&on, &off] {
+        assert!(upserted(plan, "/providers", "name", "kenari")
+            .unwrap()
+            .get("extra_headers")
+            .is_none());
+    }
 }
 
 #[test]
@@ -574,7 +582,7 @@ fn the_merged_config_keeps_the_users_entries_and_replaces_only_kenaris() {
         .map(|p| p["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["mistral", "kenari", "kenari-anthropic"]);
-    assert_eq!(doc["providers"][1]["api_base"], "https://kenari.id/v1");
+    assert_eq!(doc["providers"][1]["api_base"], "{{kenari:router-url}}/v1");
     let aliases: Vec<&str> = doc["models"]
         .as_array()
         .unwrap()

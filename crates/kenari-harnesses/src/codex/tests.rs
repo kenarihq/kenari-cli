@@ -549,7 +549,41 @@ fn the_router_is_told_where_native_and_kenari_requests_go() {
     assert_eq!(spec.hooks, "codex");
     assert_eq!(spec.kenari_base, "https://kenari.id/v1");
     assert_eq!(spec.native_base.as_deref(), Some(CHATGPT_BASE_URL));
-    assert!(!spec.capability_token);
+    // R93: a Kenari request must prove it comes from this launch.
+    assert_eq!(spec.caller_auth, kenari_plan::CallerAuth::KenariCapability);
+}
+
+/// R93. Codex sends its own login on a native request, so the router cannot ask for the
+/// stand-in; it asks for a capability header instead. Codex builds that header from a
+/// variable the provider names (`env_http_headers`, verified against 0.144.1), so the
+/// token is in a per-launch variable and never on the command line.
+#[test]
+fn r93_codex_sends_the_capability_header_from_a_variable_and_never_on_argv() {
+    let w = world(vec![], json!({}));
+    let plan = launch(&w, &[]);
+    let args = render_args(&plan);
+    let want = format!(
+        "model_providers.kenari_router.env_http_headers={{ \"{}\" = \"{}\" }}",
+        kenari_plan::CAPABILITY_HEADER,
+        crate::testkit::TEST_KEY_ENV
+    );
+    assert!(args.contains(&want), "{want} missing from {args:?}");
+    // The variable the provider names holds the token; the value is not an argument.
+    let env = w.resolved_env(&plan);
+    assert_eq!(env[crate::testkit::TEST_KEY_ENV], crate::testkit::TOKEN);
+    let on_argv = |a: &Arg| match a {
+        Arg::Concat(parts) => parts.iter().any(|p| matches!(p, Part::RouterToken)),
+        _ => false,
+    };
+    assert!(
+        !plan.args.iter().any(on_argv),
+        "the token is on the command line: {:?}",
+        plan.args
+    );
+    // The override is one of ours, in front of the person's own arguments.
+    let args = render_args(&launch(&w, &["exec", "hi"]));
+    let at = args.iter().position(|a| *a == want).unwrap();
+    assert!(at < args.iter().position(|a| a == "exec").unwrap());
 }
 
 #[test]

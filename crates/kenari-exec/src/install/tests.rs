@@ -1303,6 +1303,44 @@ fn an_install_command_does_not_inherit_the_key() {
     assert_eq!(ran.output, "named=[] copy=[] keep=[kept]");
 }
 
+// R92: nor does it get the key inside a longer value or on its command line.
+#[cfg(unix)]
+#[test]
+fn r92_an_install_command_gets_no_value_that_contains_the_key_and_no_argument_that_does() {
+    let mut f = fx();
+    f.machine
+        .env
+        .insert("HDRS".into(), format!("Authorization: Bearer {KEY}").into());
+    f.machine
+        .env
+        .insert("URL".into(), format!("https://u:{KEY}@host/").into());
+    f.machine.env.insert("KEEP_ME".into(), "kept".into());
+    let ran = run_command(
+        &f.machine,
+        &ProgramRecord::Name("sh".into()),
+        &[
+            "-c".into(),
+            "echo \"hdrs=[$HDRS] url=[$URL] keep=[$KEEP_ME]\"".into(),
+        ],
+        KEY,
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(ran.output, "hdrs=[] url=[] keep=[kept]");
+
+    let err = run_command(
+        &f.machine,
+        &ProgramRecord::Name("sh".into()),
+        &["-c".into(), format!("echo --header=Bearer-{KEY}")],
+        KEY,
+        Duration::from_secs(10),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("command line"), "{err}");
+    assert!(!err.contains(KEY), "{err}");
+}
+
 // ---- links and manual steps ---------------------------------------------------------
 
 #[test]

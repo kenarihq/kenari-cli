@@ -62,7 +62,7 @@ fn the_module_identifies_itself() {
     assert_eq!(meta.tier, kenari_plan::Tier::One);
     assert_eq!(
         OpenCode.strategies(None),
-        &[Strategy::Env, Strategy::Overlay]
+        &[Strategy::Env, Strategy::Overlay, Strategy::Router]
     );
     assert!(OpenCode.strategies(None).iter().all(|s| s.is_launch()));
 }
@@ -120,12 +120,13 @@ fn the_tested_range_has_an_upper_bound_below_the_next_minor() {
 }
 
 #[test]
-fn the_plan_sets_the_key_and_one_inline_config_and_nothing_else() {
+fn the_plan_sets_the_stand_in_and_one_inline_config_and_nothing_else() {
     let w = World::new(catalog("rich"));
     let plan = launch(&w, &["run", "hi"]);
     let names: Vec<&str> = plan.env_set.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, [crate::testkit::TEST_KEY_ENV, CONFIG]);
-    assert_eq!(plan.env_set[0].1, EnvValue::Key);
+    assert_eq!(plan.env_set[0].1, EnvValue::StandIn);
+    assert!(plan.router.is_some());
     assert_eq!(plan.program, kenari_plan::Program::Name("opencode"));
     // With detection, the path it resolved.
     let mut w = World::new(catalog("rich"));
@@ -211,6 +212,6 @@ fn json_helper_is_what_the_snapshots_show() {
     let v = view(&plan);
     assert_eq!(
         v["env_set"][0],
-        json!([crate::testkit::TEST_KEY_ENV, {"kind": "key"}])
+        json!([crate::testkit::TEST_KEY_ENV, {"kind": "stand-in"}])
     );
 }

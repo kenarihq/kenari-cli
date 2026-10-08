@@ -12,7 +12,7 @@ expression: launch(&w)
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -49,13 +49,10 @@ expression: launch(&w)
                 "key": "name",
                 "value": {
                   "name": "kenari",
-                  "api_base": "https://kenari.id/v1",
+                  "api_base": "{{kenari:router-url}}/v1",
                   "api_key_env_var": "KENARI_KEY_0123456789ABCDEF",
                   "api_style": "openai",
-                  "backend": "generic",
-                  "extra_headers": {
-                    "X-Kenari-Client": "kenari/0.1.0 vibe/2.26.0"
-                  }
+                  "backend": "generic"
                 }
               },
               {
@@ -96,6 +93,13 @@ expression: launch(&w)
       ]
     }
   ],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": []
 }

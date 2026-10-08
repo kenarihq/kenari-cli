@@ -2324,3 +2324,393 @@ fn a_plain_copy_back_whose_lock_was_taken_over_before_the_rename_goes_to_recover
     assert_eq!(read(&f.real.join("models.json")), "theirs");
     assert_eq!(json_of(copy)["edited"], "by session");
 }
+
+// ---- R91: kenari's own directories are never linked, owned or written back ----
+
+/// A home laid out like a Linux user's: `~/.config/{goose,kenari,other}`, kenari's state
+/// and cache, and the v2 CLI's `~/.kenari`.
+#[cfg(unix)]
+struct Xdg {
+    _dir: tempfile::TempDir,
+    home: PathBuf,
+    root: PathBuf,
+    recovery: PathBuf,
+    protected: Protected,
+}
+
+#[cfg(unix)]
+fn xdg() -> Xdg {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    for d in [
+        ".config/goose",
+        ".config/kenari",
+        ".config/other",
+        ".local/state/kenari",
+        ".local/state/goose",
+        ".local/share/goose",
+        ".cache/kenari",
+        ".kenari",
+    ] {
+        fs::create_dir_all(home.join(d)).unwrap();
+    }
+    fs::write(
+        home.join(".config/kenari/credentials"),
+        r#"{"key":"kn-secret"}"#,
+    )
+    .unwrap();
+    fs::write(home.join(".config/goose/config.yaml"), "x: 1").unwrap();
+    fs::write(home.join(".config/other/a"), "a").unwrap();
+    fs::write(home.join(".local/state/kenari/manifest.json"), "{}").unwrap();
+    fs::write(home.join(".local/state/goose/s"), "s").unwrap();
+    fs::write(home.join(".kenari/credentials.json"), "{}").unwrap();
+    let protected = Protected::new(
+        &[
+            &home.join(".config/kenari"),
+            &home.join(".local/state/kenari"),
+            &home.join(".cache/kenari"),
+            &home.join(".kenari"),
+        ],
+        kenari_core::paths::Os::Linux,
+    );
+    let root = dir.path().join("run/shadow-home");
+    fs::create_dir(dir.path().join("run")).unwrap();
+    let recovery = dir.path().join("state/recovery/run-1");
+    Xdg {
+        home,
+        root,
+        recovery,
+        protected,
+        _dir: dir,
+    }
+}
+
+/// Every symlink under `root`, followed: none may land in, or on, a protected directory.
+#[cfg(unix)]
+fn assert_no_link_reaches(protected: &Protected, root: &Path) {
+    fn walk(protected: &Protected, dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target =
+                    fs::canonicalize(&path).unwrap_or_else(|_| fs::read_link(&path).unwrap());
+                if protected.is_or_inside(&target) || protected.is_or_contains(&target) {
+                    found.push(path);
+                }
+            } else if meta.is_dir() {
+                walk(protected, &path, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(protected, root, &mut found);
+    assert!(
+        found.is_empty(),
+        "links into kenari's own directories: {found:?}"
+    );
+}
+
+#[cfg(unix)]
+fn gone(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+#[cfg(unix)]
+#[test]
+fn r91_a_goose_like_mirror_of_the_xdg_config_home_leaves_kenaris_directory_out() {
+    let x = xdg();
+    let spec = spec(
+        &x.home.join(".config"),
+        vec![replace("goose/custom_providers/kenari.json", "{}")],
+    );
+    let shadow = build_protected(&spec, &x.root, None, LinkMode::Auto, &x.protected).unwrap();
+    // Goose's own files and the user's other config are there.
+    assert_eq!(read(&x.root.join("other/a")), "a");
+    assert_eq!(read(&x.root.join("goose/config.yaml")), "x: 1");
+    // Kenari's directory is not, as a link or as anything else.
+    assert!(gone(&x.root.join("kenari")), "kenari/ is in the mirror");
+    assert_no_link_reaches(&x.protected, &x.root);
+    drop(shadow);
+}
+
+#[cfg(unix)]
+#[test]
+fn r91_a_mirror_of_a_parent_is_real_directories_down_to_the_hole() {
+    let x = xdg();
+    let spec = spec(&x.home, vec![replace(".config/goose/custom.json", "{}")]);
+    let shadow = build_protected(&spec, &x.root, None, LinkMode::Auto, &x.protected).unwrap();
+    // The parents of kenari's directories are real directories in the mirror, whose other
+    // entries are linked: a link to `.config` would link `.config/kenari` with it.
+    for parent in [".config", ".local", ".local/state"] {
+        let meta = fs::symlink_metadata(x.root.join(parent)).unwrap();
+        assert!(meta.is_dir() && !meta.file_type().is_symlink(), "{parent}");
+    }
+    assert_eq!(read(&x.root.join(".config/other/a")), "a");
+    assert_eq!(read(&x.root.join(".local/state/goose/s")), "s");
+    for hole in [
+        ".config/kenari",
+        ".local/state/kenari",
+        ".cache/kenari",
+        ".kenari",
+    ] {
+        assert!(gone(&x.root.join(hole)), "{hole} is in the mirror");
+    }
+    // `.cache` held only kenari's directory: it is an empty real directory now.
+    assert!(fs::read_dir(x.root.join(".cache"))
+        .unwrap()
+        .next()
+        .is_none());
+    assert_no_link_reaches(&x.protected, &x.root);
+    drop(shadow);
+}
+
+#[cfg(unix)]
+#[test]
+fn r91_a_link_to_kenaris_directory_from_a_dotfile_manager_is_left_out_too() {
+    let x = xdg();
+    // ~/.config/kenari is a link into a dotfiles repository.
+    let dotfiles = x.home.join("dotfiles");
+    fs::create_dir(&dotfiles).unwrap();
+    fs::rename(x.home.join(".config/kenari"), dotfiles.join("kenari")).unwrap();
+    std::os::unix::fs::symlink(dotfiles.join("kenari"), x.home.join(".config/kenari")).unwrap();
+    let protected = Protected::new(
+        &[&x.home.join(".config/kenari")],
+        kenari_core::paths::Os::Linux,
+    );
+    let spec = spec(&x.home.join(".config"), vec![replace("goose/k.json", "{}")]);
+    build_protected(&spec, &x.root, None, LinkMode::Auto, &protected).unwrap();
+    assert!(gone(&x.root.join("kenari")));
+    assert_no_link_reaches(&protected, &x.root);
+    // And a mirror of the repository itself leaves the real directory out.
+    let root2 = x.root.with_file_name("shadow-home-2");
+    let spec2 = self::spec(&dotfiles, vec![replace("other.json", "{}")]);
+    build_protected(&spec2, &root2, None, LinkMode::Auto, &protected).unwrap();
+    assert!(gone(&root2.join("kenari")));
+}
+
+/// Nothing in the mirror at `root` leads into, or to a directory holding, one of the
+/// protected directories; and kenari's credentials cannot be read through any entry.
+#[cfg(unix)]
+fn assert_mirror_is_clear(x: &Xdg, root: &Path) {
+    assert_no_link_reaches(&x.protected, root);
+    fn walk(dir: &Path, found: &mut Vec<PathBuf>, depth: usize) {
+        if depth > 6 {
+            return;
+        }
+        let Ok(read) = fs::read_dir(dir) else { return };
+        for entry in read.flatten() {
+            let path = entry.path();
+            if entry.file_name() == "credentials" || entry.file_name() == "manifest.json" {
+                found.push(path.clone());
+            }
+            if path.is_dir() {
+                walk(&path, found, depth + 1);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, &mut found, 0);
+    assert!(
+        found.is_empty(),
+        "kenari's files are readable in the mirror: {found:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn r101_a_sibling_alias_of_kenaris_directory_is_not_linked() {
+    let x = xdg();
+    let config = x.home.join(".config");
+    // A person's own alias, absolute and relative, and the same through a chain of links.
+    std::os::unix::fs::symlink(config.join("kenari"), config.join("alias")).unwrap();
+    std::os::unix::fs::symlink("kenari", config.join("rel")).unwrap();
+    std::os::unix::fs::symlink("../.config/kenari", config.join("rel-up")).unwrap();
+    std::os::unix::fs::symlink(config.join("alias"), config.join("hop1")).unwrap();
+    std::os::unix::fs::symlink("hop1", config.join("hop2")).unwrap();
+    // One into a file inside it.
+    std::os::unix::fs::symlink(config.join("kenari/credentials"), config.join("creds")).unwrap();
+    let spec = spec(
+        &config,
+        vec![replace("goose/custom_providers/kenari.json", "{}")],
+    );
+    let shadow = build_protected(&spec, &x.root, None, LinkMode::Auto, &x.protected).unwrap();
+    for name in ["alias", "rel", "rel-up", "hop1", "hop2", "creds"] {
+        assert!(gone(&x.root.join(name)), "{name} is in the mirror");
+    }
+    // The user's other entries are still there.
+    assert_eq!(read(&x.root.join("other/a")), "a");
+    assert_mirror_is_clear(&x, &x.root);
+    // And what the session makes under those names is not written back into the alias.
+    fs::create_dir(x.root.join("alias")).unwrap();
+    fs::write(x.root.join("alias/credentials"), "from the session").unwrap();
+    let locks = Locks::new(x.recovery.parent().unwrap().parent().unwrap().join("locks"));
+    shadow.write_back(&x.recovery, &locks);
+    assert_eq!(
+        read(&x.home.join(".config/kenari/credentials")),
+        r#"{"key":"kn-secret"}"#
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn r101_a_link_that_dangles_into_kenaris_directory_is_not_linked_either() {
+    let x = xdg();
+    let config = x.home.join(".config");
+    // Nothing is at the end of it today; kenari's directory gets a `later` file tomorrow.
+    std::os::unix::fs::symlink(config.join("kenari/later"), config.join("soon")).unwrap();
+    std::os::unix::fs::symlink("kenari/later", config.join("soon-rel")).unwrap();
+    let spec = spec(&config, vec![replace("goose/k.json", "{}")]);
+    build_protected(&spec, &x.root, None, LinkMode::Auto, &x.protected).unwrap();
+    assert!(gone(&x.root.join("soon")));
+    assert!(gone(&x.root.join("soon-rel")));
+}
+
+#[cfg(unix)]
+#[test]
+fn r101_a_link_to_an_ancestor_of_kenaris_directory_is_a_real_directory_down_to_the_hole() {
+    let x = xdg();
+    let config = x.home.join(".config");
+    // `.config/up` is the home; `.config/me` is `.config` itself.
+    std::os::unix::fs::symlink(&x.home, config.join("up")).unwrap();
+    std::os::unix::fs::symlink(".", config.join("me")).unwrap();
+    let spec = spec(&config, vec![replace("goose/k.json", "{}")]);
+    build_protected(&spec, &x.root, None, LinkMode::Auto, &x.protected).unwrap();
+    // `up` is not a link in the mirror: a real directory whose entries are the home's, with
+    // kenari's directories left out wherever they are.
+    let meta = fs::symlink_metadata(x.root.join("up")).unwrap();
+    assert!(meta.is_dir() && !meta.file_type().is_symlink());
+    assert_eq!(read(&x.root.join("up/.config/other/a")), "a");
+    assert_eq!(read(&x.root.join("up/.local/state/goose/s")), "s");
+    for hole in [
+        "up/.config/kenari",
+        "up/.local/state/kenari",
+        "up/.cache/kenari",
+        "up/.kenari",
+    ] {
+        assert!(gone(&x.root.join(hole)), "{hole} is in the mirror");
+    }
+    // A link back to a directory being mirrored is left out, not followed for ever.
+    assert!(gone(&x.root.join("me")));
+    assert_mirror_is_clear(&x, &x.root);
+}
+
+#[cfg(unix)]
+#[test]
+fn r101_an_alias_of_a_dotfile_managers_target_is_left_out_too() {
+    let x = xdg();
+    // ~/.config/kenari is a link into a dotfiles repository, and another alias points at the
+    // repository's copy.
+    let dotfiles = x.home.join("dotfiles");
+    fs::create_dir(&dotfiles).unwrap();
+    fs::rename(x.home.join(".config/kenari"), dotfiles.join("kenari")).unwrap();
+    std::os::unix::fs::symlink(dotfiles.join("kenari"), x.home.join(".config/kenari")).unwrap();
+    std::os::unix::fs::symlink(dotfiles.join("kenari"), x.home.join(".config/second")).unwrap();
+    std::os::unix::fs::symlink(&dotfiles, x.home.join(".config/repo")).unwrap();
+    let protected = Protected::new(
+        &[&x.home.join(".config/kenari")],
+        kenari_core::paths::Os::Linux,
+    );
+    let spec = spec(&x.home.join(".config"), vec![replace("goose/k.json", "{}")]);
+    build_protected(&spec, &x.root, None, LinkMode::Auto, &protected).unwrap();
+    assert!(gone(&x.root.join("kenari")));
+    assert!(gone(&x.root.join("second")), "an alias of the target");
+    let repo = fs::symlink_metadata(x.root.join("repo")).unwrap();
+    assert!(
+        repo.is_dir() && !repo.file_type().is_symlink(),
+        "the repository"
+    );
+    assert!(gone(&x.root.join("repo/kenari")));
+    assert_no_link_reaches(&protected, &x.root);
+}
+
+#[cfg(unix)]
+#[test]
+fn r101_links_that_lead_elsewhere_are_linked_as_before() {
+    let x = xdg();
+    let config = x.home.join(".config");
+    std::os::unix::fs::symlink(config.join("other"), config.join("fine")).unwrap();
+    std::os::unix::fs::symlink("other/a", config.join("fine-file")).unwrap();
+    std::os::unix::fs::symlink(x.home.join("nowhere"), config.join("dangling")).unwrap();
+    let spec = spec(&config, vec![replace("goose/k.json", "{}")]);
+    build_protected(&spec, &x.root, None, LinkMode::Auto, &x.protected).unwrap();
+    assert_eq!(read(&x.root.join("fine/a")), "a");
+    assert_eq!(read(&x.root.join("fine-file")), "a");
+    assert!(fs::symlink_metadata(x.root.join("dangling")).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn r91_what_the_session_makes_where_the_hole_is_is_never_written_back() {
+    let x = xdg();
+    let spec = spec(&x.home.join(".config"), vec![replace("goose/k.json", "{}")]);
+    let shadow = build_protected(&spec, &x.root, None, LinkMode::Auto, &x.protected).unwrap();
+    // A tool that creates its own `kenari` directory in its config home.
+    fs::create_dir(x.root.join("kenari")).unwrap();
+    fs::write(x.root.join("kenari/credentials"), "from the session").unwrap();
+    fs::write(x.root.join("kenari-note"), "an ordinary new file").unwrap();
+    let locks = Locks::new(x.recovery.parent().unwrap().parent().unwrap().join("locks"));
+    let outcomes = shadow.write_back(&x.recovery, &locks);
+    assert_eq!(
+        read(&x.home.join(".config/kenari/credentials")),
+        r#"{"key":"kn-secret"}"#,
+        "{outcomes:?}"
+    );
+    assert!(
+        conflicts(&x.home.join(".config"), "kenari").is_empty(),
+        "a conflict copy was made beside kenari's directory"
+    );
+    // Everything else follows the usual rule.
+    assert_eq!(
+        read(&x.home.join(".config/kenari-note")),
+        "an ordinary new file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn r91_a_plan_that_mirrors_or_owns_inside_kenaris_directory_is_refused() {
+    let x = xdg();
+    for real in [
+        x.home.join(".config/kenari"),
+        x.home.join(".config/kenari/sub"),
+        x.home.join(".kenari"),
+    ] {
+        let err = build_protected(
+            &spec(&real, vec![replace("a.json", "{}")]),
+            &x.root,
+            None,
+            LinkMode::Auto,
+            &x.protected,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("bug in kenari"), "{err}");
+        assert!(err.contains("own"), "{err}");
+        assert!(!x.root.exists(), "{real:?}: the home was created");
+    }
+    // Owning a file in the hole.
+    let err = build_protected(
+        &spec(
+            &x.home.join(".config"),
+            vec![replace("kenari/extra.json", "{}")],
+        ),
+        &x.root,
+        None,
+        LinkMode::Auto,
+        &x.protected,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("bug in kenari"), "{err}");
+    assert!(!x.root.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn r91_without_protected_directories_the_mirror_is_what_it_was() {
+    let x = xdg();
+    let spec = spec(&x.home.join(".config"), vec![replace("goose/k.json", "{}")]);
+    build_with(&spec, &x.root, None, LinkMode::Auto).unwrap();
+    assert!(!gone(&x.root.join("kenari")));
+}

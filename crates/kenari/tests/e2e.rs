@@ -112,10 +112,15 @@ fn an_ambient_kenari_key_reaches_neither_the_probe_commands_nor_the_session() {
     configure_claude(&rig, &[], &[]);
     let path = rig.home.scenario_file(&json!({ "requests": [] }));
     let probes = rig.home.path().join("probes.jsonl");
+    // R90: the key is looked for in the run directory and in the session's own process
+    // image too. The file holds the key; the session is only told where it is.
+    let needle = rig.home.path().join("needle");
+    std::fs::write(&needle, KEY).unwrap();
     rig.home
         .kenari_with_path(&rig.bin, &["claude"])
         .env("KENARI_API_KEY", KEY)
         .env("MY_COPY_OF_THE_KEY", KEY)
+        .env("FAKE_HARNESS_NEEDLE_FILE", needle)
         .env("FAKE_HARNESS_SCENARIO", path)
         .env("FAKE_HARNESS_REPORT", rig.home.report_file())
         .env("FAKE_HARNESS_PROBE_REPORT", &probes)
@@ -130,6 +135,10 @@ fn an_ambient_kenari_key_reaches_neither_the_probe_commands_nor_the_session() {
         "session env: {env:?}"
     );
     assert!(!session.to_string().contains(KEY), "{session}");
+    let boundary = &session["boundary"];
+    assert_eq!(boundary["run_dir_hits"], json!([]), "{boundary}");
+    assert_eq!(boundary["environ_hit"], json!(false), "{boundary}");
+    assert_eq!(boundary["cmdline_hit"], json!(false), "{boundary}");
 
     let text = std::fs::read_to_string(&probes).expect("detection ran `claude --version`");
     assert!(!text.is_empty());
@@ -593,6 +602,43 @@ fn codex_routes_by_model_reads_a_merged_catalog_and_leaves_nothing_behind() {
     assert!(!path.exists(), "the catalog file outlived the session");
     assert!(nothing_listens_at(report["base_url"].as_str().unwrap()));
     assert!(rig.home.run_dir_entries().is_empty());
+}
+
+/// R93. Codex sends its own login on every request, so the router cannot tell a Kenari
+/// request of this launch from another program's by the credential. It asks for the
+/// capability header Codex builds from the variable its provider names; a Kenari request
+/// without it is refused and never forwarded, a native request needs nothing of the kind
+/// and has the header taken off it.
+#[test]
+fn r93_a_kenari_request_without_codexs_capability_header_is_refused_and_not_forwarded() {
+    let rig = Rig::new(&["codex"]);
+    rig.home.configure(
+        "codex",
+        &[
+            "--main",
+            "kenari/glm-5-2",
+            "--review",
+            "inherit",
+            "--subagents",
+            "inherit",
+        ],
+    );
+    let scenario = json!({ "requests": [
+        {"name": "anonymous", "model": "kenari/glm-5-2", "auth": "native", "capability": false},
+        {"name": "codex", "model": "kenari/glm-5-2", "auth": "native"},
+        {"name": "native", "model": "gpt-5", "auth": "native"},
+    ]});
+    rig.run("codex", &scenario, &[]).success();
+    let report = rig.home.report();
+    assert_eq!(response(&report, "anonymous")["status"], 403);
+    assert_eq!(response(&report, "codex")["status"], 200);
+    assert_eq!(response(&report, "native")["status"], 200);
+    let seen = rig.gateway_requests("/v1/responses");
+    assert_eq!(seen.len(), 1, "{seen:#?}");
+    assert!(seen[0].header("x-kenari-capability").is_none(), "{seen:#?}");
+    let native = rig.native.requests();
+    assert_eq!(native.len(), 1, "{native:#?}");
+    assert!(native[0].header("x-kenari-capability").is_none());
 }
 
 #[test]
