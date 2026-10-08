@@ -53,7 +53,10 @@
 //! headers (Claude Code's request-class hints, for example). `auth` is `env`
 //! (the credential kenari put in the environment: Claude's `ANTHROPIC_AUTH_TOKEN` or
 //! `ANTHROPIC_API_KEY`), `native` (the user's own login, from `FAKE_NATIVE_TOKEN`) or
-//! `none`. `capability` sends the header lines of `ANTHROPIC_CUSTOM_HEADERS`.
+//! `none`. `capability` sends the header lines of `ANTHROPIC_CUSTOM_HEADERS`. For Codex it
+//! is on unless the request says `false`: Codex builds the headers of its provider's
+//! `env_http_headers` (a `-c` override naming `header = "VARIABLE"` pairs) from the
+//! environment on every request, native ones included (R93).
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -295,6 +298,24 @@ fn send(
         {
             if let Some((name, value)) = line.split_once(':') {
                 headers.push((name.trim().to_string(), value.trim().to_string()));
+            }
+        }
+    }
+    if kind == "codex" && request["capability"].as_bool() != Some(false) {
+        let table = overrides
+            .get("model_providers.kenari_router.env_http_headers")
+            .map(String::as_str)
+            .unwrap_or("");
+        for pair in table
+            .trim_matches(|c| c == '{' || c == '}' || c == ' ')
+            .split(',')
+        {
+            // `"x-kenari-capability" = "VARIABLE"`
+            let quoted: Vec<&str> = pair.split('"').skip(1).step_by(2).collect();
+            if let [header, variable] = quoted[..] {
+                if let Some(value) = env.get(variable).filter(|v| !v.is_empty()) {
+                    headers.push((header.to_string(), value.clone()));
+                }
             }
         }
     }

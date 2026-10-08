@@ -1553,6 +1553,13 @@ fn every_endpoint_a_harness_is_pointed_at_is_the_router() {
 /// does: some comparator is an upper bound, and it sits at or below the next minor of
 /// the lowest version the range names.
 fn unbounded(req: &semver::VersionReq) -> Option<String> {
+    unbounded_from(req, None)
+}
+
+/// [`unbounded`] for a range whose newest smoked release is `newest` (R100: Droid 0.235.0
+/// and 0.236.0 were both run against): the upper bound may sit at the next minor of that
+/// release instead of the lowest one's.
+fn unbounded_from(req: &semver::VersionReq, newest: Option<(u64, u64, u64)>) -> Option<String> {
     use semver::Op;
     let lower = req
         .comparators
@@ -1568,7 +1575,8 @@ fn unbounded(req: &semver::VersionReq) -> Option<String> {
     let Some(lower) = lower else {
         return Some(format!("{req} names no version it was run against"));
     };
-    let next_minor = (lower.0, lower.1 + 1, 0);
+    let top = newest.map_or(lower, |n| n.max(lower));
+    let next_minor = (top.0, top.1 + 1, 0);
     let bounded = req.comparators.iter().any(|c| {
         let v = (c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0));
         match c.op {
@@ -1579,7 +1587,7 @@ fn unbounded(req: &semver::VersionReq) -> Option<String> {
             _ => false,
         }
     });
-    (!bounded).then(|| format!("{req} has no upper bound below the next minor of {lower:?}"))
+    (!bounded).then(|| format!("{req} has no upper bound below the next minor of {top:?}"))
 }
 
 #[test]
@@ -1595,13 +1603,20 @@ fn the_bound_check_reads_comparators_not_sampled_versions() {
     assert!(unbounded(&req(">=2.1.206, <2.2.0")).is_none());
     assert!(unbounded(&req(">=2026.9.24, <2026.10.0")).is_none());
     assert!(unbounded(&req("~1.2.3")).is_none());
+    // Two smoked minors: the bound may be the next minor of the newer one, and no further.
+    assert!(unbounded(&req(">=0.235.0, <0.237.0")).is_some());
+    assert!(unbounded_from(&req(">=0.235.0, <0.237.0"), Some((0, 236, 0))).is_none());
+    assert!(unbounded_from(&req(">=0.235.0, <0.238.0"), Some((0, 236, 0))).is_some());
 }
 
 #[test]
 fn every_tested_range_is_bounded_below_the_next_minor() {
+    // The newest release a module was run against where that is not the range's lowest
+    // (docs/smoke/<harness>.md): the range may stop below the next minor of that one.
+    let smoked_newest = |id: &str| (id == "droid").then_some((0, 236, 0));
     for h in all() {
         if let Some(req) = h.tested() {
-            if let Some(why) = unbounded(&req) {
+            if let Some(why) = unbounded_from(&req, smoked_newest(h.meta().id)) {
                 panic!("{}: {why}", h.meta().id);
             }
         }

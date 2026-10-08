@@ -604,6 +604,43 @@ fn codex_routes_by_model_reads_a_merged_catalog_and_leaves_nothing_behind() {
     assert!(rig.home.run_dir_entries().is_empty());
 }
 
+/// R93. Codex sends its own login on every request, so the router cannot tell a Kenari
+/// request of this launch from another program's by the credential. It asks for the
+/// capability header Codex builds from the variable its provider names; a Kenari request
+/// without it is refused and never forwarded, a native request needs nothing of the kind
+/// and has the header taken off it.
+#[test]
+fn r93_a_kenari_request_without_codexs_capability_header_is_refused_and_not_forwarded() {
+    let rig = Rig::new(&["codex"]);
+    rig.home.configure(
+        "codex",
+        &[
+            "--main",
+            "kenari/glm-5-2",
+            "--review",
+            "inherit",
+            "--subagents",
+            "inherit",
+        ],
+    );
+    let scenario = json!({ "requests": [
+        {"name": "anonymous", "model": "kenari/glm-5-2", "auth": "native", "capability": false},
+        {"name": "codex", "model": "kenari/glm-5-2", "auth": "native"},
+        {"name": "native", "model": "gpt-5", "auth": "native"},
+    ]});
+    rig.run("codex", &scenario, &[]).success();
+    let report = rig.home.report();
+    assert_eq!(response(&report, "anonymous")["status"], 403);
+    assert_eq!(response(&report, "codex")["status"], 200);
+    assert_eq!(response(&report, "native")["status"], 200);
+    let seen = rig.gateway_requests("/v1/responses");
+    assert_eq!(seen.len(), 1, "{seen:#?}");
+    assert!(seen[0].header("x-kenari-capability").is_none(), "{seen:#?}");
+    let native = rig.native.requests();
+    assert_eq!(native.len(), 1, "{native:#?}");
+    assert!(native[0].header("x-kenari-capability").is_none());
+}
+
 #[test]
 fn a_native_only_codex_writes_no_catalog_and_does_not_need_kenari() {
     let gateway = fake_gateway();
