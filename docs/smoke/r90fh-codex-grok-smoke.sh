@@ -93,6 +93,12 @@ grok)
   $K configure grok --main kenari/glm-5-2 --yes >/dev/null
   $K grok -p "say hi" < /dev/null > $T/out.txt 2>&1 &
   KP=$!; PIDS+=($KP)
+  # Poller: keep the last copy of the environment of grok (a child of kenari) while it runs.
+  ( while kill -0 $KP 2>/dev/null; do
+      for c in $(pgrep -P $KP 2>/dev/null); do cp /proc/$c/environ $T/grok.environ 2>/dev/null; done
+      sleep 0.05
+    done ) &
+  PIDS+=($!)
   PORT=$(router_port $KP)
   echo "router on 127.0.0.1:$PORT"
   PROBE_PATH=/v1/chat/completions
@@ -100,6 +106,9 @@ grok)
   echo "-- wrong stand-in:        $(probe $PORT -H 'authorization: Bearer kenari-router-wrong')"
   wait $KP; echo "kenari exit=$?"
   tail -c 300 $T/out.txt | tr '\n' ' '; echo
+  printf '%s\n' "$KEY" > $T/keyfile
+  echo "== the child's environment while it ran"
+  [ -e $T/grok.environ ] && python3 -I $REPO/docs/smoke/r90-environ.py $T/keyfile $T/grok.environ || echo "  (not captured)"
   ;;
 esac
 echo "== gateway and native records"

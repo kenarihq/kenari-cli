@@ -102,7 +102,8 @@ kenari exit=1                                    Error: Not signed in. To authen
 
 Authentication works: the model list authenticated with the stand-in (`XAI_API_KEY`), the key was
 attached by the router, and a local program without the stand-in got 401. **But the launch does
-not start**, for a reason that is not R93's and is not fixable in a harness module:
+not start** (before the router change below), for a reason that is not R93's and is not
+fixable in a harness module:
 
 > Grok 1.0.50 probes `XAI_API_KEY` with `GET <GROK_XAI_API_BASE_URL>/api-key` before it starts
 > ("auth: first-party API key probe", in `~/.grok/logs`), and a key the probe finds `Unusable`
@@ -114,7 +115,7 @@ not start**, for a reason that is not R93's and is not fixable in a harness modu
 > showed it for the first time here.
 
 A probe answered with a 200 is `Usable` (tried against a capture server, bodies `{}` and a full
-xAI shape). With a throwaway local patch to the router (not committed, below), the same run
+xAI shape). With a throwaway local patch to the router (the experiment that led to the change below), the same run
 goes through:
 
 ```text
@@ -128,10 +129,54 @@ kenari exit=0                                    (Grok answered "pong")
   POST  /v1/chat/completions     status=200 credential=[('authorization', 'kn-****')]
 ```
 
-**The router change is for the platform branch** (`kenari-router` is not this branch's): answer an
-authenticated `GET /v1/api-key` on a Grok router that serves the Kenari catalog (every slot on
-Kenari) with 200 and an empty JSON object, locally. Until then, `kenari grok` with every slot on
-Kenari ends in "Not signed in".
+**The router change** (below) answers an authenticated `GET /v1/api-key` on a Grok router that
+serves the Kenari catalog (every slot on Kenari) with 200 and `{}`, locally.
+
+### After the router change (branch `r90/fix-grok`)
+
+`kenari-router`: the `grok` hooks answer the probe locally when every slot is fixed to Kenari
+(`RouterHooks::answers_api_key_probe`). A probe that carries the stand-in gets `200 {}` and is
+forwarded nowhere; one that does not (none, a wrong stand-in, a native login, the key) gets the
+usual 401 and is forwarded nowhere; with a native slot the hook is off and the probe goes to the
+native upstream with the harness's own credential, never the key. Regression tests
+(`crates/kenari-router/tests/caller_auth.rs`, `hooks/tests.rs`), failing before the change:
+
+```text
+an_all_kenari_grok_answers_its_api_key_probe_locally_when_the_stand_in_is_presented
+    assertion `left == right` failed   left: 401  right: 200
+an_all_kenari_grok_refuses_an_api_key_probe_that_did_not_authenticate
+    assertion `left == right` failed: []   left: 200  right: 401      (it was forwarded to native)
+a_grok_with_a_native_slot_still_sends_its_api_key_probe_to_the_native_upstream    ok before and after
+```
+
+Real binary, Grok Build 1.0.50 (`https://x.ai/cli/install.sh 1.0.50` with `HOME` and
+`GROK_BIN_DIR` in a scratch prefix on disk; the installer also symlinks `/usr/local/bin/grok` and
+`agent`, which were removed again), `kenari` and a uniquely named copy of `kenari-fakegw` built
+from this branch, `r90fh-codex-grok-smoke.sh grok` (which now also copies the child's environment
+while it runs and reads it with `r90-environ.py`):
+
+```text
+router on 127.0.0.1:45425
+-- no authenticator:      401 {"error":{"message":"This request did not carry the credential kenari gave the tool ...
+-- wrong stand-in:        401 {"error":{"message":"This request did not carry the credential kenari gave the tool ...
+kenari exit=0                                    (Grok answered "pong", the fake gateway's reply)
+== the child's environment while it ran
+  23 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  stand-in carriers: GROK_CONFIG ({"models":{"extra_headers":{"Authorization":"Bearer kenari-router-****"}}}), XAI_API_KEY (kenari-router-****)
+  KENARI_API_KEY present: False
+== fake gateway (Kenari side), masked
+  GET   /v1/models               status=200 credential=[('authorization', 'kn-****')] capability-forwarded=False
+  GET   /v1/models               status=200 credential=[('authorization', 'kn-****')] capability-forwarded=False
+  POST  /v1/chat/completions     status=200 credential=[('authorization', 'kn-****')] capability-forwarded=False
+  POST  /v1/chat/completions     status=200 credential=[('authorization', 'kn-****')] capability-forwarded=False
+== native upstream                                (nothing)
+```
+
+The all-Kenari Grok starts and ends in the fake gateway's reply. Every request that reached the
+gateway carries the key (`kn-****`), added by the router; the probe is in neither record (answered
+locally); the child holds the stand-in only, in `XAI_API_KEY` and the overlay's `Authorization`.
 
 ## Not run
 

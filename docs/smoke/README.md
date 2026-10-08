@@ -50,7 +50,7 @@ Results: the `R90` section at the end of [opencode.md](opencode.md), [kilo.md](k
 
 | Page | What it shows |
 |---|---|
-| [r93-codex-grok.md](r93-codex-grok.md) | real Codex 0.144.1 and Grok Build 1.0.50 through kenari: how each sends the router an authenticator without argv (`env_http_headers`; the `GROK_CONFIG` overlay), the 403/401 a local program without it gets, and the finding that an all-Kenari Grok does not start (its `/v1/api-key` probe), with the router change it needs |
+| [r93-codex-grok.md](r93-codex-grok.md) | real Codex 0.144.1 and Grok Build 1.0.50 through kenari: how each sends the router an authenticator without argv (`env_http_headers`; the `GROK_CONFIG` overlay), the 403/401 a local program without it gets, and the finding that an all-Kenari Grok did not start (its `/v1/api-key` probe) and the router change that fixes it, run end to end |
 | [r94-proxy-harnesses.md](r94-proxy-harnesses.md) | real Aider 0.86.2 and OpenCode 1.18.35 with `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set: the harness reaches the router directly, the router reaches the gateway through a CONNECT proxy; controls without kenari are captured by the proxy |
 
 Scripts: [`r90fh-codex-grok-smoke.sh`](r90fh-codex-grok-smoke.sh), [`r94-proxy-harness-smoke.sh`](r94-proxy-harness-smoke.sh), [`spy/r90fh-capture.py`](spy/r90fh-capture.py), [`spy/r90f-connect-proxy.py`](spy/r90f-connect-proxy.py).

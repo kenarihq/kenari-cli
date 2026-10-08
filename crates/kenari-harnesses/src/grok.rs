@@ -27,11 +27,13 @@
 //! `GROK_CONFIG_PATH` of theirs is set aside for the session because Grok prefers
 //! `GROK_CONFIG` to it, and the launch says so.
 //!
-//! Known gap, router side: Grok 1.0.50 probes `XAI_API_KEY` with `GET /v1/api-key` before
-//! it starts and says "Not signed in" unless that answers 200. With every slot on Kenari the
-//! router sends that request (it names no model) to the native upstream, which refuses it
-//! because it carries the stand-in, so such a launch does not start until the router
-//! answers the probe itself (docs/smoke/r93-codex-grok.md).
+//! The `/v1/api-key` probe: Grok 1.0.50 probes `XAI_API_KEY` with `GET /v1/api-key` before
+//! it starts and says "Not signed in" unless that answers 200. The probe names no model, so
+//! the router would send it to the native upstream. With every slot on Kenari the router
+//! (the `grok` hooks, `answers_api_key_probe`) answers an authenticated probe itself with
+//! `200 {}`, never forwards it and never involves the key; one without the stand-in gets the
+//! usual 401. With a native slot the probe goes to the native upstream like any native
+//! request (docs/smoke/r93-codex-grok.md, which has the run against the real binary).
 //! They derive the rest: Kenari web search (`kenari:web_search`) is added to Kenari
 //! requests, and when every slot is fixed the router serves the model list itself.
 
