@@ -291,7 +291,13 @@ async fn inference_behind_a_gateway_base_path_is_still_forwarded() {
     for (name, auth, _) in modes() {
         let r = rig_for_base(auth, "/v1").await;
         let headers = as_refs(&r.headers);
-        for path in ["/chat/completions", "/responses", "/models", "/usages", "/accounting"] {
+        for path in [
+            "/chat/completions",
+            "/responses",
+            "/models",
+            "/usages",
+            "/accounting",
+        ] {
             let response = post(
                 r.rig.url(),
                 path,
@@ -304,7 +310,11 @@ async fn inference_behind_a_gateway_base_path_is_still_forwarded() {
         }
         let seen = r.kenari.seen();
         assert_eq!(seen.len(), 5, "{name}");
-        assert!(seen[0].uri.ends_with("/v1/chat/completions"), "{}", seen[0].uri);
+        assert!(
+            seen[0].uri.ends_with("/v1/chat/completions"),
+            "{}",
+            seen[0].uri
+        );
     }
 }
 
