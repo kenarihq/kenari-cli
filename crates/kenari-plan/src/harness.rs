@@ -66,6 +66,18 @@ impl Strategy {
     pub fn is_launch(self) -> bool {
         self <= Strategy::Router
     }
+
+    /// Strategies 6–9 change something that stays: an owned file, the harness's own
+    /// command, a patched file, a link the app opens. `Manual` changes nothing.
+    pub fn is_persistent(self) -> bool {
+        matches!(
+            self,
+            Strategy::OwnedFile
+                | Strategy::ToolCommand
+                | Strategy::PatchedFile
+                | Strategy::DeepLink
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -273,6 +285,25 @@ pub trait Harness: Sync {
         )
     }
 
+    /// Where this target can hold the Kenari key, the module's most preferred first
+    /// (docs/m4-spec.md D2). Empty for a target that needs none. The CLI picks the first
+    /// one it may use: `Literal` needs the person's consent for this target, `Paste` needs
+    /// a terminal to show the key on, `Env` needs nothing but a shell to export from.
+    fn key_placements(&self) -> &'static [crate::KeyPlacement] {
+        &[]
+    }
+
+    /// Whether `kenari <id>` can start it: some launch strategy is declared.
+    fn can_launch(&self) -> bool {
+        self.strategies(None).iter().any(|s| s.is_launch())
+    }
+
+    /// Whether `kenari setup --persist <id>` has something to write: some persistent
+    /// strategy is declared.
+    fn can_persist(&self) -> bool {
+        self.strategies(None).iter().any(|s| s.is_persistent())
+    }
+
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let _ = cx;
         Err(PlanError::LaunchUnsupported {
@@ -291,4 +322,21 @@ pub trait Harness: Sync {
 
     /// The manual steps. Always available, also for harnesses with automated support.
     fn guide(&self, cx: &crate::SharedCx<'_>) -> Guide;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_and_persistent_strategies_do_not_overlap_and_manual_is_neither() {
+        use Strategy::*;
+        for s in [Env, Flags, Overlay, ShadowHome, Router] {
+            assert!(s.is_launch() && !s.is_persistent(), "{s:?}");
+        }
+        for s in [OwnedFile, ToolCommand, PatchedFile, DeepLink] {
+            assert!(!s.is_launch() && s.is_persistent(), "{s:?}");
+        }
+        assert!(!Manual.is_launch() && !Manual.is_persistent());
+    }
 }

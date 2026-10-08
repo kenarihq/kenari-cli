@@ -19,7 +19,10 @@ pub use context::{InstallCx, LaunchCx, SharedCx};
 pub use harness::{
     Depth, Detection, Guide, Harness, Kind, Lifecycle, Meta, PlanError, Strategy, Tier, UnreadFile,
 };
-pub use install::{Edit, Format, InstallPlan, Op, SecretCopy, KEY_PLACEHOLDER};
+pub use install::{
+    Edit, EnvKey, Format, InstallPlan, KeyDelivery, KeyPlacement, Op, PasteKey, SecretCopy,
+    KEY_PLACEHOLDER,
+};
 pub use launch::{
     count_key_slots, router_url_placeholder, Arg, CallerAuth, EnvValue, LaunchPlan, LockConvention,
     NativeLock, Notice, NoticeLevel, Part, Program, RouterSpec, ShadowContent, ShadowFile,

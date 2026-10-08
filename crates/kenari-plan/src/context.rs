@@ -128,10 +128,13 @@ impl LaunchCx<'_> {
 pub struct InstallCx<'a> {
     pub shared: SharedCx<'a>,
     pub detection: &'a Detection,
-    /// The user consented to a plain-text key copy for targets that cannot reference
-    /// an env var (DESIGN.md §8). When false, such a harness plans a Manual step for
-    /// the key instead.
-    pub allow_literal_key: bool,
+    /// How the key reaches this target in this run, chosen by the CLI from the module's
+    /// own [`Harness::key_placements`](crate::Harness::key_placements) and the person's
+    /// consent (docs/m4-spec.md D2). `Literal` means the person agreed to a plain-text copy
+    /// of the child key in the target's file; `Paste` that the key is shown once for the
+    /// person to paste; `Env` that the target reads a variable. A module renders exactly
+    /// this and nothing else: it never writes a copy the person did not agree to.
+    pub placement: crate::KeyPlacement,
 }
 
 #[cfg(test)]
