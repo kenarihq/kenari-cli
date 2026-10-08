@@ -65,8 +65,16 @@ const RESPONSE_STRIP: &[&str] = &[
     "proxy-connection",
 ];
 /// Whatever the harness authenticates to its own provider with. Gone on Kenari's route.
-const NATIVE_AUTH_HEADERS: &[&str] =
-    &["authorization", "x-api-key", "api-key", "anthropic-api-key"];
+const NATIVE_AUTH_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "api-key",
+    "anthropic-api-key",
+    "x-goog-api-key",
+];
+/// The headers a launch's stand-in is accepted in (R90): `Authorization: Bearer`, then
+/// the three API-key names the SDKs use.
+const STAND_IN_KEY_HEADERS: &[&str] = &["x-api-key", "api-key", "x-goog-api-key"];
 
 /// Where one side of the router sends requests.
 #[derive(Debug, Clone)]
@@ -146,6 +154,8 @@ pub(crate) struct State {
     pub key: Option<ApiKey>,
     pub attribution: Vec<(HeaderName, HeaderValue)>,
     pub token: Option<String>,
+    /// The launch's stand-in, when callers must present it (`CallerAuth::StandIn`).
+    pub stand_in: Option<String>,
     pub events: SyncSender<RouterEvent>,
     pub trace: bool,
     pub client: UpstreamClient,
@@ -187,17 +197,47 @@ fn empty() -> RespBody {
     full(Bytes::new())
 }
 
-/// Constant-time, so a local process cannot recover the token one byte at a time.
-fn token_matches(given: Option<&HeaderValue>, token: &str) -> bool {
-    let Some(given) = given else {
-        return false;
-    };
-    let (a, b) = (given.as_bytes(), token.as_bytes());
-    let mut diff = a.len() ^ b.len();
-    for (i, byte) in b.iter().enumerate() {
-        diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ byte);
+/// Constant-time in the length of `secret`, so a local process cannot recover it one byte
+/// at a time from how long a refusal takes: every byte of the secret is compared, the
+/// lengths are folded into the same difference, and nothing returns early.
+fn secret_eq(given: &[u8], secret: &[u8]) -> bool {
+    let mut diff = given.len() ^ secret.len();
+    for (i, byte) in secret.iter().enumerate() {
+        diff |= usize::from(given.get(i).copied().unwrap_or(0) ^ byte);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
+}
+
+fn token_matches(given: Option<&HeaderValue>, token: &str) -> bool {
+    given.is_some_and(|given| secret_eq(given.as_bytes(), token.as_bytes()))
+}
+
+/// The token of an `Authorization: Bearer <token>` value, the scheme in any case.
+fn bearer_token(value: &HeaderValue) -> Option<&[u8]> {
+    let bytes = value.as_bytes();
+    let space = bytes.iter().position(|b| *b == b' ')?;
+    if !bytes[..space].eq_ignore_ascii_case(b"bearer") {
+        return None;
+    }
+    let rest = &bytes[space..];
+    let start = rest.iter().position(|b| *b != b' ').unwrap_or(rest.len());
+    Some(&rest[start..])
+}
+
+/// Whether one of the four credential headers carries exactly `stand_in` (R90). Every
+/// value of every header is compared, with `|=` and no early exit.
+fn presents_stand_in(headers: &HeaderMap, stand_in: &str) -> bool {
+    let secret = stand_in.as_bytes();
+    let mut found = false;
+    for value in headers.get_all(header::AUTHORIZATION) {
+        found |= bearer_token(value).is_some_and(|token| secret_eq(token, secret));
+    }
+    for name in STAND_IN_KEY_HEADERS {
+        for value in headers.get_all(*name) {
+            found |= secret_eq(value.as_bytes(), secret);
+        }
+    }
+    found
 }
 
 /// `headers` minus `strip` and whatever its own `Connection` header names.
@@ -387,6 +427,18 @@ impl State {
             }
         }
 
+        // R90: before the body is read or parsed, so a caller that is not this launch's
+        // harness learns nothing and costs nothing, and nothing it sent goes upstream.
+        if let Some(stand_in) = &self.stand_in {
+            if !presents_stand_in(&parts.headers, stand_in) {
+                return self.reject(
+                    &ctx,
+                    401,
+                    "This request did not carry the credential kenari gave the tool for this run, so it was not forwarded. Start the tool with kenari (kenari run <harness>)",
+                );
+            }
+        }
+
         let raw = match self.read_body(&parts.headers, body).await {
             Ok(raw) => raw,
             Err(Reject { status, message }) => return self.reject(&ctx, status, &message),
@@ -425,8 +477,12 @@ impl State {
                     headers.insert(header::AUTHORIZATION, value);
                 }
             }
+            // R90 item 3: added when the request does not carry the header already, so a
+            // harness's own, more specific value is kept and the header is never doubled.
             for (name, value) in &self.attribution {
-                headers.insert(name.clone(), value.clone());
+                if !headers.contains_key(name) {
+                    headers.insert(name.clone(), value.clone());
+                }
             }
         }
         if let Ok(host) = HeaderValue::from_str(target.authority.as_str()) {

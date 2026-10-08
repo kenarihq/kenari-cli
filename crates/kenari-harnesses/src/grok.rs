@@ -265,7 +265,7 @@ impl Harness for Grok {
                 .base_url(Protocol::OpenAiChat, UrlStyle::Root),
             hooks: "grok",
             hooks_config: roles.hooks_config(),
-            capability_token: false,
+            caller_auth: kenari_plan::CallerAuth::None,
             trace: cx.trace,
         });
         Ok(plan)

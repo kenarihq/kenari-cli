@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use kenari_core::endpoint::{Protocol, UrlStyle};
 use serde::Serialize;
 
 use crate::install::{Edit, Format};
@@ -60,6 +61,20 @@ pub enum Part {
     },
     /// The router capability token. See [`EnvValue::RouterToken`].
     RouterToken,
+    /// The launch's stand-in credential. See [`EnvValue::StandIn`]. Not allowed in an
+    /// argument: a command line is visible to other local users (R67), so the executor
+    /// refuses a stand-in on argv like the key.
+    StandIn,
+}
+
+impl Part {
+    /// The router's URL for `protocol` in `style`: the `suffix` the style adds to the
+    /// origin (R90 item 4), so a module never writes a path by hand.
+    pub fn router_url(protocol: Protocol, style: UrlStyle) -> Part {
+        Part::RouterUrl {
+            suffix: style.router_suffix(protocol),
+        }
+    }
 }
 
 /// A value for a child environment variable. The key itself never appears in a plan:
@@ -73,18 +88,32 @@ pub enum EnvValue {
     TempPath(TempId),
     /// The absolute path of one of the plan's shadow homes.
     ShadowPath(ShadowId),
-    /// `http://127.0.0.1:<port>` of the router, plus `suffix` (e.g. `/v1`).
+    /// `http://127.0.0.1:<port>` of the router, plus `suffix` (e.g. `/v1`). The suffix
+    /// comes from the module's [`UrlStyle`]: see [`EnvValue::router_url`].
     RouterUrl {
         suffix: &'static str,
     },
     /// The router capability token, for harnesses that can send a custom header.
     RouterToken,
-    /// A random stand-in credential for tools that insist on their own key. Never
-    /// equal to the Kenari key; the router swaps it on the way out.
+    /// The launch's stand-in credential (R90): what a harness holds instead of the Kenari
+    /// key. One per launch, shared by every variable (and [`Part::StandIn`]) that carries
+    /// it. Valid only on the loopback interface against this launch's router, which
+    /// attaches the real key when it forwards. Never equal to the Kenari key and never
+    /// `kn-` shaped.
     StandIn,
     /// Several pieces joined into one value, for example the existing
     /// `ANTHROPIC_CUSTOM_HEADERS` lines plus a header that carries the router token.
     Concat(Vec<Part>),
+}
+
+impl EnvValue {
+    /// The router's URL for `protocol` in `style` (R90 item 4). Root gives the bare
+    /// router URL, V1 adds `/v1`, Full adds the whole endpoint path.
+    pub fn router_url(protocol: Protocol, style: UrlStyle) -> EnvValue {
+        EnvValue::RouterUrl {
+            suffix: style.router_suffix(protocol),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -92,9 +121,12 @@ pub struct TempFile {
     pub id: TempId,
     /// File name inside the per-process runtime dir, e.g. `settings.json`.
     pub name: String,
-    /// May contain [`crate::install::KEY_PLACEHOLDER`] when a format cannot reference
-    /// an env var; the executor substitutes it and keeps the file 0600. Together with
-    /// [`ShadowContent::Replace`] the only place the placeholder is filled in (R72).
+    /// May contain [`STAND_IN_PLACEHOLDER`] when a format cannot reference an env var;
+    /// the executor substitutes the launch's stand-in and keeps the file 0600. Together
+    /// with [`ShadowContent::Replace`] the only place the placeholder is filled in (R72).
+    /// A launch plan must not contain [`crate::install::KEY_PLACEHOLDER`] (R90): the
+    /// Kenari key never enters a harness's files. (While the R90 transition switch is
+    /// on, `KEY_PLACEHOLDER` is still filled in, as `key_slots` declares.)
     pub contents: String,
     /// How many times the plan put the placeholder in `contents` (R73). The executor
     /// counts the occurrences before it substitutes anything and refuses the launch,
@@ -103,6 +135,15 @@ pub struct TempFile {
     /// otherwise be turned into the key.
     pub key_slots: usize,
 }
+
+/// Where a launch plan wants the launch's stand-in credential inside a text it writes
+/// whole (a temp file, a [`ShadowContent::Replace`] file): a format that cannot reference
+/// an environment variable (Cline's provider settings) carries the stand-in literally.
+/// The executor substitutes it, once per launch, with the same value every
+/// [`EnvValue::StandIn`] gets. It is filled in nowhere else (not in a user's merged file,
+/// not on a command line), and an occurrence copied in from a user's or a project's file
+/// can only ever become the stand-in, which is no credential anywhere else.
+pub const STAND_IN_PLACEHOLDER: &str = "{{kenari:stand-in}}";
 
 /// How many times [`crate::install::KEY_PLACEHOLDER`] occurs in `text`. What a plan
 /// declares as `key_slots` and what the executor counts before it substitutes.
@@ -186,8 +227,24 @@ pub enum LockConvention {
     SiblingFlock { wait_ms: u64 },
 }
 
-/// DESIGN.md §5.5. Present only when the harness needs mixed routing, catalog
-/// rewriting, or `kenari trace`.
+/// How the router knows a request comes from the harness of this launch (R90 item 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CallerAuth {
+    /// Any local process may use the router. Only for the router harnesses that keep
+    /// their own credentials (Codex, Grok).
+    None,
+    /// `X-Kenari-Capability: <token>` on every request but the warmup probe (Claude
+    /// Code, which can send a custom header).
+    Capability,
+    /// The request must carry the launch's stand-in (`EnvValue::StandIn`) as a Bearer
+    /// token or in `x-api-key`, `api-key` or `x-goog-api-key`; the router replaces it
+    /// with the Kenari key on the way out. The mode of every third-party harness.
+    StandIn,
+}
+
+/// DESIGN.md §5.5. Every per-run launch has one (R90): the harness is pointed at the
+/// router and holds only the stand-in, and the router alone attaches the Kenari key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RouterSpec {
     /// Where non-Kenari requests go (Anthropic, OpenAI, xAI, ChatGPT backend), or
@@ -199,10 +256,28 @@ pub struct RouterSpec {
     /// serialized configuration. Resolved by `kenari-router`.
     pub hooks: &'static str,
     pub hooks_config: serde_json::Value,
-    /// Require `X-Kenari-Capability: <token>` on every request.
-    pub capability_token: bool,
+    /// Who may use the router. Replaces the old `capability_token` flag, which is
+    /// [`CallerAuth::Capability`].
+    pub caller_auth: CallerAuth,
     /// Log requests and responses locally (redacted) for `kenari trace`.
     pub trace: bool,
+}
+
+impl RouterSpec {
+    /// The router of a third-party harness (R90): no native upstream, the `passthrough`
+    /// hooks, every request forwarded to `kenari_base` (the gateway origin,
+    /// `SharedCx::gateway.origin()`) with its path and query as received, callers
+    /// authenticated by the launch's stand-in. `trace` is `LaunchCx::trace`.
+    pub fn gateway(kenari_base: impl Into<String>, trace: bool) -> RouterSpec {
+        RouterSpec {
+            native_base: None,
+            kenari_base: kenari_base.into(),
+            hooks: "passthrough",
+            hooks_config: serde_json::Value::Null,
+            caller_auth: CallerAuth::StandIn,
+            trace,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

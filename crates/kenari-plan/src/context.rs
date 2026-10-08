@@ -116,6 +116,15 @@ pub struct LaunchCx<'a> {
     pub trace: bool,
 }
 
+impl LaunchCx<'_> {
+    /// The router every per-run launch has (R90): `RouterSpec::gateway` with the gateway
+    /// origin and this run's `--trace`. A module sets `plan.router = Some(cx.router_spec())`
+    /// and points its endpoint at `EnvValue::router_url(protocol, style)`.
+    pub fn router_spec(&self) -> crate::RouterSpec {
+        crate::RouterSpec::gateway(self.shared.gateway.origin(), self.trace)
+    }
+}
+
 pub struct InstallCx<'a> {
     pub shared: SharedCx<'a>,
     pub detection: &'a Detection,

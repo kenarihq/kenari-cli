@@ -255,6 +255,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     let router = RouterInputs {
         catalog: &models,
         attribution: &attribution,
+        harness: meta.id,
     };
     launch(&plan, key.as_ref(), &ctx.paths, &router)
 }

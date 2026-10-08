@@ -25,14 +25,14 @@ fn spec(kenari_base: &str, hooks: &'static str, config: serde_json::Value) -> Ro
         kenari_base: kenari_base.to_string(),
         hooks,
         hooks_config: config,
-        capability_token: false,
+        caller_auth: kenari_plan::CallerAuth::None,
         trace: false,
     }
 }
 
 /// A harness that writes the given variables to `out`, tells the test it is up, and
 /// waits for `go` (or gives up after about ten seconds).
-fn waiting_harness(out: &Path, ready: &Path, go: &Path, vars: &[&str]) -> LaunchPlan {
+pub(super) fn waiting_harness(out: &Path, ready: &Path, go: &Path, vars: &[&str]) -> LaunchPlan {
     let dump: String = vars
         .iter()
         .map(|v| format!("printf '%s\\n' \"${v}\""))
@@ -52,7 +52,7 @@ fn catalog(ids: &[&str]) -> Vec<ModelSpec> {
         .collect()
 }
 
-fn last_router_url() -> String {
+pub(super) fn last_router_url() -> String {
     LAST_URL
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -60,13 +60,13 @@ fn last_router_url() -> String {
         .expect("a router was started")
 }
 
-fn port_is_closed(url: &str) -> bool {
+pub(super) fn port_is_closed(url: &str) -> bool {
     let addr = url.trim_start_matches("http://");
     TcpStream::connect(addr).is_err()
 }
 
 /// One HTTP exchange over a raw socket: the status line and the whole response text.
-fn exchange(url: &str, request: &str) -> (u16, String) {
+pub(super) fn exchange(url: &str, request: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(url.trim_start_matches("http://")).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -82,7 +82,7 @@ fn exchange(url: &str, request: &str) -> (u16, String) {
     (status, text)
 }
 
-fn post(url: &str, path: &str, extra_headers: &str, body: &str) -> (u16, String) {
+pub(super) fn post(url: &str, path: &str, extra_headers: &str, body: &str) -> (u16, String) {
     exchange(
         url,
         &format!(
@@ -93,18 +93,18 @@ fn post(url: &str, path: &str, extra_headers: &str, body: &str) -> (u16, String)
 }
 
 /// Wait for a file the harness makes.
-fn wait_for_file(path: &Path) {
+pub(super) fn wait_for_file(path: &Path) {
     wait_for(path);
 }
 
 /// A stand-in for the gateway: answers every request 200 with a gated-effort header
 /// and keeps what it received (request head, then body).
-struct Upstream {
-    url: String,
-    seen: Arc<Mutex<Vec<(String, String)>>>,
+pub(super) struct Upstream {
+    pub(super) url: String,
+    pub(super) seen: Arc<Mutex<Vec<(String, String)>>>,
 }
 
-fn upstream() -> Upstream {
+pub(super) fn upstream() -> Upstream {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
@@ -214,7 +214,7 @@ fn the_capability_token_reaches_the_harness_and_the_router_demands_it() {
         )
         .env("U", EnvValue::RouterUrl { suffix: "" });
     let mut router = spec("http://127.0.0.1:1", "passthrough", serde_json::Value::Null);
-    router.capability_token = true;
+    router.caller_auth = kenari_plan::CallerAuth::Capability;
     plan.router = Some(router);
     std::thread::scope(|scope| {
         let launched = scope.spawn(|| sb.run_routed(plan, Some(KEY), RouterInputs::default()));
@@ -275,6 +275,7 @@ fn a_kenari_request_leaves_with_the_key_and_the_attribution_header_and_the_effor
     let inputs = RouterInputs {
         catalog: &models,
         attribution: &attribution,
+        ..RouterInputs::default()
     };
     std::thread::scope(|scope| {
         let launched = scope.spawn(|| sb.run_routed(plan, Some(KEY), inputs));
@@ -355,6 +356,7 @@ fn trace_lines_go_to_a_private_file_and_the_launch_says_where() {
                 RouterInputs {
                     catalog: &models,
                     attribution: &[],
+                    ..RouterInputs::default()
                 },
             )
         });
@@ -562,6 +564,7 @@ fn a_warning_the_event_thread_runs_into_is_printed_after_the_harness_exits() {
                 RouterInputs {
                     catalog: &models,
                     attribution: &[],
+                    ..RouterInputs::default()
                 },
             )
         });

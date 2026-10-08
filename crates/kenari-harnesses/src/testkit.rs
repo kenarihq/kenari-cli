@@ -380,6 +380,7 @@ fn render_part(part: &Part) -> String {
         Part::ShadowPath(id) => render_shadow(*id),
         Part::RouterUrl { suffix } => format!("{ROUTER}{suffix}"),
         Part::RouterToken => TOKEN.to_string(),
+        Part::StandIn => STAND_IN.to_string(),
     }
 }
 

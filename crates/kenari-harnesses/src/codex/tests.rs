@@ -549,7 +549,7 @@ fn the_router_is_told_where_native_and_kenari_requests_go() {
     assert_eq!(spec.hooks, "codex");
     assert_eq!(spec.kenari_base, "https://kenari.id/v1");
     assert_eq!(spec.native_base.as_deref(), Some(CHATGPT_BASE_URL));
-    assert!(!spec.capability_token);
+    assert_eq!(spec.caller_auth, kenari_plan::CallerAuth::None);
 }
 
 #[test]

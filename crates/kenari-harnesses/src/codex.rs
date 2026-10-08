@@ -285,7 +285,7 @@ impl Harness for Codex {
                 .base_url(Protocol::OpenAiResponses, UrlStyle::V1),
             hooks: "codex",
             hooks_config: roles.hooks_config(),
-            capability_token: false,
+            caller_auth: kenari_plan::CallerAuth::None,
             trace: cx.trace,
         });
         Ok(plan)

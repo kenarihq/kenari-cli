@@ -640,7 +640,7 @@ fn the_router_is_told_where_native_and_kenari_requests_go() {
         spec.native_base.as_deref(),
         Some("https://api.anthropic.com")
     );
-    assert!(spec.capability_token && !spec.trace);
+    assert!(spec.caller_auth == kenari_plan::CallerAuth::Capability && !spec.trace);
 
     let mut traced = world(&["a"], claude_roles(&[("main", "a")]))
         .env("KENARI_CLAUDE_NATIVE_BASE_URL", "http://127.0.0.1:4010");

@@ -510,19 +510,38 @@ async fn the_attribution_header_is_added_to_kenari_requests_only() {
         .attribution("X-Kenari-Client", "kenari/0.1.0 claude")
         .attribution("x-extra", "2")
         .start();
-    // A client that sends its own X-Kenari-Client does not get to choose what Kenari sees.
-    let spoof = [("x-kenari-client", "spoofed")];
     for model in ["gpt-5-6-luna", "kenari/glm-5-2"] {
-        let response = post(rig.url(), "/v1/messages", &spoof, json!({ "model": model })).await;
+        let response = post(rig.url(), "/v1/messages", &[], json!({ "model": model })).await;
         let _ = response.bytes().await;
     }
     let (n, k) = (&native.seen()[0], &kenari.seen()[0]);
     assert_eq!(k.header("x-kenari-client"), Some("kenari/0.1.0 claude"));
     assert_eq!(k.headers.get_all("x-kenari-client").iter().count(), 1);
     assert_eq!(k.header("x-extra"), Some("2"));
-    // Native is not attributed: whatever the client sent is its own business.
+    // Native is not attributed.
     assert_eq!(n.header("x-extra"), None);
-    assert_eq!(n.header("x-kenari-client"), Some("spoofed"));
+    assert_eq!(n.header("x-kenari-client"), None);
+}
+
+// R90 item 3: the router adds the header when the request does not carry one, so a
+// harness's own, more specific value is kept (it was "does not get to choose" before). The
+// header is a label, never a credential. Native requests are still the client's business.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_sent_attribution_header_is_kept_on_kenari_requests_and_left_alone_on_native() {
+    let native = upstream(|_| async { json_ok() }).await;
+    let kenari = upstream(|_| async { json_ok() }).await;
+    let rig = Setup::new(&native.url, &kenari.url)
+        .attribution("X-Kenari-Client", "kenari/0.1.0 claude")
+        .start();
+    let own = [("x-kenari-client", "harness-chosen")];
+    for model in ["gpt-5-6-luna", "kenari/glm-5-2"] {
+        let response = post(rig.url(), "/v1/messages", &own, json!({ "model": model })).await;
+        let _ = response.bytes().await;
+    }
+    let (n, k) = (&native.seen()[0], &kenari.seen()[0]);
+    assert_eq!(k.header("x-kenari-client"), Some("harness-chosen"));
+    assert_eq!(k.headers.get_all("x-kenari-client").iter().count(), 1);
+    assert_eq!(n.header("x-kenari-client"), Some("harness-chosen"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -322,7 +322,7 @@ fn the_router_is_told_where_native_and_kenari_requests_go() {
     assert_eq!(spec.hooks, "grok");
     assert_eq!(spec.kenari_base, "https://kenari.id");
     assert_eq!(spec.native_base.as_deref(), Some(CHAT_PROXY_ORIGIN));
-    assert!(!spec.capability_token);
+    assert_eq!(spec.caller_auth, kenari_plan::CallerAuth::None);
     assert_eq!(WEB_SEARCH_TOOL, "kenari:web_search");
 }
 

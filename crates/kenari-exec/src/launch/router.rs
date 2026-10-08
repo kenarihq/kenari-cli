@@ -41,6 +41,25 @@ const POLL: Duration = Duration::from_millis(50);
 pub struct RouterInputs<'a> {
     pub catalog: &'a [ModelSpec],
     pub attribution: &'a [(String, String)],
+    /// The id of the harness being launched (`opencode`), for the messages that say whose
+    /// plan was refused. Empty falls back to the program's file name.
+    pub harness: &'a str,
+}
+
+impl RouterInputs<'_> {
+    /// How a refusal names the harness (R90 item 5).
+    pub(super) fn harness_label(&self, plan: &kenari_plan::LaunchPlan) -> String {
+        if !self.harness.is_empty() {
+            return self.harness.to_string();
+        }
+        match &plan.program {
+            kenari_plan::Program::Name(name) => (*name).to_string(),
+            kenari_plan::Program::Path(path) => path.file_stem().map_or_else(
+                || "the program".to_string(),
+                |s| s.to_string_lossy().into_owned(),
+            ),
+        }
+    }
 }
 
 /// `kenari status --check`: start a router on a loopback port, send it one request, see
@@ -56,11 +75,11 @@ pub fn router_self_test() -> std::result::Result<(), String> {
         kenari_base: "https://127.0.0.1:9".to_string(),
         hooks: "passthrough",
         hooks_config: serde_json::Value::Null,
-        capability_token: false,
+        caller_auth: kenari_plan::CallerAuth::None,
         trace: false,
     };
     let (tx, _rx) = mpsc::sync_channel::<RouterEvent>(1);
-    let handle = kenari_router::start(&spec, None, &[], &[], tx)
+    let handle = kenari_router::start(&spec, None, None, &[], &[], tx)
         .map_err(|e| format!("{e}. {}", e.hint()))?;
     #[cfg(test)]
     {
@@ -110,14 +129,21 @@ impl RouterSession {
     pub(super) fn start(
         spec: &RouterSpec,
         key: Option<&str>,
+        stand_in: &str,
         inputs: &RouterInputs<'_>,
         state: &Path,
     ) -> Result<RouterSession> {
         let key = key.map(ApiKey::parse).transpose()?;
         let (tx, rx) = mpsc::sync_channel::<RouterEvent>(EVENT_QUEUE);
-        let handle =
-            kenari_router::start(spec, key.as_ref(), inputs.attribution, inputs.catalog, tx)
-                .map_err(|e| Error::msg(format!("{e}. {}", e.hint())))?;
+        let handle = kenari_router::start(
+            spec,
+            key.as_ref(),
+            Some(stand_in),
+            inputs.attribution,
+            inputs.catalog,
+            tx,
+        )
+        .map_err(|e| Error::msg(format!("{e}. {}", e.hint())))?;
         // After the router is up (R49): a start that fails must not leave an empty trace
         // file behind. The router only queues trace lines, the event thread writes them.
         let trace_file = if spec.trace {

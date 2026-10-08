@@ -224,6 +224,10 @@ pub struct Setup {
     pub key: Option<ApiKey>,
     pub models: Vec<&'static str>,
     pub capability: bool,
+    /// The launch's stand-in: callers must present it (`CallerAuth::StandIn`).
+    pub stand_in: Option<String>,
+    /// The spec asks for `CallerAuth::StandIn` but `start` is given no stand-in.
+    pub stand_in_value_withheld: bool,
     pub trace: bool,
     pub attribution: Vec<(String, String)>,
     pub channel: usize,
@@ -239,6 +243,8 @@ impl Setup {
             key: Some(api_key()),
             models: vec!["glm-5-2", "gpt-5-6-luna"],
             capability: false,
+            stand_in: None,
+            stand_in_value_withheld: false,
             trace: false,
             attribution: Vec::new(),
             channel: 256,
@@ -259,6 +265,12 @@ impl Setup {
     }
     pub fn capability(mut self) -> Setup {
         self.capability = true;
+        self
+    }
+    /// Gateway mode: no native upstream, callers authenticate with `stand_in`.
+    pub fn stand_in(mut self, stand_in: &str) -> Setup {
+        self.stand_in = Some(stand_in.to_string());
+        self.native = None;
         self
     }
     pub fn trace(mut self) -> Setup {
@@ -289,7 +301,13 @@ impl Setup {
             kenari_base: self.kenari,
             hooks: self.hooks,
             hooks_config: self.config,
-            capability_token: self.capability,
+            caller_auth: if self.capability {
+                kenari_plan::CallerAuth::Capability
+            } else if self.stand_in.is_some() {
+                kenari_plan::CallerAuth::StandIn
+            } else {
+                kenari_plan::CallerAuth::None
+            },
             trace: self.trace,
         };
         let catalog: Vec<ModelSpec> = self
@@ -298,8 +316,18 @@ impl Setup {
             .map(|id| serde_json::from_value(json!({ "id": id })).unwrap())
             .collect();
         let (tx, events) = sync_channel(self.channel);
-        let router =
-            kenari_router::start(&spec, self.key.as_ref(), &self.attribution, &catalog, tx)?;
+        let router = kenari_router::start(
+            &spec,
+            self.key.as_ref(),
+            if self.stand_in_value_withheld {
+                None
+            } else {
+                self.stand_in.as_deref()
+            },
+            &self.attribution,
+            &catalog,
+            tx,
+        )?;
         Ok(Rig { router, events })
     }
 }

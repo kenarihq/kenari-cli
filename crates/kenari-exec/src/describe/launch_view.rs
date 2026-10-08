@@ -137,6 +137,12 @@ fn launch_text(plan: &LaunchPlan) -> String {
         if let Some(native) = &router.native_base {
             let _ = writeln!(out, "  other requests go to {native}");
         }
+        if router.caller_auth == kenari_plan::CallerAuth::StandIn {
+            let _ = writeln!(
+                out,
+                "  the tool holds a stand-in credential for this run only; the router attaches your key"
+            );
+        }
         if router.trace {
             let _ = writeln!(out, "  requests are logged locally, redacted");
         }
@@ -171,6 +177,7 @@ fn concat_text(parts: &[Part]) -> String {
             Part::ShadowPath(id) => shadow_text(*id),
             Part::RouterUrl { suffix } => format!("<router url>{suffix}"),
             Part::RouterToken => "<router token>".to_string(),
+            Part::StandIn => "<launch stand-in credential>".to_string(),
         })
         .collect();
     quote(&joined)
@@ -382,7 +389,7 @@ mod tests {
             kenari_base: "https://kenari.id".into(),
             hooks: "claude",
             hooks_config: Value::Null,
-            capability_token: true,
+            caller_auth: kenari_plan::CallerAuth::Capability,
             trace: true,
         });
         let text = describe_launch(&plan);

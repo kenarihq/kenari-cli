@@ -34,8 +34,20 @@
 //!   that already talks to Kenari): the key replaces whatever credential the harness
 //!   sent, a `kenari/` prefix is still honoured and checked, and an unprefixed model is
 //!   forwarded as it is. The `passthrough` hook set rewrites nothing in either mode.
-//! - With `capability_token`, every request except the Claude warmup probe
+//! - With `CallerAuth::Capability`, every request except the Claude warmup probe
 //!   (`HEAD`/`GET /api/hello`) must carry `x-kenari-capability: <token>`, else 403.
+//! - With `CallerAuth::StandIn` (R90, the mode of every third-party harness; gateway mode)
+//!   the router has no native upstream and the harness holds only the launch's stand-in,
+//!   never the Kenari key. Before the body is read, one of `Authorization: Bearer` (the
+//!   scheme in any case), `x-api-key`, `api-key` or `x-goog-api-key` must carry exactly the
+//!   stand-in (constant-time comparison); otherwise 401 `{"error":{"message":...}}`,
+//!   nothing is forwarded and neither the response nor the trace says anything about the
+//!   presented value. Every credential header is then removed and the key is attached as
+//!   `Authorization: Bearer <key>`. The path and the query go to the gateway as received
+//!   (no allowlist: the gateway answers what it does not serve, a 404 included).
+//!   [`start`] refuses a stand-in that is empty, not plain text, shaped like a Kenari key
+//!   or equal to the key, and a spec that also names a native upstream (which would be
+//!   sent the stand-in).
 //! - Unknown or unavailable `kenari/<id>` (not in the catalog) is a 400, and a
 //!   Kenari request without a key is a 401, both as `{"error":{"message":...}}`.
 //! - Effort pins (from `RouterSpec::hooks_config`) set `output_config.effort` on
@@ -44,8 +56,9 @@
 //!   only when it changed for that model (`x-kenari-gated-effort` response header). The
 //!   change gate and the send are one step under one lock, and `requested` and `gated`
 //!   are redacted (R36, R38).
-//! - The attribution header from the plan (`X-Kenari-Client`) is added to Kenari
-//!   requests only.
+//! - The attribution headers from the plan (`X-Kenari-Client`) are added to Kenari
+//!   requests only, and only when the request does not carry that header already (R90):
+//!   a harness's own, more specific value is kept and the header is never doubled.
 //! - `RouterSpec::kenari_base` must be `https://`, or loopback `http://`, or any
 //!   `http://` when `KENARI_ALLOW_HTTP=1` (the rule of `Gateway::parse`, R39).
 //!   [`RouterError::hint`] says what to try next, per variant.
@@ -89,7 +102,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use kenari_core::credentials::ApiKey;
 use kenari_core::ModelSpec;
-use kenari_plan::RouterSpec;
+use kenari_plan::{CallerAuth, RouterSpec};
 use tokio::net::TcpListener;
 
 pub use hooks::{hooks_for, RouterHooks, GROK_WEB_SEARCH_TOOL};
@@ -193,6 +206,31 @@ fn random_token() -> Result<String, RouterError> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
+/// R90 item 1: the stand-in a `CallerAuth::StandIn` router was given must be usable as a
+/// credential and must not be one anywhere else. The messages never repeat the value.
+fn checked_stand_in(
+    spec: &RouterSpec,
+    key: Option<&ApiKey>,
+    stand_in: Option<&str>,
+) -> Result<String, RouterError> {
+    let bad = |why: &str| RouterError::Config(format!("caller authentication by stand-in: {why}"));
+    let stand_in = stand_in
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| bad("the router was given no stand-in credential"))?;
+    if !stand_in.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(bad("the stand-in is not plain visible text"));
+    }
+    if ApiKey::parse(stand_in).is_ok() || key.is_some_and(|k| k.expose() == stand_in) {
+        return Err(bad("the stand-in is shaped like a Kenari key"));
+    }
+    if spec.native_base.is_some() {
+        return Err(bad(
+            "the router has a native upstream, which would receive the stand-in as a credential",
+        ));
+    }
+    Ok(stand_in.to_string())
+}
+
 fn attribution_headers(
     pairs: &[(String, String)],
 ) -> Result<Vec<(HeaderName, HeaderValue)>, RouterError> {
@@ -209,13 +247,16 @@ fn attribution_headers(
         .collect()
 }
 
-/// Start the router for one launch. `catalog` is the live model list (for the
-/// unknown-model check and Grok's catalog answer). `events` receives effort and
+/// Start the router for one launch. `stand_in` is the launch's stand-in credential,
+/// required exactly when `spec.caller_auth` is `CallerAuth::StandIn` and ignored
+/// otherwise. `catalog` is the live model list (for the unknown-model check and Grok's
+/// catalog answer). `events` receives effort and
 /// trace events; it must never block the proxy (use a bounded channel and drop on
 /// full).
 pub fn start(
     spec: &RouterSpec,
     key: Option<&ApiKey>,
+    stand_in: Option<&str>,
     attribution: &[(String, String)],
     catalog: &[ModelSpec],
     events: SyncSender<RouterEvent>,
@@ -230,7 +271,13 @@ pub fn start(
         .map(|base| Target::parse(base, "native_base", false, allow_http))
         .transpose()?;
     let attribution = attribution_headers(attribution)?;
-    let token = spec.capability_token.then(random_token).transpose()?;
+    let token = (spec.caller_auth == CallerAuth::Capability)
+        .then(random_token)
+        .transpose()?;
+    let stand_in = match spec.caller_auth {
+        CallerAuth::StandIn => Some(checked_stand_in(spec, key, stand_in)?),
+        _ => None,
+    };
 
     let planner = Arc::new(Planner {
         hooks,
@@ -246,6 +293,7 @@ pub fn start(
         key: key.cloned(),
         attribution,
         token: token.clone(),
+        stand_in,
         events,
         trace: spec.trace,
         client: build_client(),

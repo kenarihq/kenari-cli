@@ -327,7 +327,7 @@ impl Harness for Claude {
                 .base_url(Protocol::AnthropicMessages, UrlStyle::Root),
             hooks: "claude",
             hooks_config: roles.hooks_config(),
-            capability_token: true,
+            caller_auth: kenari_plan::CallerAuth::Capability,
             trace: cx.trace,
         });
         Ok(plan)
