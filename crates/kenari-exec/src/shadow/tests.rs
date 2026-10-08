@@ -1843,7 +1843,8 @@ fn a_valid_assignment_the_session_breaks_is_not_deleted_from_the_real_file() {
 #[test]
 fn a_broken_duplicate_assignment_never_writes_back_even_though_every_key_still_parses() {
     let f = fixture();
-    let real_text = "WORK_KEY=older\nWORK_KEY=current\nMISTRAL_API_KEY=m\nVIBE_ACTIVE_MODEL=devstral-2\n";
+    let real_text =
+        "WORK_KEY=older\nWORK_KEY=current\nMISTRAL_API_KEY=m\nVIBE_ACTIVE_MODEL=devstral-2\n";
     fs::write(f.real.join(".env"), real_text).unwrap();
     let shadow = build(
         &f,
