@@ -530,7 +530,10 @@ fn a_catalog_model_id_that_is_the_key_is_refused_even_where_hermes_writes_it_as_
     // (`-z hi`) never started.
     let probed = std::fs::read_to_string(&rig.report).unwrap_or_default();
     assert!(!probed.contains("-z"), "the session started:\n{probed}");
-    assert!(!probed.contains("config.yaml"), "{probed}");
+    assert!(
+        probed.lines().any(|l| l == "keyvar="),
+        "no stand-in was set: {probed}"
+    );
     assert!(
         rig.home.run_dir_entries().is_empty(),
         "{:?}",
