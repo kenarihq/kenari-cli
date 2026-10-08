@@ -70,10 +70,13 @@ impl Pki {
     }
 }
 
+/// What a gateway was asked: the URI, the `Authorization` header and the body.
+type Asked = (String, Option<String>, Bytes);
+
 /// A gateway that speaks TLS and records what it is asked.
 struct Gateway {
     port: u16,
-    seen: Arc<Mutex<Vec<(String, Option<String>, Bytes)>>>,
+    seen: Arc<Mutex<Vec<Asked>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -86,7 +89,7 @@ impl Drop for Gateway {
 async fn gateway(config: Arc<rustls::ServerConfig>) -> Gateway {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let seen: Arc<Mutex<Vec<(String, Option<String>, Bytes)>>> = Arc::default();
+    let seen: Arc<Mutex<Vec<Asked>>> = Arc::default();
     let log = Arc::clone(&seen);
     let acceptor = TlsAcceptor::from(config);
     let task = tokio::spawn(async move {
