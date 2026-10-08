@@ -191,30 +191,37 @@ async fn connections_past_the_cap_are_closed_and_a_freed_slot_is_reusable() {
         closed_within(&mut excess, 3).await,
         "a connection past the cap was kept"
     );
-    // One goes away; the slot comes back.
+    // One goes away; the slot comes back (the router learns of the close a beat later).
     drop(held.pop());
-    let auth = format!("Bearer {STAND_IN}");
     let mut served = false;
-    for _ in 0..50 {
-        let attempt = tokio::time::timeout(
-            Duration::from_secs(1),
-            post(
-                rig.url(),
-                CHAT,
-                &[("authorization", &auth)],
-                json!({ "model": "glm-5-2" }),
-            ),
-        )
-        .await;
-        if let Ok(response) = attempt {
-            if response.status == 200 {
-                served = true;
-                break;
-            }
+    for _ in 0..100 {
+        if try_chat(rig.url()).await.as_deref() == Some("HTTP/1.1 200") {
+            served = true;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(served, "the freed slot was never usable");
+}
+
+/// One request on a fresh connection by hand: the first twelve bytes of the answer, or None
+/// when the router closed the connection instead.
+async fn try_chat(url: &str) -> Option<String> {
+    let mut stream = tokio::net::TcpStream::connect(url.trim_start_matches("http://"))
+        .await
+        .ok()?;
+    let body = r#"{"model":"glm-5-2"}"#;
+    let request = format!(
+        "POST {CHAT} HTTP/1.1\r\nhost: router\r\nauthorization: Bearer {STAND_IN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.ok()?;
+    let mut head = [0u8; 12];
+    tokio::time::timeout(Duration::from_secs(2), stream.read_exact(&mut head))
+        .await
+        .ok()?
+        .ok()?;
+    Some(String::from_utf8_lossy(&head).into_owned())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

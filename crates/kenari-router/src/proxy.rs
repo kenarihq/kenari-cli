@@ -75,7 +75,7 @@ const NATIVE_AUTH_HEADERS: &[&str] = &[
     "x-goog-api-key",
 ];
 /// R96: what a caller is told when it asks the router for an account or key path.
-const ACCOUNT_REFUSAL: &str = "The kenari router serves model requests, not the account or its keys, so this request was not forwarded. Manage the account with kenari account, or at kenari.id";
+const ACCOUNT_REFUSAL: &str = "The kenari router serves model requests, not the account or its keys, so this request was not forwarded. See the account with kenari whoami, or manage it at kenari.id";
 /// The headers a launch's stand-in is accepted in (R90): `Authorization: Bearer`, then
 /// the three API-key names the SDKs use.
 const STAND_IN_KEY_HEADERS: &[&str] = &["x-api-key", "api-key", "x-goog-api-key"];

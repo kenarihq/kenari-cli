@@ -175,6 +175,38 @@ async fn an_unauthenticated_caller_learns_nothing_about_the_catalog() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_authenticated_caller_still_hears_about_an_unknown_model_and_a_missing_login() {
+    let w = passthrough(CallerAuth::KenariCapability).await;
+    let token = w.rig.router.capability_token.clone().unwrap();
+    let (status, body) = send_model(
+        &w,
+        &[("x-kenari-capability", &token)],
+        "kenari/no-such-model",
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("unknown or unavailable"), "{body}");
+    // No key: the caller that proved itself is told to log in; the one that did not is not.
+    let kenari = upstream(|_| async { json_ok() }).await;
+    let native = upstream(|_| async { json_ok() }).await;
+    let rig = Setup::new(&native.url, &kenari.url)
+        .auth(CallerAuth::KenariCapability)
+        .no_key()
+        .start();
+    let token = rig.router.capability_token.clone().unwrap();
+    let response = post(
+        rig.url(),
+        MESSAGES,
+        &[("x-kenari-capability", &token)],
+        json!({ "model": KENARI_MODEL }),
+    )
+    .await;
+    assert_eq!(response.status, 401);
+    assert!(response.text().await.contains("kenari login"));
+    assert_eq!(kenari.count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_catalog_list_of_an_all_kenari_grok_needs_the_token_too() {
     let w = world(CallerAuth::KenariCapability, "grok", grok_all_kenari()).await;
     let response = get(w.rig.url(), "/v1/models", &[]).await;
