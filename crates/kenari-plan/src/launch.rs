@@ -248,20 +248,56 @@ pub enum LockConvention {
     SiblingFlock { wait_ms: u64 },
 }
 
-/// How the router knows a request comes from the harness of this launch (R90 item 1).
+/// The header the capability token travels in ([`CallerAuth::Capability`] and
+/// [`CallerAuth::KenariCapability`]). The router never forwards it.
+pub const CAPABILITY_HEADER: &str = "x-kenari-capability";
+
+/// How the router knows a request comes from the harness of this launch (R90 item 1, R93).
+///
+/// The router attaches the Kenari key to a request only when the request has authenticated
+/// itself in the way this says; the one exception is [`CallerAuth::None`], a documented
+/// residual. A request the router sends to a native provider is never given the key, and a
+/// Kenari credential (the key, the stand-in, the capability token) is never forwarded to one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CallerAuth {
-    /// Any local process may use the router. Only for the router harnesses that keep
-    /// their own credentials (Codex, Grok).
+    /// Any local process may use the router, and a request the router routes to Kenari
+    /// is given the key without proof of who sent it. Only for a router harness that
+    /// cannot send any authenticator on a Kenari route, and then with the reason in the
+    /// module doc and as a local-user residual in DESIGN §8 (R93). Codex and Grok use
+    /// [`CallerAuth::KenariCapability`] or [`CallerAuth::KenariStandIn`] instead.
     None,
     /// `X-Kenari-Capability: <token>` on every request but the warmup probe (Claude
-    /// Code, which can send a custom header).
+    /// Code, which can send a custom header). The token is `EnvValue::RouterToken`.
     Capability,
     /// The request must carry the launch's stand-in (`EnvValue::StandIn`) as a Bearer
     /// token or in `x-api-key`, `api-key` or `x-goog-api-key`; the router replaces it
     /// with the Kenari key on the way out. The mode of every third-party harness.
     StandIn,
+    /// [`CallerAuth::Capability`] for a router that also has a native upstream (R93):
+    /// only a request the router routes to Kenari must carry the token. A native request
+    /// carries the harness's own credentials, is not checked, and has the header stripped.
+    /// Deliver the token with `EnvValue::RouterToken` in a variable the harness is told to
+    /// copy into a header (Codex: `env_http_headers`), never on a command line.
+    KenariCapability,
+    /// [`CallerAuth::StandIn`] for a router that also has a native upstream (R93): only a
+    /// request the router routes to Kenari must carry the stand-in. A native request that
+    /// carries the stand-in is refused (it is a Kenari credential, and is never forwarded
+    /// to a provider). For a harness whose credential for its Kenari routes is the
+    /// stand-in (Grok with every slot on Kenari, `XAI_API_KEY`).
+    KenariStandIn,
+}
+
+impl CallerAuth {
+    /// Whether the executor must hand the harness the stand-in.
+    pub fn uses_stand_in(self) -> bool {
+        matches!(self, CallerAuth::StandIn | CallerAuth::KenariStandIn)
+    }
+
+    /// Whether the router issues a capability token for the harness.
+    pub fn uses_capability(self) -> bool {
+        matches!(self, CallerAuth::Capability | CallerAuth::KenariCapability)
+    }
 }
 
 /// DESIGN.md §5.5. Every per-run launch has one (R90): the harness is pointed at the
