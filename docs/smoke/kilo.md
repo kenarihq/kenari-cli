@@ -82,3 +82,46 @@ Kilo reads `opencode.json` and `opencode.jsonc` from its own config directory af
 |---|---|---|
 | `kenari run kilo -- models kenari --verbose`, variants of `agnes-2-0-flash:free` | `['custom', 'fancy']` | `[]` |
 | `run -m kenari/agnes-2-0-flash:free --variant custom "say hi"`, the request | `reasoning_effort: high` | no `reasoning_effort` |
+
+## R90: the harness never holds the Kenari key (2026-10-08, branch `r90/smoke-a`, base `r90/harnesses` `315f494`)
+
+Real Kilo CLI 7.8.3 run once through `kenari` against `kenari-fakegw`, to show what R90 promises (`docs/r90-key-boundary.md`): the harness holds only a per-launch stand-in and talks only to kenari's router on `127.0.0.1`, which attaches the real key. Driver: [`r90-smoke.sh`](r90-smoke.sh) (the process watcher is [`spy/r90-watch.py`](spy/r90-watch.py)). Install and scratch space on disk under `/root/wt/r90-sa-smoke` (never `/tmp`), deleted afterwards; fake gateway copied to a unique name.
+
+Command (fake `HOME`, `KENARI_HOME`, `KENARI_BASE_URL` = the fake gateway, file credential store, a fake `kn-` key from `kenari login --api-key`):
+
+```sh
+kenari run kilo --model glm-5-2 -- run "say hi"
+```
+
+**What the gateway recorded** (credentials are masked by `kenari-fakegw`; the stand-in is `kenari-router-...`, not `kn-` shaped, so `kn-****` can only be the real key that the router attached):
+
+```
+POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 kilo/7.8.3'
+```
+
+**What the harness held while it ran.** `r90-watch.py` polled `/proc/<pid>/environ` and `/proc/<pid>/cmdline` of every descendant of the `kenari` process every 10 ms, and read every file under kenari's run directory. Values are never printed, only whether the key (or its hex part) occurs in them:
+
+| pid | process | role | env vars | stand-in-shaped values | key in env or argv |
+|---|---|---|---|---|---|
+| 3866643 | kenari | kenari itself | 58 | none | no |
+| 3866647 | node | version probe (kenari's detection, runs before the plan is built) | 58 | none | no |
+| 3866656 | .kilo | version probe (kenari's detection, runs before the plan is built) | 59 | none | no |
+| 3866715 | node | the harness | 60 | `KENARI_KEY_455B2586DAA5B485` (62 chars) | no |
+| 3866723 | .kilo | the harness | 61 | `KENARI_KEY_455B2586DAA5B485` (62 chars) | no |
+
+Run directory files seen while it ran (1; 0 hold the stand-in, **0 hold the key**):
+
+- `3866643-4cd0e5e4566770bb.lock` (644, 0 B)
+
+After the run: `grep -rlaF <key>` and `grep -rlaF <hex part of the key>` over the whole scratch world (fake `HOME`, XDG directories, the work directory, the gateway output) found nothing; the only file with the key is kenari's own credential store (the login). The run directory was empty after exit.
+
+**Routes** (same harness, three models; every run: exit 0, every POST `200` with `kn-****` and exactly one `X-Kenari-Client`, no process but kenari held the key, no run-dir file held it):
+
+| Route | Last gateway POST | Result |
+|---|---|---|
+| Chat | `POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 kilo/7.8.3'` | PASS |
+| Messages | `POST /v1/messages 200 model=claude-fable-5 authorization=kn-**** x-kenari-client='kenari/0.1.0 kilo/7.8.3'` | PASS |
+| Responses | `POST /v1/responses 200 model=resp-only-1 authorization=kn-**** x-kenari-client='kenari/0.1.0 kilo/7.8.3'` | PASS |
+| Chat, key also exported in kenari's shell | `POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 kilo/7.8.3'` | PASS |
+
+Kilo runs as a `node` launcher plus the `.kilo` binary; both carry the stand-in variable and neither the key. One request, through the router.

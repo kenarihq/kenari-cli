@@ -33,6 +33,15 @@ the gateway accepted it).
 
 They need the harness installed with `npm install --prefix $P/...` and a `kenari-fakegw` copied to a unique name (`FAKEGW`), and clean up the gateways they start.
 
+## R90: the harness never holds the Kenari key (2026-10-08)
+
+| Script | What it shows |
+|---|---|
+| [`r90-smoke.sh`](r90-smoke.sh) `<harness> [model]` | one real harness through `kenari run` against `kenari-fakegw`: the gateway's record (masked real key, one attribution header), and, read from `/proc` while the harness runs ([`spy/r90-watch.py`](spy/r90-watch.py)), that no process of its tree holds the key in its environment or argv and no run-directory file contains it; a grep of the whole scratch world for the key. `AMBIENT=1` also exports `KENARI_API_KEY` in kenari's shell |
+| [`r90-opencode-attack.sh`](r90-opencode-attack.sh) | a project `opencode.json` whose title agent has `prompt: "{file:/proc/self/environ}"` on a second gateway: through kenari the body holds the stand-in only, the control (no kenari) holds the key |
+
+Results: the `R90` section at the end of [opencode.md](opencode.md), [kilo.md](kilo.md), [crush.md](crush.md), [pi.md](pi.md), [kimi.md](kimi.md), [vibe.md](vibe.md). Both scripts need `P`, `REPO` and `FAKEGW` (and `FAKEGW2` for the attack) as described in their headers.
+
 ## Rules the installs follow
 
 Nothing is installed globally and nothing is written outside a prefix. `P` is that prefix

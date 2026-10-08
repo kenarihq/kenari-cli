@@ -90,3 +90,50 @@ The home holds `~/.config/crush/crushrc` (a user provider), a legacy `~/.config/
 The write-back is the executor's `MergeBack` (kenari-exec `shadow.rs`): what the session changed in the mirrored `crush.json` relative to the text kenari wrote is applied to the real file when it is unchanged since launch, so the earlier model pick that kenari hid is not lost, and a login Crush refreshes in the session is kept. A plain `Merge` file is never written back (it holds Kenari's edits), which would have thrown those saves away.
 
 Not driven: the TUI's own dialogs (typing a key, picking a model) and an OAuth refresh. Their write path is the same atomic save of `crush.json` that the migration above uses.
+
+## R90: the harness never holds the Kenari key (2026-10-08, branch `r90/smoke-a`, base `r90/harnesses` `315f494`)
+
+Real Crush v0.97.1 run once through `kenari` against `kenari-fakegw`, to show what R90 promises (`docs/r90-key-boundary.md`): the harness holds only a per-launch stand-in and talks only to kenari's router on `127.0.0.1`, which attaches the real key. Driver: [`r90-smoke.sh`](r90-smoke.sh) (the process watcher is [`spy/r90-watch.py`](spy/r90-watch.py)). Install and scratch space on disk under `/root/wt/r90-sa-smoke` (never `/tmp`), deleted afterwards; fake gateway copied to a unique name.
+
+Command (fake `HOME`, `KENARI_HOME`, `KENARI_BASE_URL` = the fake gateway, file credential store, a fake `kn-` key from `kenari login --api-key`):
+
+```sh
+kenari run crush --model glm-5-2 -- run "say hi"
+```
+
+**What the gateway recorded** (credentials are masked by `kenari-fakegw`; the stand-in is `kenari-router-...`, not `kn-` shaped, so `kn-****` can only be the real key that the router attached):
+
+```
+POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 crush/0.97.1'
+POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 crush/0.97.1'
+```
+
+**What the harness held while it ran.** `r90-watch.py` polled `/proc/<pid>/environ` and `/proc/<pid>/cmdline` of every descendant of the `kenari` process every 10 ms, and read every file under kenari's run directory. Values are never printed, only whether the key (or its hex part) occurs in them:
+
+| pid | process | role | env vars | stand-in-shaped values | key in env or argv |
+|---|---|---|---|---|---|
+| 3868317 | kenari | kenari itself | 58 | none | no |
+| 3868321 | node | version probe (kenari's detection, runs before the plan is built) | 58 | none | no |
+| 3868349 | crush | version probe (kenari's detection, runs before the plan is built) | 58 | none | no |
+| 3868365 | node | the harness | 61 | `KENARI_KEY_D38CA5E441E97EA1` (62 chars) | no |
+| 3868445 | crush | the harness | 61 | `KENARI_KEY_D38CA5E441E97EA1` (62 chars) | no |
+
+Run directory files seen while it ran (4; 0 hold the stand-in, **0 hold the key**):
+
+- `3868317-b6b2f40a38df3459.lock` (644, 0 B)
+- `shadow-data/crush.json` (600, 3 B)
+- `shadow-data/projects.json` (600, 224 B)
+- `shadow-home/crushrc` (600, 11087 B)
+
+After the run: `grep -rlaF <key>` and `grep -rlaF <hex part of the key>` over the whole scratch world (fake `HOME`, XDG directories, the work directory, the gateway output) found nothing; the only file with the key is kenari's own credential store (the login). The run directory was empty after exit.
+
+**Routes** (same harness, three models; every run: exit 0, every POST `200` with `kn-****` and exactly one `X-Kenari-Client`, no process but kenari held the key, no run-dir file held it):
+
+| Route | Last gateway POST | Result |
+|---|---|---|
+| Chat | `POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 crush/0.97.1'` | PASS |
+| Messages | `POST /v1/messages 200 model=claude-fable-5 authorization=kn-**** x-kenari-client='kenari/0.1.0 crush/0.97.1'` | PASS |
+| Responses | `none (kenari refused the model before starting: model `resp-only-1` cannot be used with Crush: it is served over openai-responses, and Crush speaks openai-chat or anthropic-messages)` | n/a, refused by design |
+| Chat, key also exported in kenari's shell | `POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 crush/0.97.1'` | PASS |
+
+Crush made two requests (the title request and the main one, the same model because no small model is pinned). The run directory holds a mirrored `shadow-data/` and a `shadow-home/crushrc` (11 KB, the provider and model lines): none of it holds the stand-in or the key, the credential reaches Crush through the `--api-key "$VAR"` expansion of the environment variable only. A Responses-only model is refused before the program starts (`Crush speaks openai-chat or anthropic-messages`), which is the module's existing rule and not an R90 change, so that row has no run.
