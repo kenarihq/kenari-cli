@@ -4,6 +4,7 @@
 //! `config`, `credentials`). Design: DESIGN.md §6 and §8–§9.
 
 pub mod catalog;
+pub mod childkeys;
 pub mod config;
 pub mod credentials;
 pub mod endpoint;
