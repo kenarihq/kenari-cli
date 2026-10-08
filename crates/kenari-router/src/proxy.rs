@@ -128,12 +128,24 @@ impl Target {
         })
     }
 
+    /// The path (and query) the gateway is asked for: this target's base path, then the
+    /// request's. The one place it is built, so the account guard (R103) and the request
+    /// cannot disagree about what is requested.
+    fn effective_path(&self, request_path: &str) -> String {
+        format!("{}{}", self.base_path, request_path)
+    }
+
     fn uri(&self, request_path: &str) -> Result<Uri, http::Error> {
         Uri::builder()
             .scheme(self.scheme.clone())
             .authority(self.authority.clone())
-            .path_and_query(format!("{}{}", self.base_path, request_path))
+            .path_and_query(self.effective_path(request_path))
             .build()
+    }
+
+    /// R103: whether the gateway would be asked for an account or key-management path.
+    fn requests_account_path(&self, request_path: &str) -> bool {
+        is_account_path(&self.effective_path(request_path))
     }
 }
 
@@ -501,9 +513,10 @@ impl State {
             return response;
         }
 
-        // R96: a router with no native upstream sends everything to the gateway, so an
-        // account path can be refused before the body is read.
-        if self.native.is_none() && is_account_path(&ctx.path) {
+        // R96, R103: a router with no native upstream sends everything to the gateway, so an
+        // account path can be refused before the body is read. The path checked is the one
+        // the gateway would be asked for, its base path included.
+        if self.native.is_none() && self.kenari.requests_account_path(&ctx.path) {
             return self.reject(&ctx, 403, ACCOUNT_REFUSAL);
         }
 
@@ -536,7 +549,7 @@ impl State {
         if forward.kenari && !authenticated {
             return self.refuse_caller(&ctx);
         }
-        if forward.kenari && is_account_path(&ctx.path) {
+        if forward.kenari && self.kenari.requests_account_path(&ctx.path) {
             return self.reject(&ctx, 403, ACCOUNT_REFUSAL);
         }
         if !forward.kenari && self.kenari_credential_on_native_route(&parts.headers) {

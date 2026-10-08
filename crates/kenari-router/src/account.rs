@@ -3,7 +3,8 @@
 //! The router serves inference. The stand-in (or the capability token) is the Kenari key's
 //! authority on this machine, and `/v1/account/keys` would let it mint a durable key, so a
 //! request for these paths is answered 403 by the router and never forwarded. The check is
-//! on the path as a framework would fold it: percent escapes decoded (repeatedly, so a
+//! on the path the router would request (the upstream's base path, `/v1` for Codex, then the
+//! request's: R103), as a framework would fold it: percent escapes decoded (repeatedly, so a
 //! double-encoded spelling is no way round), `\` read as `/`, empty and `.` segments
 //! dropped, `..` applied, case ignored. The gateway's routes this covers (kenari/engine):
 //!
@@ -11,8 +12,9 @@
 //! - `/v1/usage`, `/v1/usage/daily`, `/v1/usage/log`: the account's usage history;
 //! - everything under `/api/` (sessions, keys, billing, pods, the CLI login, `/api/admin/`)
 //!   and under `/admin`: the dashboard's surface, which a `kn-` key is not meant for. Two
-//!   probes are let through because a harness sends them to any custom endpoint and the
-//!   gateway answers them 404 (Hermes: `/api/v1/models`, `/api/tags`).
+//!   probes are let through, exactly and nothing under or beside them, because Hermes sends
+//!   them to any custom endpoint and the gateway answers them 404 (docs/smoke/hermes.md):
+//!   `/api/v1/models` and `/api/tags`.
 
 /// Whether `path` (a request path, with or without its query) is an account or
 /// key-management path of the gateway.
@@ -21,8 +23,10 @@ pub(crate) fn is_account_path(path: &str) -> bool {
     let segments = folded_segments(path_only);
     let mut it = segments.iter().map(String::as_str);
     match (it.next(), it.next()) {
-        // Discovery probes of Ollama- and OpenAI-style clients: not the gateway's.
-        (Some("api"), Some("v1" | "tags")) => false,
+        // The two discovery probes Hermes sends to any custom endpoint (docs/smoke/hermes.md),
+        // and nothing under or beside them: the gateway answers them 404.
+        (Some("api"), Some("tags")) if segments.len() == 2 => false,
+        (Some("api"), Some("v1")) if segments.len() == 3 && segments[2] == "models" => false,
         (Some("api" | "admin" | "account"), _) => true,
         (Some("v1"), Some("account" | "usage")) => true,
         _ => false,
@@ -91,6 +95,12 @@ mod tests {
             "/v1/%2561ccount/keys",
             "/v1\\account/keys",
             "/admin/domain",
+            "/api/v1",
+            "/api/v1/keys",
+            "/api/v1/models/x",
+            "/api/tags/x",
+            "/api/tags/../keys",
+            "/api/v2/models",
         ] {
             assert!(is_account_path(path), "{path}");
         }
@@ -108,7 +118,9 @@ mod tests {
             "/v1/x/account/keys",
             "/apis/keys",
             "/api/v1/models",
+            "/api/v1/models?limit=1",
             "/api/tags",
+            "/API/Tags/",
             "/",
             "",
         ] {

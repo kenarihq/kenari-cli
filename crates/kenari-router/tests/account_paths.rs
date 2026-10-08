@@ -58,6 +58,21 @@ const INFERENCE_PATHS: &[&str] = &[
     // Hermes probes these on any custom endpoint; the gateway answers 404.
     "/api/v1/models",
     "/api/tags",
+    "/api/v1/models?limit=1",
+    "/API/V1/Models",
+];
+
+/// R103: the exemption is the two probes Hermes sends and nothing under them.
+const NOT_A_PROBE: &[&str] = &[
+    "/api/v1",
+    "/api/v1/",
+    "/api/v1/keys",
+    "/api/v1/models/x",
+    "/api/v1/admin/users",
+    "/api/tags/x",
+    "/api/tags/../keys",
+    "/api/v1/../keys",
+    "/api/v2/models",
 ];
 
 /// Every mode: `(name, setup, headers that authenticate)`. The routers that have a native
@@ -81,9 +96,14 @@ struct Rig2 {
 }
 
 async fn rig_for(auth: CallerAuth) -> Rig2 {
+    rig_for_base(auth, "").await
+}
+
+/// As [`rig_for`], with the gateway reached through a base path (Codex's is `/v1`).
+async fn rig_for_base(auth: CallerAuth, base: &str) -> Rig2 {
     let kenari = upstream(|_| async { json_ok() }).await;
     let native = upstream(|_| async { json_ok() }).await;
-    let mut setup = Setup::new(&native.url, &kenari.url).auth(auth);
+    let mut setup = Setup::new(&native.url, &format!("{}{base}", kenari.url)).auth(auth);
     let mut headers = Vec::new();
     match auth {
         CallerAuth::StandIn => {
@@ -219,5 +239,91 @@ async fn a_native_route_is_not_the_gateways_account_and_is_left_alone() {
         let _ = response.bytes().await;
         assert_eq!(r.native.count(), 1, "{auth:?}");
         assert_eq!(r.kenari.count(), 0, "{auth:?}");
+    }
+}
+
+/// R103: the guard looks at the path the router will request, the base path included. A
+/// Codex-like gateway base (`/v1`) turns the harmless-looking `/usage/log` into
+/// `/v1/usage/log`, the account's usage history.
+const BASED_ACCOUNT_PATHS: &[&str] = &[
+    "/usage",
+    "/usage/daily",
+    "/usage/log",
+    "/usage/log?limit=5",
+    "/account/keys",
+    "/account/keys/abc123",
+    "/account/balance",
+    "/account/quota",
+    "/Usage/Log",
+    "/%75sage/log",
+    "/x/../usage/log",
+    "//usage/log",
+];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_path_behind_a_gateway_base_path_is_answered_403_in_every_mode() {
+    for (name, auth, _) in modes() {
+        let r = rig_for_base(auth, "/v1").await;
+        let mut headers = as_refs(&r.headers);
+        headers.push(("content-type", "application/json"));
+        for path in BASED_ACCOUNT_PATHS {
+            // Posted and fetched, each naming a Kenari model, so every mode sends it to
+            // the gateway.
+            for method in [http::Method::POST, http::Method::GET] {
+                let body = json!({ "model": "kenari/glm-5-2" }).to_string();
+                let response = send(r.rig.url(), method.clone(), path, &headers, full(body)).await;
+                let status = response.status;
+                let text = response.text().await;
+                assert_eq!(status, 403, "{name} {method} {path}: {text}");
+            }
+        }
+        assert_eq!(
+            r.kenari.count(),
+            0,
+            "{name}: a based account path reached the gateway: {:?}",
+            r.kenari.seen().iter().map(|s| &s.uri).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inference_behind_a_gateway_base_path_is_still_forwarded() {
+    for (name, auth, _) in modes() {
+        let r = rig_for_base(auth, "/v1").await;
+        let headers = as_refs(&r.headers);
+        for path in ["/chat/completions", "/responses", "/models", "/usages", "/accounting"] {
+            let response = post(
+                r.rig.url(),
+                path,
+                &headers,
+                json!({ "model": "kenari/glm-5-2" }),
+            )
+            .await;
+            assert_eq!(response.status, 200, "{name} {path}");
+            let _ = response.bytes().await;
+        }
+        let seen = r.kenari.seen();
+        assert_eq!(seen.len(), 5, "{name}");
+        assert!(seen[0].uri.ends_with("/v1/chat/completions"), "{}", seen[0].uri);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_two_hermes_probes_are_exempt_from_the_api_prefix() {
+    for (name, auth, _) in modes() {
+        let r = rig_for(auth).await;
+        let headers = as_refs(&r.headers);
+        for path in NOT_A_PROBE {
+            let response = post(
+                r.rig.url(),
+                path,
+                &headers,
+                json!({ "model": "kenari/glm-5-2" }),
+            )
+            .await;
+            assert_eq!(response.status, 403, "{name} {path}");
+            let _ = response.bytes().await;
+        }
+        assert_eq!(r.kenari.count(), 0, "{name}");
     }
 }
