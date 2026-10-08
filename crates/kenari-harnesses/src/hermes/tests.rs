@@ -967,6 +967,11 @@ fn a_reference_hidden_by_a_nul_byte_is_checked_as_hermes_parses_it() {
         message.contains("HERMES_MODEL") && message.contains("/home/u/.hermes/.env"),
         "{message}"
     );
+    // A byte order mark is not a hiding place: kenari's reader skips it as Hermes's does,
+    // so the removal reaches the assignment and the launch goes on.
+    assert!(detected_world("\u{feff}HERMES_MODEL=other\n")
+        .launch(&Hermes, &[])
+        .is_ok());
     // A NUL that hides nothing launches.
     assert!(detected_world("A=b\0c\n").launch(&Hermes, &[]).is_ok());
 }

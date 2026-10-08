@@ -401,7 +401,7 @@ impl Harness for Hermes {
         {
             let names: Vec<&str> = hidden.iter().filter_map(Value::as_str).collect();
             return Err(PlanError::Invalid(format!(
-                "{} assigns {} with a NUL byte inside the name, which Hermes removes before it reads the file, so it would override what this session sets. Remove the NUL bytes from the file, then run the command again. kenari does not modify it",
+                "{} assigns {} spelled with a NUL byte that Hermes removes before it reads the file, so the assignment would override what this session sets and kenari's removal does not reach it. Remove the NUL bytes from the file, then run the command again. kenari does not modify it",
                 real_home.join(".env").display(),
                 names.join(", "),
             )));

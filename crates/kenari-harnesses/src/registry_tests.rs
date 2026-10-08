@@ -808,6 +808,93 @@ fn a_kept_dotenv_line_that_expands_the_injected_key_is_refused_wherever_kenari_o
     );
 }
 
+// R82: the same owners fail closed. A dotenv that exists and could not be read is not a
+// dotenv with nothing to find in it: the executor reads it later without the limit that
+// stopped detection, so the launch is refused, naming the file.
+#[test]
+fn an_owned_dotenv_that_exists_and_was_not_read_refuses_the_launch_for_every_owner() {
+    let mut owners = Vec::new();
+    for h in model_harnesses() {
+        let id = h.meta().id;
+        let clean = plan(h, "rich", true).unwrap_or_else(|e| panic!("{id}: {e}"));
+        for shadow in &clean.shadows {
+            for file in &shadow.files {
+                let kenari_plan::ShadowContent::Merge {
+                    format: kenari_plan::Format::DotEnv,
+                    ..
+                } = &file.content
+                else {
+                    continue;
+                };
+                owners.push(id);
+                let path = shadow.real.join(&file.rel);
+                let probe = FakeProbe::new().with_binary(id).with_unread_file(
+                    &path.display().to_string(),
+                    kenari_plan::UnreadReason::TooLarge { limit: 1 << 20 },
+                );
+                let mut w = world(id, "rich", true);
+                w.detection = h.detect(&probe, kenari_plan::Depth::Full);
+                let message = match w.launch(h, &[]) {
+                    Ok(_) => panic!("{id} launched with a dotenv it could not read"),
+                    Err(e) => e.to_string(),
+                };
+                assert!(
+                    message.contains(&path.display().to_string())
+                        && message.contains("could not be read"),
+                    "{id}: {message}"
+                );
+            }
+        }
+    }
+    owners.sort_unstable();
+    assert_eq!(owners, ["hermes", "vibe"]);
+}
+
+// R84: the locks a harness takes on its own files are declared by its plan, and only by
+// the plans that have a file of that kind in a shadow. A declaration for a file the plan
+// does not own would be a lock around nothing.
+#[test]
+fn native_locks_are_declared_by_the_harnesses_that_have_them_and_name_a_file_of_the_plan() {
+    use kenari_plan::LockConvention;
+    let mut declared: Vec<(&str, String, LockConvention)> = Vec::new();
+    for h in all() {
+        let id = h.meta().id;
+        let Ok(plan) = self::plan(*h, "rich", true) else {
+            continue;
+        };
+        for lock in &plan.native_locks {
+            let shadow = plan
+                .shadow_spec(lock.shadow)
+                .unwrap_or_else(|| panic!("{id}: a lock on a shadow the plan lacks"));
+            assert!(
+                shadow.files.iter().any(|f| f.rel == lock.rel),
+                "{id}: a lock on {} which the shadow does not own",
+                lock.rel.display()
+            );
+            declared.push((id, lock.rel.display().to_string(), lock.convention.clone()));
+        }
+    }
+    declared.sort_by_key(|(id, ..)| *id);
+    assert_eq!(
+        declared,
+        [
+            (
+                "hermes",
+                ".env".to_string(),
+                LockConvention::SiblingFlock { wait_ms: 15_000 }
+            ),
+            (
+                "pi",
+                "auth.json".to_string(),
+                LockConvention::ProperLockfile {
+                    stale_ms: 30_000,
+                    wait_ms: 10_000
+                }
+            ),
+        ]
+    );
+}
+
 // R62 (gd): an Anthropic-owned model takes Messages wherever the harness speaks it,
 // because that route is native for it. Hermes was the one that stayed on Chat.
 #[test]
