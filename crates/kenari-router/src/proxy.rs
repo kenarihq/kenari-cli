@@ -480,6 +480,27 @@ impl State {
             return self.refuse_caller(&ctx);
         }
 
+        // Grok Build's `GET /v1/api-key` probe, on a router whose every slot is Kenari's. It
+        // names no model, so the planner would send it to the native upstream. An
+        // authenticated caller is told 200 here, with nothing of the account in it; any
+        // other caller is refused like a Kenari request would be. Neither is forwarded,
+        // and the key is never involved.
+        if self.planner.hooks.answers_api_key_probe()
+            && path_only == "/v1/api-key"
+            && parts.method == Method::GET
+        {
+            if !authenticated {
+                return self.refuse_caller(&ctx);
+            }
+            self.trace(&ctx, "local", 200, json!({}));
+            let mut response = Response::new(full(Bytes::from_static(b"{}\n")));
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            return response;
+        }
+
         // R96: a router with no native upstream sends everything to the gateway, so an
         // account path can be refused before the body is read.
         if self.native.is_none() && is_account_path(&ctx.path) {

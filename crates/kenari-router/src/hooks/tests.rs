@@ -95,6 +95,32 @@ fn grok_routes_every_slot_needs_main_and_subagents_both_fixed() {
 }
 
 #[test]
+fn only_an_all_kenari_grok_answers_the_api_key_probe() {
+    let answers = |id: &str, roles: Value| {
+        hooks_for(id, &json!({ "roles": roles }))
+            .unwrap()
+            .answers_api_key_probe()
+    };
+    let fixed = json!({ "mode": "fixed", "model": "kenari/glm-5-2" });
+    let native = json!({ "mode": "native" });
+    assert!(answers(
+        "grok",
+        json!({ "main": fixed, "subagents": fixed })
+    ));
+    assert!(!answers(
+        "grok",
+        json!({ "main": fixed, "subagents": native })
+    ));
+    assert!(!answers("grok", json!({})));
+    for id in ["claude", "codex", "passthrough"] {
+        assert!(
+            !answers(id, json!({ "main": fixed, "subagents": fixed })),
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn grok_injects_the_web_search_server_tool_whatever_its_roles() {
     let hooks = hooks_for("grok", &Value::Null).unwrap();
     assert_eq!(hooks.inject_tools(), ["kenari:web_search".to_string()]);

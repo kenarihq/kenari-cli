@@ -389,3 +389,73 @@ async fn none_is_the_documented_residual_and_still_attaches_the_key_unauthentica
         Some(&*format!("Bearer {KEY}"))
     );
 }
+
+// ---------------------------------------------------------------------------------
+// Grok Build's `GET /v1/api-key` probe (docs/smoke/r93-codex-grok.md)
+// ---------------------------------------------------------------------------------
+
+fn grok_mixed() -> Value {
+    json!({ "roles": {
+        "main": { "mode": "native" },
+        "subagents": { "mode": "fixed", "model": "kenari/glm-5-2" },
+    } })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_all_kenari_grok_answers_its_api_key_probe_locally_when_the_stand_in_is_presented() {
+    // Grok 1.0.50 probes XAI_API_KEY with this request, naming no model, and is "Not
+    // signed in" unless it answers 200. It is the router's to answer: forwarding it would
+    // mean sending the stand-in to the native upstream, or the key to the gateway.
+    let w = world(CallerAuth::KenariStandIn, "grok", grok_all_kenari()).await;
+    let bearer = format!("Bearer {STAND_IN}");
+    let response = get(w.rig.url(), "/v1/api-key", &[("authorization", &bearer)]).await;
+    assert_eq!(response.status, 200);
+    let body = response.text().await;
+    assert!(serde_json::from_str::<Value>(&body).is_ok(), "{body}");
+    assert!(!body.contains(KEY) && !body.contains(STAND_IN));
+    assert_eq!(w.kenari.count(), 0, "the probe went to the gateway");
+    assert_eq!(w.native.count(), 0, "the probe went to the native upstream");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_all_kenari_grok_refuses_an_api_key_probe_that_did_not_authenticate() {
+    let w = world(CallerAuth::KenariStandIn, "grok", grok_all_kenari()).await;
+    let wrong = format!("Bearer {STAND_IN}0");
+    for headers in [
+        vec![],
+        vec![("authorization", wrong.as_str())],
+        vec![("authorization", "Bearer xai-native-login")],
+        vec![("authorization", KEY)],
+    ] {
+        let response = get(w.rig.url(), "/v1/api-key", &headers).await;
+        assert_eq!(response.status, 401, "{headers:?}");
+        let body = response.text().await;
+        assert!(!body.contains(KEY) && !body.contains(STAND_IN), "{body}");
+    }
+    assert_eq!(w.kenari.count(), 0);
+    assert_eq!(
+        w.native.count(),
+        0,
+        "an unauthenticated probe was forwarded"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grok_with_a_native_slot_still_sends_its_api_key_probe_to_the_native_upstream() {
+    let w = world(CallerAuth::KenariCapability, "grok", grok_mixed()).await;
+    let response = get(
+        w.rig.url(),
+        "/v1/api-key",
+        &[("authorization", "Bearer xai-native-login")],
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(w.kenari.count(), 0, "the key went to a native probe");
+    let seen = w.native.seen();
+    assert_eq!(seen.len(), 1, "the probe did not reach the native upstream");
+    assert_eq!(
+        seen[0].header("authorization"),
+        Some("Bearer xai-native-login")
+    );
+    assert!(!format!("{:?}", seen[0].headers).contains(KEY));
+}

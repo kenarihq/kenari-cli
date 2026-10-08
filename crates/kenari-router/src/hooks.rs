@@ -43,6 +43,15 @@ pub trait RouterHooks: Send + Sync {
     fn answers_warmup_probe(&self) -> bool {
         false
     }
+    /// Answer `GET /v1/api-key` locally (Grok Build 1.0.50 probes its `XAI_API_KEY` with
+    /// it before it starts and is "Not signed in" unless it answers 200). The request
+    /// names no model, so the router would send it to the native upstream, which has no
+    /// business with the stand-in. Only a caller that authenticated is answered, and the
+    /// request is never forwarded either way. Default: false, so the probe goes to the
+    /// native upstream like any other request.
+    fn answers_api_key_probe(&self) -> bool {
+        false
+    }
 }
 
 /// Built-in hook sets by id. Unknown ids are an error at [`crate::start`].
@@ -119,6 +128,11 @@ impl RouterHooks for GrokHooks {
     }
     fn inject_tools(&self) -> &[String] {
         &self.tools
+    }
+    /// With a native slot Grok's own login probes its own upstream and that is where the
+    /// probe belongs.
+    fn answers_api_key_probe(&self) -> bool {
+        self.routes_every_slot()
     }
     fn effort_pin(&self, model_id: &str) -> Option<&str> {
         self.roles.pin(model_id)
