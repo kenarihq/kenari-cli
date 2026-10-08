@@ -136,11 +136,10 @@ const HERMES_EFFORTS: [&str; 8] = [
 
 /// What Full detection leaves in `Detection::extra` (R74, R82): the `${NAME}` references
 /// of the home's `.env` and of its `.op.env`, by variable name and line, as Hermes parses
-/// them (NUL bytes removed), and the names of the dropped variables that the `.env`
-/// assigns only once those bytes are gone.
+/// them (NUL bytes removed). The assignments of a dropped name are not a fact to
+/// refuse on: the plan's removal matches names as Hermes reads them (R89).
 const DOTENV_FACTS: &str = "dotenv";
 const OP_ENV_FACTS: &str = "op_env";
-const NUL_HIDDEN: &str = "nul_hidden";
 
 /// What Hermes's loader hands python-dotenv for a file kenari read: no byte order mark
 /// and no NUL (`_sanitize_env_file_if_needed` removes them from the file before the load,
@@ -149,21 +148,6 @@ fn as_hermes_parses(text: &str) -> String {
     text.strip_prefix('\u{feff}')
         .unwrap_or(text)
         .replace('\0', "")
-}
-
-/// The dropped names that `.env` assigns after Hermes removes the NULs and not before:
-/// the plan's removal compares names as the file spells them, so these would survive it
-/// and take effect.
-fn nul_hidden_assignments(raw: &str, parsed: &str) -> Vec<String> {
-    let before = kenari_edit::dotenv::keys(raw);
-    let dropped = dotenv_dropped();
-    let mut hidden: Vec<String> = Vec::new();
-    for key in kenari_edit::dotenv::keys(parsed) {
-        if dropped.contains(&key.as_str()) && !before.contains(&key) && !hidden.contains(&key) {
-            hidden.push(key);
-        }
-    }
-    hidden
 }
 
 /// How a `providers:` entry for one protocol looks.
@@ -250,10 +234,6 @@ impl Harness for Hermes {
                 facts.insert(
                     DOTENV_FACTS.into(),
                     dotenv_facts(&path.display().to_string(), &parsed),
-                );
-                facts.insert(
-                    NUL_HIDDEN.into(),
-                    json!(nul_hidden_assignments(&raw, &parsed)),
                 );
             }
             // Loaded after `.env` with override=False, unless OP_SERVICE_ACCOUNT_TOKEN is
@@ -393,19 +373,8 @@ impl Harness for Hermes {
             ],
             "lines that expand the variables this session sets",
         )?;
-        // A name that only exists once Hermes has removed the NULs from the file is out of
-        // the plan's reach: the removal below compares the names as the file spells them.
-        if let Some(hidden) = cx.detection.extra[NUL_HIDDEN]
-            .as_array()
-            .filter(|list| !list.is_empty())
-        {
-            let names: Vec<&str> = hidden.iter().filter_map(Value::as_str).collect();
-            return Err(PlanError::Invalid(format!(
-                "{} assigns {} spelled with a NUL byte that Hermes removes before it reads the file, so the assignment would override what this session sets and kenari's removal does not reach it. Remove the NUL bytes from the file, then run the command again. kenari does not modify it",
-                real_home.join(".env").display(),
-                names.join(", "),
-            )));
-        }
+        // R89: a name that only exists once Hermes has removed the NULs is removed with
+        // the plain one (the dotenv edit matches names the way Hermes reads them).
         // R74: the lines of `.env` that stay must not pick up a name the plan removes or
         // sets, and neither must `.op.env`, which nothing removes from. Hermes expands
         // `${NAME}` with python-dotenv, which reads the process environment (where the

@@ -960,13 +960,12 @@ fn a_reference_hidden_by_a_nul_byte_is_checked_as_hermes_parses_it() {
         "{message}"
     );
     // The same, split in the name of the assignment that is removed: Hermes reads it as
-    // `HERMES_MODEL`, which the plan's removal does not reach, so it would override the
-    // model kenari chose.
-    let message = refused(&detected_world("HERMES_\0MODEL=other\n"));
-    assert!(
-        message.contains("HERMES_MODEL") && message.contains("/home/u/.hermes/.env"),
-        "{message}"
-    );
+    // `HERMES_MODEL`. R89: the plan's removal matches the name as Hermes reads it, so this
+    // is no longer a refusal; the assignment is removed from the shadow's copy (see
+    // `a_nul_spelled_assignment_of_a_dropped_name_is_removed_with_the_canonical_one`).
+    assert!(detected_world("HERMES_\0MODEL=other\n")
+        .launch(&Hermes, &[])
+        .is_ok());
     // A byte order mark is not a hiding place: kenari's reader skips it as Hermes's does,
     // so the removal reaches the assignment and the launch goes on.
     assert!(detected_world("\u{feff}HERMES_MODEL=other\n")
@@ -974,6 +973,42 @@ fn a_reference_hidden_by_a_nul_byte_is_checked_as_hermes_parses_it() {
         .is_ok());
     // A NUL that hides nothing launches.
     assert!(detected_world("A=b\0c\n").launch(&Hermes, &[]).is_ok());
+}
+
+/// R89 (F5): a canonical assignment of a dropped name next to a NUL-spelled one. Hermes
+/// removes the NULs and loads the second as the first, so the copy kenari hands it must
+/// have neither; the plan's removal matches the names the way Hermes reads them.
+#[test]
+fn a_nul_spelled_assignment_of_a_dropped_name_is_removed_with_the_canonical_one() {
+    let text = "HERMES_INFERENCE_MODEL=ordinary\nHERMES_INFERENCE_\0MODEL=other-model\nWORK_KEY=work-secret\n";
+    let w = detected_world(text);
+    let plan = w.launch(&Hermes, &[]).expect("not refused");
+    let owned = crate::gwmodel::testing::merged(&plan, ".env", text);
+    let loaded = hermes_loads(
+        &[("KENARI_API_KEY", "kn-current")],
+        &as_hermes_parses(&owned),
+    );
+    assert!(
+        !loaded.contains_key("HERMES_INFERENCE_MODEL"),
+        "the model override survived: {owned:?}"
+    );
+    assert_eq!(loaded["WORK_KEY"], "work-secret", "other lines are kept");
+    // Only the NUL spelling, and a NUL in the middle of every dropped name.
+    for name in [
+        "HERMES_MODEL",
+        "HERMES_INFERENCE_PROVIDER",
+        "KENARI_API_KEY",
+    ] {
+        let (a, b) = name.split_at(3);
+        let text = format!("{a}\0{b}=sneaky\nWORK_KEY=work-secret\n");
+        let plan = detected_world(&text)
+            .launch(&Hermes, &[])
+            .expect("not refused");
+        let owned = crate::gwmodel::testing::merged(&plan, ".env", &text);
+        let loaded = hermes_loads(&[], &as_hermes_parses(&owned));
+        assert!(!loaded.contains_key(name), "{name} survived: {owned:?}");
+        assert_eq!(loaded["WORK_KEY"], "work-secret");
+    }
 }
 
 fn with_op_env(text: &str) -> FakeProbe {

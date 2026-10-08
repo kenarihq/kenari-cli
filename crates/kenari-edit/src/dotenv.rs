@@ -680,6 +680,8 @@ fn scalar(key: &str, v: &Value) -> Result<String, EditError> {
 /// The plan's `edits` on a dotenv file, as line changes. The edits run on the file's
 /// values (`/NAME` pointers, as for the other formats) and what they changed is written
 /// back into the text; everything they did not touch stays.
+/// A removal of `/NAME` also removes the assignments whose name is `NAME` once NUL bytes
+/// are taken out (R89).
 pub fn apply_edits(text: &str, edits: &[Edit]) -> Result<String, EditError> {
     let before = values(text);
     let mut after = before.clone();
@@ -691,9 +693,22 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> Result<String, EditError> {
                 .to_string(),
         });
     };
+    // R89: a loader that removes the NUL bytes of the file before it parses it (Hermes)
+    // reads `HERMES_\0MODEL=x` as `HERMES_MODEL=x`. A removal of a name therefore also
+    // removes the spellings of it that only differ by NUL bytes, which are different keys
+    // here, as long as the edits leave the plain name unset.
+    let removed: Vec<&str> = edits
+        .iter()
+        .filter_map(|e| match e {
+            Edit::Remove { pointer } => pointer.strip_prefix('/'),
+            _ => None,
+        })
+        .collect();
     let mut changes = Vec::new();
     for key in b.keys() {
-        if !a.contains_key(key) {
+        let plain = key.replace('\0', "");
+        let spelled_by_nul = plain != *key && removed.contains(&plain.as_str());
+        if !a.contains_key(key) || (spelled_by_nul && !a.contains_key(&plain)) {
             changes.push(Change::Remove { key: key.clone() });
         }
     }

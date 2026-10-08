@@ -624,6 +624,36 @@ fn plan_edits_on_a_dotenv_remove_and_set_by_pointer() {
     );
 }
 
+/// R89: a removal names a variable the way a loader that removes NUL bytes reads it
+/// (Hermes), so the canonical and the NUL-spelled assignments both go, with their lines.
+#[test]
+fn a_removal_reaches_every_nul_spelling_of_the_name() {
+    let remove = [Edit::Remove {
+        pointer: "/HERMES_INFERENCE_MODEL".into(),
+    }];
+    let both = "A=1\nHERMES_INFERENCE_MODEL=ordinary\nHERMES_INFERENCE_\0MODEL=other\nB=2\n";
+    assert_eq!(apply_edits(both, &remove).unwrap(), "A=1\nB=2\n");
+    // Only the NUL spelling: there is no canonical key to find, and it still goes.
+    let nul_only = "A=1\n\0HERMES_INFERENCE_MODEL=other\nB=2\n";
+    assert_eq!(apply_edits(nul_only, &remove).unwrap(), "A=1\nB=2\n");
+    // A name that merely contains the removed one is another variable.
+    let other = "A=1\nHERMES_INFERENCE_MODEL_X=1\nHERMES_INFERENCE_\0MODEL_X=2\n";
+    assert_eq!(apply_edits(other, &remove).unwrap(), other);
+    // A removal followed by a set of the same name keeps the set.
+    let out = apply_edits(
+        both,
+        &[
+            remove[0].clone(),
+            Edit::Set {
+                pointer: "/HERMES_INFERENCE_MODEL".into(),
+                value: json!("kenari"),
+            },
+        ],
+    )
+    .unwrap();
+    assert!(out.contains("HERMES_INFERENCE_MODEL=kenari"), "{out}");
+}
+
 #[test]
 fn the_session_changes_are_written_onto_the_real_file_line_by_line() {
     let real = "# mine\nWORK_KEY=\"ab\\qcd\"\nSTALE=old\nKEEP='x'\n";
