@@ -33,7 +33,7 @@ pub(crate) type UpstreamClient = Client<HttpsConnector<Connector>, Full<Bytes>>;
 /// Request bodies above this are refused with 413 (`bodyLimit` in the Node CLI).
 pub(crate) const BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// A planned body above this is parsed and rewritten off the async workers.
-const BLOCKING_PLAN_BYTES: usize = 1024 * 1024;
+pub(crate) const BLOCKING_PLAN_BYTES: usize = 1024 * 1024;
 const CAPABILITY_HEADER: &str = kenari_plan::CAPABILITY_HEADER;
 
 /// Never forwarded to either upstream. `host` and `content-length` are rebuilt, the
@@ -176,7 +176,7 @@ pub(crate) struct State {
     /// The launch's stand-in, in the modes where callers present it.
     pub stand_in: Option<String>,
     /// Request-body bytes held across connections (R95).
-    pub budget: Budget,
+    pub budget: Arc<Budget>,
     /// Where the upstream connections go (R94), for the messages.
     pub proxy: crate::upstream::UpstreamProxy,
     pub events: SyncSender<RouterEvent>,
@@ -535,10 +535,13 @@ impl State {
         };
         ctx.req_bytes = raw.len();
 
-        let forward = match self
-            .plan(&parts.method, &ctx.path, &parts.headers, raw)
-            .await
-        {
+        // The reservation goes with the body into planning (R104), and comes back with the
+        // plan; held for the rest of the request, which still holds the payload.
+        let (planned, reservation) = self
+            .plan(&parts.method, &ctx.path, &parts.headers, raw, reservation)
+            .await;
+        let _reservation = reservation;
+        let forward = match planned {
             Ok(forward) => forward,
             // An unauthenticated caller is not told which models exist, or whether the
             // router has a key: the same refusal whatever the planner thought.
@@ -683,7 +686,7 @@ impl State {
         &self,
         headers: &HeaderMap,
         mut body: Incoming,
-        reservation: &mut Reservation<'_>,
+        reservation: &mut Reservation,
     ) -> Result<Bytes, Reject> {
         let too_large = || Reject {
             status: 413,
@@ -730,26 +733,41 @@ impl State {
         Ok(Bytes::from(buffered))
     }
 
-    async fn plan(
+    /// Plan a request. A large body is planned on a blocking thread, which owns the body
+    /// until it is done with it; the reservation that counts the body moves there with it
+    /// (R104), so a request dropped meanwhile (the client went away) cannot give the bytes
+    /// back to the budget before the thread has dropped them. The reservation is returned
+    /// with the plan, for the request to hold while it still holds the payload.
+    pub(crate) async fn plan(
         &self,
         method: &Method,
         path: &str,
         headers: &HeaderMap,
         raw: Bytes,
-    ) -> Result<Forward, Reject> {
+        reservation: Reservation,
+    ) -> (Result<Forward, Reject>, Reservation) {
         if raw.len() < BLOCKING_PLAN_BYTES {
-            return self.planner.plan(method, path, headers, raw);
+            return (self.planner.plan(method, path, headers, raw), reservation);
         }
         let planner = Arc::clone(&self.planner);
         let (method, path, headers) = (method.clone(), path.to_string(), headers.clone());
-        tokio::task::spawn_blocking(move || planner.plan(&method, &path, &headers, raw))
-            .await
-            .unwrap_or_else(|_| {
+        // The result comes first in the pair so that, if nobody is left to receive it, it
+        // (the payload that may be the body itself) is dropped before the reservation.
+        let planned = tokio::task::spawn_blocking(move || {
+            (planner.plan(&method, &path, &headers, raw), reservation)
+        })
+        .await;
+        match planned {
+            Ok(pair) => pair,
+            // The thread panicked: its reservation went with it, and the body.
+            Err(_) => (
                 Err(Reject {
                     status: 500,
                     message: "router failed to read the request".into(),
-                })
-            })
+                }),
+                self.budget.reservation(),
+            ),
+        }
     }
 
     /// Observe only. The gateway owns clamping and stripping and has a tested matrix

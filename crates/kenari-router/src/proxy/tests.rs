@@ -106,7 +106,7 @@ fn test_state(events: SyncSender<RouterEvent>) -> State {
         mode: CallerAuth::None,
         token: None,
         stand_in: None,
-        budget: Budget::new(BODY_LIMIT),
+        budget: Arc::new(Budget::new(BODY_LIMIT)),
         proxy: crate::upstream::UpstreamProxy::none(),
         events,
         trace: false,

@@ -85,9 +85,9 @@ impl Budget {
         }
     }
 
-    pub fn reservation(&self) -> Reservation<'_> {
+    pub fn reservation(self: &Arc<Self>) -> Reservation {
         Reservation {
-            budget: self,
+            budget: Arc::clone(self),
             held: 0,
         }
     }
@@ -98,14 +98,16 @@ impl Budget {
     }
 }
 
-/// Bytes taken from a [`Budget`] by one request; given back when it is dropped.
+/// Bytes taken from a [`Budget`] by one request; given back when it is dropped. It owns
+/// its share of the budget, so it can travel with the body it counts, into a blocking
+/// thread that outlives the request (R104).
 #[derive(Debug)]
-pub(crate) struct Reservation<'a> {
-    budget: &'a Budget,
+pub(crate) struct Reservation {
+    budget: Arc<Budget>,
     held: usize,
 }
 
-impl Reservation<'_> {
+impl Reservation {
     /// Take `n` more bytes, or none and `false` when that would pass the cap.
     pub fn grow(&mut self, n: usize) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
@@ -132,7 +134,7 @@ impl Reservation<'_> {
     }
 }
 
-impl Drop for Reservation<'_> {
+impl Drop for Reservation {
     fn drop(&mut self) {
         self.budget
             .used
@@ -493,7 +495,7 @@ mod tests {
 
     #[test]
     fn the_budget_is_shared_and_given_back_on_drop() {
-        let budget = Budget::new(100);
+        let budget = Arc::new(Budget::new(100));
         let mut a = budget.reservation();
         let mut b = budget.reservation();
         assert!(a.grow(60));
@@ -510,7 +512,7 @@ mod tests {
 
     #[test]
     fn a_grow_that_overflows_is_refused() {
-        let budget = Budget::new(usize::MAX);
+        let budget = Arc::new(Budget::new(usize::MAX));
         let mut a = budget.reservation();
         assert!(a.grow(usize::MAX));
         assert!(!a.grow(1));

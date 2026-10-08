@@ -300,9 +300,8 @@ pub fn start(
     start_with(spec, key, stand_in, attribution, catalog, events, options)
 }
 
-/// [`start`] with the bounds and the upstream proxy given instead of the defaults and the
-/// environment's (R94, R95): for the tests, and for a caller that has its own.
-pub fn start_with(
+/// Everything a router serves from, validated and assembled (not yet running).
+fn build_state(
     spec: &RouterSpec,
     key: Option<&ApiKey>,
     stand_in: Option<&str>,
@@ -310,7 +309,7 @@ pub fn start_with(
     catalog: &[ModelSpec],
     events: SyncSender<RouterEvent>,
     options: StartOptions,
-) -> Result<RouterHandle, RouterError> {
+) -> Result<State, RouterError> {
     let hooks = hooks_for(spec.hooks, &spec.hooks_config)?;
     // The same rule as `kenari_core::endpoint::Gateway::parse` (R39).
     let allow_http = std::env::var("KENARI_ALLOW_HTTP").as_deref() == Ok("1");
@@ -340,7 +339,7 @@ pub fn start_with(
         has_native: native.is_some(),
     });
     let connector = Connector::new(proxy.clone());
-    let state = Arc::new(State {
+    Ok(State {
         planner,
         harness: spec.hooks.to_string(),
         kenari,
@@ -348,16 +347,33 @@ pub fn start_with(
         key: key.cloned(),
         attribution,
         mode: spec.caller_auth,
-        token: token.clone(),
+        token,
         stand_in,
-        budget: Budget::new(limits.max_buffered_bytes),
+        budget: Arc::new(Budget::new(limits.max_buffered_bytes)),
         proxy,
         events,
         trace: spec.trace,
         client: build_client_with_connector(UPSTREAM_IDLE_TIMEOUT, connector),
         body_limit: BODY_LIMIT,
         last_effort: Mutex::new(Default::default()),
-    });
+    })
+}
+
+/// [`start`] with the bounds and the upstream proxy given instead of the defaults and the
+/// environment's (R94, R95): for the tests, and for a caller that has its own.
+pub fn start_with(
+    spec: &RouterSpec,
+    key: Option<&ApiKey>,
+    stand_in: Option<&str>,
+    attribution: &[(String, String)],
+    catalog: &[ModelSpec],
+    events: SyncSender<RouterEvent>,
+    options: StartOptions,
+) -> Result<RouterHandle, RouterError> {
+    let limits = options.limits;
+    let state = build_state(spec, key, stand_in, attribution, catalog, events, options)?;
+    let token = state.token.clone();
+    let state = Arc::new(state);
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<SocketAddr, std::io::Error>>();
     let (signal, stop_rx) = tokio::sync::watch::channel(false);

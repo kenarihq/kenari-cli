@@ -429,9 +429,12 @@ async fn what_the_gateway_answers_it_answers_a_404_included() {
         .stand_in(STAND_IN)
         .start();
     let auth = format!("Bearer {STAND_IN}");
-    let response = get(rig.url(), "/api/v1/nothing", &[("authorization", &auth)]).await;
-    assert_eq!(response.status, 404);
-    assert!(response.text().await.contains("no such route"));
+    // The two probes Hermes sends (the only `/api/` paths the account guard lets by, R103).
+    for probe in ["/api/v1/models", "/api/tags"] {
+        let response = get(rig.url(), probe, &[("authorization", &auth)]).await;
+        assert_eq!(response.status, 404, "{probe}");
+        assert!(response.text().await.contains("no such route"), "{probe}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
