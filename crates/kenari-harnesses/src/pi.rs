@@ -7,9 +7,13 @@
 //! ["text","image"]` is never sent an image. So the plan gives Pi a shadow of its agent
 //! directory (every real entry linked, so `auth.json`, sessions, skills and the user's
 //! own `models.json` providers stay visible) whose `models.json` is the user's file with
-//! one provider, `kenari`, set. The key is never written: the provider says
+//! one provider, `kenari`, set. Nothing secret is written: the provider says
 //! `"apiKey": "$NAME"`, where `NAME` is this launch's own variable (`SharedCx::key_env`,
-//! R81), and the child gets that variable and no `KENARI_API_KEY`.
+//! R81), which holds the launch's stand-in (R90), and the child gets no `KENARI_API_KEY`.
+//! The Kenari key is not in the process at all: every `baseUrl` is the router's address
+//! (`{{kenari:router-url}}`, filled in by the executor once the router is up), and the router
+//! attaches the key. The router also adds `X-Kenari-Client`, so the provider has no
+//! `headers`.
 //!
 //! `auth.json` is owned too (R64, R71): Pi resolves a stored credential for a provider
 //! before the `apiKey` of `models.json`, so a `kenari` entry saved by an earlier
@@ -36,7 +40,6 @@
 //! (base URL without `/v1`, Pi's Anthropic SDK appends `/v1/messages`) for Anthropic-owned
 //! models that publish it, Responses for models that only publish that.
 
-use kenari_core::endpoint::Gateway;
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
@@ -50,7 +53,7 @@ use kenari_plan::{
 use crate::common::{guard_passthrough, notice, program, unexpressed_effort, Guard};
 use crate::gwmodel::{
     base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort,
-    header_map, inert_for, left_out_notice, no_model_notice, probe_home, real_home, reasons,
+    inert_for, left_out_notice, no_model_notice, probe_home, real_home, reasons, router_url,
     select, takes_images, tool_notice, Picked, CHAT_FIRST, PROVIDER,
 };
 
@@ -128,7 +131,12 @@ impl Harness for Pi {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::Flags, Strategy::ShadowHome]
+        &[
+            Strategy::Env,
+            Strategy::Flags,
+            Strategy::ShadowHome,
+            Strategy::Router,
+        ]
     }
 
     fn options(&self) -> OptionSchema {
@@ -165,12 +173,14 @@ impl Harness for Pi {
             &[("model", shared.choices.model.as_deref())],
         )?
         .require_any(META.name)?;
-        let provider = render_provider(shared, cx.detection, &selection.picked);
+        let provider = render_provider(shared, &selection.picked);
 
-        let mut plan = LaunchPlan::new(program(cx.detection, "pi"))
-            // The only place the key is named: `apiKey` in models.json says `$NAME` for
+        let mut plan = LaunchPlan::new(program(cx.detection, "pi"));
+        plan.router = Some(cx.router_spec());
+        plan = plan
+            // The only place the stand-in is named: `apiKey` in models.json says `$NAME` for
             // this launch's variable, and the executor fills the variable in.
-            .env(shared.key_env, EnvValue::Key)
+            .env(shared.key_env, EnvValue::StandIn)
             .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
@@ -321,30 +331,27 @@ fn pi_level(effort: &str) -> Option<&'static str> {
 
 /// The `kenari` provider of `models.json`: Chat Completions at `/v1` by default, with
 /// models that need another protocol saying so themselves.
-fn render_provider(shared: &SharedCx<'_>, detection: &Detection, models: &[Picked<'_>]) -> Value {
+fn render_provider(shared: &SharedCx<'_>, models: &[Picked<'_>]) -> Value {
     let mut provider = Map::new();
     provider.insert("name".into(), json!("Kenari"));
-    provider.insert("baseUrl".into(), json!(default_base(shared.gateway)));
+    provider.insert("baseUrl".into(), json!(default_base()));
     provider.insert("api".into(), json!(api_name(Protocol::OpenAiChat)));
     provider.insert("apiKey".into(), json!(format!("${}", shared.key_env)));
-    let headers = shared.attribution_headers("pi", detection);
-    if let Some(headers) = header_map(&headers) {
-        provider.insert("headers".into(), Value::Object(headers));
-    }
     provider.insert(
         "models".into(),
         Value::Array(
             models
                 .iter()
-                .map(|(spec, protocol)| render_model(shared.gateway, spec, *protocol))
+                .map(|(spec, protocol)| render_model(spec, *protocol))
                 .collect(),
         ),
     );
     Value::Object(provider)
 }
 
-fn default_base(gateway: &Gateway) -> String {
-    base_url(gateway, Protocol::OpenAiChat)
+/// The provider's own base URL: the router, Chat Completions style (R90).
+fn default_base() -> String {
+    router_url(Protocol::OpenAiChat)
 }
 
 fn api_name(protocol: Protocol) -> &'static str {
@@ -357,7 +364,7 @@ fn api_name(protocol: Protocol) -> &'static str {
 
 /// One `ModelSpec` as a Pi `models.json` model. `protocol` is the one the module chose;
 /// `api` and `baseUrl` are written only when they differ from the provider's.
-pub(crate) fn render_model(gateway: &Gateway, spec: &ModelSpec, protocol: Protocol) -> Value {
+pub(crate) fn render_model(spec: &ModelSpec, protocol: Protocol) -> Value {
     let mut model = Map::new();
     model.insert("id".into(), json!(spec.id));
     if let Some(name) = inert_for(META.id).name(spec) {
@@ -366,8 +373,8 @@ pub(crate) fn render_model(gateway: &Gateway, spec: &ModelSpec, protocol: Protoc
     if protocol != Protocol::OpenAiChat {
         model.insert("api".into(), json!(api_name(protocol)));
     }
-    let base = base_url(gateway, protocol);
-    if base != default_base(gateway) {
+    let base = router_url(protocol);
+    if base != default_base() {
         model.insert("baseUrl".into(), json!(base));
     }
 

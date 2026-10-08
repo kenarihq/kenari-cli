@@ -5,12 +5,17 @@
 //! Strategy (DESIGN.md §5, §13): Env plus Overlay.
 //!
 //! - **Env.** A variable made for the launch (`SharedCx::key_env`, R81: `KENARI_KEY_` and 16
-//!   random hex digits) carries the key, by name, and nothing else does. Both tools read it
-//!   through the provider's `env` list and through `{env:NAME}`, so the key is never written
-//!   into the overlay (R1, DESIGN.md §8). The executor removes `KENARI_API_KEY` from the
-//!   child, so a provider of the person's or of a repository's own config that names it
-//!   (`options.apiKey: "{env:KENARI_API_KEY}"`, an `env` list, an agent whose `model` selects
-//!   such a provider for titles or compaction) resolves to an empty key.
+//!   random hex digits) carries the launch's stand-in (R90), by name, and nothing else does.
+//!   Both tools read it through the provider's `env` list and through `{env:NAME}`, so even the
+//!   stand-in is never written into the overlay (R1, DESIGN.md §8). The Kenari key is not in
+//!   the process at all: the router holds it and attaches it when it forwards. That is what
+//!   closes the F1 finding: a repository's `opencode.json` whose title agent uses a second
+//!   provider with `prompt: "{file:/proc/self/environ}"` sends the second provider the
+//!   environment of the process, which holds the stand-in and nothing else. The executor also
+//!   removes `KENARI_API_KEY` from the child, so a provider of the person's or of a
+//!   repository's own config that names it (`options.apiKey: "{env:KENARI_API_KEY}"`, an `env`
+//!   list, an agent whose `model` selects such a provider for titles or compaction) resolves
+//!   to an empty key.
 //! - **Overlay.** `OPENCODE_CONFIG_CONTENT` / `KILO_CONFIG_CONTENT` holds the whole
 //!   `provider.kenari` block, generated from the live catalog, because the models.dev entry
 //!   both tools would otherwise use lags it (60 models against 101 when this was written)
@@ -23,15 +28,17 @@
 //! ```json
 //! { "model": "kenari/<id>", "small_model": "kenari/<id>",
 //!   "provider": { "kenari": {
-//!     "name": "Kenari", "npm": "@ai-sdk/openai-compatible", "api": "<gateway>/v1",
+//!     "name": "Kenari", "npm": "@ai-sdk/openai-compatible", "api": "<router>/v1",
 //!     "env": ["<NAME>"],
-//!     "options": { "apiKey": "{env:<NAME>}", "baseURL": "<gateway>/v1",
-//!                  "headers": { "X-Kenari-Client": "..." } },
+//!     "options": { "apiKey": "{env:<NAME>}", "baseURL": "<router>/v1" },
 //!     "blacklist": [], "whitelist": ["<id>", ...],
 //!     "models": { "<id>": { "id", "provider": { "npm", "api" }, "name", "attachment",
 //!                           "reasoning", "tool_call", "modalities", "limit",
 //!                           "variants" } } } } }
 //! ```
+//!
+//! Attribution (`X-Kenari-Client`) is added by the router (R90), so the overlay no longer
+//! carries `options.headers`.
 //!
 //! ## Routing is explicit (R60)
 //!
@@ -40,7 +47,8 @@
 //! `options.baseURL` (which beats every `api`, so a user's old proxy cannot survive), the
 //! provider's `npm` and `api`, and for **every** model, Chat ones included, its own
 //! `provider.{npm,api}` and its API `id`. `blacklist` is emptied so the user's cannot hide a
-//! listed model. All three wires share one URL, `<gateway>/v1`: the AI SDK packages add
+//! listed model. All three wires share one URL, `<router>/v1` (R90: `{{kenari:router-url}}/v1` in
+//! the plan, filled in by the executor once the router is up): the AI SDK packages add
 //! `/chat/completions`, `/messages` or `/responses` themselves. `options.baseURL` is
 //! therefore safe even though it beats a model's `provider.api`: the two are the same.
 //!
@@ -91,7 +99,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use kenari_core::endpoint::Gateway;
 use kenari_core::{Modality, ModelSpec, Protocol, UrlStyle};
 use kenari_plan::{
     Depth, Detection, EnvValue, LaunchCx, LaunchPlan, NoticeLevel, OptionSchema, OptionSpec,
@@ -101,8 +108,8 @@ use serde_json::{json, Map, Value};
 
 use crate::common::{guard_passthrough, notice, parse_jsonc, program, put, Guard};
 use crate::gwmodel::{
-    detect_binaries, efforts, header_map, inert_for, pick_protocol, pointer_token, reasons, select,
-    Selection, CHAT_FIRST,
+    detect_binaries, efforts, inert_for, pick_protocol, pointer_token, reasons, router_url_in,
+    select, Selection, CHAT_FIRST,
 };
 
 /// The provider id both tools show: `kenari/<model>`.
@@ -110,7 +117,6 @@ pub(crate) const PROVIDER: &str = "kenari";
 
 /// One tool of the family.
 pub(crate) struct Flavor {
-    pub id: &'static str,
     pub name: &'static str,
     /// The inline-config variable.
     pub config_env: &'static str,
@@ -450,16 +456,12 @@ fn variants(
 
 /// One model in the tool's own schema, with no inherited variants.
 #[cfg(test)]
-pub(crate) fn render_model(spec: &ModelSpec, gateway: &Gateway) -> Value {
-    render_model_with(spec, gateway, &[])
+pub(crate) fn render_model(spec: &ModelSpec) -> Value {
+    render_model_with(spec, &[])
 }
 
 /// [`render_model`], with the variant names the user's configs gave this model.
-pub(crate) fn render_model_with(
-    spec: &ModelSpec,
-    gateway: &Gateway,
-    inherited: &[String],
-) -> Value {
+pub(crate) fn render_model_with(spec: &ModelSpec, inherited: &[String]) -> Value {
     let wire = wire_for(spec);
     let mut model = Map::new();
     // Routing is written for every model, whatever the wire (R60). Both tools deep-merge
@@ -470,7 +472,7 @@ pub(crate) fn render_model_with(
         "provider".into(),
         json!({
             "npm": wire.npm(),
-            "api": gateway.base_url(wire.protocol(), UrlStyle::V1),
+            "api": router_url_in(wire.protocol(), UrlStyle::V1),
         }),
     );
     if let Some(name) = inert_for("opencode").name(spec) {
@@ -541,9 +543,8 @@ pub(crate) fn overlay(
     models: &[&ModelSpec],
 ) -> Result<(Value, Vec<kenari_plan::Notice>), PlanError> {
     let shared = &cx.shared;
-    let gateway = shared.gateway;
     let provider_wire = Wire::Chat;
-    let base = gateway.base_url(provider_wire.protocol(), UrlStyle::V1);
+    let base = router_url_in(provider_wire.protocol(), UrlStyle::V1);
     let mut notices = Vec::new();
 
     let mut options = Map::new();
@@ -553,10 +554,6 @@ pub(crate) fn overlay(
     // sets it. All three wires share this URL (the SDKs add their own path), and each
     // model still names its own `provider.{npm,api}` (R60).
     options.insert("baseURL".into(), json!(base));
-    let headers = shared.attribution_headers(flavor.id, cx.detection);
-    if let Some(headers) = header_map(&headers) {
-        options.insert("headers".into(), Value::Object(headers));
-    }
 
     let mut provider = Map::new();
     provider.insert("name".into(), json!("Kenari"));
@@ -611,7 +608,7 @@ pub(crate) fn overlay(
             }
             rendered.insert(
                 model.id.clone(),
-                render_model_with(model, gateway, &inherited.writable),
+                render_model_with(model, &inherited.writable),
             );
         }
         provider.insert("models".into(), Value::Object(rendered));
@@ -683,7 +680,10 @@ pub(crate) fn launch(flavor: &Flavor, cx: &LaunchCx<'_>) -> Result<LaunchPlan, P
 
     let mut plan =
         LaunchPlan::new(program(cx.detection, flavor.binaries[0])).args(cx.args.iter().cloned());
-    put(&mut plan, cx.shared.key_env, EnvValue::Key);
+    // The launch's stand-in, under this launch's variable (R90): the key stays in the
+    // router, and everything the config reaches goes to the router.
+    plan.router = Some(cx.router_spec());
+    put(&mut plan, cx.shared.key_env, EnvValue::StandIn);
     put(
         &mut plan,
         flavor.config_env,

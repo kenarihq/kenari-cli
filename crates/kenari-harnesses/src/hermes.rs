@@ -30,12 +30,16 @@
 //! and line numbers, never values. `${HERMES_HOME}` is not refused: the shadow home is not
 //! a secret.
 //!
-//! # The key
+//! # The credential
 //!
-//! A provider names its key variable with `key_env`, so the config holds
-//! `key_env: KENARI_API_KEY` and the plan sets `KENARI_API_KEY` to the Kenari key
-//! (`EnvValue::Key`), the one variable the harness reads it from. The key is never written
-//! into the config.
+//! A provider names its credential variable with `key_env`, so the config holds
+//! `key_env: <NAME>` where `NAME` is this launch's own variable (`SharedCx::key_env`, R81),
+//! which the plan sets to the launch's stand-in (`EnvValue::StandIn`, R90). The Kenari key is
+//! not in the process: every provider's `api` is the router's address
+//! (`{{kenari:router-url}}`, filled in by the executor once the router is up; Hermes's
+//! discovery probes that the gateway answers 404 are passed through as received), and the
+//! router alone holds the key and adds the `X-Kenari-Client` header, so the providers have
+//! no `extra_headers`.
 //!
 //! # Providers and protocols
 //!
@@ -52,7 +56,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kenari_core::endpoint::{Gateway, LEGACY_KEY_ENVS};
+use kenari_core::endpoint::LEGACY_KEY_ENVS;
 use kenari_core::paths::Os;
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
@@ -69,8 +73,8 @@ use crate::common::{
     unexpressed_effort, Guard,
 };
 use crate::gwmodel::{
-    base_url, detect_binary, effort_use, guide_model, header_map, left_out_notice, reasons,
-    required_model, select, vision, CHAT_FIRST,
+    base_url, detect_binary, effort_use, guide_model, left_out_notice, reasons, required_model,
+    router_url, select, vision, CHAT_FIRST,
 };
 
 pub struct Hermes;
@@ -267,7 +271,7 @@ impl Harness for Hermes {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::ShadowHome]
+        &[Strategy::Env, Strategy::ShadowHome, Strategy::Router]
     }
 
     /// Hermes has no use for a small model (its auxiliary models are chosen inside the
@@ -314,14 +318,7 @@ impl Harness for Hermes {
             let default = (r.protocol == main_route.protocol).then_some(main.id.as_str());
             edits.push(Edit::Set {
                 pointer: format!("/providers/{}", r.id),
-                value: render_provider(
-                    r,
-                    shared.gateway,
-                    &models,
-                    default,
-                    &headers(cx),
-                    shared.key_env,
-                ),
+                value: render_provider(r, &models, default, shared.key_env),
             });
         }
         edits.push(Edit::Set {
@@ -329,6 +326,7 @@ impl Harness for Hermes {
             value: json!({ "provider": main_route.id, "default": main.id }),
         });
         let mut plan = LaunchPlan::new(program(cx.detection, "hermes"));
+        plan.router = Some(cx.router_spec());
         if let Some(effort) = &shared.choices.effort {
             let level = effort.as_str();
             if !HERMES_EFFORTS.contains(&level) {
@@ -418,7 +416,7 @@ impl Harness for Hermes {
             ],
         });
         plan = plan
-            .env(shared.key_env, EnvValue::Key)
+            .env(shared.key_env, EnvValue::StandIn)
             .env("HERMES_HOME", EnvValue::ShadowPath(ShadowId("home")))
             // R84: Hermes saves into `.env` under a flock on `.env.lock`
             // (`hermes_cli/config.py::_env_write_lock`); the write-back takes the same.
@@ -457,7 +455,7 @@ impl Harness for Hermes {
                 "Hermes does not infer image support from Kenari's model list. Set supports_vision per model (as above), or images are described by its vision_analyze tool instead of seen by the model. Context length is also read from the list, but a value in config.yaml wins.".into(),
                 "For a model that is only served over Messages, add a second entry with transport: anthropic_messages and api: the gateway root (no /v1: the Anthropic client adds it).".into(),
                 format!(
-                    "`kenari run hermes --model {model}` does this per session: it mirrors ~/.hermes into a temporary home, writes the provider and the models' limits into that copy of config.yaml, and sets the key in a variable made for that run (not KENARI_API_KEY) for the process. Your own config.yaml is not touched. (`kenari hermes ...` hands every word after `hermes` to Hermes, so the model is chosen with `kenari run` or in the config.)"
+                    "`kenari run hermes --model {model}` does this per session: it mirrors ~/.hermes into a temporary home, writes the provider and the models' limits into that copy of config.yaml, and sets a stand-in credential in a variable made for that run (not KENARI_API_KEY) for the process, with the provider pointed at a local router that holds your key (the key never enters Hermes). Your own config.yaml is not touched. (`kenari hermes ...` hands every word after `hermes` to Hermes, so the model is chosen with `kenari run` or in the config.)"
                 ),
                 "Hermes loads ~/.hermes/.env after the environment and lets it win, so a KENARI_API_KEY (or HERMES_INFERENCE_PROVIDER, HERMES_INFERENCE_MODEL, HERMES_MODEL) in that file beats the one you export. In a kenari session that file is a copy without those four variables; your other keys in it are kept exactly as written, and a variable Hermes saves into the copy is written back to your file. A line in it that refers to ${KENARI_API_KEY} (or to one of the other three) stops the launch, because it would pick up what kenari sets.".into(),
             ],
@@ -472,30 +470,21 @@ impl Harness for Hermes {
     }
 }
 
-fn headers(cx: &LaunchCx<'_>) -> Vec<(String, String)> {
-    cx.shared.attribution_headers(META.id, cx.detection)
-}
-
-/// One `providers.<id>` entry: the endpoint, the key's variable, the transport, and the
-/// per-model metadata of `models`.
+/// One `providers.<id>` entry: the router's endpoint, the credential's variable, the
+/// transport, and the per-model metadata of `models`.
 fn render_provider(
     route: &Route,
-    gateway: &Gateway,
     models: &[&ModelSpec],
     default: Option<&str>,
-    headers: &[(String, String)],
     key_env: &str,
 ) -> Value {
     let mut entry = Map::new();
     entry.insert("name".into(), json!(route.name));
-    entry.insert("api".into(), json!(base_url(gateway, route.protocol)));
+    entry.insert("api".into(), json!(router_url(route.protocol)));
     entry.insert("key_env".into(), json!(key_env));
     entry.insert("transport".into(), json!(route.transport));
     if let Some(id) = default {
         entry.insert("default_model".into(), json!(id));
-    }
-    if let Some(map) = header_map(headers) {
-        entry.insert("extra_headers".into(), Value::Object(map));
     }
     let rendered: Map<String, Value> = models
         .iter()

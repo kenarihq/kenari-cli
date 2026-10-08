@@ -58,12 +58,19 @@ expression: "readable(&launch(&w, &[\"--json\", \"hi\"]))"
       {
         "id": "cline-providers",
         "name": "providers.json",
-        "contents": "{\n  \"version\": 1,\n  \"lastUsedProvider\": \"kenari\",\n  \"providers\": {\n    \"kenari\": {\n      \"settings\": {\n        \"provider\": \"kenari\",\n        \"apiKey\": \"{{kenari:api-key}}\",\n        \"model\": \"claude-fable-5\",\n        \"baseUrl\": \"https://kenari.id/v1\",\n        \"headers\": {\n          \"X-Kenari-Client\": \"kenari/0.1.0 cline/3.0.69\"\n        },\n        \"maxTokens\": 128000,\n        \"contextWindow\": 1000000,\n        \"capabilities\": [\n          \"tools\",\n          \"reasoning\",\n          \"vision\"\n        ],\n        \"reasoning\": {\n          \"enabled\": true,\n          \"effort\": \"xhigh\"\n        }\n      },\n      \"updatedAt\": \"2026-10-02T00:13:20.000Z\",\n      \"tokenSource\": \"manual\"\n    }\n  }\n}\n",
-        "key_slots": 1
+        "contents": "{\n  \"version\": 1,\n  \"lastUsedProvider\": \"kenari\",\n  \"providers\": {\n    \"kenari\": {\n      \"settings\": {\n        \"provider\": \"kenari\",\n        \"apiKey\": \"{{kenari:stand-in}}\",\n        \"model\": \"claude-fable-5\",\n        \"baseUrl\": \"{{kenari:router-url}}/v1\",\n        \"maxTokens\": 128000,\n        \"contextWindow\": 1000000,\n        \"capabilities\": [\n          \"tools\",\n          \"reasoning\",\n          \"vision\"\n        ],\n        \"reasoning\": {\n          \"enabled\": true,\n          \"effort\": \"xhigh\"\n        }\n      },\n      \"updatedAt\": \"2026-10-02T00:13:20.000Z\",\n      \"tokenSource\": \"manual\"\n    }\n  }\n}\n",
+        "key_slots": 0
       }
     ],
     "shadows": [],
-    "router": null,
+    "router": {
+      "native_base": null,
+      "kenari_base": "https://kenari.id",
+      "hooks": "passthrough",
+      "hooks_config": null,
+      "caller_auth": "stand-in",
+      "trace": false
+    },
     "notices": [
       {
         "level": "info",
@@ -78,12 +85,9 @@ expression: "readable(&launch(&w, &[\"--json\", \"hi\"]))"
       "kenari": {
         "settings": {
           "provider": "kenari",
-          "apiKey": "{{kenari:api-key}}",
+          "apiKey": "{{kenari:stand-in}}",
           "model": "claude-fable-5",
-          "baseUrl": "https://kenari.id/v1",
-          "headers": {
-            "X-Kenari-Client": "kenari/0.1.0 cline/3.0.69"
-          },
+          "baseUrl": "{{kenari:router-url}}/v1",
           "maxTokens": 128000,
           "contextWindow": 1000000,
           "capabilities": [

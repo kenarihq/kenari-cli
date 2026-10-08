@@ -5,8 +5,11 @@
 //! to `~/.factory`. The file is a temp file in the per-process run directory (mode
 //! 0600, removed on exit). It names the key by reference, `"apiKey": "${NAME}"` (Droid
 //! expands it from its environment), where `NAME` is this launch's own variable
-//! (`SharedCx::key_env`, R81), so the key itself is never in a file. The one `EnvValue::Key`
-//! the plan carries is that variable.
+//! (`SharedCx::key_env`, R81), which holds the launch's stand-in (R90), so no credential is
+//! in the file. Every `baseUrl` is the router's address (`{{kenari:router-url}}`, filled in by
+//! the executor once the router is up) and the router, which alone holds the Kenari key, adds
+//! it and the `X-Kenari-Client` header, so there are no `extraHeaders`. The one
+//! `EnvValue::StandIn` the plan carries is that variable.
 //!
 //! What the file holds, per model (`render_custom_model`):
 //!
@@ -17,14 +20,12 @@
 //! | protocol | `provider`: `anthropic` (Messages, URL root), `openai` (Responses, `/v1`), `generic-chat-completion-api` (Chat, `/v1`) |
 //! | `max_output` | `maxOutputTokens` |
 //! | `input` without `Image` | `noImageSupport: true` (image input is on by default, so only a published input list that lacks it turns it off) |
-//! | attribution | `extraHeaders` |
 //!
 //! Droid has no per-model field for context length, tool calling, document input or
 //! reasoning levels. Reasoning is one global setting, `reasoningEffort`, which the
 //! chosen effort fills in. The default model is selected through `model` in the same
 //! file (`custom:<id>`), which also replaces the user's own default for the session.
 
-use kenari_core::endpoint::Gateway;
 use kenari_core::{Modality, ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
@@ -37,8 +38,8 @@ use kenari_plan::{
 
 use crate::common::{guard_passthrough, notice, program, Guard};
 use crate::gwmodel::{
-    base_url, default_pick, detect_binary, effort_level, effort_use, header_map, inert_for,
-    left_out_notice, pretty, select, EffortUse, CHAT_FIRST,
+    base_url, default_pick, detect_binary, effort_level, effort_use, inert_for, left_out_notice,
+    pretty, router_url, select, EffortUse, CHAT_FIRST,
 };
 
 pub struct Droid;
@@ -102,8 +103,14 @@ impl Harness for Droid {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        // Env for the key, Flags for `--settings`, Overlay for the settings file.
-        &[Strategy::Env, Strategy::Flags, Strategy::Overlay]
+        // Env for the stand-in, Flags for `--settings`, Overlay for the settings file,
+        // Router for the key (R90).
+        &[
+            Strategy::Env,
+            Strategy::Flags,
+            Strategy::Overlay,
+            Strategy::Router,
+        ]
     }
 
     fn options(&self) -> OptionSchema {
@@ -131,7 +138,6 @@ impl Harness for Droid {
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
         guard_passthrough(META.name, cx.args, &GUARD)?;
-        let headers = shared.attribution_headers(META.id, cx.detection);
 
         let selection = select(
             shared,
@@ -166,21 +172,21 @@ impl Harness for Droid {
                 selection
                     .picked
                     .iter()
-                    .map(|(m, p)| {
-                        render_custom_model(shared.gateway, m, *p, &headers, shared.key_env)
-                    })
+                    .map(|(m, p)| render_custom_model(m, *p, shared.key_env))
                     .collect(),
             ),
         );
 
-        let mut plan = LaunchPlan::new(program(cx.detection, "droid"))
+        let mut plan = LaunchPlan::new(program(cx.detection, "droid"));
+        plan.router = Some(cx.router_spec());
+        plan = plan
             .temp(
                 SETTINGS,
                 "settings.json",
                 pretty(&Value::Object(settings)),
                 0,
             )
-            .env(shared.key_env, EnvValue::Key);
+            .env(shared.key_env, EnvValue::StandIn);
         // Before the user's words, so it parses as Droid's own option even when they
         // start a subcommand (`droid --settings f exec ...` is accepted). The path is
         // only known to the executor.
@@ -210,7 +216,7 @@ impl Harness for Droid {
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
         let mut steps = vec![
-            "Run Droid through kenari: kenari droid. It writes a temporary settings file (customModels for every Kenari model, the key by reference as ${NAME}, a variable made for that run and not KENARI_API_KEY) and starts droid --settings <file>, which Droid merges over your own settings for that process only. Nothing is written to ~/.factory.".to_string(),
+            "Run Droid through kenari: kenari droid. It writes a temporary settings file (customModels for every Kenari model pointed at a local router, and the credential by reference as ${NAME}, a variable made for that run and not KENARI_API_KEY, holding a stand-in: your Kenari key never enters Droid, the router attaches it) and starts droid --settings <file>, which Droid merges over your own settings for that process only. Nothing is written to ~/.factory.".to_string(),
             "Droid keeps its own login. Non-interactive runs (droid exec) work without one; the interactive app asks you to sign in to Factory first (checked on 0.235.0, even with custom models), which is Factory's requirement and not kenari's.".to_string(),
             "Kenari models appear in /model as \"Kenari <name>\"; one is selected as the default for the session. Droid has no per-model context or reasoning metadata for custom models, so its effort is one global setting: kenari run droid --effort high sets reasoningEffort.".to_string(),
         ];
@@ -247,16 +253,10 @@ fn protocol_order(spec: &ModelSpec) -> Vec<Protocol> {
     }
 }
 
-/// One `customModels` entry. The base URL always comes from [`Gateway::base_url`]:
-/// Droid appends the path itself, `/v1/messages` to the root for `anthropic` and
-/// `/chat/completions` or `/responses` to `/v1` for the other two.
-pub fn render_custom_model(
-    gateway: &Gateway,
-    spec: &ModelSpec,
-    protocol: Protocol,
-    headers: &[(String, String)],
-    key_env: &str,
-) -> Value {
+/// One `customModels` entry. The base URL is the router's, in the shape the gateway's would
+/// be ([`router_url`]): Droid appends the path itself, `/v1/messages` to the root for
+/// `anthropic` and `/chat/completions` or `/responses` to `/v1` for the other two.
+pub fn render_custom_model(spec: &ModelSpec, protocol: Protocol, key_env: &str) -> Value {
     let provider = match protocol {
         Protocol::AnthropicMessages => "anthropic",
         Protocol::OpenAiResponses => "openai",
@@ -268,7 +268,7 @@ pub fn render_custom_model(
         "displayName".into(),
         json!(format!("Kenari {}", inert_for(META.id).display(spec))),
     );
-    model.insert("baseUrl".into(), json!(base_url(gateway, protocol)));
+    model.insert("baseUrl".into(), json!(router_url(protocol)));
     model.insert("apiKey".into(), json!(format!("${{{key_env}}}")));
     model.insert("provider".into(), json!(provider));
     if let Some(max) = spec.max_output {
@@ -278,9 +278,6 @@ pub fn render_custom_model(
     // "text only", so only a list that exists and lacks Image switches it off.
     if !spec.input.is_empty() && !spec.accepts(Modality::Image) {
         model.insert("noImageSupport".into(), json!(true));
-    }
-    if let Some(extra) = header_map(headers) {
-        model.insert("extraHeaders".into(), Value::Object(extra));
     }
     Value::Object(model)
 }

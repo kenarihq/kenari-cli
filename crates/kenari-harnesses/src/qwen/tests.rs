@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use kenari_core::endpoint::Gateway;
 use kenari_core::{Effort, Preset};
 use kenari_plan::{Depth, Harness, LaunchCx, NoticeLevel, Program};
 use serde_json::{json, Value};
@@ -54,16 +55,8 @@ fn with_model(catalog_name: &str, id: &str) -> World {
     w
 }
 
-fn gateway() -> Gateway {
-    Gateway::default_gateway()
-}
-
-fn headers() -> Vec<(String, String)> {
-    vec![("X-Kenari-Client".into(), "kenari/0.1.0 qwen/0.25.0".into())]
-}
-
 fn render(model: &ModelSpec, protocol: Protocol) -> Value {
-    render_model_entry(&gateway(), model, protocol, &[], None, TEST_KEY_ENV)
+    render_model_entry(model, protocol, None, TEST_KEY_ENV)
 }
 
 // ---- detection ----
@@ -146,7 +139,10 @@ fn the_tested_range_is_the_release_the_module_ran_against_and_stops_below_the_ne
     assert!(range.matches(&"0.25.9".parse().unwrap()));
     assert!(!range.matches(&"0.26.0".parse().unwrap()));
     assert!(!range.matches(&"0.24.9".parse().unwrap()));
-    assert_eq!(Qwen.strategies(None), [Strategy::Env, Strategy::Overlay]);
+    assert_eq!(
+        Qwen.strategies(None),
+        [Strategy::Env, Strategy::Overlay, Strategy::Router]
+    );
 }
 
 // ---- the plan ----
@@ -164,7 +160,7 @@ fn the_plan_points_qwens_system_settings_at_a_temp_file_and_leaves_the_arguments
         format!("{RUN_DIR}/qwen-settings")
     );
     assert_eq!(plan.temp_files[0].name, "settings.json");
-    assert!(plan.shadows.is_empty() && plan.router.is_none());
+    assert!(plan.shadows.is_empty() && plan.router.is_some());
     assert!(plan.env_remove.is_empty());
     assert_key_discipline(&plan);
 }
@@ -188,11 +184,11 @@ fn anthropic_models_go_in_the_anthropic_group_the_rest_in_openai() {
     let openai = entries(&plan, "openai");
     assert_eq!(anthropic.len(), 1);
     assert_eq!(anthropic[0]["id"], "claude-fable-5");
-    assert_eq!(anthropic[0]["baseUrl"], "https://kenari.id");
+    assert_eq!(anthropic[0]["baseUrl"], "{{kenari:router-url}}");
     assert!(anthropic[0].get("wireApi").is_none());
     assert_eq!(openai.len(), 1);
     assert_eq!(openai[0]["id"], "agnes-2-0-flash:free");
-    assert_eq!(openai[0]["baseUrl"], "https://kenari.id/v1");
+    assert_eq!(openai[0]["baseUrl"], "{{kenari:router-url}}/v1");
     assert_eq!(openai[0]["wireApi"], "chat-completions");
     for e in anthropic.iter().chain(&openai) {
         assert_eq!(e["envKey"], crate::testkit::TEST_KEY_ENV);
@@ -246,7 +242,7 @@ fn responses_only_models_use_the_responses_wire() {
     let plan = launch(&w, &[]);
     let e = &entries(&plan, "openai")[0];
     assert_eq!(e["wireApi"], "responses");
-    assert_eq!(e["baseUrl"], "https://kenari.id/v1");
+    assert_eq!(e["baseUrl"], "{{kenari:router-url}}/v1");
 }
 
 #[test]
@@ -312,7 +308,7 @@ fn a_user_entry_identical_to_ours_is_dropped() {
         {"id": "a", "baseUrl": "https://other.test/v1"},
         {"id": "b"},
     ]});
-    merge_user_providers(&mut ours, theirs.as_object().unwrap());
+    merge_user_providers(&mut ours, theirs.as_object().unwrap(), "https://kenari.id");
     let ids: Vec<(String, Option<String>)> = ours["openai"]
         .as_array()
         .unwrap()
@@ -323,7 +319,7 @@ fn a_user_entry_identical_to_ours_is_dropped() {
     assert_eq!(ids[1].1.as_deref(), Some("https://other.test/v1"));
     // A malformed group (not a list) is skipped, never panicked on.
     let bad = json!({"openai": "nope"});
-    merge_user_providers(&mut ours, bad.as_object().unwrap());
+    merge_user_providers(&mut ours, bad.as_object().unwrap(), "https://kenari.id");
     assert_eq!(ours["openai"].as_array().unwrap().len(), 3);
 }
 
@@ -433,11 +429,7 @@ fn a_same_id_provider_of_the_users_at_another_endpoint_cannot_win_the_selection(
         entry["envKey"], TEST_KEY_ENV,
         "the session left Kenari: {entry}"
     );
-    assert_eq!(
-        entry["baseUrl"],
-        base_url(&gateway(), Protocol::OpenAiChat),
-        "{entry}"
-    );
+    assert_eq!(entry["baseUrl"], "{{kenari:router-url}}/v1", "{entry}");
 }
 
 #[test]
@@ -449,7 +441,7 @@ fn the_selection_names_the_route_of_the_default_model_by_its_base_url() {
         let plan = launch(&with_model("live", id), &[]);
         assert_eq!(
             settings(&plan)["model"]["baseUrl"],
-            base_url(&gateway(), protocol),
+            router_url(protocol),
             "{id}"
         );
     }
@@ -612,7 +604,7 @@ fn an_unreadable_project_settings_file_is_a_warning() {
 fn a_user_entry_for_the_same_model_over_another_wire_is_kept() {
     // Qwen identifies a route by wire, id and base URL, so Chat and Responses over the
     // same id and URL are two routes (model-providers.md, "Model uniqueness").
-    let url = base_url(&gateway(), Protocol::OpenAiChat);
+    let url = "https://kenari.id/v1";
     let mut ours = serde_json::Map::new();
     ours.insert(
         "openai".into(),
@@ -623,7 +615,7 @@ fn a_user_entry_for_the_same_model_over_another_wire_is_kept() {
         {"id": "a", "baseUrl": url, "wireApi": "chat-completions", "envKey": "C"},
         {"id": "a", "baseUrl": url, "envKey": "D"},
     ]});
-    merge_user_providers(&mut ours, theirs.as_object().unwrap());
+    merge_user_providers(&mut ours, theirs.as_object().unwrap(), "https://kenari.id");
     let kept: Vec<Option<String>> = ours["openai"]
         .as_array()
         .unwrap()
@@ -642,21 +634,38 @@ fn id_name_url_and_key_reference() {
     let v = render(&m, Protocol::OpenAiChat);
     assert_eq!(v["id"], "m");
     assert_eq!(v["name"], "Model M (Kenari)");
-    assert_eq!(v["baseUrl"], "https://kenari.id/v1");
+    assert_eq!(v["baseUrl"], "{{kenari:router-url}}/v1");
     assert_eq!(v["envKey"], crate::testkit::TEST_KEY_ENV);
     assert_eq!(v["wireApi"], "chat-completions");
     let bare = spec(json!({"id": "m"}));
     assert_eq!(render(&bare, Protocol::OpenAiChat)["name"], "m (Kenari)");
-    let local = Gateway::parse("http://127.0.0.1:8123", true).unwrap();
-    let v = render_model_entry(
-        &local,
-        &m,
-        Protocol::AnthropicMessages,
-        &[],
-        None,
-        TEST_KEY_ENV,
+    // The Messages wire takes the root, as the gateway's would.
+    let v = render(&m, Protocol::AnthropicMessages);
+    assert_eq!(v["baseUrl"], "{{kenari:router-url}}");
+}
+
+// R90: a user's hand-written Kenari entry (the gateway's address) is the same model at the
+// same place as ours (the router's), so it is not listed twice, and one at another address
+// stays.
+#[test]
+fn a_hand_written_entry_at_the_gateway_is_dropped_next_to_ours_at_the_router() {
+    let mut ours = serde_json::Map::new();
+    ours.insert(
+        "openai".into(),
+        json!([{"id": "a", "baseUrl": "{{kenari:router-url}}/v1", "wireApi": "chat-completions"}]),
     );
-    assert_eq!(v["baseUrl"], "http://127.0.0.1:8123");
+    let theirs = json!({"openai": [
+        {"id": "a", "baseUrl": "http://127.0.0.1:8123/v1", "envKey": "KENARI_API_KEY"},
+        {"id": "a", "baseUrl": "https://elsewhere.test/v1", "envKey": "E"},
+    ]});
+    merge_user_providers(&mut ours, theirs.as_object().unwrap(), "http://127.0.0.1:8123");
+    let kept: Vec<Option<String>> = ours["openai"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| text(e, "envKey"))
+        .collect();
+    assert_eq!(kept, vec![None, Some("E".to_string())]);
 }
 
 #[test]
@@ -795,25 +804,11 @@ fn unknown_empty_and_unsupported_levels_declare_nothing() {
 fn a_pin_the_model_publishes_becomes_the_default_and_the_generation_effort() {
     let m =
         spec(json!({"id": "m", "reasoning": true, "reasoning_options": ["low", "high", "max"]}));
-    let v = render_model_entry(
-        &gateway(),
-        &m,
-        Protocol::OpenAiChat,
-        &[],
-        Some("max"),
-        TEST_KEY_ENV,
-    );
+    let v = render_model_entry(&m, Protocol::OpenAiChat, Some("max"), TEST_KEY_ENV);
     assert_eq!(v["capabilities"]["reasoning"]["defaultEffort"], "max");
     assert_eq!(v["generationConfig"]["reasoning"], json!({"effort": "max"}));
     // A level the model lacks is not applied at all.
-    let v = render_model_entry(
-        &gateway(),
-        &m,
-        Protocol::OpenAiChat,
-        &[],
-        Some("medium"),
-        TEST_KEY_ENV,
-    );
+    let v = render_model_entry(&m, Protocol::OpenAiChat, Some("medium"), TEST_KEY_ENV);
     assert!(v.get("capabilities").is_none());
     assert!(v.pointer("/generationConfig/reasoning").is_none());
 }
@@ -850,44 +845,35 @@ fn the_pin_goes_on_the_default_model_only_and_an_unpublished_level_is_said() {
     assert!(notes.contains("ignoring effort \"turbo\""), "{notes}");
 }
 
+// R90 item 3: the router adds `X-Kenari-Client` (the CLI hands it
+// `attribution_headers("qwen", ..)`), so no entry carries `customHeaders`, on or off.
 #[test]
-fn attribution_becomes_custom_headers_and_is_absent_when_off() {
+fn the_router_adds_attribution_so_no_entry_carries_custom_headers() {
     let m = spec(json!({"id": "m"}));
-    let on = render_model_entry(
-        &gateway(),
-        &m,
-        Protocol::OpenAiChat,
-        &headers(),
-        None,
-        TEST_KEY_ENV,
-    );
-    assert_eq!(
-        on["generationConfig"]["customHeaders"],
-        json!({"X-Kenari-Client": "kenari/0.1.0 qwen/0.25.0"})
-    );
+    assert!(render(&m, Protocol::OpenAiChat)
+        .pointer("/generationConfig/customHeaders")
+        .is_none());
     let w = with_model("rich", "claude-fable-5");
-    let plan = Qwen
-        .launch(&LaunchCx {
-            shared: SharedCx {
-                attribution: false,
-                ..w.shared()
-            },
-            detection: &w.detection,
-            args: &[],
-            trace: false,
-        })
-        .unwrap();
-    for provider in ["openai", "anthropic"] {
-        for e in entries(&plan, provider) {
-            assert!(e.pointer("/generationConfig/customHeaders").is_none());
+    for attribution in [true, false] {
+        let plan = Qwen
+            .launch(&LaunchCx {
+                shared: SharedCx {
+                    attribution,
+                    ..w.shared()
+                },
+                detection: &w.detection,
+                args: &[],
+                trace: false,
+            })
+            .unwrap();
+        for provider in ["openai", "anthropic"] {
+            for e in entries(&plan, provider) {
+                assert!(e.pointer("/generationConfig/customHeaders").is_none());
+            }
         }
-    }
-    let plan = launch(&w, &[]);
-    for e in entries(&plan, "anthropic") {
-        assert_eq!(
-            e["generationConfig"]["customHeaders"]["X-Kenari-Client"],
-            "kenari/0.1.0 qwen"
-        );
+        assert!(!serde_json::to_string(&plan)
+            .unwrap()
+            .contains("X-Kenari-Client"));
     }
 }
 

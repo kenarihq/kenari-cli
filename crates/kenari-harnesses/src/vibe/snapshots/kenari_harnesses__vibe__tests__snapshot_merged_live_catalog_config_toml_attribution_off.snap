@@ -6,14 +6,14 @@ active_model = "kenari/claude-opus-5"
 
 [[providers]]
 name = "kenari"
-api_base = "https://kenari.id/v1"
+api_base = "{{kenari:router-url}}/v1"
 api_key_env_var = "KENARI_KEY_0123456789ABCDEF"
 api_style = "openai"
 backend = "generic"
 
 [[providers]]
 name = "kenari-anthropic"
-api_base = "https://kenari.id"
+api_base = "{{kenari:router-url}}"
 api_key_env_var = "KENARI_KEY_0123456789ABCDEF"
 api_style = "anthropic"
 backend = "generic"

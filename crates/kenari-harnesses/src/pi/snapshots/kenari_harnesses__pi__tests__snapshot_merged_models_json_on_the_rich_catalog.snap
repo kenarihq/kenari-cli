@@ -16,18 +16,15 @@ expression: "merged(&launch(&w), \"models.json\", USER_MODELS)"
     },
     "kenari": {
       "name": "Kenari",
-      "baseUrl": "https://kenari.id/v1",
+      "baseUrl": "{{kenari:router-url}}/v1",
       "api": "openai-completions",
       "apiKey": "$KENARI_KEY_0123456789ABCDEF",
-      "headers": {
-        "X-Kenari-Client": "kenari/0.1.0 pi/1.0.4"
-      },
       "models": [
         {
           "id": "claude-fable-5",
           "name": "Claude Fable 5",
           "api": "anthropic-messages",
-          "baseUrl": "https://kenari.id",
+          "baseUrl": "{{kenari:router-url}}",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": null,

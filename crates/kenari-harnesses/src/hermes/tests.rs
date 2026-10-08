@@ -41,10 +41,11 @@ fn merged(plan: &LaunchPlan, user: &str) -> Value {
     kenari_edit::parse(Format::Yaml, &text).expect("and parses back")
 }
 
+/// The variables the plan sets to the launch's stand-in (R90).
 fn keys(plan: &LaunchPlan) -> Vec<&str> {
     plan.env_set
         .iter()
-        .filter(|(_, v)| *v == EnvValue::Key)
+        .filter(|(_, v)| *v == EnvValue::StandIn)
         .map(|(n, _)| n.as_str())
         .collect()
 }
@@ -184,7 +185,7 @@ fn meta_says_active_tier_one_and_strategies_are_env_and_shadow_home() {
     assert_eq!(META.tier, Tier::One);
     assert_eq!(
         Hermes.strategies(None),
-        [Strategy::Env, Strategy::ShadowHome].as_slice()
+        [Strategy::Env, Strategy::ShadowHome, Strategy::Router].as_slice()
     );
 }
 
@@ -453,13 +454,13 @@ fn a_model_outside_the_catalog_or_without_a_protocol_is_refused() {
 }
 
 #[test]
-fn the_plan_shadows_the_home_and_hands_hermes_the_key_by_variable() {
+fn the_plan_shadows_the_home_and_hands_hermes_the_stand_in_by_variable() {
     let w = world("rich", Some("claude-fable-5")).env("PATH", "/bin");
     let plan = launch(&w, &["-z", "hi"]);
     assert_eq!(plan.args, [Arg::Lit("-z".into()), Arg::Lit("hi".into())]);
     let env = w.resolved_env(&plan);
     assert_eq!(env["HERMES_HOME"], "<shadow>");
-    assert_eq!(env[crate::testkit::TEST_KEY_ENV], "<key>");
+    assert_eq!(env[crate::testkit::TEST_KEY_ENV], crate::testkit::STAND_IN);
     let shadow = plan.shadows.first().unwrap();
     assert_eq!(shadow.real, PathBuf::from("/home/u/.hermes"));
     // `config.yaml` and `.env` are the two files the plan owns (R64).
@@ -467,15 +468,16 @@ fn the_plan_shadows_the_home_and_hands_hermes_the_key_by_variable() {
     assert_eq!(shadow.files[0].rel, PathBuf::from("config.yaml"));
     assert_eq!(shadow.files[1].rel, PathBuf::from(".env"));
     assert!(plan.temp_files.is_empty());
-    assert!(plan.router.is_none());
+    assert!(plan.router.is_some());
 }
 
-// The one EnvValue::Key is KENARI_API_KEY, the variable the provider's key_env names, and
-// the key is in no file and no argument.
+// The one EnvValue::StandIn is this launch's variable, the one the provider's key_env names,
+// and the Kenari key is in no file, no argument and no variable (R90).
 #[test]
-fn the_key_is_in_kenari_api_key_only_and_not_in_the_config() {
+fn the_stand_in_is_in_the_launch_variable_only_and_the_key_nowhere() {
     let plan = launch(&world("live", Some("glm-5-2")), &[]);
     assert_eq!(keys(&plan), [crate::testkit::TEST_KEY_ENV]);
+    assert!(plan.env_set.iter().all(|(_, v)| *v != EnvValue::Key));
     let text = serde_json::to_string(&plan).unwrap();
     assert!(!text.contains("kn-"), "{text}");
     assert!(!text.contains(KEY_PLACEHOLDER), "{text}");
@@ -497,7 +499,7 @@ fn the_shadow_home_follows_hermes_home_in_the_environment() {
 }
 
 #[test]
-fn the_chat_provider_carries_the_gateway_the_key_variable_and_the_chosen_model() {
+fn the_chat_provider_carries_the_router_the_credential_variable_and_the_chosen_model() {
     let plan = launch(&world("rich", Some("agnes-2-0-flash:free")), &[]);
     let doc = merged(&plan, "");
     assert_eq!(
@@ -506,13 +508,11 @@ fn the_chat_provider_carries_the_gateway_the_key_variable_and_the_chosen_model()
     );
     let p = &doc["providers"]["kenari"];
     assert_eq!(p["name"], "Kenari");
-    assert_eq!(p["api"], "https://kenari.id/v1");
+    assert_eq!(p["api"], "{{kenari:router-url}}/v1");
     assert_eq!(p["transport"], "chat_completions");
     assert_eq!(p["default_model"], "agnes-2-0-flash:free");
-    assert_eq!(
-        p["extra_headers"],
-        json!({"X-Kenari-Client": "kenari/0.1.0 hermes"})
-    );
+    // The router adds the attribution header (R90 item 3).
+    assert!(p.get("extra_headers").is_none(), "{p}");
     // Claude is in the same plan, over Messages, under its own provider (R62).
     assert!(doc["providers"]["kenari-messages"]["models"]["claude-fable-5"].is_object());
     assert!(doc["providers"]["kenari"]["models"]
@@ -532,18 +532,24 @@ fn an_anthropic_owned_model_goes_over_messages_under_the_messages_provider() {
     );
     let p = &doc["providers"]["kenari-messages"];
     assert_eq!(p["transport"], "anthropic_messages");
-    assert_eq!(p["api"], "https://kenari.id");
+    assert_eq!(p["api"], "{{kenari:router-url}}");
     assert_eq!(p["default_model"], "claude-fable-5");
     // The chat route is still there for the others.
     assert!(doc["providers"]["kenari"]["models"]["agnes-2-0-flash:free"].is_object());
 }
 
 #[test]
-fn the_base_url_follows_the_gateway() {
+fn the_gateway_is_the_routers_and_the_config_names_only_the_router() {
     let mut w = world("rich", Some("claude-fable-5"));
     w.gateway = Gateway::parse("http://127.0.0.1:9", true).unwrap();
-    let doc = merged(&launch(&w, &[]), "");
-    assert_eq!(doc["providers"]["kenari"]["api"], "http://127.0.0.1:9/v1");
+    let plan = launch(&w, &[]);
+    let doc = merged(&plan, "");
+    assert_eq!(
+        doc["providers"]["kenari"]["api"],
+        "{{kenari:router-url}}/v1"
+    );
+    assert!(!doc.to_string().contains("127.0.0.1:9"));
+    assert_eq!(plan.router.as_ref().unwrap().kenari_base, "http://127.0.0.1:9");
 }
 
 #[test]
@@ -587,14 +593,14 @@ fn a_model_without_chat_gets_its_own_provider_with_the_right_transport_and_base(
     let doc = merged(&plan, "");
     let providers = &doc["providers"];
     assert_eq!(providers["kenari"]["transport"], "chat_completions");
-    assert_eq!(providers["kenari"]["api"], "https://kenari.id/v1");
+    assert_eq!(providers["kenari"]["api"], "{{kenari:router-url}}/v1");
     assert!(providers["kenari"]["models"].get("chatty").is_some());
     // Messages is the gateway root: the Anthropic client adds /v1 itself.
     assert_eq!(
         providers["kenari-messages"]["transport"],
         "anthropic_messages"
     );
-    assert_eq!(providers["kenari-messages"]["api"], "https://kenari.id");
+    assert_eq!(providers["kenari-messages"]["api"], "{{kenari:router-url}}");
     assert_eq!(providers["kenari-messages"]["name"], "Kenari (Messages)");
     assert_eq!(
         providers["kenari-messages"]["key_env"],
@@ -607,7 +613,10 @@ fn a_model_without_chat_gets_its_own_provider_with_the_right_transport_and_base(
         providers["kenari-responses"]["transport"],
         "codex_responses"
     );
-    assert_eq!(providers["kenari-responses"]["api"], "https://kenari.id/v1");
+    assert_eq!(
+        providers["kenari-responses"]["api"],
+        "{{kenari:router-url}}/v1"
+    );
     // The chosen model decides the session's provider, and only that provider has the
     // default.
     assert_eq!(
@@ -663,7 +672,10 @@ agent:
     assert_eq!(doc["providers"]["work"]["key_env"], "WORK_KEY");
     // Our entry replaces the user's `kenari` whole: nothing of the old endpoint or
     // model list is left to be merged into it.
-    assert_eq!(doc["providers"]["kenari"]["api"], "https://kenari.id/v1");
+    assert_eq!(
+        doc["providers"]["kenari"]["api"],
+        "{{kenari:router-url}}/v1"
+    );
     assert!(doc["providers"]["kenari"]["models"]
         .get("stale-model")
         .is_none());

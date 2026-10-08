@@ -547,13 +547,6 @@ fn a_display_name_falls_back_to_the_id_when_nothing_is_left() {
 // ---- small shared renderers --------------------------------------------------------
 
 #[test]
-fn headers_fold_into_one_object_or_nothing() {
-    assert!(header_map(&[]).is_none());
-    let map = header_map(&[("X-A".to_string(), "1".to_string())]).unwrap();
-    assert_eq!(Value::Object(map), serde_json::json!({"X-A": "1"}));
-}
-
-#[test]
 fn json_files_end_with_one_newline() {
     assert_eq!(pretty(&serde_json::json!({"a": 1})), "{\n  \"a\": 1\n}\n");
 }

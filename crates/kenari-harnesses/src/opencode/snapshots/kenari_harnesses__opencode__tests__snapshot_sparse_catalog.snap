@@ -12,7 +12,7 @@ expression: "view(&launch(&w, &[]))"
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -24,16 +24,13 @@ expression: "view(&launch(&w, &[]))"
             "kenari": {
               "name": "Kenari",
               "npm": "@ai-sdk/openai-compatible",
-              "api": "https://kenari.id/v1",
+              "api": "{{kenari:router-url}}/v1",
               "env": [
                 "KENARI_KEY_0123456789ABCDEF"
               ],
               "options": {
                 "apiKey": "{env:KENARI_KEY_0123456789ABCDEF}",
-                "baseURL": "https://kenari.id/v1",
-                "headers": {
-                  "X-Kenari-Client": "kenari/0.1.0 opencode"
-                }
+                "baseURL": "{{kenari:router-url}}/v1"
               },
               "blacklist": [],
               "whitelist": [
@@ -44,7 +41,7 @@ expression: "view(&launch(&w, &[]))"
                   "id": "glm-5-2",
                   "provider": {
                     "npm": "@ai-sdk/openai-compatible",
-                    "api": "https://kenari.id/v1"
+                    "api": "{{kenari:router-url}}/v1"
                   }
                 }
               }
@@ -57,6 +54,13 @@ expression: "view(&launch(&w, &[]))"
   "env_remove": [],
   "temp_files": [],
   "shadows": [],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": []
 }

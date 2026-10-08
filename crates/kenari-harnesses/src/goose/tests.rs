@@ -74,14 +74,6 @@ fn env_of<'a>(plan: &'a LaunchPlan, name: &str) -> Option<&'a EnvValue> {
     plan.env_set.iter().find(|(n, _)| n == name).map(|(_, v)| v)
 }
 
-fn gateway() -> Gateway {
-    Gateway::default_gateway()
-}
-
-fn headers() -> Vec<(String, String)> {
-    vec![("X-Kenari-Client".into(), "kenari/0.1.0 goose/1.53.0".into())]
-}
-
 // ---- where the config lives ----
 
 fn mode(os: Os, env: &[(&str, &str)]) -> Mode {
@@ -249,10 +241,11 @@ fn the_tested_range_is_the_release_the_module_ran_against_and_stops_below_the_ne
     assert!(range.matches(&"1.53.9".parse().unwrap()));
     assert!(!range.matches(&"1.54.0".parse().unwrap()));
     assert!(!range.matches(&"1.52.9".parse().unwrap()));
-    // Env for the key and the provider variables, ShadowHome for the config (R68).
+    // Env for the stand-in and the provider variables, ShadowHome for the config (R68),
+    // Router for the key (R90).
     assert_eq!(
         Goose.strategies(None),
-        [Strategy::Env, Strategy::ShadowHome]
+        [Strategy::Env, Strategy::ShadowHome, Strategy::Router]
     );
 }
 
@@ -294,7 +287,7 @@ fn the_plan_adds_an_owned_provider_file_to_a_mirror_of_the_config_directory() {
         env_of(&plan, "GOOSE_MODEL"),
         Some(&EnvValue::Lit("glm-5-2".into()))
     );
-    assert!(plan.temp_files.is_empty() && plan.router.is_none());
+    assert!(plan.temp_files.is_empty() && plan.router.is_some());
     assert_key_discipline(&plan);
 }
 
@@ -416,7 +409,7 @@ fn every_provider_file_makes_goose_speak_the_protocol_kenari_picked_for_each_mod
         json!({"id": "claude-x", "owned_by": "anthropic", "endpoints": ["chat"], "protocols": ["anthropic-messages"]}),
     ]));
     let plan = launch(&w, &[]);
-    let origin = gateway().origin();
+    let origin = "{{kenari:router-url}}";
     let mut seen = 0;
     for (name, file) in files(&plan) {
         for model in file["models"].as_array().unwrap() {
@@ -431,7 +424,7 @@ fn every_provider_file_makes_goose_speak_the_protocol_kenari_picked_for_each_mod
             };
             assert_eq!(wire, expected, "{id} in {name}: Goose posts to {path}");
             assert!(
-                file["base_url"].as_str().unwrap().starts_with(&origin),
+                file["base_url"].as_str().unwrap().starts_with(origin),
                 "{file}"
             );
             seen += 1;
@@ -604,93 +597,62 @@ fn on_windows_the_whole_goose_directory_moves_and_the_agents_directory_is_said_t
 // ---- the renderer, cell by cell ----
 
 #[test]
-fn the_openai_engine_gets_the_origin_and_its_own_path_the_anthropic_engine_the_root() {
+fn the_openai_engine_gets_the_router_and_its_own_path_the_anthropic_engine_the_root() {
     let m = spec(json!({"id": "m"}));
-    let chat = render_provider(
-        &gateway(),
-        "kenari",
-        "Kenari",
-        Protocol::OpenAiChat,
-        &[&m],
-        &[],
-        TEST_KEY_ENV,
-    );
+    let chat = render_provider("kenari", "Kenari", Protocol::OpenAiChat, &[&m], TEST_KEY_ENV);
     assert_eq!(chat["engine"], "openai");
-    // A `base_path` replaces the path of the URL, so the URL is the origin; the path is
-    // the default Chat path made not-the-default, which keeps Goose from choosing
-    // Responses by model name.
-    assert_eq!(chat["base_url"], "https://kenari.id");
+    // A `base_path` replaces the path of the URL, so the URL is the router's origin; the
+    // path is the default Chat path made not-the-default, which keeps Goose from choosing
+    // Responses by model name. The router forwards it as received, `?` included (R90).
+    assert_eq!(chat["base_url"], "{{kenari:router-url}}");
     assert_eq!(chat["base_path"], "v1/chat/completions?");
     let messages = render_provider(
-        &gateway(),
         "kenari-messages",
         "Kenari (Messages)",
         Protocol::AnthropicMessages,
         &[&m],
-        &[],
         TEST_KEY_ENV,
     );
     assert_eq!(messages["engine"], "anthropic");
-    assert_eq!(messages["base_url"], "https://kenari.id");
-    let local = Gateway::parse("http://127.0.0.1:8123", true).unwrap();
-    let v = render_provider(
-        &local,
-        "kenari",
-        "Kenari",
-        Protocol::OpenAiChat,
-        &[&m],
-        &[],
-        TEST_KEY_ENV,
-    );
-    assert_eq!(v["base_url"], "http://127.0.0.1:8123");
-    assert_eq!(v["base_path"], "v1/chat/completions?");
+    assert_eq!(messages["base_url"], "{{kenari:router-url}}");
     let responses = render_provider(
-        &local,
         "kenari-responses",
         "Kenari (Responses)",
         Protocol::OpenAiResponses,
         &[&m],
-        &[],
         TEST_KEY_ENV,
     );
-    assert_eq!(responses["base_url"], "http://127.0.0.1:8123");
+    assert_eq!(responses["base_url"], "{{kenari:router-url}}");
     assert_eq!(responses["base_path"], "v1/responses");
 }
 
+// A local gateway is the router's business (R90): the files name only the router.
 #[test]
-fn the_provider_names_the_key_by_reference_and_lists_exactly_its_models() {
+fn a_local_gateway_is_the_routers_and_no_provider_file_names_it() {
+    let mut w = with_model("live", "glm-5-2");
+    w.gateway = kenari_core::endpoint::Gateway::parse("http://127.0.0.1:8123", true).unwrap();
+    let plan = launch(&w, &[]);
+    assert!(!serde_json::to_string(&plan.shadows).unwrap().contains("8123"));
+    assert_eq!(
+        plan.router.as_ref().unwrap().kenari_base,
+        "http://127.0.0.1:8123"
+    );
+}
+
+#[test]
+fn the_provider_names_the_credential_by_reference_and_lists_exactly_its_models() {
     let a = spec(json!({"id": "a"}));
     let b = spec(json!({"id": "b"}));
-    let v = render_provider(
-        &gateway(),
-        "kenari",
-        "Kenari",
-        Protocol::OpenAiChat,
-        &[&a, &b],
-        &headers(),
-        TEST_KEY_ENV,
-    );
+    let v = render_provider("kenari", "Kenari", Protocol::OpenAiChat, &[&a, &b], TEST_KEY_ENV);
     assert_eq!(v["name"], "kenari");
     assert_eq!(v["display_name"], "Kenari");
     assert_eq!(v["api_key_env"], TEST_KEY_ENV);
     assert_eq!(v["requires_auth"], true);
     // Goose would add every model the gateway serves otherwise, image and video included.
     assert_eq!(v["dynamic_models"], false);
-    assert_eq!(
-        v["headers"],
-        json!({"X-Kenari-Client": "kenari/0.1.0 goose/1.53.0"})
-    );
+    // The router adds the attribution header (R90 item 3), so the file has none.
+    assert!(v.get("headers").is_none());
     assert_eq!(v["models"].as_array().unwrap().len(), 2);
-    let off = render_provider(
-        &gateway(),
-        "kenari",
-        "Kenari",
-        Protocol::OpenAiChat,
-        &[&a],
-        &[],
-        TEST_KEY_ENV,
-    );
-    assert!(off.get("headers").is_none());
 }
 
 #[test]
@@ -789,7 +751,7 @@ fn snapshot_sparse_catalog_listed_by_id() {
 fn snapshot_live_catalog_with_an_effort_and_a_local_gateway() {
     let mut w = with_model("live", "claude-sonnet-5");
     w.choices.effort = Some(Effort("high".into()));
-    w.gateway = Gateway::parse("http://127.0.0.1:8123", true).unwrap();
+    w.gateway = kenari_core::endpoint::Gateway::parse("http://127.0.0.1:8123", true).unwrap();
     w.detection.version = Some("1.53.0".parse().unwrap());
     insta::assert_json_snapshot!(view(&launch(&w, &[])));
 }

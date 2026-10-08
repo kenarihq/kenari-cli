@@ -21,7 +21,7 @@ expression: "launch(&w, &[\"-z\", \"hi\"])"
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -54,12 +54,9 @@ expression: "launch(&w, &[\"-z\", \"hi\"])"
                 "pointer": "/providers/kenari",
                 "value": {
                   "name": "Kenari",
-                  "api": "https://kenari.id/v1",
+                  "api": "{{kenari:router-url}}/v1",
                   "key_env": "KENARI_KEY_0123456789ABCDEF",
                   "transport": "chat_completions",
-                  "extra_headers": {
-                    "X-Kenari-Client": "kenari/0.1.0 hermes/2026.9.24"
-                  },
                   "models": {
                     "agnes-2-0-flash:free": {
                       "context_length": 256000,
@@ -75,13 +72,10 @@ expression: "launch(&w, &[\"-z\", \"hi\"])"
                 "pointer": "/providers/kenari-messages",
                 "value": {
                   "name": "Kenari (Messages)",
-                  "api": "https://kenari.id",
+                  "api": "{{kenari:router-url}}",
                   "key_env": "KENARI_KEY_0123456789ABCDEF",
                   "transport": "anthropic_messages",
                   "default_model": "claude-fable-5",
-                  "extra_headers": {
-                    "X-Kenari-Client": "kenari/0.1.0 hermes/2026.9.24"
-                  },
                   "models": {
                     "claude-fable-5": {
                       "context_length": 1000000,
@@ -148,6 +142,13 @@ expression: "launch(&w, &[\"-z\", \"hi\"])"
       }
     }
   ],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": []
 }

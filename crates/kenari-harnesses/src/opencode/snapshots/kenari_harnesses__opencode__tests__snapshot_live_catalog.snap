@@ -12,7 +12,7 @@ expression: "trimmed(view(&launch(&w, &[])))"
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -24,16 +24,13 @@ expression: "trimmed(view(&launch(&w, &[])))"
             "kenari": {
               "name": "Kenari",
               "npm": "@ai-sdk/openai-compatible",
-              "api": "https://kenari.id/v1",
+              "api": "{{kenari:router-url}}/v1",
               "env": [
                 "KENARI_KEY_0123456789ABCDEF"
               ],
               "options": {
                 "apiKey": "{env:KENARI_KEY_0123456789ABCDEF}",
-                "baseURL": "https://kenari.id/v1",
-                "headers": {
-                  "X-Kenari-Client": "kenari/0.1.0 opencode/1.18.35"
-                }
+                "baseURL": "{{kenari:router-url}}/v1"
               },
               "blacklist": [],
               "whitelist": [
@@ -115,7 +112,7 @@ expression: "trimmed(view(&launch(&w, &[])))"
                   "id": "claude-sonnet-5-5",
                   "provider": {
                     "npm": "@ai-sdk/anthropic",
-                    "api": "https://kenari.id/v1"
+                    "api": "{{kenari:router-url}}/v1"
                   },
                   "attachment": true,
                   "modalities": {
@@ -180,7 +177,7 @@ expression: "trimmed(view(&launch(&w, &[])))"
                   "id": "gemini-3-7-flash",
                   "provider": {
                     "npm": "@ai-sdk/openai-compatible",
-                    "api": "https://kenari.id/v1"
+                    "api": "{{kenari:router-url}}/v1"
                   },
                   "attachment": true,
                   "modalities": {
@@ -232,7 +229,7 @@ expression: "trimmed(view(&launch(&w, &[])))"
                   "id": "glm-5-2",
                   "provider": {
                     "npm": "@ai-sdk/openai-compatible",
-                    "api": "https://kenari.id/v1"
+                    "api": "{{kenari:router-url}}/v1"
                   },
                   "attachment": true,
                   "modalities": {
@@ -281,7 +278,7 @@ expression: "trimmed(view(&launch(&w, &[])))"
                   "id": "gpt-6-sol",
                   "provider": {
                     "npm": "@ai-sdk/openai-compatible",
-                    "api": "https://kenari.id/v1"
+                    "api": "{{kenari:router-url}}/v1"
                   },
                   "attachment": true,
                   "modalities": {
@@ -331,7 +328,7 @@ expression: "trimmed(view(&launch(&w, &[])))"
                   "id": "kimi-k2-6",
                   "provider": {
                     "npm": "@ai-sdk/openai-compatible",
-                    "api": "https://kenari.id/v1"
+                    "api": "{{kenari:router-url}}/v1"
                   },
                   "attachment": true,
                   "modalities": {
@@ -355,7 +352,7 @@ expression: "trimmed(view(&launch(&w, &[])))"
                   "id": "qwen3-8-max",
                   "provider": {
                     "npm": "@ai-sdk/openai-compatible",
-                    "api": "https://kenari.id/v1"
+                    "api": "{{kenari:router-url}}/v1"
                   },
                   "attachment": true,
                   "modalities": {
@@ -378,6 +375,13 @@ expression: "trimmed(view(&launch(&w, &[])))"
   "env_remove": [],
   "temp_files": [],
   "shadows": [],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": []
 }

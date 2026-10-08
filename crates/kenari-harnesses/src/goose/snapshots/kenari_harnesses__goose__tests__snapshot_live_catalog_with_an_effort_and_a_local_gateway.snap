@@ -12,7 +12,7 @@ expression: "view(&launch(&w, &[]))"
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -60,14 +60,11 @@ expression: "view(&launch(&w, &[]))"
               "engine": "openai",
               "display_name": "Kenari",
               "api_key_env": "KENARI_KEY_0123456789ABCDEF",
-              "base_url": "http://127.0.0.1:8123",
+              "base_url": "{{kenari:router-url}}",
               "base_path": "v1/chat/completions?",
               "requires_auth": true,
               "supports_streaming": true,
               "dynamic_models": false,
-              "headers": {
-                "X-Kenari-Client": "kenari/0.1.0 goose/1.53.0"
-              },
               "models": [
                 {
                   "name": "agnes-2-0-flash:free",
@@ -347,14 +344,11 @@ expression: "view(&launch(&w, &[]))"
               "engine": "openai",
               "display_name": "Kenari (Responses)",
               "api_key_env": "KENARI_KEY_0123456789ABCDEF",
-              "base_url": "http://127.0.0.1:8123",
+              "base_url": "{{kenari:router-url}}",
               "base_path": "v1/responses",
               "requires_auth": true,
               "supports_streaming": true,
               "dynamic_models": false,
-              "headers": {
-                "X-Kenari-Client": "kenari/0.1.0 goose/1.53.0"
-              },
               "models": [
                 {
                   "name": "gpt-5-4",
@@ -420,13 +414,10 @@ expression: "view(&launch(&w, &[]))"
               "engine": "anthropic",
               "display_name": "Kenari (Messages)",
               "api_key_env": "KENARI_KEY_0123456789ABCDEF",
-              "base_url": "http://127.0.0.1:8123",
+              "base_url": "{{kenari:router-url}}",
               "requires_auth": true,
               "supports_streaming": true,
               "dynamic_models": false,
-              "headers": {
-                "X-Kenari-Client": "kenari/0.1.0 goose/1.53.0"
-              },
               "models": [
                 {
                   "name": "claude-fable-5",
@@ -476,6 +467,13 @@ expression: "view(&launch(&w, &[]))"
       ]
     }
   ],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "http://127.0.0.1:8123",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": []
 }

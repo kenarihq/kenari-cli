@@ -38,8 +38,15 @@ expression: "readable(&launch(&w, &[\"--message\", \"hi\"]))"
         "value": "--openai-api-base"
       },
       {
-        "kind": "lit",
-        "value": "https://kenari.id/v1"
+        "kind": "concat",
+        "value": [
+          {
+            "kind": "router-url",
+            "value": {
+              "suffix": "/v1"
+            }
+          }
+        ]
       },
       {
         "kind": "lit",
@@ -48,14 +55,6 @@ expression: "readable(&launch(&w, &[\"--message\", \"hi\"]))"
       {
         "kind": "lit",
         "value": "openai/agnes-2-0-flash:free"
-      },
-      {
-        "kind": "lit",
-        "value": "--model-settings-file"
-      },
-      {
-        "kind": "temp-path",
-        "value": "aider-settings"
       },
       {
         "kind": "lit",
@@ -82,27 +81,31 @@ expression: "readable(&launch(&w, &[\"--message\", \"hi\"]))"
       [
         "OPENAI_API_BASE",
         {
-          "kind": "lit",
-          "value": "https://kenari.id/v1"
+          "kind": "router-url",
+          "value": {
+            "suffix": "/v1"
+          }
         }
       ],
       [
         "OPENAI_API_KEY",
         {
-          "kind": "key"
+          "kind": "stand-in"
         }
       ],
       [
         "AIDER_OPENAI_API_KEY",
         {
-          "kind": "key"
+          "kind": "stand-in"
         }
       ],
       [
         "AIDER_OPENAI_API_BASE",
         {
-          "kind": "lit",
-          "value": "https://kenari.id/v1"
+          "kind": "router-url",
+          "value": {
+            "suffix": "/v1"
+          }
         }
       ]
     ],
@@ -120,18 +123,19 @@ expression: "readable(&launch(&w, &[\"--message\", \"hi\"]))"
       {
         "id": "aider-env",
         "name": "aider.env",
-        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
-        "key_slots": 2
-      },
-      {
-        "id": "aider-settings",
-        "name": "model-settings.yml",
-        "contents": "[\n  {\n    \"name\": \"aider/extra_params\",\n    \"extra_params\": {\n      \"extra_headers\": {\n        \"X-Kenari-Client\": \"kenari/0.1.0 aider/0.86.2\"\n      }\n    }\n  }\n]\n",
+        "contents": "OPENAI_API_BASE={{kenari:router-url}}/v1\nOPENAI_API_KEY={{kenari:stand-in}}\nAIDER_OPENAI_API_BASE={{kenari:router-url}}/v1\nAIDER_OPENAI_API_KEY={{kenari:stand-in}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
         "key_slots": 0
       }
     ],
     "shadows": [],
-    "router": null,
+    "router": {
+      "native_base": null,
+      "kenari_base": "https://kenari.id",
+      "hooks": "passthrough",
+      "hooks_config": null,
+      "caller_auth": "stand-in",
+      "trace": false
+    },
     "notices": []
   },
   "files": {
@@ -159,16 +163,6 @@ expression: "readable(&launch(&w, &[\"--message\", \"hi\"]))"
         "supports_reasoning": false
       }
     },
-    "aider.env": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
-    "model-settings.yml": [
-      {
-        "name": "aider/extra_params",
-        "extra_params": {
-          "extra_headers": {
-            "X-Kenari-Client": "kenari/0.1.0 aider/0.86.2"
-          }
-        }
-      }
-    ]
+    "aider.env": "OPENAI_API_BASE={{kenari:router-url}}/v1\nOPENAI_API_KEY={{kenari:stand-in}}\nAIDER_OPENAI_API_BASE={{kenari:router-url}}/v1\nAIDER_OPENAI_API_KEY={{kenari:stand-in}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
   }
 }

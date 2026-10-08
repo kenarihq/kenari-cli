@@ -12,9 +12,12 @@
 //!              "reasoningEffort": "<the pin, only to replace the user's own>" } }
 //! ```
 //!
-//! The key is named by reference, `envKey: "<NAME>"`, where `NAME` is this launch's own
-//! variable (`SharedCx::key_env`, R81), so the one `EnvValue::Key` the plan carries is that
-//! variable and the key is in no file. Qwen expands `${VAR}` and `$VAR` in every string of
+//! The credential is named by reference, `envKey: "<NAME>"`, where `NAME` is this launch's own
+//! variable (`SharedCx::key_env`, R81), which holds the launch's stand-in (R90): the one
+//! `EnvValue::StandIn` the plan carries is that variable, and no credential is in any file.
+//! Every `baseUrl` is the router's address (`{{kenari:router-url}}`, filled in by the
+//! executor once the router is up); the router alone holds the Kenari key and adds the
+//! `X-Kenari-Client` header, so the entries have no `customHeaders`. Qwen expands `${VAR}` and `$VAR` in every string of
 //! its settings and reads `envKey` of any provider, so a name of the old `KENARI_API_KEY`
 //! in a file the person or a repository wrote (a provider named `${KENARI_API_KEY}`, an
 //! `envKey` naming it, a `compactionModel` on such a provider) resolves to nothing: the
@@ -39,7 +42,8 @@
 //! which it cannot decide, has its providers (and its `/effort`) left out, with a notice.
 //! kenari's settings file also replaces the system layer where an administrator may have
 //! turned folder trust on, so the session writes the switch Qwen would have resolved.
-//! Everything copied has the key placeholder stripped first (R73a).
+//! Everything copied has the key placeholder stripped first (R73a), which a launch plan may
+//! not carry at all (R90).
 //!
 //! Two inherited settings would otherwise beat what the plan selects, both seen on the
 //! real binary (`docs/smoke/qwen.md`): `model.name` alone does not name a route, because
@@ -70,7 +74,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use kenari_core::endpoint::Gateway;
 use kenari_core::{Modality, ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
@@ -86,8 +89,8 @@ use crate::common::{
     strip_key_placeholder_value, unexpressed_effort, Guard,
 };
 use crate::gwmodel::{
-    base_url, default_pick, detect_binary, effort_level, efforts, header_map, inert_for,
-    left_out_notice, pretty, probe_home, select, CHAT_FIRST,
+    base_url, default_pick, detect_binary, effort_level, efforts, inert_for, left_out_notice,
+    pretty, probe_home, router_url, select, CHAT_FIRST,
 };
 
 pub struct Qwen;
@@ -186,7 +189,7 @@ impl Harness for Qwen {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::Overlay]
+        &[Strategy::Env, Strategy::Overlay, Strategy::Router]
     }
 
     fn options(&self) -> OptionSchema {
@@ -214,7 +217,6 @@ impl Harness for Qwen {
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
         guard_passthrough(META.name, cx.args, &GUARD)?;
-        let headers = shared.attribution_headers(META.id, cx.detection);
 
         let selection = select(
             shared,
@@ -261,14 +263,7 @@ impl Harness for Qwen {
             let pin = (spec.id == default.id)
                 .then_some(effort.as_deref())
                 .flatten();
-            let entry = render_model_entry(
-                shared.gateway,
-                spec,
-                *protocol,
-                &headers,
-                pin,
-                shared.key_env,
-            );
+            let entry = render_model_entry(spec, *protocol, pin, shared.key_env);
             match protocol {
                 Protocol::AnthropicMessages => anthropic.push(entry),
                 Protocol::OpenAiChat | Protocol::OpenAiResponses => openai.push(entry),
@@ -321,7 +316,7 @@ impl Harness for Qwen {
         for (group, entries) in &project.providers {
             inherited.insert(group.clone(), entries.clone());
         }
-        merge_user_providers(&mut providers, &inherited);
+        merge_user_providers(&mut providers, &inherited, &shared.gateway.origin());
         if trust.trusted && !project.providers.is_empty() {
             plan_notices.push(notice(
                 NoticeLevel::Info,
@@ -368,7 +363,7 @@ impl Harness for Qwen {
         model.insert("name".into(), json!(default.id));
         model.insert(
             "baseUrl".into(),
-            json!(base_url(shared.gateway, default_protocol)),
+            json!(router_url(default_protocol)),
         );
         // `model.reasoningEffort` (what `/effort` saves) is applied after the entry's own
         // effort and replaces it, so an explicit pin has to replace it too.
@@ -389,9 +384,11 @@ impl Harness for Qwen {
             "model": model,
         });
 
-        let mut plan = LaunchPlan::new(program(cx.detection, "qwen"))
+        let mut plan = LaunchPlan::new(program(cx.detection, "qwen"));
+        plan.router = Some(cx.router_spec());
+        plan = plan
             .temp(SETTINGS, "settings.json", pretty(&settings), 0)
-            .env(shared.key_env, EnvValue::Key)
+            .env(shared.key_env, EnvValue::StandIn)
             .env(SETTINGS_ENV, EnvValue::TempPath(SETTINGS))
             .args(cx.args.iter().cloned());
         let replaced: Vec<String> = [SETTINGS_ENV]
@@ -415,7 +412,7 @@ impl Harness for Qwen {
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
         let steps = vec![
-            "Run Qwen Code through kenari: kenari qwen. It writes a temporary settings file (modelProviders for every Kenari model, the key by reference as envKey, naming a variable made for that run and not KENARI_API_KEY) and points QWEN_CODE_SYSTEM_SETTINGS_PATH at it, which Qwen reads above every other settings layer for that process only. Nothing is written to ~/.qwen.".to_string(),
+            "Run Qwen Code through kenari: kenari qwen. It writes a temporary settings file (modelProviders for every Kenari model pointed at a local router, and the credential by reference as envKey, naming a variable made for that run and not KENARI_API_KEY, that holds a stand-in: your Kenari key never enters Qwen Code, the router attaches it) and points QWEN_CODE_SYSTEM_SETTINGS_PATH at it, which Qwen reads above every other settings layer for that process only. Nothing is written to ~/.qwen.".to_string(),
             "That variable replaces the system settings path, so an administrator's /etc/qwen-code/settings.json does not apply to that session. modelProviders is replaced, not merged, by Qwen, so kenari adds your own entries from ~/.qwen/settings.json, and the project's .qwen/settings.json, after Kenari's.".to_string(),
             format!(
                 "By hand, in ~/.qwen/settings.json: {{\"modelProviders\": {{\"openai\": [{{\"id\": \"<id>\", \"name\": \"<id> (Kenari)\", \"baseUrl\": \"{}\", \"envKey\": \"KENARI_API_KEY\"}}]}}, \"security\": {{\"auth\": {{\"selectedType\": \"openai\"}}}}, \"model\": {{\"name\": \"<id>\"}}}}, then export KENARI_API_KEY. For Claude models use the \"anthropic\" group, with baseUrl {} (the root, without /v1).",
@@ -447,10 +444,8 @@ fn selected_type(protocol: Protocol) -> &'static str {
 
 /// One `modelProviders` entry. `pin` is the chosen effort, set on the default model only.
 pub fn render_model_entry(
-    gateway: &Gateway,
     spec: &ModelSpec,
     protocol: Protocol,
-    headers: &[(String, String)],
     pin: Option<&str>,
     key_env: &str,
 ) -> Value {
@@ -460,7 +455,7 @@ pub fn render_model_entry(
         "name".into(),
         json!(format!("{} (Kenari)", inert_for(META.id).display(spec))),
     );
-    entry.insert("baseUrl".into(), json!(base_url(gateway, protocol)));
+    entry.insert("baseUrl".into(), json!(router_url(protocol)));
     entry.insert("envKey".into(), json!(key_env));
     match protocol {
         Protocol::OpenAiChat => {
@@ -521,9 +516,6 @@ pub fn render_model_entry(
     }
     if let Some(level) = pin {
         generation.insert("reasoning".into(), json!({ "effort": level }));
-    }
-    if let Some(custom) = header_map(headers) {
-        generation.insert("customHeaders".into(), Value::Object(custom));
     }
     if !generation.is_empty() {
         entry.insert("generationConfig".into(), Value::Object(generation));
@@ -656,8 +648,15 @@ fn route(group: &str, entry: &Value) -> Option<(String, String, String)> {
 /// Add the user's own `modelProviders` after Kenari's. An entry of theirs on the same
 /// route as one of ours (wire, id and base URL) is dropped, so a hand-written Kenari
 /// entry does not list a model twice; the same model over another wire is another route
-/// and stays.
-fn merge_user_providers(ours: &mut Map<String, Value>, theirs: &Map<String, Value>) {
+/// and stays. Ours point at the router (R90), and a hand-written entry points at the
+/// gateway, so the comparison reads our address as the gateway's (`gateway_origin`): the
+/// entry is the same model at the same place, and it would only fail in this session, where
+/// the old variable it names holds nothing.
+fn merge_user_providers(
+    ours: &mut Map<String, Value>,
+    theirs: &Map<String, Value>,
+    gateway_origin: &str,
+) {
     for (provider, entries) in theirs {
         let Some(entries) = entries.as_array() else {
             continue;
@@ -668,6 +667,13 @@ fn merge_user_providers(ours: &mut Map<String, Value>, theirs: &Map<String, Valu
             .into_iter()
             .flatten()
             .filter_map(|e| route(provider, e))
+            .map(|(wire, id, url)| {
+                (
+                    wire,
+                    id,
+                    url.replace(kenari_plan::ROUTER_URL_PLACEHOLDER, gateway_origin),
+                )
+            })
             .collect();
         let kept = entries
             .iter()

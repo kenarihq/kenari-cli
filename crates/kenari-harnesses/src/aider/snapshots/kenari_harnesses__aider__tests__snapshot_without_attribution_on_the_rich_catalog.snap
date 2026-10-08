@@ -38,35 +38,46 @@ expression: readable(&plan)
         "value": "--openai-api-base"
       },
       {
-        "kind": "lit",
-        "value": "https://kenari.id/v1"
+        "kind": "concat",
+        "value": [
+          {
+            "kind": "router-url",
+            "value": {
+              "suffix": "/v1"
+            }
+          }
+        ]
       }
     ],
     "env_set": [
       [
         "OPENAI_API_BASE",
         {
-          "kind": "lit",
-          "value": "https://kenari.id/v1"
+          "kind": "router-url",
+          "value": {
+            "suffix": "/v1"
+          }
         }
       ],
       [
         "OPENAI_API_KEY",
         {
-          "kind": "key"
+          "kind": "stand-in"
         }
       ],
       [
         "AIDER_OPENAI_API_KEY",
         {
-          "kind": "key"
+          "kind": "stand-in"
         }
       ],
       [
         "AIDER_OPENAI_API_BASE",
         {
-          "kind": "lit",
-          "value": "https://kenari.id/v1"
+          "kind": "router-url",
+          "value": {
+            "suffix": "/v1"
+          }
         }
       ]
     ],
@@ -84,12 +95,19 @@ expression: readable(&plan)
       {
         "id": "aider-env",
         "name": "aider.env",
-        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
-        "key_slots": 2
+        "contents": "OPENAI_API_BASE={{kenari:router-url}}/v1\nOPENAI_API_KEY={{kenari:stand-in}}\nAIDER_OPENAI_API_BASE={{kenari:router-url}}/v1\nAIDER_OPENAI_API_KEY={{kenari:stand-in}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
+        "key_slots": 0
       }
     ],
     "shadows": [],
-    "router": null,
+    "router": {
+      "native_base": null,
+      "kenari_base": "https://kenari.id",
+      "hooks": "passthrough",
+      "hooks_config": null,
+      "caller_auth": "stand-in",
+      "trace": false
+    },
     "notices": []
   },
   "files": {
@@ -127,6 +145,6 @@ expression: readable(&plan)
         "supports_function_calling": false
       }
     },
-    "aider.env": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
+    "aider.env": "OPENAI_API_BASE={{kenari:router-url}}/v1\nOPENAI_API_KEY={{kenari:stand-in}}\nAIDER_OPENAI_API_BASE={{kenari:router-url}}/v1\nAIDER_OPENAI_API_KEY={{kenari:stand-in}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
   }
 }

@@ -1,5 +1,5 @@
 //! Aider. DESIGN.md §13: Env plus Flags (`--model`, `--model-metadata-file`,
-//! `--weak-model`), no router, nothing written to the user's files.
+//! `--weak-model`) and the router (R90), nothing written to the user's files.
 //!
 //! Aider talks to any OpenAI-compatible endpoint through litellm: `OPENAI_API_BASE`,
 //! `OPENAI_API_KEY` and a model named `openai/<id>` (aider docs, `llms/openai-compat`).
@@ -10,22 +10,31 @@
 //! # The key
 //!
 //! Aider reads the key from `OPENAI_API_KEY`, and Aider's own option for it,
-//! `--openai-api-key`, has the environment variable `AIDER_OPENAI_API_KEY`. A key on the
-//! command line is never allowed, so the plan sets both variables to the Kenari key
-//! (`EnvValue::Key`) and does not set `KENARI_API_KEY`, which Aider never looks at. Those two
-//! are the only `EnvValue::Key`s in the plan, and they are the one key.
+//! `--openai-api-key`, has the environment variable `AIDER_OPENAI_API_KEY`. Aider only reads
+//! those two names, so they are the one native exposure of the launch (R81), and since R90
+//! they hold the launch's stand-in (`EnvValue::StandIn`), never the Kenari key: the plan
+//! points `OPENAI_API_BASE` at the router, which attaches the key when it forwards. A project
+//! `.env` that expands `${OPENAI_API_KEY}` into a log file name (the F2 finding) writes the
+//! stand-in, which is worthless off this machine. A key on the command line is never allowed
+//! (nor the stand-in), and the plan does not set `KENARI_API_KEY`, which Aider never looks at.
 //!
 //! The second variable matters because of the order Aider applies its sources in: the
 //! process environment, then `.env` files (home, git root, cwd), which override it, then the
 //! option values (from flags, `AIDER_*` variables and `.aider.conf.yml`), which override the
 //! environment variable of the same name again. So a project `.env` holding the user's
 //! OpenAI key, or a config file with `openai-api-key:`, would silently win and send that key
-//! to Kenari. `AIDER_OPENAI_API_KEY` beats a config file, and a generated `--env-file`, the
+//! to the router, which refuses it (it is not the stand-in). `AIDER_OPENAI_API_KEY` beats a config file, and a generated `--env-file`, the
 //! last `.env` Aider loads, repeats both variables and the base URL so Kenari's values also
 //! beat any `.env` (docs/smoke/aider.md shows the manual setup losing to a `.env` and
 //! to a config file, and this plan winning). The env file is a launch temp file (0600 inside
-//! the 0700 per-process run dir, deleted when the session ends) holding `KEY_PLACEHOLDER`.
-//! The base URL is also passed as `--openai-api-base`, which beats everything else.
+//! the 0700 per-process run dir, deleted when the session ends) holding `STAND_IN_PLACEHOLDER`
+//! and the router address. The base URL is also passed as `--openai-api-base`, which beats
+//! everything else.
+//!
+//! # Attribution
+//!
+//! The router adds `X-Kenari-Client` itself (R90), so the model-settings file that used to
+//! carry the header as `extra_headers` is gone, and with it `--model-settings-file`.
 //!
 //! # What can still win (R69)
 //!
@@ -50,14 +59,14 @@ use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Arg, Depth, Detection, EnvValue, Format, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle,
-    Meta, NoticeLevel, PlanError, Probe, SharedCx, Strategy, TempId, Tier, KEY_PLACEHOLDER,
-    SMALL_OUTPUT,
+    Meta, NoticeLevel, Part, PlanError, Probe, SharedCx, Strategy, TempId, Tier, SMALL_OUTPUT,
+    STAND_IN_PLACEHOLDER,
 };
 
 use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
 use crate::gwmodel::{
-    base_url, detect_binary, effort_use, guide_model, header_map, left_out_notice, native_pdf,
-    pretty, reasons, required_model, select, vision,
+    base_url, detect_binary, effort_use, guide_model, left_out_notice, native_pdf, pretty,
+    reasons, required_model, router_url, select, url_style, vision,
 };
 
 pub struct Aider;
@@ -75,7 +84,6 @@ static META: Meta = Meta {
 };
 
 const METADATA: TempId = TempId("aider-metadata");
-const SETTINGS: TempId = TempId("aider-settings");
 const ENV_FILE: TempId = TempId("aider-env");
 
 /// R61. aider-chat 0.86.2 (`aider/args.py`): the options that set the endpoint, the key,
@@ -183,7 +191,12 @@ impl Harness for Aider {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::Flags, Strategy::Overlay]
+        &[
+            Strategy::Env,
+            Strategy::Flags,
+            Strategy::Overlay,
+            Strategy::Router,
+        ]
     }
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
@@ -234,19 +247,28 @@ impl Harness for Aider {
             }
         }
 
-        let base = base_url(shared.gateway, Protocol::OpenAiChat);
-        let mut plan = LaunchPlan::new(program(cx.detection, "aider"))
+        // Where Aider is pointed: the router (R90). The text files carry the placeholder the
+        // executor fills once the router is up; a variable or an argument carries the part.
+        let base = EnvValue::router_url(Protocol::OpenAiChat, url_style(Protocol::OpenAiChat));
+        let mut plan = LaunchPlan::new(program(cx.detection, "aider"));
+        plan.router = Some(cx.router_spec());
+        plan = plan
             .temp(
                 METADATA,
                 "model-metadata.json",
                 pretty(&Value::Object(metadata)),
                 0,
             )
-            .temp(ENV_FILE, "aider.env", env_file(&base), 2)
-            .env("OPENAI_API_BASE", EnvValue::Lit(base.clone()))
-            .env("OPENAI_API_KEY", EnvValue::Key)
-            .env("AIDER_OPENAI_API_KEY", EnvValue::Key)
-            .env("AIDER_OPENAI_API_BASE", EnvValue::Lit(base.clone()));
+            .temp(
+                ENV_FILE,
+                "aider.env",
+                env_file(&router_url(Protocol::OpenAiChat)),
+                0,
+            )
+            .env("OPENAI_API_BASE", base.clone())
+            .env("OPENAI_API_KEY", EnvValue::StandIn)
+            .env("AIDER_OPENAI_API_KEY", EnvValue::StandIn)
+            .env("AIDER_OPENAI_API_BASE", base);
         // The user's organization id would be sent to Kenari as OpenAI-Organization.
         for name in ORG_VARS {
             plan = plan.unset(name);
@@ -272,21 +294,13 @@ impl Harness for Aider {
         plan.args.push(Arg::TempPath(METADATA));
         plan = plan.arg("--env-file");
         plan.args.push(Arg::TempPath(ENV_FILE));
-        plan = plan.arg("--openai-api-base").arg(base);
+        plan = plan.arg("--openai-api-base");
+        plan.args.push(Arg::Concat(vec![Part::router_url(
+            Protocol::OpenAiChat,
+            url_style(Protocol::OpenAiChat),
+        )]));
         if let Some(small) = small {
             plan = plan.arg("--weak-model").arg(format!("openai/{}", small.id));
-        }
-
-        let headers = shared.attribution_headers(META.id, cx.detection);
-        if let Some(headers) = header_map(&headers) {
-            plan = plan.temp(
-                SETTINGS,
-                "model-settings.yml",
-                pretty(&settings(headers)),
-                0,
-            );
-            plan = plan.arg("--model-settings-file");
-            plan.args.push(Arg::TempPath(SETTINGS));
         }
 
         if let Some(effort) = &shared.choices.effort {
@@ -338,9 +352,9 @@ impl Harness for Aider {
                     "Export the endpoint and the key in the shell that runs Aider:\n\nexport OPENAI_API_BASE={base}\nexport OPENAI_API_KEY=$KENARI_API_KEY\naider --model openai/{model}"
                 ),
                 "The openai/ prefix is required: Aider sends the part after it to Kenari as the model id. Aider never lists Kenari's models, so it warns \"Unknown context window size and costs\" until it is given a metadata file (--model-metadata-file) with the model's limits and whether it reads images. The warning is harmless.".into(),
-                "Aider loads .env files after the environment and lets them win: a .env in your project or home directory with OPENAI_API_KEY, or an openai-api-key line in .aider.conf.yml, would send that key to Kenari. Check for them before exporting. kenari sets the endpoint and key again after those files, and refuses to start when a settings file or .env sets an OpenAI organization id (set-env OPENAI_ORGANIZATION, openai-organization-id), which Aider would send to Kenari.".into(),
+                "Aider loads .env files after the environment and lets them win: a .env in your project or home directory with OPENAI_API_KEY, or an openai-api-key line in .aider.conf.yml, would send that key to Kenari. Check for them before exporting. kenari sets the endpoint and the credential again after those files, and refuses to start when a settings file or .env sets an OpenAI organization id (set-env OPENAI_ORGANIZATION, openai-organization-id), which Aider would send to Kenari.".into(),
                 format!(
-                    "`kenari run aider --model {model}` does all of this per session without exporting anything: it generates the metadata file for every model Kenari lists, sets the endpoint and key for that one process, and passes --weak-model when a small model is configured. (`kenari aider ...` hands every word after `aider` to Aider, so the model is chosen with `kenari run` or in the config.)"
+                    "`kenari run aider --model {model}` does all of this per session without exporting anything: it generates the metadata file for every model Kenari lists, points Aider at a local router with a credential made for that one run (your Kenari key is never given to Aider; the router attaches it), and passes --weak-model when a small model is configured. (`kenari aider ...` hands every word after `aider` to Aider, so the model is chosen with `kenari run` or in the config.)"
                 ),
             ],
             links: vec![
@@ -404,20 +418,11 @@ pub(crate) fn render_metadata(models: &[&ModelSpec]) -> Map<String, Value> {
     out
 }
 
-/// Aider's model-settings file: one `aider/extra_params` entry, which Aider deep-merges
-/// into every model's request parameters, carrying the attribution header. JSON is
-/// valid YAML, and the file is read by `yaml.safe_load`.
-fn settings(headers: Map<String, Value>) -> Value {
-    json!([{
-        "name": "aider/extra_params",
-        "extra_params": { "extra_headers": headers },
-    }])
-}
-
-/// The `--env-file` that restores Kenari's values after any `.env` file has had its say.
+/// The `--env-file` that restores Kenari's values after any `.env` file has had its say:
+/// the router's address and the launch's stand-in, both filled in by the executor.
 fn env_file(base: &str) -> String {
     format!(
-        "OPENAI_API_BASE={base}\nOPENAI_API_KEY={KEY_PLACEHOLDER}\nAIDER_OPENAI_API_BASE={base}\nAIDER_OPENAI_API_KEY={KEY_PLACEHOLDER}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
+        "OPENAI_API_BASE={base}\nOPENAI_API_KEY={STAND_IN_PLACEHOLDER}\nAIDER_OPENAI_API_BASE={base}\nAIDER_OPENAI_API_KEY={STAND_IN_PLACEHOLDER}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
     )
 }
 

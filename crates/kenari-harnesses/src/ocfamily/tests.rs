@@ -27,12 +27,12 @@ fn spec(value: Value) -> ModelSpec {
     serde_json::from_value(value).expect("a model")
 }
 
-fn gw() -> Gateway {
-    Gateway::default_gateway()
-}
+/// The router's `/v1` as the plan writes it into the overlay: the executor fills the
+/// placeholder in once the router is up (R90).
+const ROUTER_V1: &str = "{{kenari:router-url}}/v1";
 
 fn render(value: Value) -> Value {
-    render_model(&spec(value), &gw())
+    render_model(&spec(value))
 }
 
 fn config_of(plan: &LaunchPlan, name: &str) -> Value {
@@ -204,7 +204,7 @@ fn anthropic_models_use_messages_and_carry_their_own_url() {
     }));
     assert_eq!(
         m["provider"],
-        json!({"npm": "@ai-sdk/anthropic", "api": "https://kenari.id/v1"})
+        json!({"npm": "@ai-sdk/anthropic", "api": ROUTER_V1})
     );
     // The same model without a Messages route stays on Chat.
     let m = render(json!({
@@ -212,7 +212,7 @@ fn anthropic_models_use_messages_and_carry_their_own_url() {
     }));
     assert_eq!(
         m["provider"],
-        json!({"npm": "@ai-sdk/openai-compatible", "api": "https://kenari.id/v1"})
+        json!({"npm": "@ai-sdk/openai-compatible", "api": ROUTER_V1})
     );
 }
 
@@ -232,38 +232,40 @@ fn a_model_with_one_other_protocol_uses_it() {
     assert_eq!(wire_for(&only_messages), Wire::Messages);
     let only_responses = spec(json!({"id": "r", "protocols": ["open-ai-responses"]}));
     assert_eq!(wire_for(&only_responses), Wire::Responses);
-    let m = render_model(&only_responses, &gw());
+    let m = render_model(&only_responses);
     assert_eq!(m["provider"]["npm"], "@ai-sdk/openai");
-    assert_eq!(m["provider"]["api"], "https://kenari.id/v1");
+    assert_eq!(m["provider"]["api"], ROUTER_V1);
     // Nothing published: Chat, the wire both tools support best.
     assert_eq!(wire_for(&spec(json!({"id": "x"}))), Wire::Chat);
 }
 
 #[test]
-fn every_url_comes_from_the_gateway_and_never_doubles_the_version() {
-    // A staging or local gateway (KENARI_BASE_URL) reaches every model, and both SDKs add
-    // their own path after `/v1`.
+fn every_url_is_the_router_and_never_doubles_the_version() {
+    // R90: a staging or local gateway (KENARI_BASE_URL) is the router's business, so the
+    // overlay never names it: every model points at the router, and both SDKs add their own
+    // path after `/v1`.
     let local = Gateway::parse("http://127.0.0.1:4010", true).unwrap();
-    let m = render_model(
-        &spec(json!({"id": "c", "owned_by": "anthropic", "protocols": ["anthropic-messages"]})),
-        &local,
-    );
-    assert_eq!(m["provider"]["api"], "http://127.0.0.1:4010/v1");
+    let m = render_model(&spec(
+        json!({"id": "c", "owned_by": "anthropic", "protocols": ["anthropic-messages"]}),
+    ));
+    assert_eq!(m["provider"]["api"], ROUTER_V1);
     for (harness, name) in tools() {
         let mut w = World::new(catalog("rich"));
         w.gateway = local.clone();
         let plan = launch(&w, harness, &[]).unwrap();
         let text = config_of(&plan, name).to_string();
-        assert!(text.contains("http://127.0.0.1:4010/v1"), "{name}");
+        assert!(text.contains(ROUTER_V1), "{name}");
         assert!(!text.contains("/v1/v1"), "{name}");
+        assert!(!text.contains("127.0.0.1:4010"), "{name}");
         assert!(!text.contains("https://kenari.id"), "{name}");
+        assert_eq!(plan.router.as_ref().unwrap().kenari_base, local.origin());
     }
 }
 
 // --- the plan, for both tools -----------------------------------------------------------
 
 #[test]
-fn the_key_is_in_the_environment_by_name_and_nowhere_else() {
+fn the_stand_in_is_in_the_environment_by_name_and_nowhere_else() {
     for (harness, config) in tools() {
         let id = harness.meta().id;
         let secret = "kn-0123456789abcdef0123456789abcdef";
@@ -272,10 +274,12 @@ fn the_key_is_in_the_environment_by_name_and_nowhere_else() {
         let keys: Vec<&str> = plan
             .env_set
             .iter()
-            .filter(|(_, v)| *v == EnvValue::Key)
+            .filter(|(_, v)| *v == EnvValue::StandIn)
             .map(|(n, _)| n.as_str())
             .collect();
         assert_eq!(keys, [crate::testkit::TEST_KEY_ENV], "{id}");
+        // The Kenari key is not in the plan in any form (R90).
+        assert!(plan.env_set.iter().all(|(_, v)| *v != EnvValue::Key), "{id}");
         let text = serde_json::to_string(&plan).unwrap();
         assert!(!text.contains(secret), "{id}");
         assert_eq!(
@@ -300,7 +304,7 @@ fn the_key_is_in_the_environment_by_name_and_nowhere_else() {
                 .contains("KENARI_API_KEY"),
             "{id}"
         );
-        assert!(plan.temp_files.is_empty() && plan.shadows.is_empty() && plan.router.is_none());
+        assert!(plan.temp_files.is_empty() && plan.shadows.is_empty() && plan.router.is_some());
         assert!(plan.env_remove.is_empty());
     }
 }
@@ -413,17 +417,20 @@ fn a_model_the_gateway_does_not_list_is_refused_by_name() {
     }
 }
 
+// R90 item 3: the router adds `X-Kenari-Client` (the executor hands it
+// `SharedCx::attribution_headers`), so the overlay carries no `options.headers` whether
+// attribution is on or off.
 #[test]
-fn attribution_goes_in_the_provider_headers_and_off_means_off() {
+fn the_router_adds_attribution_so_the_overlay_carries_no_header() {
     for (harness, config) in tools() {
-        let id = harness.meta().id;
         let mut w = World::new(catalog("rich"));
         w.detection.version = Some("1.2.3".parse().unwrap());
         let plan = launch(&w, harness, &[]).unwrap();
-        assert_eq!(
-            config_of(&plan, config)["provider"]["kenari"]["options"]["headers"],
-            json!({"X-Kenari-Client": format!("kenari/0.1.0 {id}/1.2.3")})
-        );
+        let options = &config_of(&plan, config)["provider"]["kenari"]["options"];
+        assert!(options.get("headers").is_none(), "{options}");
+        assert!(!serde_json::to_string(&plan)
+            .unwrap()
+            .contains("X-Kenari-Client"));
 
         let mut shared = w.shared();
         shared.attribution = false;
@@ -437,23 +444,20 @@ fn attribution_goes_in_the_provider_headers_and_off_means_off() {
             .unwrap();
         let options = &config_of(&plan, config)["provider"]["kenari"]["options"];
         assert!(options.get("headers").is_none(), "{options}");
-        assert!(!serde_json::to_string(&plan)
-            .unwrap()
-            .contains("X-Kenari-Client"));
     }
 }
 
 #[test]
-fn the_provider_sets_its_base_url_to_the_gateway_and_every_model_agrees() {
+fn the_provider_sets_its_base_url_to_the_router_and_every_model_agrees() {
     // `options.baseURL` beats every `api` in both tools, so it has to be the one URL all
     // three wires share: the SDKs add `/chat/completions`, `/messages` and `/responses` to
-    // `<gateway>/v1` themselves (docs/smoke/opencode.md).
+    // `<router>/v1` themselves (docs/smoke/opencode.md).
     for (harness, config) in tools() {
         let w = World::new(catalog("rich"));
         let provider =
             config_of(&launch(&w, harness, &[]).unwrap(), config)["provider"]["kenari"].clone();
-        assert_eq!(provider["options"]["baseURL"], "https://kenari.id/v1");
-        assert_eq!(provider["api"], "https://kenari.id/v1");
+        assert_eq!(provider["options"]["baseURL"], ROUTER_V1);
+        assert_eq!(provider["api"], ROUTER_V1);
         assert_eq!(provider["npm"], "@ai-sdk/openai-compatible");
     }
 }
@@ -652,7 +656,7 @@ fn routing_is_explicit_whatever_a_global_and_a_project_config_say() {
                 resolve(&merged, model),
                 Resolved {
                     npm: wire.npm().to_string(),
-                    url: gw().base_url(wire.protocol(), UrlStyle::V1),
+                    url: ROUTER_V1.to_string(),
                     api_id: model.clone(),
                     listed: true,
                 },
@@ -673,11 +677,11 @@ fn every_selected_model_names_its_own_package_and_url_chat_included() {
         let overlay = config_of(&launch(&w, harness, &[]).unwrap(), config);
         for (id, model) in overlay["provider"]["kenari"]["models"].as_object().unwrap() {
             assert!(model["provider"]["npm"].is_string(), "{id}: {model}");
-            assert_eq!(model["provider"]["api"], "https://kenari.id/v1", "{id}");
+            assert_eq!(model["provider"]["api"], ROUTER_V1, "{id}");
             assert_eq!(model["id"], json!(id), "{id}");
         }
         let provider = &overlay["provider"]["kenari"];
-        assert_eq!(provider["options"]["baseURL"], "https://kenari.id/v1");
+        assert_eq!(provider["options"]["baseURL"], ROUTER_V1);
         assert_eq!(provider["blacklist"], json!([]));
     }
 }

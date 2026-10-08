@@ -12,7 +12,7 @@ expression: view(&plan)
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -24,13 +24,13 @@ expression: view(&plan)
             "kenari": {
               "name": "Kenari",
               "npm": "@ai-sdk/openai-compatible",
-              "api": "http://127.0.0.1:4010/v1",
+              "api": "{{kenari:router-url}}/v1",
               "env": [
                 "KENARI_KEY_0123456789ABCDEF"
               ],
               "options": {
                 "apiKey": "{env:KENARI_KEY_0123456789ABCDEF}",
-                "baseURL": "http://127.0.0.1:4010/v1"
+                "baseURL": "{{kenari:router-url}}/v1"
               },
               "blacklist": [],
               "whitelist": [
@@ -42,7 +42,7 @@ expression: view(&plan)
                   "id": "claude-fable-5",
                   "provider": {
                     "npm": "@ai-sdk/anthropic",
-                    "api": "http://127.0.0.1:4010/v1"
+                    "api": "{{kenari:router-url}}/v1"
                   },
                   "name": "Claude Fable 5",
                   "attachment": true,
@@ -108,7 +108,7 @@ expression: view(&plan)
                   "id": "agnes-2-0-flash:free",
                   "provider": {
                     "npm": "@ai-sdk/openai-compatible",
-                    "api": "http://127.0.0.1:4010/v1"
+                    "api": "{{kenari:router-url}}/v1"
                   },
                   "name": "Agnes 2.0 Flash (free)",
                   "attachment": true,
@@ -165,6 +165,13 @@ expression: view(&plan)
   "env_remove": [],
   "temp_files": [],
   "shadows": [],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "http://127.0.0.1:4010",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": []
 }

@@ -5,7 +5,10 @@ use std::path::PathBuf;
 
 use kenari_core::endpoint::Gateway;
 use kenari_core::{Effort, Preset};
-use kenari_plan::{Depth, EnvValue, Harness, NoticeLevel, KEY_PLACEHOLDER};
+use kenari_plan::{
+    Depth, EnvValue, Harness, NoticeLevel, KEY_PLACEHOLDER, ROUTER_URL_PLACEHOLDER,
+    STAND_IN_PLACEHOLDER,
+};
 use serde_json::{json, Value};
 
 use super::*;
@@ -49,10 +52,11 @@ fn readable(plan: &LaunchPlan) -> Value {
     json!({ "plan": plan, "files": files })
 }
 
+/// The variables the plan sets to the launch's stand-in (R90).
 fn keys(plan: &LaunchPlan) -> Vec<&str> {
     plan.env_set
         .iter()
-        .filter(|(_, v)| *v == EnvValue::Key)
+        .filter(|(_, v)| *v == EnvValue::StandIn)
         .map(|(n, _)| n.as_str())
         .collect()
 }
@@ -89,8 +93,17 @@ fn quick_detection_asks_two_questions_and_reads_no_file() {
 
 // --- R69: layers that can beat the plan --------------------------------------------
 
-/// The key a launch gives Aider, as the tests read it (`EnvValue::Key` renders `<key>`).
-const KENARI_KEY: &str = "<key>";
+/// What the executor puts in the text a plan writes (R90): the router's address and the
+/// launch's stand-in, as the testkit renders them for variables and arguments.
+fn filled(text: &str) -> String {
+    text.replace(ROUTER_URL_PLACEHOLDER, crate::testkit::ROUTER)
+        .replace(STAND_IN_PLACEHOLDER, crate::testkit::STAND_IN)
+}
+
+/// The base URL Aider is given, as a variable or a flag renders it.
+fn router_v1() -> String {
+    format!("{}/v1", crate::testkit::ROUTER)
+}
 
 /// A machine with Aider installed and `files` (absolute path, text) on it.
 fn machine(files: &[(&str, &str)]) -> FakeProbe {
@@ -123,13 +136,8 @@ fn aider_session(
     dotenvs: &[&str],
     config: &[&str],
 ) -> std::collections::BTreeMap<String, String> {
-    let kenari_key = "kn-current";
-    let mut env: std::collections::BTreeMap<String, String> = w
-        .resolved_env(plan)
-        .into_iter()
-        .map(|(k, v)| (k, v.replace(KENARI_KEY, kenari_key)))
-        .collect();
-    let env_file = temp(plan, "aider-env").replace(KEY_PLACEHOLDER, kenari_key);
+    let mut env: std::collections::BTreeMap<String, String> = w.resolved_env(plan);
+    let env_file = filled(temp(plan, "aider-env"));
     let mut files: Vec<String> = dotenvs.iter().map(|s| s.to_string()).collect();
     files.push(env_file);
     for text in &files {
@@ -194,8 +202,8 @@ fn aider_session(
 }
 
 fn reaches_kenari(env: &std::collections::BTreeMap<String, String>) -> bool {
-    env.get("OPENAI_API_KEY").map(String::as_str) == Some("kn-current")
-        && env.get("OPENAI_API_BASE").map(String::as_str) == Some("https://kenari.id/v1")
+    env.get("OPENAI_API_KEY").map(String::as_str) == Some(crate::testkit::STAND_IN)
+        && env.get("OPENAI_API_BASE").map(String::as_str) == Some(router_v1().as_str())
         && env.get("OPENAI_ORGANIZATION").is_none_or(|o| o.is_empty())
         && env.get("OPENAI_ORG_ID").is_none_or(|o| o.is_empty())
 }
@@ -229,12 +237,12 @@ fn layers_the_plan_overrides_leave_the_session_on_kenari() {
     let plan = launch(&w, &[]);
     for (dotenv, config) in [
         (
-            "OPENAI_API_KEY=sk-theirs\nOPENAI_API_BASE=http://127.0.0.1:9/v1\n",
+            "OPENAI_API_KEY=sk-theirs\nOPENAI_API_BASE=http://theirs.example/v1\n",
             "",
         ),
         (
             "",
-            "openai-api-key: sk-conf\nopenai-api-base: http://127.0.0.1:9/v1\n",
+            "openai-api-key: sk-conf\nopenai-api-base: http://theirs.example/v1\n",
         ),
         (
             "",
@@ -246,7 +254,7 @@ fn layers_the_plan_overrides_leave_the_session_on_kenari() {
         // (aider/main.py: set-env, then api-key, then openai-api-key, then openai-api-base).
         (
             "",
-            "set-env:\n  - OPENAI_API_KEY=sk-theirs\n  - OPENAI_API_BASE=http://127.0.0.1:9/v1\n",
+            "set-env:\n  - OPENAI_API_KEY=sk-theirs\n  - OPENAI_API_BASE=http://theirs.example/v1\n",
         ),
         ("", "api-key:\n  - openai=sk-theirs\n"),
         ("AIDER_SET_ENV=OPENAI_API_KEY=sk-theirs\n", ""),
@@ -417,10 +425,17 @@ fn the_tested_range_is_the_release_the_module_was_smoked_against() {
 fn meta_says_maintenance_tier_one_and_strategies_are_env_flags_and_overlay() {
     assert_eq!(META.lifecycle, Lifecycle::Maintenance);
     assert_eq!(META.tier, Tier::One);
-    // Overlay: the metadata, settings and env files are launch temp files (R68).
+    // Overlay: the metadata and env files are launch temp files (R68), Router for the key
+    // (R90).
     assert_eq!(
         Aider.strategies(None),
-        [Strategy::Env, Strategy::Flags, Strategy::Overlay].as_slice()
+        [
+            Strategy::Env,
+            Strategy::Flags,
+            Strategy::Overlay,
+            Strategy::Router
+        ]
+        .as_slice()
     );
 }
 
@@ -447,7 +462,7 @@ fn a_model_outside_the_catalog_is_refused_by_name() {
 }
 
 #[test]
-fn the_plan_points_aider_at_the_gateway_with_the_model_and_metadata_flags() {
+fn the_plan_points_aider_at_the_router_with_the_model_and_metadata_flags() {
     let w = world("rich", Some("claude-fable-5"));
     let plan = launch(&w, &["--message", "hi"]);
     let args = render_args(&plan);
@@ -461,61 +476,76 @@ fn the_plan_points_aider_at_the_gateway_with_the_model_and_metadata_flags() {
             "--env-file",
             &format!("{RUN_DIR}/aider-env"),
             "--openai-api-base",
-            "https://kenari.id/v1",
-            "--model-settings-file",
-            &format!("{RUN_DIR}/aider-settings"),
+            &router_v1(),
             "--message",
             "hi",
         ]
     );
     let env = w.resolved_env(&plan);
-    assert_eq!(env["OPENAI_API_BASE"], "https://kenari.id/v1");
-    assert_eq!(env["OPENAI_API_KEY"], "<key>");
+    assert_eq!(env["OPENAI_API_BASE"], router_v1());
+    assert_eq!(env["OPENAI_API_KEY"], crate::testkit::STAND_IN);
+    assert!(plan.router.is_some());
 }
 
-// The base URL is derived from the gateway and the URL style, never assembled by hand:
-// a local gateway (KENARI_BASE_URL) flows into the variable, the flag and the env file.
+// R90: the base URL is the router's, in the URL style of the protocol, never assembled by
+// hand and never the gateway's: a local gateway (KENARI_BASE_URL) is the router's business,
+// and the variable, the flag and the env file all carry the router.
 #[test]
-fn the_base_url_follows_the_gateway() {
+fn the_base_url_is_the_router_whatever_the_gateway() {
     let mut w = world("rich", Some("claude-fable-5"));
     w.gateway = Gateway::parse("http://127.0.0.1:9", true).unwrap();
     let plan = launch(&w, &[]);
+    assert_eq!(w.resolved_env(&plan)["OPENAI_API_BASE"], router_v1());
+    assert_eq!(w.resolved_env(&plan)["AIDER_OPENAI_API_BASE"], router_v1());
+    assert!(render_args(&plan).contains(&router_v1()));
+    assert!(temp(&plan, "aider-env").contains("OPENAI_API_BASE={{kenari:router-url}}/v1\n"));
+    assert!(!serde_json::to_string(&plan.temp_files)
+        .unwrap()
+        .contains("127.0.0.1:9"));
     assert_eq!(
-        w.resolved_env(&plan)["OPENAI_API_BASE"],
-        "http://127.0.0.1:9/v1"
+        plan.router.as_ref().unwrap().kenari_base,
+        "http://127.0.0.1:9"
     );
-    assert!(render_args(&plan).contains(&"http://127.0.0.1:9/v1".to_string()));
-    assert!(temp(&plan, "aider-env").contains("OPENAI_API_BASE=http://127.0.0.1:9/v1\n"));
 }
 
-// Aider reads the key from OPENAI_API_KEY, and its own --openai-api-key option (which
-// beats a config file) from AIDER_OPENAI_API_KEY: those are the two EnvValue::Keys, and
+// Aider reads its credential from OPENAI_API_KEY, and its own --openai-api-key option (which
+// beats a config file) from AIDER_OPENAI_API_KEY: those are the two EnvValue::StandIns (the
+// one native exposure, R81, now holding the stand-in and never the Kenari key), and
 // KENARI_API_KEY (which Aider never reads) is not set at all.
 #[test]
-fn the_key_is_in_aiders_two_key_variables_and_never_in_kenari_api_key() {
+fn the_stand_in_is_in_aiders_two_key_variables_and_never_in_kenari_api_key() {
     let w = world("rich", Some("claude-fable-5"));
     let plan = launch(&w, &[]);
     assert_eq!(keys(&plan), ["OPENAI_API_KEY", "AIDER_OPENAI_API_KEY"]);
     assert!(!plan.env_set.iter().any(|(n, _)| n == "KENARI_API_KEY"));
+    assert!(!plan.env_set.iter().any(|(_, v)| *v == EnvValue::Key));
     assert!(!w.resolved_env(&plan).contains_key("KENARI_API_KEY"));
 }
 
-// The key is never a literal anywhere in a plan: only the env references and the two
-// placeholders (one per variable), which sit in the env file and nowhere else.
+// The key is in no plan (R90). The stand-in placeholders (one per variable) sit in the env
+// file and nowhere else, no key slot is declared, and nothing is key-shaped.
 #[test]
-fn the_placeholder_is_only_in_the_env_file_and_no_key_is_a_literal() {
+fn the_stand_in_placeholder_is_only_in_the_env_file_and_the_key_is_nowhere() {
     let plan = launch(&world("live", Some("glm-5-2")), &[]);
     for file in &plan.temp_files {
-        let has = file.contents.contains(KEY_PLACEHOLDER);
+        let has = file.contents.contains(STAND_IN_PLACEHOLDER);
         assert_eq!(has, file.id.0 == "aider-env", "{}", file.name);
         assert!(!file.contents.contains("kn-"), "{}", file.name);
+        assert!(!file.contents.contains(KEY_PLACEHOLDER), "{}", file.name);
+        assert_eq!(file.key_slots, 0, "{}", file.name);
     }
-    assert_eq!(temp(&plan, "aider-env").matches(KEY_PLACEHOLDER).count(), 2);
+    assert_eq!(
+        temp(&plan, "aider-env").matches(STAND_IN_PLACEHOLDER).count(),
+        2
+    );
     let text = serde_json::to_string(&plan).unwrap();
     assert!(!text.contains("kn-"), "{text}");
+    assert!(!text.contains(KEY_PLACEHOLDER), "{text}");
     for arg in render_args(&plan) {
         assert!(
-            !arg.contains(KEY_PLACEHOLDER) && !arg.contains("kn-"),
+            !arg.contains(STAND_IN_PLACEHOLDER)
+                && !arg.contains(KEY_PLACEHOLDER)
+                && !arg.contains("kn-"),
             "{arg}"
         );
     }
@@ -527,7 +557,7 @@ fn the_env_file_restores_kenaris_values_after_any_dotenv_file() {
     assert_eq!(
         temp(&plan, "aider-env"),
         format!(
-            "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={KEY_PLACEHOLDER}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={KEY_PLACEHOLDER}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
+            "OPENAI_API_BASE={{{{kenari:router-url}}}}/v1\nOPENAI_API_KEY={STAND_IN_PLACEHOLDER}\nAIDER_OPENAI_API_BASE={{{{kenari:router-url}}}}/v1\nAIDER_OPENAI_API_KEY={STAND_IN_PLACEHOLDER}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
         )
     );
 }
@@ -541,9 +571,9 @@ fn the_users_own_values_are_replaced_and_reported_and_their_organization_is_drop
     let plan = launch(&w, &[]);
     let env = w.resolved_env(&plan);
     assert!(!env.contains_key("OPENAI_ORGANIZATION"));
-    assert_eq!(env["OPENAI_API_KEY"], "<key>");
-    assert_eq!(env["AIDER_OPENAI_API_KEY"], "<key>");
-    assert_eq!(env["AIDER_OPENAI_API_BASE"], "https://kenari.id/v1");
+    assert_eq!(env["OPENAI_API_KEY"], crate::testkit::STAND_IN);
+    assert_eq!(env["AIDER_OPENAI_API_KEY"], crate::testkit::STAND_IN);
+    assert_eq!(env["AIDER_OPENAI_API_BASE"], router_v1());
     let warning = notice_texts(&plan, NoticeLevel::Warning).join("\n");
     assert!(
         warning.starts_with("ignoring OPENAI_API_KEY, OPENAI_ORGANIZATION and AIDER_OPENAI_API_KEY from your environment"),
@@ -638,27 +668,21 @@ fn every_live_chat_model_gets_an_entry() {
 
 // --- attribution ------------------------------------------------------------------
 
+// R90 item 3: the router adds `X-Kenari-Client` (the CLI hands it
+// `attribution_headers("aider", ..)`), so there is no model-settings file and no flag for it,
+// whether attribution is on or off.
 #[test]
-fn the_attribution_header_travels_in_the_model_settings_file() {
+fn the_router_adds_attribution_so_there_is_no_settings_file_and_no_flag() {
     let mut w = world("rich", Some("claude-fable-5"));
     w.detection.version = Some("0.86.2".parse().unwrap());
-    let plan = launch(&w, &[]);
-    let settings: Value = serde_json::from_str(temp(&plan, "aider-settings")).unwrap();
     assert_eq!(
-        settings,
-        json!([{
-            "name": "aider/extra_params",
-            "extra_params": {"extra_headers": {"X-Kenari-Client": "kenari/0.1.0 aider/0.86.2"}}
-        }])
+        w.shared().attribution_headers("aider", &w.detection)[0].1,
+        "kenari/0.1.0 aider/0.86.2"
     );
-}
-
-#[test]
-fn no_attribution_means_no_settings_file_and_no_flag() {
-    let w = world("rich", Some("claude-fable-5"));
+    let on = launch(&w, &[]);
     let mut shared = w.shared();
     shared.attribution = false;
-    let plan = Aider
+    let off = Aider
         .launch(&LaunchCx {
             shared,
             detection: &w.detection,
@@ -666,8 +690,13 @@ fn no_attribution_means_no_settings_file_and_no_flag() {
             trace: false,
         })
         .unwrap();
-    assert!(plan.temp_files.iter().all(|t| t.id.0 != "aider-settings"));
-    assert!(!render_args(&plan).contains(&"--model-settings-file".to_string()));
+    for plan in [&on, &off] {
+        assert!(plan.temp_files.iter().all(|t| t.id.0 != "aider-settings"));
+        assert!(!render_args(plan).contains(&"--model-settings-file".to_string()));
+        assert!(!serde_json::to_string(plan)
+            .unwrap()
+            .contains("X-Kenari-Client"));
+    }
 }
 
 // --- effort -----------------------------------------------------------------------

@@ -12,7 +12,7 @@ expression: "view(&launch(&w, &[]))"
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -34,7 +34,7 @@ expression: "view(&launch(&w, &[]))"
             {
               "id": "agnes-2-0-flash:free",
               "name": "Agnes 2.0 Flash (free) (Kenari)",
-              "baseUrl": "https://kenari.id/v1",
+              "baseUrl": "{{kenari:router-url}}/v1",
               "envKey": "KENARI_KEY_0123456789ABCDEF",
               "wireApi": "chat-completions",
               "capabilities": {
@@ -49,9 +49,6 @@ expression: "view(&launch(&w, &[]))"
                 },
                 "samplingParams": {
                   "max_tokens": 16384
-                },
-                "customHeaders": {
-                  "X-Kenari-Client": "kenari/0.1.0 qwen"
                 }
               }
             },
@@ -70,7 +67,7 @@ expression: "view(&launch(&w, &[]))"
             {
               "id": "claude-fable-5",
               "name": "Claude Fable 5 (Kenari)",
-              "baseUrl": "https://kenari.id",
+              "baseUrl": "{{kenari:router-url}}",
               "envKey": "KENARI_KEY_0123456789ABCDEF",
               "capabilities": {
                 "vision": true,
@@ -98,9 +95,6 @@ expression: "view(&launch(&w, &[]))"
                 },
                 "reasoning": {
                   "effort": "xhigh"
-                },
-                "customHeaders": {
-                  "X-Kenari-Client": "kenari/0.1.0 qwen"
                 }
               }
             }
@@ -119,13 +113,20 @@ expression: "view(&launch(&w, &[]))"
         },
         "model": {
           "name": "claude-fable-5",
-          "baseUrl": "https://kenari.id"
+          "baseUrl": "{{kenari:router-url}}"
         }
       },
       "key_slots": 0
     }
   ],
   "shadows": [],
-  "router": null,
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": []
 }

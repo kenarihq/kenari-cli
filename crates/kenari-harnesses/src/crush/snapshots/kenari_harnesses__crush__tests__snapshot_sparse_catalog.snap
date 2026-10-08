@@ -12,7 +12,7 @@ expression: view(&launch(&w))
     [
       "KENARI_KEY_0123456789ABCDEF",
       {
-        "kind": "key"
+        "kind": "stand-in"
       }
     ],
     [
@@ -29,7 +29,7 @@ expression: view(&launch(&w))
   "data_shadow": null,
   "crushrc_appended": [
     "# Kenari, added by `kenari crush` for this session. Not saved anywhere.",
-    "provider add kenari --type openai-compat --name Kenari --base-url https://kenari.id/v1 --api-key \"$KENARI_KEY_0123456789ABCDEF\" --discover-models false --extra-header X-Kenari-Client 'kenari/0.1.0 crush'",
+    "provider add kenari --type openai-compat --name Kenari --base-url '{{kenari:router-url}}/v1' --api-key \"$KENARI_KEY_0123456789ABCDEF\" --discover-models false",
     "model add kenari/glm-5-2 --name glm-5-2 --default-max-tokens 32000"
   ],
   "notices": [

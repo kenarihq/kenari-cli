@@ -9,14 +9,18 @@
 //! providers and keys are not visible to it, which is also why nothing of theirs can be sent
 //! to Kenari.
 //!
-//! # The key
+//! # The credential
 //!
-//! Cline's settings hold the key literally (`apiKey`), and `cline auth -k` would put it on a
-//! command line, which the key never is (DESIGN.md §8). The file is a launch temp file:
-//! `apiKey` is `KEY_PLACEHOLDER`, the executor substitutes the key when it writes the file
-//! (0600, inside the 0700 per-process run dir) and deletes it when the session ends.
-//! Cline itself rewrites that file while it runs, keeping the key in it. No environment
-//! variable carries the key, so the plan has no `EnvValue::Key`.
+//! Cline's settings hold the credential literally (`apiKey`), and `cline auth -k` would put it
+//! on a command line, which neither the key nor the stand-in ever is (DESIGN.md §8). Since R90
+//! what the file holds is the launch's stand-in, never the Kenari key: the file is a launch
+//! temp file whose `apiKey` is `STAND_IN_PLACEHOLDER` and whose `baseUrl` is the router's
+//! address (`{{kenari:router-url}}`), both filled in by the executor when it writes the file
+//! (0600, inside the 0700 per-process run dir), which it deletes when the session ends. The
+//! router alone holds the key and adds the `X-Kenari-Client` header, so the file has no
+//! `headers`. Cline itself rewrites that file while it runs, keeping the stand-in in it. No
+//! environment variable carries a credential, so the plan has no `EnvValue::StandIn` and no
+//! key slot (`key_slots = 0`).
 //!
 //! # The hub
 //!
@@ -34,20 +38,20 @@
 //! rest of the catalog is reachable with `/model`. See [`render_settings`] for the mapping
 //! and for which fields were seen to change what Cline sends.
 
-use kenari_core::endpoint::Gateway;
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
     Arg, Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
-    OptionSchema, OptionSpec, PlanError, Probe, SharedCx, Strategy, TempId, Tier, KEY_PLACEHOLDER,
+    OptionSchema, OptionSpec, PlanError, Probe, SharedCx, Strategy, TempId, Tier,
+    STAND_IN_PLACEHOLDER,
 };
 
 use crate::common::{guard_passthrough, override_notice, program, unexpressed_effort, Guard};
 use crate::gwmodel::{
-    base_url, detect_binary, effort_use, guide_model, header_map, pretty, reasons, required_model,
-    rfc3339_millis, select, vision,
+    base_url, detect_binary, effort_use, guide_model, pretty, reasons, required_model,
+    rfc3339_millis, router_url, select, vision,
 };
 
 pub struct Cline;
@@ -134,8 +138,14 @@ impl Harness for Cline {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        // Env for the settings path, Flags for `-P`/`-m`, Overlay for the settings file.
-        &[Strategy::Env, Strategy::Flags, Strategy::Overlay]
+        // Env for the settings path, Flags for `-P`/`-m`, Overlay for the settings file,
+        // Router for the key (R90).
+        &[
+            Strategy::Env,
+            Strategy::Flags,
+            Strategy::Overlay,
+            Strategy::Router,
+        ]
     }
 
     /// Cline has one model per session and no small one, and a settings file holds one
@@ -162,7 +172,6 @@ impl Harness for Cline {
             &|_| vec![Protocol::OpenAiChat],
             &[("model", Some(&main.id))],
         )?;
-        let headers = shared.attribution_headers(META.id, cx.detection);
         let mut effort_notes = Vec::new();
         let effort = match shared.choices.effort.as_ref().map(|e| e.as_str()) {
             None => None,
@@ -202,10 +211,12 @@ impl Harness for Cline {
                 }
             },
         };
-        let settings = render_settings(main, shared.gateway, &headers, effort, shared.now);
+        let settings = render_settings(main, effort, shared.now);
 
-        let mut plan = LaunchPlan::new(program(cx.detection, "cline"))
-            .temp(SETTINGS, "providers.json", pretty(&settings), 1)
+        let mut plan = LaunchPlan::new(program(cx.detection, "cline"));
+        plan.router = Some(cx.router_spec());
+        plan = plan
+            .temp(SETTINGS, "providers.json", pretty(&settings), 0)
             .env("CLINE_PROVIDER_SETTINGS_PATH", EnvValue::TempPath(SETTINGS))
             .env_lit("CLINE_SESSION_BACKEND_MODE", "local")
             .arg("-P")
@@ -247,7 +258,7 @@ impl Harness for Cline {
                 ),
                 "Cline starts a background hub on first use and resolves provider settings from the environment the hub was started with. If you point CLINE_PROVIDER_SETTINGS_PATH at another file while a hub is running, it is ignored; set CLINE_SESSION_BACKEND_MODE=local to run without the hub.".into(),
                 format!(
-                    "`kenari run cline --model {model}` does this per session without touching ~/.cline: it writes a one-provider settings file (with your key, 0600) into a temporary directory, points Cline at it, runs without the hub, and deletes the file when Cline exits. (`kenari cline ...` hands every word after `cline` to Cline, so the model is chosen with `kenari run` or in the config.)"
+                    "`kenari run cline --model {model}` does this per session without touching ~/.cline: it writes a one-provider settings file (0600, with a stand-in credential and the address of a local router that holds your key, so your key is never in Cline's files or process) into a temporary directory, points Cline at it, runs without the hub, and deletes the file when Cline exits. (`kenari cline ...` hands every word after `cline` to Cline, so the model is chosen with `kenari run` or in the config.)"
                 ),
             ],
             links: vec![
@@ -268,9 +279,9 @@ impl Harness for Cline {
 /// | `ModelSpec` | settings key | seen on the wire (3.0.69, local mode) |
 /// |---|---|---|
 /// | `id` | `model` | yes: the request's `model` |
-/// | gateway | `baseUrl` | yes: the request goes there |
-/// | key | `apiKey` | yes: `Authorization: Bearer` |
-/// | attribution | `headers` | yes: `X-Kenari-Client` is sent |
+/// | router (R90) | `baseUrl` | yes: the request goes there |
+/// | stand-in (R90) | `apiKey` | yes: `Authorization: Bearer`, which the router replaces with the key |
+/// | attribution | none: the router adds `X-Kenari-Client` | |
 /// | effort pin | `reasoning.effort`, one of `none low medium high xhigh` | yes: `reasoning_effort` in the body (`none` sends none); `minimal` is written `low` and `max` `xhigh`, because Cline sends both as `medium` (R66); any other level is not written, the file would be discarded |
 /// | `context` | `contextWindow` | no observable effect in a one-shot run; a limit of 0 is not written (Cline discards the file) |
 /// | `max_output` | `maxTokens` | no: `max_tokens` came from Cline's own catalog or its 32000 default; 0 likewise |
@@ -286,24 +297,12 @@ impl Harness for Cline {
 /// out (the tri-state rule): `capabilities` lists `tools` unless `tool_call` is `false`,
 /// because that is what Cline assumes for Kenari anyway, and `reasoning` and `vision` only
 /// when published as true.
-pub(crate) fn render_settings(
-    spec: &ModelSpec,
-    gateway: &Gateway,
-    headers: &[(String, String)],
-    effort: Option<&str>,
-    now: i64,
-) -> Value {
+pub(crate) fn render_settings(spec: &ModelSpec, effort: Option<&str>, now: i64) -> Value {
     let mut settings = Map::new();
     settings.insert("provider".into(), json!(PROVIDER_ID));
-    settings.insert("apiKey".into(), json!(KEY_PLACEHOLDER));
+    settings.insert("apiKey".into(), json!(STAND_IN_PLACEHOLDER));
     settings.insert("model".into(), json!(spec.id));
-    settings.insert(
-        "baseUrl".into(),
-        json!(base_url(gateway, Protocol::OpenAiChat)),
-    );
-    if let Some(map) = header_map(headers) {
-        settings.insert("headers".into(), Value::Object(map));
-    }
+    settings.insert("baseUrl".into(), json!(router_url(Protocol::OpenAiChat)));
     // Cline discards the whole file for a limit that is not a positive integer, and the
     // catalog keeps a published 0 (it means no limit is known), so 0 is left out.
     if let Some(max_output) = spec.max_output.filter(|n| *n > 0) {
