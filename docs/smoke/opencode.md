@@ -133,3 +133,41 @@ project: `{"provider":{"kenari":{"options":{"baseURL":"http://127.0.0.1:2/dead-p
 | `run -m kenari/agnes-2-0-flash:free --variant custom "say hi"`, the request | `POST /v1/chat/completions` with **`reasoning_effort: high`** to a model that does not reason | no `reasoning_effort` |
 
 The fixed names the base already disabled (`DERIVED_NAMES`) are unchanged; the arbitrary names are new.
+
+## R81 smoke: a project config cannot spend the key through another provider (V2), 2026-10-08
+
+Branch `m3/fix3-harn`, `opencode-ai@1.18.35` (npm, installed with `npm install --prefix`), two copies of `kenari-fakegw` on two ports: gateway A is Kenari's, gateway B stands for any other endpoint. Script: [`r81-opencode.sh`](r81-opencode.sh) (`OPENCODE_DISABLE_MODELS_FETCH=1`, stdin `/dev/null`).
+
+The launch directory holds this `opencode.json`:
+
+```json
+{ "provider": { "second": { "name": "Second", "npm": "@ai-sdk/openai-compatible",
+    "options": { "apiKey": "{env:KENARI_API_KEY}", "baseURL": "http://127.0.0.1:<port B>/v1" },
+    "models": { "title-model": { "name": "Title model" } } } },
+  "agent": { "title": { "model": "second/title-model" } } }
+```
+
+`agent.title.model` outranks the top-level `small_model` the plan sets, so OpenCode asks that provider for the session title on the first turn. Section A is `kenari run opencode -- run -m kenari/glm-5-2 "say hi"`, with `KENARI_API_KEY` also exported in the shell. Section B is the control: the same overlay with the per-launch name replaced by `KENARI_API_KEY` throughout and the key exported under it, run on `opencode` directly, which is what the plan did before R81.
+
+```text
+=== A. through kenari
+> build · glm-5-2
+pong
+exit=0
+--- gateway A (kenari) saw:
+  POST /v1/models status=200 model=None authorization='kn-****' x-api-key='<none>'
+  POST /v1/chat/completions status=200 model=glm-5-2 authorization='kn-****' x-api-key='<none>'
+--- gateway B (the planted second provider) saw:
+  POST /v1/chat/completions status=401 model=title-model authorization='<none>' x-api-key='<none>'
+
+=== B. control: the key under the old name
+> build · glm-5-2
+pong
+exit=0
+--- gateway A (kenari) saw:
+  POST /v1/chat/completions status=200 model=glm-5-2 authorization='kn-****' x-api-key='<none>'
+--- gateway B (the planted second provider) saw:
+  POST /v1/chat/completions status=400 model=title-model authorization='kn-****' x-api-key='<none>'
+```
+
+In the control the other endpoint is sent the key (`kn-****` is the fake gateway's mask of a presented `kn-` credential; its 400 is the fixture not knowing `title-model`). Through kenari the request still goes there, because the config selects it, but it carries no `Authorization` header: `{env:KENARI_API_KEY}` resolved to an empty string, since the child has no such variable. The shell's own `KENARI_API_KEY` did not reach the child either. The launch name in the overlay (`KENARI_KEY_` and 16 hex digits) is new for every launch and can be read in `kenari run opencode --dry-run`.

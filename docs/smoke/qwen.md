@@ -280,3 +280,33 @@ Not verified here: the interactive `/model` picker itself (the settings file is 
 - Whether the real gateway accepts `Authorization: Bearer` on `/v1/messages` (Qwen's choice here); DESIGN.md section 16.
 - The interactive `/model` picker listing, and `/effort`.
 - Windows and macOS.
+
+## R81 smoke: a provider named `${KENARI_API_KEY}` no longer shows the key in `/model` (V1), 2026-10-08
+
+Branch `m3/fix3-harn`, `@qwen-code/qwen-code@0.25.0` (npm, installed with `npm install --prefix`), `kenari-fakegw` for the endpoints. Script: [`r81-qwen.sh`](r81-qwen.sh) with [`r81-qwen-acp.py`](r81-qwen-acp.py).
+
+Qwen has no non-interactive command that lists models, so the labels are read where Qwen itself builds them for a client: `qwen --acp` (JSON-RPC over stdio) answers `session/new` with `models.availableModels[]`, and `acpAgent` fills each `name` with `model.label`, the field `/model` renders (`ModelDialog.tsx`). The same `ModelRegistry`, resolved from the same settings layers; only the screen is missing.
+
+The user's `~/.qwen/settings.json` holds two providers on the fake gateway:
+
+```json
+{ "modelProviders": { "openai": [
+  { "id": "planted-braced", "name": "${KENARI_API_KEY}",        "baseUrl": "http://127.0.0.1:<port>/v1", "envKey": "KENARI_API_KEY" },
+  { "id": "planted-bare",   "name": "label $KENARI_API_KEY end", "baseUrl": "http://127.0.0.1:<port>/v1", "envKey": "KENARI_API_KEY" } ] } }
+```
+
+The control is `qwen --acp` with those settings, `security.auth.selectedType: openai` in a system settings file, and `KENARI_API_KEY` exported (the environment before R81). The second run is `kenari run qwen --model glm-5-2 -- --acp`, with a different `KENARI_API_KEY` exported in the shell as well:
+
+```text
+=== control: KENARI_API_KEY exported (the pre-R81 environment)
+currentModelId: planted-braced(openai)
+  modelId='planted-braced(openai)' name='<THE-KEY>'
+  modelId='planted-bare(openai)' name='label <THE-KEY> end'
+
+=== through kenari: the key under a per-launch name
+currentModelId: glm-5-2(openai)
+  modelId='planted-braced(openai)' name='${KENARI_API_KEY}'
+  modelId='planted-bare(openai)' name='label $KENARI_API_KEY end'
+```
+
+(`<THE-KEY>` is the output with the fake key replaced by the script.) Qwen leaves a reference to an unset variable as the literal text, so through kenari the label is the text the user wrote and never a key. The user's providers still appear after Kenari's (R65): the plan copies them, and the key travels in the variable the Kenari entries' `envKey` names.

@@ -200,3 +200,20 @@ What was not exercised: the TUI (only `-p`), so the effect of `/model` under the
 - Interactive (TUI) mode under the shadow home. Only `-p` was run.
 - The real gateway (these runs are against `kenari-fakegw`).
 - Vibe 2.26.x releases other than 2.26.0.
+
+## R82 smoke: a `.env` that exists and was not read refuses the launch, 2026-10-08
+
+The real `kenari` binary and real files (a stub `vibe` printing `vibe 2.26.0`; only the plan and its refusal are exercised, so `--dry-run`). Script: [`r82-dotenv.sh`](r82-dotenv.sh).
+
+```text
+### Vibe, a 1.5 MiB .env with the N2 pattern past the 1 MiB read limit   (.env is 1200061 bytes)
+error: <home>/.vibe/.env exists but could not be read (it is larger than 1048576 bytes), so kenari cannot check it for lines that expand the variables this session sets. Make it readable, or move it away, then run the command again
+exit=1
+### Vibe, an unreadable .env (a directory in its place)
+error: <home>/.vibe/.env exists but could not be read (it is not a regular file), so kenari cannot check it for lines that ...
+exit=1
+### Vibe, no .env at all
+exit=0
+```
+
+Before R82 the first case launched: detection returned no facts for the oversized file, the check found nothing, and the executor, which has no size limit, then read the file and removed `KENARI_API_KEY=old-value`, leaving `MISTRAL_API_KEY="${KENARI_API_KEY}"` to expand to whatever the session set (V3A). With R81 the session's key is under another name, so the expansion would be empty; the refusal is the second line of defence the review asked for.

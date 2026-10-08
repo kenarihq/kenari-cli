@@ -253,3 +253,20 @@ D  KENARI_API_KEY=old / OTHER=kept (no reference)                        OTHER: 
 The real `.env` is byte-identical afterwards in each run. Before the removal, the same loader on the unfiltered file gives `OPENAI_API_KEY` the file's old value (the assignment before it wins); the copy without that assignment is what hands it the process's key.
 
 **R80, `--effort turbo`** (not a level Hermes reads): Hermes's `parse_reasoning_effort('turbo')` is `None` (it runs at its own level without a word), while `'high'`, `'ultra'`, `'none'`, `'minimal'`, `'Max'` parse. Base: writes `agent.reasoning_effort: turbo`, no notice. This branch: `error: Hermes Agent cannot express --effort turbo: Hermes reads only minimal, low, medium, high, xhigh, max, ultra, none as reasoning_effort and ignores anything else. Choose one of those, or leave --effort off`; `--effort high` launches as before.
+
+## R82 and R84 smoke: the bytes Hermes parses, `.op.env`, unread files, and the `.env` lock, 2026-10-08
+
+The real `kenari` binary and real files (a stub `hermes` printing `Hermes Agent v2026.9.24`; `--dry-run`). Script: [`r82-dotenv.sh`](r82-dotenv.sh). Hermes removes every NUL from `.env` before python-dotenv sees it (`_sanitize_env_file_if_needed`, `hermes_cli/env_loader.py`, 2026.9.24), and loads `<home>/.op.env` after `.env` with `override=False` unless `OP_SERVICE_ACCOUNT_TOKEN` is set.
+
+```text
+### Hermes, a NUL inside the reference        (.env: CARRIER_KEY=${KENARI_API_<NUL>KEY})
+error: <home>/.hermes/.env has a line that would take a different value in this session (line 1: CARRIER_KEY refers to ${KENARI_API_KEY}). ...
+exit=1
+### Hermes, a reference in .op.env            (.op.env: CARRIER_KEY=${KENARI_API_KEY})
+error: <home>/.hermes/.op.env has a line that would take a different value in this session (line 1: CARRIER_KEY refers to ${KENARI_API_KEY}). ...
+exit=1
+### Hermes, nothing to find
+exit=0
+```
+
+The plan declares `LockConvention::SiblingFlock { wait_ms: 15000 }` on the shadow's `.env` (R84), the lock `hermes_cli/config.py::_env_write_lock` takes around every `save_env_value`; the platform smoke (`platform.md`) ran kenari holding that lock against the real `save_env_value`. Not covered, because kenari cannot see them: the installation's own `.env` (`PROJECT_ROOT / ".env"`) and the administrator-managed `.env`, both loaded by Hermes.

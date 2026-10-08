@@ -23,6 +23,16 @@ the gateway accepted it).
 | OpenCode | [opencode.md](opencode.md) | npm `opencode-ai` 1.18.35 |
 | Kilo CLI | [kilo.md](kilo.md) | npm `@kilocode/cli` 7.8.3 |
 
+## Scripts of the second verification round (R81, R82)
+
+| Script | What it shows |
+|---|---|
+| [`r81-opencode.sh`](r81-opencode.sh) | a project `opencode.json` with a second provider on `{env:KENARI_API_KEY}` and `agent.title.model` selecting it gets no key (control: the old name does) |
+| [`r81-qwen.sh`](r81-qwen.sh), [`r81-qwen-acp.py`](r81-qwen-acp.py) | a provider named `${KENARI_API_KEY}` is a literal label in Qwen's model list, never the key (control: the old name shows the key) |
+| [`r82-dotenv.sh`](r82-dotenv.sh) | an oversized, non-regular, NUL-split or `.op.env` dotenv refuses a Vibe or Hermes launch |
+
+They need the harness installed with `npm install --prefix $P/...` and a `kenari-fakegw` copied to a unique name (`FAKEGW`), and clean up the gateways they start.
+
 ## Rules the installs follow
 
 Nothing is installed globally and nothing is written outside a prefix. `P` is that prefix
