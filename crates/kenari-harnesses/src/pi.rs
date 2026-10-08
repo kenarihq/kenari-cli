@@ -52,9 +52,9 @@ use kenari_plan::{
 
 use crate::common::{guard_passthrough, notice, program, unexpressed_effort, Guard};
 use crate::gwmodel::{
-    base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort,
-    inert_for, left_out_notice, no_model_notice, probe_home, real_home, reasons, router_url,
-    select, takes_images, tool_notice, Picked, CHAT_FIRST, PROVIDER,
+    base_url, can_turn_off, detect_binary, effort_use, efforts, guide_model, has_effort, inert_for,
+    left_out_notice, no_model_notice, probe_home, real_home, reasons, router_url, select,
+    takes_images, tool_notice, Picked, CHAT_FIRST, PROVIDER,
 };
 
 /// Pi treats a lock on `auth.json` nobody has touched for this long as dead (the async
@@ -297,7 +297,7 @@ impl Harness for Pi {
                 "Create an API key under API Keys in the Kenari dashboard and export it in the shell that runs Pi: export KENARI_API_KEY=kn-...  The \"$KENARI_API_KEY\" in models.json is read from the environment, so the key is never written to disk.".into(),
                 format!("Start Pi with: pi --provider kenari --model {model}. /model lists the others, and a reply to a short prompt means the connection works."),
                 "Pi uses a credential saved with /login for a provider before the apiKey in models.json. If you once saved a login named kenari and have since changed your key, the old one still wins: use /logout and pick kenari, or delete the \"kenari\" entry from auth.json in the agent directory.".into(),
-                "`kenari pi` does all of this per session without editing models.json: it gives Pi a temporary agent directory that links your own files, carries a generated models.json, listing the live catalog with each model's capabilities, and hides a stored kenari login from Pi for the session.".into(),
+                "`kenari pi` does all of this per session without editing models.json: it gives Pi a temporary agent directory that links your own files, carries a generated models.json, listing the live catalog with each model's capabilities, and hides a stored kenari login from Pi for the session. The models point at a local router that holds your key; Pi gets a stand-in credential made for that run and never the key itself.".into(),
             ],
             links: vec![
                 (

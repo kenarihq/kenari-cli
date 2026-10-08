@@ -147,7 +147,9 @@ fn droid_starts_with_a_private_settings_file_that_names_the_stand_in_by_referenc
     assert!(glm["baseUrl"].as_str().unwrap().ends_with("/v1"));
     // Every model is pointed at the router, and the router (not the file) adds the
     // attribution header.
-    assert!(models.iter().all(|m| is_router(m["baseUrl"].as_str().unwrap())));
+    assert!(models
+        .iter()
+        .all(|m| is_router(m["baseUrl"].as_str().unwrap())));
     assert!(models.iter().all(|m| m.get("extraHeaders").is_none()));
     lacks(&report, "kn-testkey");
     assert!(!section(&report, "settings").contains("kn-"));
@@ -481,7 +483,10 @@ fn hermes_finds_a_dotenv_without_the_stale_key_and_selectors_and_the_real_one_is
         .filter_map(|l| l.trim().strip_prefix("api:"))
         .map(str::trim)
         .collect();
-    assert!(!api.is_empty() && api.iter().all(|u| is_router(u)), "{config}");
+    assert!(
+        !api.is_empty() && api.iter().all(|u| is_router(u)),
+        "{config}"
+    );
     assert_eq!(
         std::fs::read_to_string(hermes.join(".env")).unwrap(),
         dotenv,

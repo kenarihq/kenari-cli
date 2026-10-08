@@ -361,10 +361,7 @@ impl Harness for Qwen {
         // address then wins over ours (R65). Both are set.
         let mut model = Map::new();
         model.insert("name".into(), json!(default.id));
-        model.insert(
-            "baseUrl".into(),
-            json!(router_url(default_protocol)),
-        );
+        model.insert("baseUrl".into(), json!(router_url(default_protocol)));
         // `model.reasoningEffort` (what `/effort` saves) is applied after the entry's own
         // effort and replaces it, so an explicit pin has to replace it too.
         if let Some(level) = applied_pin.as_deref() {

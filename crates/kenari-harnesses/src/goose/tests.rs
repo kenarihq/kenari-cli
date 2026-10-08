@@ -599,7 +599,13 @@ fn on_windows_the_whole_goose_directory_moves_and_the_agents_directory_is_said_t
 #[test]
 fn the_openai_engine_gets_the_router_and_its_own_path_the_anthropic_engine_the_root() {
     let m = spec(json!({"id": "m"}));
-    let chat = render_provider("kenari", "Kenari", Protocol::OpenAiChat, &[&m], TEST_KEY_ENV);
+    let chat = render_provider(
+        "kenari",
+        "Kenari",
+        Protocol::OpenAiChat,
+        &[&m],
+        TEST_KEY_ENV,
+    );
     assert_eq!(chat["engine"], "openai");
     // A `base_path` replaces the path of the URL, so the URL is the router's origin; the
     // path is the default Chat path made not-the-default, which keeps Goose from choosing
@@ -632,7 +638,9 @@ fn a_local_gateway_is_the_routers_and_no_provider_file_names_it() {
     let mut w = with_model("live", "glm-5-2");
     w.gateway = kenari_core::endpoint::Gateway::parse("http://127.0.0.1:8123", true).unwrap();
     let plan = launch(&w, &[]);
-    assert!(!serde_json::to_string(&plan.shadows).unwrap().contains("8123"));
+    assert!(!serde_json::to_string(&plan.shadows)
+        .unwrap()
+        .contains("8123"));
     assert_eq!(
         plan.router.as_ref().unwrap().kenari_base,
         "http://127.0.0.1:8123"
@@ -643,7 +651,13 @@ fn a_local_gateway_is_the_routers_and_no_provider_file_names_it() {
 fn the_provider_names_the_credential_by_reference_and_lists_exactly_its_models() {
     let a = spec(json!({"id": "a"}));
     let b = spec(json!({"id": "b"}));
-    let v = render_provider("kenari", "Kenari", Protocol::OpenAiChat, &[&a, &b], TEST_KEY_ENV);
+    let v = render_provider(
+        "kenari",
+        "Kenari",
+        Protocol::OpenAiChat,
+        &[&a, &b],
+        TEST_KEY_ENV,
+    );
     assert_eq!(v["name"], "kenari");
     assert_eq!(v["display_name"], "Kenari");
     assert_eq!(v["api_key_env"], TEST_KEY_ENV);

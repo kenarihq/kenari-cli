@@ -377,9 +377,18 @@ fn every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir() {
             .assert()
             .success();
         let text = fs::read_to_string(&report).unwrap_or_else(|e| panic!("{id}: no report: {e}"));
-        assert!(text.contains("=== end"), "{id}: the probe did not finish:\n{text}");
-        assert!(!text.contains(KEY), "{id}: the key reached the harness:\n{text}");
-        assert!(!text.contains("KENARI_API_KEY"), "{id}: the legacy name reached it:\n{text}");
+        assert!(
+            text.contains("=== end"),
+            "{id}: the probe did not finish:\n{text}"
+        );
+        assert!(
+            !text.contains(KEY),
+            "{id}: the key reached the harness:\n{text}"
+        );
+        assert!(
+            !text.contains("KENARI_API_KEY"),
+            "{id}: the legacy name reached it:\n{text}"
+        );
         let hits: Vec<&str> = text
             .split("=== run dir files holding the key\n")
             .nth(1)
@@ -387,7 +396,10 @@ fn every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir() {
             .unwrap_or("")
             .lines()
             .collect();
-        assert!(hits.is_empty(), "{id}: files under the run dir hold the key: {hits:?}");
+        assert!(
+            hits.is_empty(),
+            "{id}: files under the run dir hold the key: {hits:?}"
+        );
         // The harness can read the stand-in: in its environment, or in a file kenari wrote.
         assert!(
             text.contains(kenari_core::endpoint::STAND_IN_PREFIX),

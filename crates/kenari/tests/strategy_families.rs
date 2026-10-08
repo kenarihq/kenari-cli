@@ -263,15 +263,25 @@ fn flags_family_the_arguments_and_the_files_they_name_reach_the_child() {
     // The env file is where the placeholders became the stand-in and the router's address,
     // in a file only the user reads; the key is in none of it.
     let env_file = report["env_file"]["contents"].as_str().unwrap();
-    let stand_in = report["env"]["OPENAI_API_KEY"].as_str().unwrap().to_string();
+    let stand_in = report["env"]["OPENAI_API_KEY"]
+        .as_str()
+        .unwrap()
+        .to_string();
     contains(env_file, &format!("OPENAI_API_KEY={stand_in}"));
     contains(env_file, &format!("AIDER_OPENAI_API_KEY={stand_in}"));
     lacks(env_file, KEY);
     lacks(report["metadata_file"]["contents"].as_str().unwrap(), "kn-");
     assert_stand_in(&report["env"]["OPENAI_API_KEY"]);
     assert_stand_in(&report["env"]["AIDER_OPENAI_API_KEY"]);
-    assert_eq!(report["env"]["OPENAI_API_KEY"], report["env"]["AIDER_OPENAI_API_KEY"]);
-    assert_router_url(&rig, report["env"]["OPENAI_API_BASE"].as_str().unwrap(), "/v1");
+    assert_eq!(
+        report["env"]["OPENAI_API_KEY"],
+        report["env"]["AIDER_OPENAI_API_KEY"]
+    );
+    assert_router_url(
+        &rig,
+        report["env"]["OPENAI_API_BASE"].as_str().unwrap(),
+        "/v1",
+    );
     assert!(report["env"].get("KENARI_API_KEY").is_none());
     assert_eq!(response_status(&report), 200);
     assert_request(&rig, "aider/0.86.2");

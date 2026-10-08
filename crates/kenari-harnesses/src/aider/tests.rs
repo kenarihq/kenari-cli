@@ -535,7 +535,9 @@ fn the_stand_in_placeholder_is_only_in_the_env_file_and_the_key_is_nowhere() {
         assert_eq!(file.key_slots, 0, "{}", file.name);
     }
     assert_eq!(
-        temp(&plan, "aider-env").matches(STAND_IN_PLACEHOLDER).count(),
+        temp(&plan, "aider-env")
+            .matches(STAND_IN_PLACEHOLDER)
+            .count(),
         2
     );
     let text = serde_json::to_string(&plan).unwrap();

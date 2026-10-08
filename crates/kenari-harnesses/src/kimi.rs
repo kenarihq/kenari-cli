@@ -305,7 +305,7 @@ impl Harness for Kimi {
                 format!(
                     "Or import every Kenari model at once from the registry: kimi provider add {REGISTRY_URL}. That writes a [providers.kenari] table with api_key = \"\" and a kenari/<id> alias for each model. The registry names KENARI_API_KEY, but Kimi never binds it automatically, so replace api_key = \"\" with api_key_env = \"KENARI_API_KEY\" yourself, then pick a model with -m or /model."
                 ),
-                "`kenari kimi` does this per session without editing config.toml: it gives Kimi a temporary data directory that links your own files and carries a generated config.toml with the live catalog.".into(),
+                "`kenari kimi` does this per session without editing config.toml: it gives Kimi a temporary data directory that links your own files and carries a generated config.toml with the live catalog, pointed at a local router that holds your key: Kimi gets a stand-in credential made for that run and never the key itself.".into(),
             ],
             links: vec![
                 ("Kimi Code providers".into(), META.provider_docs.to_string()),

@@ -295,8 +295,7 @@ fn the_display_name_is_prefixed_and_falls_back_to_the_id() {
     let named = spec(json!({"id": "m", "name": "Model M"}));
     let bare = spec(json!({"id": "m"}));
     let name = |s: &ModelSpec| {
-        render_custom_model(s, Protocol::OpenAiChat, TEST_KEY_ENV)["displayName"]
-            .clone()
+        render_custom_model(s, Protocol::OpenAiChat, TEST_KEY_ENV)["displayName"].clone()
     };
     assert_eq!(name(&named), "Kenari Model M");
     assert_eq!(name(&bare), "Kenari m");

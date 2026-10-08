@@ -65,8 +65,8 @@ use kenari_plan::{
 
 use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
 use crate::gwmodel::{
-    base_url, detect_binary, effort_use, guide_model, left_out_notice, native_pdf, pretty,
-    reasons, required_model, router_url, select, url_style, vision,
+    base_url, detect_binary, effort_use, guide_model, left_out_notice, native_pdf, pretty, reasons,
+    required_model, router_url, select, url_style, vision,
 };
 
 pub struct Aider;

@@ -279,7 +279,10 @@ fn the_stand_in_is_in_the_environment_by_name_and_nowhere_else() {
             .collect();
         assert_eq!(keys, [crate::testkit::TEST_KEY_ENV], "{id}");
         // The Kenari key is not in the plan in any form (R90).
-        assert!(plan.env_set.iter().all(|(_, v)| *v != EnvValue::Key), "{id}");
+        assert!(
+            plan.env_set.iter().all(|(_, v)| *v != EnvValue::Key),
+            "{id}"
+        );
         let text = serde_json::to_string(&plan).unwrap();
         assert!(!text.contains(secret), "{id}");
         assert_eq!(

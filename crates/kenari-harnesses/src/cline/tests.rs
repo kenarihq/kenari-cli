@@ -248,7 +248,10 @@ fn the_gateway_is_the_routers_and_the_file_names_only_the_router() {
     let plan = launch(&w, &[]);
     assert_eq!(provider(&plan)["baseUrl"], "{{kenari:router-url}}/v1");
     assert!(!settings_text(&plan).contains("127.0.0.1:9"));
-    assert_eq!(plan.router.as_ref().unwrap().kenari_base, "http://127.0.0.1:9");
+    assert_eq!(
+        plan.router.as_ref().unwrap().kenari_base,
+        "http://127.0.0.1:9"
+    );
 }
 
 #[test]
@@ -496,9 +499,7 @@ fn a_zero_limit_is_not_written_because_cline_discards_the_whole_file_for_it() {
 fn render(name: &str, id: &str) -> Value {
     let models = catalog(name);
     let spec = models.iter().find(|m| m.id == id).unwrap();
-    render_settings(spec, None, 0)["providers"]["kenari"]
-        ["settings"]
-        .clone()
+    render_settings(spec, None, 0)["providers"]["kenari"]["settings"].clone()
 }
 
 #[test]
@@ -573,11 +574,8 @@ fn only_capability_names_cline_knows_are_written_on_every_catalog() {
 #[test]
 fn the_timestamp_is_the_contexts_clock() {
     let models = catalog("sparse");
-    let at = |now| {
-        render_settings(&models[0], None, now)["providers"]
-            ["kenari"]["updatedAt"]
-            .clone()
-    };
+    let at =
+        |now| render_settings(&models[0], None, now)["providers"]["kenari"]["updatedAt"].clone();
     assert_eq!(at(0), "1970-01-01T00:00:00.000Z");
     assert_eq!(at(1_790_900_000), "2026-10-02T00:13:20.000Z");
 }

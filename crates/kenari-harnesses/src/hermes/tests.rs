@@ -549,7 +549,10 @@ fn the_gateway_is_the_routers_and_the_config_names_only_the_router() {
         "{{kenari:router-url}}/v1"
     );
     assert!(!doc.to_string().contains("127.0.0.1:9"));
-    assert_eq!(plan.router.as_ref().unwrap().kenari_base, "http://127.0.0.1:9");
+    assert_eq!(
+        plan.router.as_ref().unwrap().kenari_base,
+        "http://127.0.0.1:9"
+    );
 }
 
 #[test]

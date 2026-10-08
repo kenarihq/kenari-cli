@@ -410,10 +410,7 @@ fn chat_models_go_to_an_openai_compat_provider_at_v1_and_claude_to_a_messages_on
     assert_eq!(providers.len(), 2);
     let chat = providers.iter().find(|l| l[2] == "kenari").unwrap();
     assert_eq!(flag(chat, "--type"), Some("openai-compat"));
-    assert_eq!(
-        flag(chat, "--base-url"),
-        Some("{{kenari:router-url}}/v1")
-    );
+    assert_eq!(flag(chat, "--base-url"), Some("{{kenari:router-url}}/v1"));
     assert_eq!(flag(chat, "--discover-models"), Some("false"));
     let messages = providers
         .iter()
@@ -421,10 +418,7 @@ fn chat_models_go_to_an_openai_compat_provider_at_v1_and_claude_to_a_messages_on
         .unwrap();
     assert_eq!(flag(messages, "--type"), Some("anthropic"));
     // The Anthropic client adds /v1/messages itself: a /v1 here is a 405 (docs, smoke).
-    assert_eq!(
-        flag(messages, "--base-url"),
-        Some("{{kenari:router-url}}")
-    );
+    assert_eq!(flag(messages, "--base-url"), Some("{{kenari:router-url}}"));
     let models = model_lines(&rc(&plan));
     assert_eq!(models.len(), 2);
     assert_eq!(models[0][2], "kenari/agnes-2-0-flash:free");

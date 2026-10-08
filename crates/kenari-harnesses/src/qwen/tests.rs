@@ -658,7 +658,11 @@ fn a_hand_written_entry_at_the_gateway_is_dropped_next_to_ours_at_the_router() {
         {"id": "a", "baseUrl": "http://127.0.0.1:8123/v1", "envKey": "KENARI_API_KEY"},
         {"id": "a", "baseUrl": "https://elsewhere.test/v1", "envKey": "E"},
     ]});
-    merge_user_providers(&mut ours, theirs.as_object().unwrap(), "http://127.0.0.1:8123");
+    merge_user_providers(
+        &mut ours,
+        theirs.as_object().unwrap(),
+        "http://127.0.0.1:8123",
+    );
     let kept: Vec<Option<String>> = ours["openai"]
         .as_array()
         .unwrap()

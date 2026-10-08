@@ -299,7 +299,10 @@ fn check_plan(id: &str, catalog_name: &str, plan: &LaunchPlan) {
     // child only through the variables named for this harness (and, for two, a file the
     // executor fills in), each once, and never through argv.
     assert!(
-        !plan.env_set.iter().any(|(_, value)| *value == EnvValue::Key),
+        !plan
+            .env_set
+            .iter()
+            .any(|(_, value)| *value == EnvValue::Key),
         "{at}: a variable is set to the Kenari key"
     );
     if !is_router_harness(id) {
@@ -356,7 +359,9 @@ fn check_plan(id: &str, catalog_name: &str, plan: &LaunchPlan) {
     // placeholder is the executor's to fill, and only where documented.
     let shadow = serde_json::to_string(&plan.shadows).unwrap();
     assert!(
-        !serde_json::to_string(plan).unwrap().contains(KEY_PLACEHOLDER),
+        !serde_json::to_string(plan)
+            .unwrap()
+            .contains(KEY_PLACEHOLDER),
         "{at}: the key placeholder is in the plan"
     );
     assert!(
