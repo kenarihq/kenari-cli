@@ -7,7 +7,8 @@
 #![cfg(unix)]
 
 use kenari_plan::{
-    CallerAuth, Edit, Format, Notice, RouterSpec, KEY_PLACEHOLDER, STAND_IN_PLACEHOLDER,
+    CallerAuth, Edit, Format, Notice, RouterSpec, KEY_PLACEHOLDER, ROUTER_URL_PLACEHOLDER,
+    STAND_IN_PLACEHOLDER,
 };
 use serde_json::json;
 
@@ -304,6 +305,132 @@ fn a_stand_in_reaches_every_variable_part_and_file_that_names_it() {
     result.unwrap();
     let again = fs::read_to_string(&out).unwrap();
     assert_ne!(again.lines().next().unwrap(), stand_in);
+}
+
+// ---- the router's address, known only once the router is up ----
+
+#[test]
+fn the_router_address_reaches_every_text_the_plan_writes_and_no_text_of_the_user() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("seen");
+    let url = ROUTER_URL_PLACEHOLDER;
+    let mut plan = routed(
+        sh(&format!(
+            "printf '%s\\n' \"$LIT\" \"$CAT\" \"$0\" \"$(cat \"$CFG\")\" \"$(cat \"$HOME_DIR/owned.json\")\" \"$(cat \"$HOME_DIR/merged.json\")\" \"$(cat \"$HOME_DIR/rc\")\" \"$S\" > {}",
+            out.display()
+        ))
+        .env_lit("LIT", format!("{url}/v1"))
+        .env(
+            "CAT",
+            EnvValue::Concat(vec![
+                Part::Lit(format!("{url}/a")),
+                Part::Lit("|".into()),
+                Part::RouterUrl { suffix: "/b" },
+            ]),
+        )
+        .env("S", EnvValue::StandIn)
+        .env("CFG", EnvValue::TempPath(TempId("cfg")))
+        .env("HOME_DIR", EnvValue::ShadowPath(ShadowId("home")))
+        .temp(
+            TempId("cfg"),
+            "settings.json",
+            format!("{{\"baseUrl\":\"{url}/v1\"}}"),
+            0,
+        ),
+    );
+    // `$0` is the first argument after the script: a literal argument holds the address too.
+    plan.args.push(Arg::Lit(format!("{url}/arg")));
+    let real = sb.path("real-home");
+    fs::create_dir(&real).unwrap();
+    fs::write(
+        real.join("merged.json"),
+        format!("{{\"theirs\":\"{url}\"}}"),
+    )
+    .unwrap();
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
+        real,
+        files: vec![
+            ShadowFile {
+                rel: "owned.json".into(),
+                content: ShadowContent::Replace {
+                    contents: format!("base={url}/v1;"),
+                    key_slots: 0,
+                },
+            },
+            ShadowFile {
+                rel: "merged.json".into(),
+                content: ShadowContent::Merge {
+                    format: Format::Json,
+                    edits: vec![
+                        Edit::Set {
+                            pointer: "/provider/baseUrl".into(),
+                            value: json!(format!("{url}/v1")),
+                        },
+                        Edit::Merge {
+                            pointer: "/nested".into(),
+                            value: json!({ "list": [format!("{url}/x")], "n": 1 }),
+                        },
+                    ],
+                },
+            },
+            ShadowFile {
+                rel: "rc".into(),
+                content: ShadowContent::ShellAppend {
+                    append: format!("export BASE={url}/rc"),
+                },
+            },
+        ],
+    });
+    let (result, diag) = sb.run_as_is(plan, Some(KEY));
+    assert_eq!(result.unwrap_or_else(|e| panic!("{e}\n{diag}")), 0);
+    let base = last_router_url();
+    let text = fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], format!("{base}/v1"), "an env literal");
+    assert_eq!(lines[1], format!("{base}/a|{base}/b"), "a composite value");
+    assert_eq!(lines[2], format!("{base}/arg"), "an argument literal");
+    assert_eq!(
+        lines[3],
+        format!("{{\"baseUrl\":\"{base}/v1\"}}"),
+        "a temp file"
+    );
+    assert_eq!(
+        lines[4],
+        format!("base={base}/v1;"),
+        "a replaced shadow file"
+    );
+    let rest = lines[5..].join("\n");
+    assert!(
+        rest.contains(&format!("\"baseUrl\": \"{base}/v1\"")),
+        "a set edit: {rest}"
+    );
+    assert!(
+        rest.contains(&format!("{base}/x")),
+        "a merge edit, inside an array: {rest}"
+    );
+    assert!(
+        rest.contains(&format!("export BASE={base}/rc")),
+        "a shell append: {rest}"
+    );
+    // The user's own text keeps whatever it said.
+    assert!(rest.contains(&format!("\"theirs\": \"{url}\"")), "{rest}");
+    assert!(!rest.contains(&format!("\"theirs\": \"{base}")), "{rest}");
+    assert!(!text.contains(KEY));
+}
+
+#[test]
+fn the_router_is_up_before_any_file_is_written_so_a_failing_router_leaves_no_run_dir() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let mut plan = routed(sh(&format!("touch {}", marker.display())).env("S", EnvValue::StandIn));
+    plan.router.as_mut().unwrap().kenari_base = "not a url".into();
+    let (result, _) = sb.run_as_is(plan, Some(KEY));
+    assert!(result.is_err());
+    assert!(!marker.exists());
+    assert!(!sb.runtime.exists(), "{:?}", sb.leftovers());
 }
 
 // ---- R67 for the stand-in ----

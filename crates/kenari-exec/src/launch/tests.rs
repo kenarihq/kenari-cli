@@ -935,7 +935,10 @@ fn a_toml_path_escapes_backslashes_and_quotes() {
         router: None,
         temp_paths: &BTreeMap::from([("p", PathBuf::from("C:\\Users\\a \"b\"\\m.json"))]),
         shadows: BTreeMap::new(),
-        stand_in: "kenari-router-x",
+        fill: &Fill {
+            stand_in: "kenari-router-x",
+            router_url: None,
+        },
     };
     let toml = resolver.concat(&[Part::TempPathToml(TempId("p"))]).unwrap();
     assert_eq!(toml, "C:\\\\Users\\\\a \\\"b\\\"\\\\m.json");
@@ -1286,7 +1289,13 @@ fn launch_runs_under_paths_runtime_with_the_process_environment() {
     .env("F", EnvValue::TempPath(TempId("f")))
     .temp(TempId("f"), "f", "", 0);
     assert_eq!(
-        launch(&plan, None, &paths, &RouterInputs::default()).unwrap(),
+        launch(
+            &with_inert_router(plan),
+            None,
+            &paths,
+            &RouterInputs::default()
+        )
+        .unwrap(),
         4
     );
     let used = fs::read_to_string(&out).unwrap();

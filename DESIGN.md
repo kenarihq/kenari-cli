@@ -175,6 +175,8 @@ Users will keep typing `opencode`, not `kenari opencode`. Two optional ways to g
 - `kenari env --harness opencode` prints the exports, for `.envrc`, direnv or shell rc files. This is enough for the many Env-strategy harnesses.
 - `kenari shim install opencode` puts `~/.kenari/bin/opencode` (a tiny relaunch stub) ahead of the real binary on PATH. `kenari shim remove` undoes it. Only offered for harnesses whose launch plan is pure Env/Flags/Overlay.
 
+A plain invocation has no kenari process around it, so it has no router and no stand-in (R90). `kenari env`, shims and every persistent install (ranks 6 to 10, the IDE targets) hand the tool a **per-tool child key** instead (`/v1/account/keys`, M0): a key labelled for that tool and host, scoped to it and revocable on its own, so a key that a repository's files make a tool disclose exposes one tool's access and nothing else. Only a per-run launch (`kenari <harness>`, `kenari run`) has the stronger property, that no key of any kind enters the tool (§5.5, §8).
+
 ### 5.3 Overlay rules
 
 An overlay file is generated into a per-process runtime dir (`$XDG_RUNTIME_DIR/kenari/<pid>-<rand>/`, mode 0700, file mode 0600). It is deleted on exit, and stale ones are swept on the next start. Overlays merge on top of user config, so the user's MCP servers, permissions and themes keep working. This is why Overlay outranks ShadowHome.
@@ -202,15 +204,22 @@ Some harnesses can only be redirected by moving their whole config or home dir. 
 
 This is a single primitive with tests for each OS. If a harness misbehaves under it (for example, it rejects symlinked dirs), its module can mark ShadowHome unsafe for that version range and fall back to an isolated home, which hides user state, with a warning.
 
-### 5.5 Router as an add-on
+### 5.5 The router of a per-run launch
 
-The router stays a dedicated primitive, used for:
+Every per-run launch has a router (R90). It runs in-process on a tokio task, bound to `127.0.0.1` on a port the OS picks (never `localhost`, never `0.0.0.0`), and it is the only thing that ever holds the Kenari key during a run. The harness is pointed at the router and holds a **stand-in**: a credential made for this launch (`kenari-router-` and 48 hex characters, never `kn-` shaped), valid only against this router on the loopback interface, gone when the session ends. A disclosed stand-in is worth nothing anywhere else. The executor refuses a launch plan that would hand the key to the harness (`EnvValue::Key`, the key placeholder anywhere, `key_slots > 0`) or that has no router: it is a kenari bug, reported with the harness's name before the run directory exists. `KEY_PLACEHOLDER` and `key_slots` remain for install plans (M4 persistent targets with child keys).
+
+Callers are told apart by `RouterSpec::caller_auth`:
+
+- `CallerAuth::StandIn`, the mode of every third-party harness (gateway mode: `native_base: None`, the `passthrough` hooks). A request is forwarded only when `Authorization: Bearer` (the scheme in any case), `x-api-key`, `api-key` or `x-goog-api-key` carries exactly the stand-in, compared in constant time before the body is read. Anything else is a 401 `{"error":{"message":...}}`, nothing is forwarded, and neither the response nor the trace says anything about the value presented. Every credential header is then dropped and the key is attached as `Authorization: Bearer <key>`. The path and the query go to the gateway as received (Goose's `base_path` ending in `?` works, Hermes's discovery probes get the gateway's 404): there is no path allowlist, because authentication is the stand-in.
+- `CallerAuth::Capability`: `X-Kenari-Capability: <token>` (Claude Code). `CallerAuth::None`: any local process (Codex, Grok, whose native credentials stay with them).
+
+A module builds its plan with `LaunchCx::router_spec()` (`RouterSpec::gateway(gateway origin, cx.trace)`) and points each endpoint at `EnvValue::router_url(protocol, style)` or `Part::router_url(protocol, style)`: the suffix is the part of `Gateway::base_url(protocol, style)` after the origin (Root: none, V1: `/v1`, Full: the whole endpoint path). The credential is `EnvValue::StandIn`, `Part::StandIn` in a composite value, or `STAND_IN_PLACEHOLDER` in a text the plan writes; one stand-in per launch, shared by all of them. The router's port exists only once the router is up (it is started first), so a file that must hold its address carries `ROUTER_URL_PLACEHOLDER` plus the suffix (`router_url_placeholder(protocol, style)`). Both placeholders are filled in every text the plan writes itself (temp files, `ShadowContent::Replace` files, the string values of merge edits, shell lines, environment and argument literals, the literal parts of composite values) and never in the user's own file that a merge starts from (the R72 rule). The stand-in is refused on a command line like the key (R67); the router address is not secret and is allowed there.
+
+The router also serves what it always did:
 
 - **Mixed routing:** Claude Code, Codex and Grok, where some slots stay native.
 - **Catalog rewriting:** for a harness that discovers from `/models` and reads more than `id`, the router can serve an enriched list.
-- **Attribution and tracing:** adding `X-Kenari-Client`, and `kenari trace <h>`, which writes a local, redacted log of requests and responses the user can attach to a support ticket. This covers the fact that image routes have no per-account traces on the server.
-
-In Rust it runs in-process on a tokio task. The forked Node child goes away along with its IPC protocol.
+- **Attribution and tracing:** adding `X-Kenari-Client` when the request does not already carry one (a harness's own, more specific value is kept), and `kenari trace <h>`, which writes a local, redacted log of requests and responses the user can attach to a support ticket. Since every launch has a router, tracing is `RouterSpec::trace` on the plan that already has one. This covers the fact that image routes have no per-account traces on the server.
 
 ### 5.6 Persistent edits
 
@@ -386,7 +395,9 @@ kenari completions <shell>
 | Never argv or URLs | The key is never passed as a command-line argument or inside a URL, including to a harness's own setup command (`Op::Run`) or its undo, or to a deep link. Where a harness's CLI only accepts the key as a flag, kenari uses PatchedFile instead. |
 | Manifest and backups | The manifest records `KEY_PLACEHOLDER`, never the key. Backups of key-bearing files are tracked as secret copies and purged by `remove` and `logout`. |
 | Per-harness keys (needs server work) | `setup` asks Kenari to mint a key labelled `kenari-cli · <harness> · <host>`. That gives per-harness usage and revocation, and a leaked plain-text copy only exposes one key. This needs an endpoint scoped to the CLI's OAuth grant. |
-| Router stand-ins | Kept as they are: random stand-in credentials for tools that insist on their own key, swapped by the router, never equal to the Kenari key. |
+| Per-run launches (R90) | No harness process receives the key: not in its environment, argv, a temp file, a shadow file or anything it can read. It holds the launch's stand-in and talks to the in-process router on `127.0.0.1`, which attaches the key when it forwards (§5.5). A repository file that makes a tool disclose its whole environment (OpenCode's `{file:/proc/self/environ}`, Aider's dotenv interpolation into a log path) can leak the stand-in and the router's local URL, neither of which is a credential anywhere else. The executor enforces it: a launch plan with the key in any form, or without a router, is refused. |
+| Plain invocations and persistent installs (R90) | `kenari env`, shims and the IDE and persistent targets cannot have a router. They use per-tool child keys (`/v1/account/keys`), so a disclosed key is scoped to one tool and revocable on its own. |
+| Router stand-ins | Random per-launch stand-in credentials, swapped by the router, never equal to the Kenari key and never `kn-` shaped. Under `CallerAuth::StandIn` the router refuses any caller that does not present exactly this launch's stand-in. |
 
 ---
 

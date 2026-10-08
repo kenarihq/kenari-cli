@@ -117,7 +117,7 @@ expression: "launch(&w, &[\"exec\", \"hi\"])"
         }
       }
     },
-    "capability_token": false,
+    "caller_auth": "none",
     "trace": false
   },
   "notices": []

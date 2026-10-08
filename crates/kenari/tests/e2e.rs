@@ -112,10 +112,15 @@ fn an_ambient_kenari_key_reaches_neither_the_probe_commands_nor_the_session() {
     configure_claude(&rig, &[], &[]);
     let path = rig.home.scenario_file(&json!({ "requests": [] }));
     let probes = rig.home.path().join("probes.jsonl");
+    // R90: the key is looked for in the run directory and in the session's own process
+    // image too. The file holds the key; the session is only told where it is.
+    let needle = rig.home.path().join("needle");
+    std::fs::write(&needle, KEY).unwrap();
     rig.home
         .kenari_with_path(&rig.bin, &["claude"])
         .env("KENARI_API_KEY", KEY)
         .env("MY_COPY_OF_THE_KEY", KEY)
+        .env("FAKE_HARNESS_NEEDLE_FILE", needle)
         .env("FAKE_HARNESS_SCENARIO", path)
         .env("FAKE_HARNESS_REPORT", rig.home.report_file())
         .env("FAKE_HARNESS_PROBE_REPORT", &probes)
@@ -130,6 +135,10 @@ fn an_ambient_kenari_key_reaches_neither_the_probe_commands_nor_the_session() {
         "session env: {env:?}"
     );
     assert!(!session.to_string().contains(KEY), "{session}");
+    let boundary = &session["boundary"];
+    assert_eq!(boundary["run_dir_hits"], json!([]), "{boundary}");
+    assert_eq!(boundary["environ_hit"], json!(false), "{boundary}");
+    assert_eq!(boundary["cmdline_hit"], json!(false), "{boundary}");
 
     let text = std::fs::read_to_string(&probes).expect("detection ran `claude --version`");
     assert!(!text.is_empty());

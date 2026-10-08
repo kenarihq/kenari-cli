@@ -266,3 +266,19 @@ fn the_key_stand_in_and_paths_resolve_into_the_env() {
     );
     assert!(lines[4].ends_with("/shadow-home"), "{}", lines[4]);
 }
+
+#[test]
+fn a_plan_that_writes_the_router_address_without_declaring_a_router_is_refused() {
+    let sb = Sandbox::new();
+    let text = format!("{}/v1", kenari_plan::ROUTER_URL_PLACEHOLDER);
+    for plan in [
+        sh("exit 0").env_lit("U", text.clone()),
+        sh("exit 0").arg(text.clone()),
+        sh("exit 0").temp(TempId("c"), "c", text.clone(), 0),
+    ] {
+        let (result, _) = sb.run_legacy(plan, None);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("does not declare a router"), "{err}");
+    }
+    assert!(!sb.runtime.exists());
+}

@@ -84,7 +84,7 @@ expression: "launch(&w, &[\"-p\", \"hi\"])"
         }
       }
     },
-    "capability_token": true,
+    "caller_auth": "capability",
     "trace": false
   },
   "notices": []

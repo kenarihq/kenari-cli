@@ -137,13 +137,34 @@ pub struct TempFile {
 }
 
 /// Where a launch plan wants the launch's stand-in credential inside a text it writes
-/// whole (a temp file, a [`ShadowContent::Replace`] file): a format that cannot reference
-/// an environment variable (Cline's provider settings) carries the stand-in literally.
-/// The executor substitutes it, once per launch, with the same value every
-/// [`EnvValue::StandIn`] gets. It is filled in nowhere else (not in a user's merged file,
-/// not on a command line), and an occurrence copied in from a user's or a project's file
-/// can only ever become the stand-in, which is no credential anywhere else.
+/// (a temp file, a [`ShadowContent::Replace`] file, the value of a shadow edit, an
+/// environment literal): a format that cannot reference an environment variable (Cline's
+/// provider settings) carries the stand-in literally. The executor substitutes it, once
+/// per launch, with the same value every [`EnvValue::StandIn`] gets. See
+/// [`ROUTER_URL_PLACEHOLDER`] for where it is and is not filled in. It is refused on a
+/// command line (R67). An occurrence copied in from a user's or a project's file can only
+/// ever become the stand-in, which is no credential anywhere else.
 pub const STAND_IN_PLACEHOLDER: &str = "{{kenari:stand-in}}";
+
+/// Where a launch plan wants the router's address (`http://127.0.0.1:<port>`, no trailing
+/// slash) inside a text. The port is only known once the router is up, so a file or a
+/// literal that must hold the router's URL carries this and the module appends the path
+/// the harness expects (`format!("{ROUTER_URL_PLACEHOLDER}/v1")`; see
+/// [`router_url_placeholder`] for the suffix of a protocol and URL style).
+///
+/// Filled in, with [`STAND_IN_PLACEHOLDER`], in every text the plan writes itself: a
+/// [`TempFile`]'s contents, a [`ShadowContent::Replace`] file, the string values of the
+/// edits of a [`ShadowContent::Merge`] or [`ShadowContent::MergeBack`], a
+/// [`ShadowContent::ShellAppend`], an [`EnvValue::Lit`], an [`Arg::Lit`] and the literal
+/// parts of a composite value. Never in the user's own text that a merge starts from, and
+/// a plan that uses it without a router is refused.
+pub const ROUTER_URL_PLACEHOLDER: &str = "{{kenari:router-url}}";
+
+/// [`ROUTER_URL_PLACEHOLDER`] and the suffix `style` adds for `protocol`: the text for a
+/// file, the counterpart of [`EnvValue::router_url`].
+pub fn router_url_placeholder(protocol: Protocol, style: UrlStyle) -> String {
+    format!("{ROUTER_URL_PLACEHOLDER}{}", style.router_suffix(protocol))
+}
 
 /// How many times [`crate::install::KEY_PLACEHOLDER`] occurs in `text`. What a plan
 /// declares as `key_slots` and what the executor counts before it substitutes.

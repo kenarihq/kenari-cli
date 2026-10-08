@@ -29,8 +29,8 @@ use kenari_core::fsx::{self, Mode};
 use kenari_core::paths::{Os, Paths};
 use kenari_core::{Error, Result};
 use kenari_plan::{
-    Arg, CallerAuth, EnvValue, LaunchPlan, NoticeLevel, Part, ShadowContent, ShadowId, TempId,
-    KEY_PLACEHOLDER, STAND_IN_PLACEHOLDER,
+    Arg, CallerAuth, Edit, EnvValue, LaunchPlan, NoticeLevel, Part, ShadowContent, ShadowId,
+    TempId, KEY_PLACEHOLDER, ROUTER_URL_PLACEHOLDER, STAND_IN_PLACEHOLDER,
 };
 
 use crate::lock::Locks;
@@ -146,26 +146,10 @@ pub(crate) fn launch_with(
     // and shared by every variable, part and file that carries it.
     let stand_in = kenari_core::endpoint::new_stand_in()?;
 
-    let _ = sweep_stale(host.runtime);
-    let run = RunDir::create(host.runtime)?;
-
-    let mut temp_paths: BTreeMap<&'static str, PathBuf> = BTreeMap::new();
-    for file in &plan.temp_files {
-        let path = run.path().join(&temp_names[file.id.0]);
-        let text = substitute_stand_in(&substitute_key(&file.contents, key)?, &stand_in);
-        fsx::write_atomic(&path, text.as_bytes(), Mode::Private)?;
-        temp_paths.insert(file.id.0, path);
-    }
-    // Every shadow is built before the router starts, in plan order. One that fails
-    // takes the run directory, and with it the ones already built, away on return.
-    let mut shadows: Vec<(ShadowId, Shadow)> = Vec::with_capacity(plan.shadows.len());
-    for spec in &plan.shadows {
-        let root = run.path().join(format!("{SHADOW_PREFIX}{}", spec.id.0));
-        let spec = with_stand_in(spec, &stand_in);
-        shadows.push((spec.id, Shadow::build_with_key(&spec, &root, key)?));
-    }
-    // Declared after the run directory and the shadow home so that it is dropped
-    // first: whatever happens from here on, the port is closed before they go.
+    // The router comes up first: its port is only known now, and the files below may need
+    // it. It is declared before the run directory and the shadow homes, so on an error
+    // path they are removed first and the port is closed last; on the way out of a normal
+    // run `finish` closes it before anything is written back.
     let mut router = match &plan.router {
         Some(spec) => Some(RouterSession::start(
             spec,
@@ -176,6 +160,29 @@ pub(crate) fn launch_with(
         )?),
         None => None,
     };
+    let fill = Fill {
+        stand_in: &stand_in,
+        router_url: router.as_ref().map(|r| r.url()),
+    };
+
+    let _ = sweep_stale(host.runtime);
+    let run = RunDir::create(host.runtime)?;
+
+    let mut temp_paths: BTreeMap<&'static str, PathBuf> = BTreeMap::new();
+    for file in &plan.temp_files {
+        let path = run.path().join(&temp_names[file.id.0]);
+        let text = fill.text(&substitute_key(&file.contents, key)?);
+        fsx::write_atomic(&path, text.as_bytes(), Mode::Private)?;
+        temp_paths.insert(file.id.0, path);
+    }
+    // Every shadow is built in plan order. One that fails takes the run directory, and
+    // with it the ones already built, away on return.
+    let mut shadows: Vec<(ShadowId, Shadow)> = Vec::with_capacity(plan.shadows.len());
+    for spec in &plan.shadows {
+        let root = run.path().join(format!("{SHADOW_PREFIX}{}", spec.id.0));
+        let spec = fill.shadow(spec);
+        shadows.push((spec.id, Shadow::build_with_key(&spec, &root, key)?));
+    }
     let resolver = Resolver {
         temp_paths: &temp_paths,
         shadows: shadows
@@ -183,13 +190,13 @@ pub(crate) fn launch_with(
             .map(|(id, shadow)| (id.0, shadow.path()))
             .collect(),
         router: router.as_ref().map(|r| (r.url(), r.token())),
-        stand_in: &stand_in,
+        fill: &fill,
     };
 
     let mut args: Vec<OsString> = Vec::with_capacity(plan.args.len());
     for arg in &plan.args {
         args.push(match arg {
-            Arg::Lit(s) => OsString::from(s),
+            Arg::Lit(s) => OsString::from(fill.text(s)),
             Arg::TempPath(id) => resolver.temp(*id)?.into(),
             Arg::ShadowPath(id) => resolver.shadow(*id)?.into(),
             Arg::Concat(parts) => resolver.concat(parts)?.into(),
@@ -198,7 +205,7 @@ pub(crate) fn launch_with(
     let mut env_set: Vec<(String, String)> = Vec::with_capacity(plan.env_set.len());
     for (name, value) in &plan.env_set {
         let text = match value {
-            EnvValue::Lit(s) => s.clone(),
+            EnvValue::Lit(s) => fill.text(s),
             EnvValue::Key => key.ok_or(Error::LoginRequired)?.to_string(),
             EnvValue::TempPath(id) => resolver.temp(*id)?,
             EnvValue::ShadowPath(id) => resolver.shadow(*id)?,
@@ -405,20 +412,13 @@ fn check_stand_in_use(plan: &LaunchPlan, who: &str) -> Result<()> {
 }
 
 /// Whether anything in the plan carries the stand-in to the harness: a variable, a part of
-/// a composite value, or the placeholder in a file the plan writes whole.
+/// a composite value, or the placeholder in any text the plan writes.
 fn hands_over_stand_in(plan: &LaunchPlan) -> bool {
-    let part = |p: &Part| matches!(p, Part::StandIn);
     plan.env_set.iter().any(|(_, v)| match v {
         EnvValue::StandIn => true,
-        EnvValue::Concat(parts) => parts.iter().any(part),
+        EnvValue::Concat(parts) => parts.iter().any(|p| matches!(p, Part::StandIn)),
         _ => false,
-    }) || plan
-        .temp_files
-        .iter()
-        .any(|f| f.contents.contains(STAND_IN_PLACEHOLDER))
-        || plan.shadows.iter().flat_map(|s| &s.files).any(|f| {
-            matches!(&f.content, ShadowContent::Replace { contents, .. } if contents.contains(STAND_IN_PLACEHOLDER))
-        })
+    }) || plan_text(plan).contains(STAND_IN_PLACEHOLDER)
 }
 
 /// A plan that reads the router's URL or token must also declare the router: nothing
@@ -432,7 +432,7 @@ fn check_router_use(plan: &LaunchPlan) -> Result<()> {
     }) || plan.args.iter().any(|a| match a {
         Arg::Concat(parts) => parts.iter().any(is_router_part),
         _ => false,
-    });
+    }) || plan_text(plan).contains(ROUTER_URL_PLACEHOLDER);
     if uses_router && plan.router.is_none() {
         return Err(Error::msg(
             "the plan refers to the router's address or token but does not declare a router. This is a bug in the harness module: please report it",
@@ -537,8 +537,8 @@ struct Resolver<'a> {
     shadows: BTreeMap<&'static str, &'a Path>,
     /// The running router's URL and capability token, when the plan has one.
     router: Option<(&'a str, Option<&'a str>)>,
-    /// The launch's stand-in credential.
-    stand_in: &'a str,
+    /// What fills the stand-in and router-address placeholders of this launch.
+    fill: &'a Fill<'a>,
 }
 
 impl Resolver<'_> {
@@ -574,7 +574,7 @@ impl Resolver<'_> {
         let mut text = String::new();
         for part in parts {
             match part {
-                Part::Lit(s) => text.push_str(s),
+                Part::Lit(s) => text.push_str(&self.fill.text(s)),
                 Part::TempPath(id) => text.push_str(&self.temp(*id)?),
                 Part::ShadowPath(id) => text.push_str(&self.shadow(*id)?),
                 Part::TempPathToml(id) => {
@@ -582,7 +582,7 @@ impl Resolver<'_> {
                 }
                 Part::RouterUrl { suffix } => text.push_str(&self.router_url(suffix)?),
                 Part::RouterToken => text.push_str(self.router_token()?),
-                Part::StandIn => text.push_str(self.stand_in),
+                Part::StandIn => text.push_str(self.fill.stand_in),
             }
         }
         Ok(text)
@@ -660,21 +660,59 @@ pub(crate) fn check_slots(name: &str, contents: &str, declared: usize) -> Result
     )))
 }
 
-/// `text` with [`STAND_IN_PLACEHOLDER`] replaced by the launch's stand-in (R90).
-pub(crate) fn substitute_stand_in(text: &str, stand_in: &str) -> String {
-    text.replace(STAND_IN_PLACEHOLDER, stand_in)
+/// What the placeholders a plan writes stand for in this launch (R90): the stand-in
+/// credential, and the router's address once the router is up. Applied to every text the
+/// plan writes itself, never to the user's own text a merge starts from.
+struct Fill<'a> {
+    stand_in: &'a str,
+    router_url: Option<&'a str>,
 }
 
-/// The shadow spec with the stand-in placeholder filled in, in the files the plan owns
-/// whole. A merged file (the user's text) never gets it, as for the key (R72).
-fn with_stand_in(spec: &kenari_plan::ShadowSpec, stand_in: &str) -> kenari_plan::ShadowSpec {
-    let mut spec = spec.clone();
-    for file in &mut spec.files {
-        if let ShadowContent::Replace { contents, .. } = &mut file.content {
-            *contents = substitute_stand_in(contents, stand_in);
+impl Fill<'_> {
+    fn text(&self, text: &str) -> String {
+        let text = text.replace(STAND_IN_PLACEHOLDER, self.stand_in);
+        match self.router_url {
+            Some(url) => text.replace(ROUTER_URL_PLACEHOLDER, url),
+            // A plan that writes the address without a router is refused before this.
+            None => text,
         }
     }
-    spec
+
+    fn json(&self, value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::String(s) => *s = self.text(s),
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| self.json(v)),
+            serde_json::Value::Object(map) => map.values_mut().for_each(|v| self.json(v)),
+            _ => {}
+        }
+    }
+
+    fn edit(&self, edit: &mut Edit) {
+        match edit {
+            Edit::Set { value, .. } | Edit::Merge { value, .. } | Edit::Upsert { value, .. } => {
+                self.json(value)
+            }
+            Edit::Remove { .. } => {}
+        }
+    }
+
+    /// The shadow spec with the placeholders filled in, in what the plan writes: the files
+    /// it owns whole, the values of its edits and its shell lines. The text of a file a
+    /// merge starts from is the user's own and is read later, so it is never touched, as
+    /// for the key (R72).
+    fn shadow(&self, spec: &kenari_plan::ShadowSpec) -> kenari_plan::ShadowSpec {
+        let mut spec = spec.clone();
+        for file in &mut spec.files {
+            match &mut file.content {
+                ShadowContent::Replace { contents, .. } => *contents = self.text(contents),
+                ShadowContent::Merge { edits, .. } | ShadowContent::MergeBack { edits, .. } => {
+                    edits.iter_mut().for_each(|e| self.edit(e))
+                }
+                ShadowContent::ShellAppend { append } => *append = self.text(append),
+            }
+        }
+        spec
+    }
 }
 
 /// Replace [`KEY_PLACEHOLDER`] with the key. A file that wants the key when there is

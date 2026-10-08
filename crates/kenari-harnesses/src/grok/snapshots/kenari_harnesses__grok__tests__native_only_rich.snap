@@ -45,7 +45,7 @@ expression: "launch(&w, &[\"-p\", \"hi\"])"
         }
       }
     },
-    "capability_token": false,
+    "caller_auth": "none",
     "trace": false
   },
   "notices": []

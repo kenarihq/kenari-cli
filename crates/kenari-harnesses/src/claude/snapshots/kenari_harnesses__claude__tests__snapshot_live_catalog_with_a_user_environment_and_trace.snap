@@ -149,7 +149,7 @@ expression: "launch(&w, &[])"
         }
       }
     },
-    "capability_token": true,
+    "caller_auth": "capability",
     "trace": true
   },
   "notices": [

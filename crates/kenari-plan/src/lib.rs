@@ -21,9 +21,9 @@ pub use harness::{
 };
 pub use install::{Edit, Format, InstallPlan, Op, SecretCopy, KEY_PLACEHOLDER};
 pub use launch::{
-    count_key_slots, Arg, CallerAuth, EnvValue, LaunchPlan, LockConvention, NativeLock, Notice,
-    NoticeLevel, Part, Program, RouterSpec, ShadowContent, ShadowFile, ShadowId, ShadowSpec,
-    TempFile, TempId, STAND_IN_PLACEHOLDER,
+    count_key_slots, router_url_placeholder, Arg, CallerAuth, EnvValue, LaunchPlan, LockConvention,
+    NativeLock, Notice, NoticeLevel, Part, Program, RouterSpec, ShadowContent, ShadowFile,
+    ShadowId, ShadowSpec, TempFile, TempId, ROUTER_URL_PLACEHOLDER, STAND_IN_PLACEHOLDER,
 };
 pub use options::{OptionSchema, OptionSpec, OptionValueKind};
 pub use probe::{is_plain_relative, FileState, Probe, ProbeOutput, UnreadReason, SMALL_OUTPUT};

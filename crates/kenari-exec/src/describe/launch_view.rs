@@ -44,7 +44,14 @@ fn redact_value(value: Value) -> Value {
 /// The whole text passes through the redactor (R36): literals in a plan are text the
 /// harness module copied, and a key-shaped one must not reach a terminal.
 pub fn describe_launch(plan: &LaunchPlan) -> String {
-    redact(&launch_text(plan))
+    // The placeholders a plan writes for values only a running launch has (R90).
+    let text = launch_text(plan)
+        .replace(kenari_plan::ROUTER_URL_PLACEHOLDER, "<router url>")
+        .replace(
+            kenari_plan::STAND_IN_PLACEHOLDER,
+            "<launch stand-in credential>",
+        );
+    redact(&text)
 }
 
 fn launch_text(plan: &LaunchPlan) -> String {
@@ -402,6 +409,29 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("logged locally"), "{text}");
+    }
+
+    #[test]
+    fn the_placeholders_for_the_router_address_and_the_stand_in_read_as_words() {
+        let plan = LaunchPlan::new(Program::Name("pi"))
+            .env_lit(
+                "BASE",
+                format!("{}/v1", kenari_plan::ROUTER_URL_PLACEHOLDER),
+            )
+            .temp(
+                TempId("c"),
+                "c.json",
+                format!(
+                    "{{\"baseUrl\":\"{}\",\"apiKey\":\"{}\"}}",
+                    kenari_plan::ROUTER_URL_PLACEHOLDER,
+                    kenari_plan::STAND_IN_PLACEHOLDER
+                ),
+                0,
+            );
+        let text = describe_launch(&plan);
+        assert!(text.contains("BASE='<router url>/v1'"), "{text}");
+        assert!(text.contains("<launch stand-in credential>"), "{text}");
+        assert!(!text.contains("{{kenari:"), "{text}");
     }
 
     // The key is not an input to either function, so the strongest check is that a
