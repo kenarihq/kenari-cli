@@ -462,6 +462,89 @@ fn r92_a_file_the_plan_writes_that_contains_the_key_refuses_the_launch() {
     }
 }
 
+// R102. The scan reads what a plan writes, all of it: an object key is text the harness
+// reads like a value (Hermes writes each catalog model id as a key of `models`), and so are
+// the pointer an edit addresses and the field an upsert matches on.
+#[test]
+fn r102_a_key_in_an_object_key_a_pointer_or_an_upsert_field_refuses_the_launch() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let touch = format!("touch {}", marker.display());
+    let base = || routed(sh(&touch));
+    let in_shadow = |content: ShadowContent| {
+        let mut p = base();
+        p.shadows.push(ShadowSpec {
+            id: ShadowId("home"),
+            real: sb.path("nohome"),
+            files: vec![ShadowFile {
+                rel: "a.json".into(),
+                content,
+            }],
+        });
+        p
+    };
+    let merge = |edits: Vec<Edit>| ShadowContent::Merge {
+        format: Format::Json,
+        edits,
+    };
+    let plans: Vec<(&str, LaunchPlan)> = vec![
+        (
+            "an object key of a set value",
+            in_shadow(merge(vec![Edit::Set {
+                pointer: "/providers/p".into(),
+                value: json!({ "models": { KEY: { "context_length": 1 } } }),
+            }])),
+        ),
+        (
+            "an object key, nested in an array",
+            in_shadow(merge(vec![Edit::Merge {
+                pointer: "/p".into(),
+                value: json!({ "list": [ { "deep": [ { format!("x-{KEY}-y"): 1 } ] } ] }),
+            }])),
+        ),
+        (
+            "an object key of an upserted element",
+            in_shadow(merge(vec![Edit::Upsert {
+                pointer: "/models".into(),
+                key: "id",
+                value: json!({ "id": "m", KEY: true }),
+            }])),
+        ),
+        (
+            "a pointer segment",
+            in_shadow(merge(vec![Edit::Set {
+                pointer: format!("/providers/kenari/models/{KEY}"),
+                value: json!(1),
+            }])),
+        ),
+        (
+            "a removal pointer",
+            in_shadow(ShadowContent::MergeBack {
+                format: Format::Json,
+                edits: vec![Edit::Remove {
+                    pointer: format!("/{KEY}"),
+                }],
+            }),
+        ),
+        (
+            "the field an upsert matches on",
+            in_shadow(merge(vec![Edit::Upsert {
+                pointer: "/models".into(),
+                key: KEY,
+                value: json!({ "id": "m" }),
+            }])),
+        ),
+    ];
+    for (what, plan) in plans {
+        let err = refuse(&sb, plan, Some(KEY), inputs("hermes"));
+        assert!(err.contains("hermes"), "{what}: {err}");
+        assert!(err.contains("bug in kenari"), "{what}: {err}");
+        assert!(!err.contains(KEY), "{what}: {err}");
+        assert!(!marker.exists(), "{what}: the harness started");
+    }
+}
+
 #[test]
 fn r92_a_file_of_the_persons_own_is_theirs_and_is_not_refused() {
     // The user's own config can hold their key (a manual setup from the guides). kenari

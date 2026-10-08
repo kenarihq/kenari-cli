@@ -498,8 +498,11 @@ fn check_router_use(plan: &LaunchPlan) -> Result<()> {
 /// Every text the plan itself makes for the harness, with what to call it in a message: the
 /// literals of its variables and arguments (adjacent literal pieces of a composite value are
 /// one text, so a key cut in two is still seen), its temp files, and the files it owns in a
-/// shadow home. What the person typed (`user_args`) and what only kenari prints (notices) are
-/// not among them.
+/// shadow home. Of a structural edit that is everything it introduces (R102): the strings
+/// *and the object keys* of its value at any depth (a catalog model id is a key in Hermes's
+/// config), each segment of the pointer it addresses, and the field an upsert matches on.
+/// What the person typed (`user_args`), what only kenari prints (notices) and the person's
+/// own file a merge starts from are not among them.
 fn plan_made_texts(plan: &LaunchPlan, user_args: &[String]) -> Vec<(String, String)> {
     fn runs(parts: &[Part]) -> Vec<String> {
         let mut out = Vec::new();
@@ -517,9 +520,24 @@ fn plan_made_texts(plan: &LaunchPlan, user_args: &[String]) -> Vec<(String, Stri
         match value {
             serde_json::Value::String(s) => out.push(s.clone()),
             serde_json::Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
-            serde_json::Value::Object(map) => map.values().for_each(|v| strings(v, out)),
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    out.push(key.clone());
+                    strings(value, out);
+                }
+            }
             _ => {}
         }
+    }
+    // A JSON pointer's segments, unescaped (`~1` is `/`, `~0` is `~`), one text each: a key
+    // never contains a `/`, so none is cut by the split.
+    fn segments(pointer: &str, out: &mut Vec<String>) {
+        out.extend(
+            pointer
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.replace("~1", "/").replace("~0", "~")),
+        );
     }
     let mut out: Vec<(String, String)> = Vec::new();
     for (name, value) in &plan.env_set {
@@ -553,10 +571,20 @@ fn plan_made_texts(plan: &LaunchPlan, user_args: &[String]) -> Vec<(String, Stri
                     let mut texts = Vec::new();
                     for edit in edits {
                         match edit {
-                            Edit::Set { value, .. }
-                            | Edit::Merge { value, .. }
-                            | Edit::Upsert { value, .. } => strings(value, &mut texts),
-                            Edit::Remove { .. } => {}
+                            Edit::Set { pointer, value } | Edit::Merge { pointer, value } => {
+                                segments(pointer, &mut texts);
+                                strings(value, &mut texts);
+                            }
+                            Edit::Upsert {
+                                pointer,
+                                key,
+                                value,
+                            } => {
+                                segments(pointer, &mut texts);
+                                texts.push((*key).to_string());
+                                strings(value, &mut texts);
+                            }
+                            Edit::Remove { pointer } => segments(pointer, &mut texts),
                         }
                     }
                     out.extend(texts.into_iter().map(|t| (label.clone(), t)));

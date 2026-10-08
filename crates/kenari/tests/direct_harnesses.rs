@@ -34,7 +34,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
-        let gateway = fake_gateway();
+        Rig::with_gateway(fake_gateway())
+    }
+
+    fn with_gateway(gateway: kenari_fakegw::Handle) -> Rig {
         let home = Home::with_gateway(&gateway.url());
         home.login();
         let report = home.path().join("report.txt");
@@ -491,5 +494,42 @@ fn hermes_finds_a_dotenv_without_the_stale_key_and_selectors_and_the_real_one_is
         std::fs::read_to_string(hermes.join(".env")).unwrap(),
         dotenv,
         "the user's own .env is not touched"
+    );
+}
+
+// R102. A gateway is not trusted with what the launch writes. It publishes a model whose id
+// is the credential kenari presented to it (the id alphabet allows a `kn-` key), and Hermes
+// writes every model of the catalog as a key of `providers.<route>.models`, where no value
+// scan sees it. The launch is refused before the stand-in runs and before a run directory
+// exists.
+#[test]
+fn a_catalog_model_id_that_is_the_key_is_refused_even_where_hermes_writes_it_as_a_yaml_key() {
+    let mut models = live_fixture()["data"].clone();
+    models.as_array_mut().unwrap().push(serde_json::json!({
+        "id": KEY, "object": "model", "owned_by": "x", "endpoints": ["chat"],
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "context_length": 8000, "tool_call": true, "reasoning_toggle": false,
+        "sunset_at": null, "pricing": null,
+    }));
+    let rig = Rig::with_gateway(gateway_with_models(models));
+    let bin = rig.home.bin_with_script("hermes", HERMES);
+    let assert = rig
+        .home
+        .kenari_with_path(
+            &path_with(&bin),
+            &["run", "hermes", "--model", "glm-5-2", "--", "-z", "hi"],
+        )
+        .env("REPORT", &rig.report)
+        .assert()
+        .failure();
+    let err = stderr(&assert);
+    assert!(err.contains("bug in kenari"), "{err}");
+    assert!(err.contains("hermes"), "{err}");
+    assert!(!err.contains(KEY), "{err}");
+    assert!(!rig.report.exists(), "the stand-in ran");
+    assert!(
+        rig.home.run_dir_entries().is_empty(),
+        "{:?}",
+        rig.home.run_dir_entries()
     );
 }
