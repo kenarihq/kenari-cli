@@ -1,0 +1,77 @@
+# M4: persistent installs, setup, sync, remove, doctor, shims
+
+Status: spec, 2026-10-08. Owner of the design: the orchestrator. Builds on R90 (`docs/r90-key-boundary.md`): per-run launches never hand a harness the Kenari key. M4 covers everything that cannot have a router: persistent configs, IDEs and editors, and plain invocations.
+
+Exit criterion (DESIGN §14): `setup` then `remove` restores byte-identical files on every canary HOME, and every tier-2 target passes its file-level canary.
+
+## D1. Per-tool child keys
+
+A persistent target never holds the login key. It holds a **child key** minted for that target from the login key, through the M0 endpoints (`POST /v1/account/keys` with `{"tool", "host"}`, `GET /v1/account/keys`, `DELETE /v1/account/keys/:id`; only a `cli-login` key may call them; 30 active children per login; label `kenari-cli · <tool> · <host>`).
+
+- `tool` is the harness id (`kilo`, `cline-vscode`, `zed`, ...); `host` is the machine's hostname reduced to `[A-Za-z0-9._-]`, at most 64 characters (`unknown-host` when nothing is left).
+- One child per (harness id, host). Minted the first time an install needs a key, reused by `sync`, revoked by `remove`.
+- Stored in the credential store (keychain, or the 0600 file) under `child/<harness id>`, with the server id and prefix recorded in state (never the key) so `remove` and `doctor` can find it.
+- `kenari-core` gets a `childkeys` module: `mint(tool, host)`, `list()`, `revoke(id)`, typed errors for `cli_login_key_required` (the user logged in with `--api-key` using a dashboard key: say that persistent installs need `kenari login` through the browser, and offer the explicit fallback below), `child_key_cap` (say how many exist and how to revoke with `kenari remove` or the dashboard), rate limit, network.
+- **Fallback when no child can be minted** (dashboard key, offline): the install stops and says why. `--use-login-key` stores the login key itself after an explicit consent prompt that names every file it will be written to; non-interactive runs need the flag and `--yes`. Recorded as `KeyKind::Login` so `doctor` keeps flagging it.
+- `logout` revokes every recorded child (best effort, then forgets them locally; the server also cascades when the login key is revoked). `login` with a different login key marks recorded children orphaned; `sync` re-mints and rewrites every copy.
+- An offline `remove` records the child id as `pending_revoke`; every later command that has a network connection retries it quietly, and `doctor` lists what is pending.
+
+## D2. Key placement in a persistent target
+
+In order of preference, per target:
+
+1. **The target reads a variable at run time** and kenari can set it where the app will see it: not generally possible for GUI apps, so this is only used for CLIs started from a shell (and then a shim, D5, is better).
+2. **A literal copy** of the child key in the target's own file: the common case for IDEs. Each copy is a `SecretCopy` in the manifest (DESIGN §8), shown in the plan, and needs consent once per target ("this stores a Kenari key for <target> in plain text at <path>; it is a separate key you can revoke at any time"). `--yes` gives the consent in non-interactive runs.
+3. **The user pastes it** into the app's UI: the plan prints the key once on the terminal after consent and says where to paste it; nothing is written.
+
+The child key is never on argv, in a URL, in a log, a trace, a backup that is not tracked as a secret copy, or the manifest (DESIGN §8 rules carry over).
+
+## D3. Targets
+
+The tier-2 rows of DESIGN §13, plus the persistent column of tier-1 rows. Each needs an `install` plan, a `detect`, and a canary fixture (a realistic before-state of the files, from `research/B-ide.md` and current docs, verified against the current release when the app can be installed headless).
+
+| Target | Strategy | Key placement |
+|---|---|---|
+| Kilo CLI and Kilo Code (VS Code, JetBrains) | PatchedFile `~/.config/kilo/kilo.jsonc` (+ `auth.json` for the key) | literal in `auth.json` |
+| Cline (VS Code) | PatchedFile `providers.json` | literal |
+| Zoo Code | OwnedFile import JSON + PatchedFile VS Code `settings.json` key `zoo-code.autoImportSettingsPath` | literal in the owned file |
+| Zed | PatchedFile `settings.json` `language_models.openai_compatible.kenari` (+ `anthropic_compatible`) | Zed reads the key from its keychain or an env var: verify; paste (3) if neither can be written |
+| Copilot in VS Code | PatchedFile `chatLanguageModels.json` (vendor `customendpoint`) | paste by default; literal header copy with consent |
+| Junie CLI | OwnedFile `~/.junie/models/kenari-<model>.json` | literal, or env reference if Junie supports one (verify) |
+| OpenClaw | PatchedFile `~/.openclaw/openclaw.json` (JSON5: edit only if the parser preserves it, else OwnedFile profile via `OPENCLAW_CONFIG_PATH`) | literal |
+| Goose (desktop) | OwnedFile `custom_providers/kenari.json` | Goose's secret store or literal: verify |
+| Continue (frozen) | PatchedFile owned block in `~/.continue/config.yaml` | literal |
+| Claude Code Router | DeepLink `ccr://provider?manifest=...` (the M0 well-known manifest) | the app asks; no key in the link |
+
+"Verify" items are checked against the current release by the target's implementing agent; the answer goes into the target's module doc and its smoke page. A target whose model list is static gets the catalog rendered at install time and refreshed by `sync`.
+
+## D4. Commands
+
+- `kenari setup [h...] [--persist] [--yes] [--plan] [--use-login-key]`: log in if needed, detect, choose harnesses and models, show the grouped plan (DESIGN §7: "will run through kenari", "will be configured in place", "needs a manual step"), then apply. For launch-capable CLIs, setup saves `configure` choices and offers a shim (D5); `--persist` instead installs the persistent target where one exists. Every write is shown before it happens; `--plan` stops there.
+- `kenari sync [h...|--all] [--plan]`: re-render every installed target from the live catalog; three-way drift detection (DESIGN §5.6): a target the user edited inside kenari's keys stops with a diff, never overwrites. Re-mints and rewrites copies for orphaned or revoked children.
+- `kenari remove <h...|--all> [--plan]`: the manifest-driven write-ahead undo that exists (R26), then revoke the child key, then forget it. Byte-identical restoration is the exit criterion.
+- `kenari doctor [h] [--json]`: each check is a line with ok, warn or fail, and an exit code that is non-zero on any fail. Checks: logged in and the key valid; gateway reachable per protocol (a `GET /v1/models` and a tiny free-model request only with `--probe`); catalog cache fresh; each installed target present, unchanged since kenari wrote it or drifted (with what to do), and its child key active on the server; pending revokes; shims installed and ahead of the real binary on PATH; each detected harness's version against its tested range; keychain usable; the router self-test.
+- `kenari env [--harness h] [--shell ...]`: unchanged without `--harness` (no secrets). With `--harness`, for a launch-capable harness it refuses and recommends `kenari shim install h` (R90: a shell export would hand the harness a real key); for a target of D2 case 1 it prints the export of that target's child key after consent.
+- Bare `kenari` with no config: runs `setup` on a terminal, prints `status` otherwise.
+
+## D5. Shims
+
+`kenari shim install <h...>` writes `~/.kenari/bin/<binary>` (POSIX `sh` script, `.cmd` plus `.ps1` on Windows) that runs `kenari run <h> -- "$@"`, so a plain `opencode` goes through the router. `kenari shim remove` deletes them. Rules:
+
+- Only for launch-capable harnesses. Recorded in the manifest as owned files.
+- The launcher resolves the real binary with every shim directory removed from PATH, and the shim sets `KENARI_SHIM=1`; a launch that finds `KENARI_SHIM` already set in its own environment while resolving to a shim refuses with a clear loop message.
+- kenari never edits shell profiles in M4. `shim install` prints the one line to add for the detected shell, and `doctor` checks PATH order.
+
+## D6. Fake gateway and tests
+
+- `kenari-fakegw` implements the three `/v1/account/keys` endpoints with the server's rules (cli-login only, the cap, the label, 404 for foreign ids), with a flag to start the login key as a dashboard key.
+- Every target gets: plan snapshots on fixtures (rich, sparse, empty catalog), `setup` then `remove` byte-identical on its canary HOME fixtures (including a HOME where the user already has their own providers and comments), drift tests (user edited inside and outside kenari's keys), and the secret-copy rules (no key outside recorded copies; `remove` and `logout` purge).
+- e2e: `setup --persist` then `sync` then `remove` through the binary against the fake gateway, asserting the server-side child lifecycle.
+- Real-app smokes where an app runs headless on Linux (Kilo CLI, Junie CLI, OpenClaw, Goose CLI reading the desktop provider): after `setup --persist`, a plain invocation reaches the fake gateway with the child key. GUI-only targets get the file-level canary only.
+
+## Work split
+
+1. `m4/platform`: D1, D2 machinery (consent, secret copies with child keys), D4 commands, D5, D6 fake gateway and e2e.
+2. `m4/targets-a`: Kilo (CLI and IDE), Cline VS Code, Zoo Code, Continue, CCR.
+3. `m4/targets-b`: Zed, Copilot VS Code, Junie, OpenClaw, Goose desktop.
+4. Lenses, fix round, verification, merge.
