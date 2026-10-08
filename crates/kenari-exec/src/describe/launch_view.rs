@@ -439,6 +439,32 @@ mod tests {
         assert!(text.contains("logged locally"), "{text}");
     }
 
+    // R93: a dry run says what the router demands of a caller, and says plainly when it
+    // demands nothing.
+    #[test]
+    fn the_router_says_what_it_demands_of_a_caller_in_every_mode() {
+        use kenari_plan::CallerAuth;
+        let said = |auth| {
+            let mut plan = LaunchPlan::new(Program::Name("codex"));
+            plan.router = Some(kenari_plan::RouterSpec {
+                native_base: Some("https://chatgpt.com".into()),
+                kenari_base: "https://kenari.id".into(),
+                hooks: "codex",
+                hooks_config: Value::Null,
+                caller_auth: auth,
+                trace: false,
+            });
+            describe_launch(&plan)
+        };
+        assert!(said(CallerAuth::StandIn).contains("stand-in credential for this run only"));
+        assert!(said(CallerAuth::KenariStandIn)
+            .contains("requests to Kenari must carry a stand-in credential"));
+        assert!(said(CallerAuth::KenariCapability)
+            .contains("requests to Kenari must carry a token for this run only"));
+        assert!(said(CallerAuth::Capability).contains("every request must carry a token"));
+        assert!(said(CallerAuth::None).contains("any program on this machine may use the router"));
+    }
+
     #[test]
     fn the_placeholders_for_the_router_address_and_the_stand_in_read_as_words() {
         let plan = LaunchPlan::new(Program::Name("pi"))

@@ -7,6 +7,7 @@
 //!   (started in this process, stopped after the harness exits on every path), then
 //!   spawn the harness with inherited stdio, forward signals, return its exit code, and
 //!   clean up. Stale runtime dirs from dead pids are swept at start.
+//! - `protect`: kenari's own directories, which no shadow links and no plan names (R91).
 //! - `effort`: the effort levels the router observed, appended to the state dir for
 //!   `kenari status`.
 //! - `install(plan, key)` / `remove(harness)` / `sync(harness)`: atomic writes through

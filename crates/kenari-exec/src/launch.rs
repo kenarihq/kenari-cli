@@ -11,6 +11,15 @@
 //! forwards. A plan that would hand the key over, or has no router to attach it, is refused
 //! before anything is created ([`check_key_boundary`]).
 //!
+//! Before anything is created the executor refuses what would break that rule or its
+//! neighbours, each with a message that says whose mistake it is: a kenari placeholder in
+//! the person's own arguments (R99, theirs); a plan that names one of kenari's own
+//! directories (R91), puts the key in a variable or a file (R92), puts the stand-in or the
+//! router's token on a command line, or does not hand over what its router demands (R93)
+//! (a bug in the harness module). Around the spawn, an inherited variable that holds the key
+//! is dropped with a note that names it (R92), and `NO_PROXY` / `no_proxy` gain the loopback
+//! names so the harness reaches the router whatever the shell's proxy says (R94).
+//!
 //! Everything a launch creates lives in one per-process directory,
 //! `<runtime>/<pid>-<random>` (mode 0700, see `rundir`), and is removed again on every
 //! path out: normal exit, spawn failure, error, panic. The one exception is a session
