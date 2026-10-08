@@ -13,9 +13,11 @@ R81's per-launch variable name cannot hide a value from the process that holds i
 
 ## The rule
 
-On a per-run launch (`kenari <harness>`, `kenari run`), no harness process receives the Kenari key: not in its environment, its argv, a temp file, a shadow file or anything it can read. Every harness talks to the in-process router on `127.0.0.1`, authenticates with a per-launch **stand-in** credential, and the router alone attaches the key when it forwards to the gateway.
+On a per-run launch (`kenari <harness>`, `kenari run`), no harness process is *given* the Kenari key: not in its environment, its argv, or any file kenari writes or links for it (a temp file, a shadow file, a mirror of its home). Every harness talks to the in-process router on `127.0.0.1`, authenticates with a per-launch **stand-in** credential, and the router alone attaches the key when it forwards to the gateway.
 
 What a disclosure can leak after R90: the stand-in, which is valid only on the loopback interface, only for this launch, and dies when the session ends; and the router's local URL. Neither is a credential anywhere else.
+
+What R90 does **not** promise (R91): a harness that can be made to read arbitrary files of the same user (OpenCode's `{file:...}`, a prompt-injected shell tool) can still read kenari's credential store, like every other secret of that user. Only an operating system boundary closes that, and kenari does not draw one. What kenari controls is what it hands over, and it enforces that: no shadow ever links, and no plan ever names, a path that is or contains kenari's config, state, cache or credential directory. The keychain store is the recommendation (DESIGN §8): on macOS the keychain item is bound to the kenari binary, so a harness cannot read it without a prompt. On Linux and Windows the secret store is readable by any process of the same user, and the docs say so.
 
 Out of scope here (M4): persistent installs and plain invocations (`kenari env`, shims, IDE targets) cannot have a router. They use the per-tool child keys from M0 (`/v1/account/keys`), so a disclosed key is scoped to one tool and revocable. DESIGN §5.2 and §8 must say so.
 
@@ -38,7 +40,7 @@ Every per-run module points its endpoint at the router and its credential at the
 |---|---|---|
 | OpenCode, Kilo | `options.baseURL` = router `/v1`; per-model `provider.api` = router `/v1` | `{env:<key_env>}` where `key_env` holds the stand-in |
 | Crush | provider `base_url` = router (root or `/v1` as today) | `--api-key "$<key_env>"` holds the stand-in |
-| Pi | `models.json` `baseUrl` = router | `$<key_env>` = stand-in; the shadow `auth.json` no longer matters for Kenari |
+| Pi | `models.json` `baseUrl` = router | `$<key_env>` = stand-in; the shadow `auth.json` still matters (R100): a stored `kenari` login would beat the variable, reach the router as a credential that is not the stand-in, and be refused |
 | Kimi, Vibe, Hermes, Goose, Droid, Qwen | their provider URL fields = router (per route: Chat `/v1`, Responses `/v1`, Messages root) | the variable they name = stand-in |
 | Aider | `OPENAI_API_BASE` = router `/v1` | `OPENAI_API_KEY` and `AIDER_OPENAI_API_KEY` = stand-in |
 | Cline | provider settings `baseUrl` = router | the stand-in, literally, in its temp file (`key_slots = 0`) |

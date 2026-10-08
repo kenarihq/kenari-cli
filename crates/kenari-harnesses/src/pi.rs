@@ -15,10 +15,12 @@
 //! attaches the key. The router also adds `X-Kenari-Client`, so the provider has no
 //! `headers`.
 //!
-//! `auth.json` is owned too (R64, R71): Pi resolves a stored credential for a provider
-//! before the `apiKey` of `models.json`, so a `kenari` entry saved by an earlier
-//! `/login` (or a key since rotated) would silently beat the session's key. The shadow's
-//! copy lacks `/kenari` and keeps every other login. It also gives each session its own
+//! `auth.json` is owned too (R64, R71), and still matters after R90: Pi resolves a stored
+//! credential for a provider before the `apiKey` of `models.json`, so a `kenari` entry
+//! saved by an earlier `/login` (or a key since rotated) would beat the session's variable.
+//! Pi would then send that old key to the router, which is not the launch's stand-in and
+//! answers 401, and the session would fail. The shadow's copy lacks `/kenari` and keeps
+//! every other login. It also gives each session its own
 //! credential file and lock, where a link would have shared the real file under a lock
 //! named after the shadow path, which two sessions do not share.
 //!

@@ -85,11 +85,14 @@ fn detection_finds_the_binary_and_the_version_and_reads_nothing_else() {
 }
 
 #[test]
-fn the_tested_range_is_the_release_the_module_ran_against_and_stops_below_the_next_minor() {
+fn the_tested_range_is_the_releases_the_module_ran_against_and_stops_below_the_next_minor() {
     let range = Droid.tested().expect("a range");
     assert!(range.matches(&"0.235.0".parse().unwrap()));
     assert!(range.matches(&"0.235.9".parse().unwrap()));
-    assert!(!range.matches(&"0.236.0".parse().unwrap()));
+    // R100: 0.236.0 was smoked (docs/smoke/droid.md, R90 section) and is inside.
+    assert!(range.matches(&"0.236.0".parse().unwrap()));
+    assert!(range.matches(&"0.236.9".parse().unwrap()));
+    assert!(!range.matches(&"0.237.0".parse().unwrap()));
     assert!(!range.matches(&"0.234.9".parse().unwrap()));
     // Env for the stand-in, Flags for `--settings`, Overlay for the settings file (R68),
     // Router for the key (R90).
