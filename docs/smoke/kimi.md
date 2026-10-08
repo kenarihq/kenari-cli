@@ -153,3 +153,53 @@ this branch:   /v1/messages 200 {'thinking': {'type': 'adaptive', ...}, 'output_
 - A `/model` switch inside Kimi writes `config.toml` in the shadow, which is not written back (owned files never are), so it does not persist; the person sets `[harness.kimi] model` instead.
 - The real gateway (these runs are against `kenari-fakegw`).
 - Kimi 2.1.x releases other than 2.1.1.
+
+## R90: the harness never holds the Kenari key (2026-10-08, branch `r90/smoke-a`, base `r90/harnesses` `315f494`)
+
+Real Kimi Code 2.1.1 run once through `kenari` against `kenari-fakegw`, to show what R90 promises (`docs/r90-key-boundary.md`): the harness holds only a per-launch stand-in and talks only to kenari's router on `127.0.0.1`, which attaches the real key. Driver: [`r90-smoke.sh`](r90-smoke.sh) (the process watcher is [`spy/r90-watch.py`](spy/r90-watch.py)). Install and scratch space on disk under `/root/wt/r90-sa-smoke` (never `/tmp`), deleted afterwards; fake gateway copied to a unique name.
+
+Command (fake `HOME`, `KENARI_HOME`, `KENARI_BASE_URL` = the fake gateway, file credential store, a fake `kn-` key from `kenari login --api-key`):
+
+```sh
+kenari run kimi --model glm-5-2 -- -p ping
+```
+
+**What the gateway recorded** (credentials are masked by `kenari-fakegw`; the stand-in is `kenari-router-...`, not `kn-` shaped, so `kn-****` can only be the real key that the router attached):
+
+```
+POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 kimi/2.1.1'
+```
+
+**What the harness held while it ran.** `r90-watch.py` polled `/proc/<pid>/environ` and `/proc/<pid>/cmdline` of every descendant of the `kenari` process every 10 ms, and read every file under kenari's run directory. Values are never printed, only whether the key (or its hex part) occurs in them:
+
+| pid | process | role | env vars | stand-in-shaped values | key in env or argv |
+|---|---|---|---|---|---|
+| 3869326 | kenari | kenari itself | 57 | none | no |
+| 3869330 | node | version probe (kenari's detection, runs before the plan is built) | 57 | none | no |
+| 3869346 | node | the harness | 59 | `KENARI_KEY_021DDD0BAC24BF17` (62 chars) | no |
+| 3869433 | bash | a shell the harness started to read its login environment | 59 | `KENARI_KEY_021DDD0BAC24BF17` (62 chars) | no |
+
+Run directory files seen while it ran (35; 0 hold the stand-in, **0 hold the key**):
+
+- `3869326-bebb37f1280fa822.lock` (644, 0 B)
+- `shadow-home/.config.toml.kenari-ed6fe2b5bd533598.tmp` (600, 15142 B)
+- `shadow-home/cache/query-store.wiping-3869346-eadd8449-2f5d-45dc-9182-235a290e13a5/shard-00/db.lock` (644, 89 B)
+- `shadow-home/cache/query-store.wiping-3869346-eadd8449-2f5d-45dc-9182-235a290e13a5/shard-01/db.lock` (644, 89 B)
+- `shadow-home/cache/query-store.wiping-3869346-eadd8449-2f5d-45dc-9182-235a290e13a5/shard-02/db.lock` (644, 89 B)
+- `shadow-home/cache/query-store.wiping-3869346-eadd8449-2f5d-45dc-9182-235a290e13a5/shard-03/db.lock` (644, 89 B)
+- `shadow-home/cache/query-store.wiping-3869346-eadd8449-2f5d-45dc-9182-235a290e13a5/shard-04/db.lock` (644, 89 B)
+- `shadow-home/cache/query-store.wiping-3869346-eadd8449-2f5d-45dc-9182-235a290e13a5/shard-05/db.lock` (644, 89 B)
+- and 27 more
+
+After the run: `grep -rlaF <key>` and `grep -rlaF <hex part of the key>` over the whole scratch world (fake `HOME`, XDG directories, the work directory, the gateway output) found nothing; the only file with the key is kenari's own credential store (the login). The run directory was empty after exit.
+
+**Routes** (same harness, three models; every run: exit 0, every POST `200` with `kn-****` and exactly one `X-Kenari-Client`, no process but kenari held the key, no run-dir file held it):
+
+| Route | Last gateway POST | Result |
+|---|---|---|
+| Chat | `POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 kimi/2.1.1'` | PASS |
+| Messages | `POST /v1/messages 200 model=claude-fable-5 authorization=kn-**** x-kenari-client='kenari/0.1.0 kimi/2.1.1'` | PASS |
+| Responses | `POST /v1/responses 200 model=resp-only-1 authorization=kn-**** x-kenari-client='kenari/0.1.0 kimi/2.1.1'` | PASS |
+| Chat, key also exported in kenari's shell | `POST /v1/chat/completions 200 model=glm-5-2 authorization=kn-**** x-kenari-client='kenari/0.1.0 kimi/2.1.1'` | PASS |
+
+Kimi started `/bin/bash -l -c /usr/bin/env` to read its login environment (the `bash` row in the table above). That child inherits the stand-in and, like its parent, not the key. A harness that forwards its environment to a subprocess or a model is exactly the case R90 closes: what leaks is the stand-in.
