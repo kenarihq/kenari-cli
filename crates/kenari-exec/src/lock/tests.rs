@@ -287,6 +287,51 @@ fn a_lock_that_was_taken_over_is_no_longer_owned_and_its_successor_is_never_remo
     assert_eq!(mtime_of(&lock), successor);
 }
 
+/// R88 (F4): the successor replaces the directory after the heartbeat checked its identity
+/// and before it touches it. The touch must not adopt the successor: the directory kenari
+/// holds is the one it acquired, so the successor stays a successor, the main thread's
+/// check says the lock is lost, and the successor is neither touched nor removed.
+#[cfg(unix)]
+#[test]
+fn a_successor_that_replaces_the_directory_between_the_heartbeats_check_and_touch_is_not_adopted() {
+    let d = dirs();
+    let lock = d.real.join("auth.json.lock");
+    let locks = Locks::new(&d.locks)
+        .with_native("auth.json", pi(30_000, 500))
+        .updating_every(Duration::from_millis(40));
+    let (done_tx, done_rx) = mpsc::channel();
+    let successor_mtime = Arc::new(Mutex::new(None));
+    {
+        let lock = lock.clone();
+        let successor_mtime = successor_mtime.clone();
+        hooks::on_before_touch(&lock.clone(), move || {
+            fs::remove_dir(&lock).unwrap();
+            fs::create_dir(&lock).unwrap();
+            age(&lock, Duration::from_secs(5));
+            *successor_mtime.lock().unwrap() = Some(mtime_of(&lock));
+            done_tx.send(()).unwrap();
+        });
+    }
+    let held = locks
+        .hold(&d.real.join("auth.json"), Path::new("auth.json"))
+        .unwrap();
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the heartbeat never reached the touch");
+    // Let the heartbeat finish the sequence the hook interrupted, and a few more rounds.
+    std::thread::sleep(Duration::from_millis(250));
+    let err = held.check_owned().unwrap_err();
+    assert!(
+        err.contains("auth.json") && err.contains("taken over"),
+        "the successor was adopted: {err}"
+    );
+    let theirs = successor_mtime.lock().unwrap().unwrap();
+    assert_eq!(mtime_of(&lock), theirs, "their lock was touched by kenari");
+    drop(held);
+    assert!(lock.is_dir(), "the successor's lock survives our release");
+    assert_eq!(mtime_of(&lock), theirs);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_lock_that_vanished_or_was_aged_by_somebody_else_is_lost() {

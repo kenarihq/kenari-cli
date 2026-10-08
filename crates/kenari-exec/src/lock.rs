@@ -19,9 +19,12 @@
 //!
 //! A native lock is held the way its owners hold theirs (R84). `proper-lockfile` calls a
 //! lock dead when nobody has touched its mtime for `stale`, and takes it over, so a holder
-//! touches it at the library's update interval from a thread of its own, remembers the
-//! mtime (and, on Unix, the inode) it last set, and before it replaces the real file and
-//! before it removes the lock compares them with what is there. A lock that was removed,
+//! touches it at the library's update interval from a thread of its own. The directory it
+//! made is held open and its (device, inode) is fixed then (R88): the touch (`futimens`) goes
+//! through that descriptor, never by path, so it cannot land on a successor and make it
+//! look like kenari's. It remembers the mtime it last set, and before it replaces the real
+//! file and before it removes the lock checks that the path still leads to that directory
+//! with that mtime. A lock that was removed,
 //! or whose identity is not the one kenari set, is lost: [`Held::check_owned`] says so,
 //! the write is not made (the session's file goes to recovery), and the lock is never
 //! removed, because it is somebody else's now. Hermes's `.env.lock` is a plain advisory
@@ -346,16 +349,40 @@ fn lost_message(real: &Path, lock: &Path, why: &str) -> String {
 
 // ---- proper-lockfile's directory -------------------------------------------------------
 
-/// What identifies the lock directory kenari made: the mtime kenari last set on it and,
-/// on Unix, which directory it is. A successor that removed ours and made its own has
-/// another inode or another mtime.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Identity {
-    mtime: SystemTime,
+/// Which directory it is: its (device, inode) on Unix. Fixed when kenari makes the lock and
+/// never replaced (R88): a successor that removed ours and made its own has another one,
+/// and refreshing the mtime must never be a way to take that one on. There is nothing like
+/// it to read on other platforms, where the mtime kenari set is all there is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DirKey {
     #[cfg(unix)]
     dev: u64,
     #[cfg(unix)]
     ino: u64,
+}
+
+fn dir_key_of(meta: &fs::Metadata) -> DirKey {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        DirKey {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        DirKey {}
+    }
+}
+
+/// What `path` is right now: which directory and its mtime. Read by path, so it is what a
+/// successor sees, and never used to learn what kenari holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    key: DirKey,
+    mtime: SystemTime,
 }
 
 fn identity_of(path: &Path) -> io::Result<Identity> {
@@ -367,36 +394,60 @@ fn identity_of(path: &Path) -> io::Result<Identity> {
         ));
     }
     Ok(Identity {
+        key: dir_key_of(&meta),
         mtime: meta.modified()?,
-        #[cfg(unix)]
-        dev: std::os::unix::fs::MetadataExt::dev(&meta),
-        #[cfg(unix)]
-        ino: std::os::unix::fs::MetadataExt::ino(&meta),
     })
 }
 
-fn touch_dir(path: &Path, to: SystemTime) -> io::Result<()> {
+/// A descriptor on the directory kenari just made. Everything kenari does to the lock
+/// afterwards is done through it, never through the path.
+fn open_dir(path: &Path) -> io::Result<fs::File> {
     #[cfg(windows)]
-    let dir = {
+    {
         use std::os::windows::fs::OpenOptionsExt;
         // FILE_FLAG_BACKUP_SEMANTICS: the only way to open a directory.
         fs::OpenOptions::new()
             .write(true)
             .custom_flags(0x0200_0000)
-            .open(path)?
-    };
-    #[cfg(not(windows))]
-    let dir = fs::File::open(path)?;
-    dir.set_modified(to)
+            .open(path)
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        // Not a link, and a directory: the path was made with `mkdir` a moment ago.
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags((OFlags::DIRECTORY | OFlags::NOFOLLOW).bits() as i32)
+            .open(path)
+    }
+}
+
+/// Set the mtime of the held directory to `to` (`futimens` on Unix) and read back what is
+/// stored, both through the descriptor.
+fn stamp_dir(dir: &fs::File, to: SystemTime) -> io::Result<SystemTime> {
+    dir.set_modified(to)?;
+    dir.metadata()?.modified()
 }
 
 #[derive(Debug)]
 struct DirState {
-    /// What kenari last set.
-    id: Identity,
+    /// The directory kenari made, held open for as long as the lock is.
+    dir: fs::File,
+    /// Which directory that is. Set once.
+    key: DirKey,
+    /// The mtime kenari last set on it.
+    mtime: SystemTime,
     refreshed: Instant,
     lost: Option<String>,
     stop: bool,
+}
+
+impl DirState {
+    /// Whether `path` still leads to the directory kenari holds, with the mtime kenari set.
+    fn owns(&self, now: &Identity) -> bool {
+        now.key == self.key && now.mtime == self.mtime
+    }
 }
 
 #[derive(Debug)]
@@ -428,9 +479,13 @@ impl DirLock {
         every: Duration,
         stale: Duration,
     ) -> Result<DirLock, String> {
-        let stamped = touch_dir(&path, SystemTime::now()).and_then(|()| identity_of(&path));
-        let id = match stamped {
-            Ok(id) => id,
+        let held = open_dir(&path).and_then(|dir| {
+            let key = dir_key_of(&dir.metadata()?);
+            let mtime = stamp_dir(&dir, SystemTime::now())?;
+            Ok((dir, key, mtime))
+        });
+        let (dir, key, mtime) = match held {
+            Ok(held) => held,
             Err(e) => {
                 let _ = fs::remove_dir(&path);
                 return Err(format!("could not take the lock {} ({e})", path.display()));
@@ -438,7 +493,9 @@ impl DirLock {
         };
         let shared = Arc::new(DirShared {
             state: Mutex::new(DirState {
-                id,
+                dir,
+                key,
+                mtime,
                 refreshed: Instant::now(),
                 lost: None,
                 stop: false,
@@ -477,7 +534,7 @@ impl DirLock {
             return Err(lost_message(&self.real, &self.path, why));
         }
         match identity_of(&self.path) {
-            Ok(id) if id == state.id => {}
+            Ok(id) if state.owns(&id) => {}
             Ok(_) => return Err(self.lose(&mut state, "taken over by another process")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(self.lose(&mut state, "removed"))
@@ -537,19 +594,33 @@ fn heartbeat(shared: &DirShared, path: &Path, every: Duration, stale: Duration) 
                 continue;
             }
         };
-        if id != state.id {
+        if !state.owns(&id) {
             state.lost = Some("taken over by another process".to_string());
             return;
         }
-        match touch_dir(path, SystemTime::now()).and_then(|()| identity_of(path)) {
-            Ok(now) => {
-                state.id = now;
+        #[cfg(test)]
+        hooks::before_touch(path);
+        // Through the descriptor on the directory kenari made: if the path was given to a
+        // successor since the check above, the touch lands on the old directory and the
+        // check below sees the successor. The identity kenari holds is never read back
+        // from the path.
+        match stamp_dir(&state.dir, SystemTime::now()) {
+            Ok(mtime) => {
+                state.mtime = mtime;
                 state.refreshed = Instant::now();
                 delay = every;
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                state.lost = Some("removed".to_string());
-                return;
+                match identity_of(path) {
+                    Ok(now) if now.key == state.key => {}
+                    Ok(_) => {
+                        state.lost = Some("taken over by another process".to_string());
+                        return;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        state.lost = Some("removed".to_string());
+                        return;
+                    }
+                    Err(_) => {}
+                }
             }
             Err(_) if over_threshold => {
                 state.lost = Some("not refreshed in time".to_string());
@@ -573,7 +644,7 @@ impl Drop for DirLock {
         // Only a lock that is still the one kenari made is kenari's to remove: after a
         // takeover the directory belongs to the new owner.
         let state = locked(&self.shared);
-        if state.lost.is_none() && identity_of(&self.path).is_ok_and(|id| id == state.id) {
+        if state.lost.is_none() && identity_of(&self.path).is_ok_and(|id| state.owns(&id)) {
             let _ = fs::remove_dir(&self.path);
         }
     }
@@ -636,6 +707,39 @@ impl Drop for FlockLock {
         // Released by closing the file; said out loud first. The lock file stays: Hermes
         // leaves its own behind, and removing it would let two writers lock two files.
         let _ = FileExt::unlock(&self.file);
+    }
+}
+
+/// Test-only points where a test can act as the successor at an exact moment of the
+/// heartbeat. Keyed by the lock's path so tests running side by side do not meet.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    type Action = Box<dyn FnOnce() + Send>;
+
+    static BEFORE_TOUCH: Mutex<Vec<(PathBuf, Action)>> = Mutex::new(Vec::new());
+
+    /// Run `action` once, in the heartbeat of the lock at `path`, after it has checked the
+    /// directory's identity and before it refreshes the mtime.
+    pub(crate) fn on_before_touch(path: &Path, action: impl FnOnce() + Send + 'static) {
+        BEFORE_TOUCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((path.to_path_buf(), Box::new(action)));
+    }
+
+    pub(super) fn before_touch(path: &Path) {
+        let action = {
+            let mut all = BEFORE_TOUCH.lock().unwrap_or_else(|e| e.into_inner());
+            all.iter()
+                .position(|(p, _)| p == path)
+                .map(|at| all.remove(at).1)
+        };
+        if let Some(action) = action {
+            action();
+        }
     }
 }
 
