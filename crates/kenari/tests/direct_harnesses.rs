@@ -526,7 +526,11 @@ fn a_catalog_model_id_that_is_the_key_is_refused_even_where_hermes_writes_it_as_
     assert!(err.contains("bug in kenari"), "{err}");
     assert!(err.contains("hermes"), "{err}");
     assert!(!err.contains(KEY), "{err}");
-    assert!(!rig.report.exists(), "the stand-in ran");
+    // The stand-in answers the version probe before the plan exists; the session itself
+    // (`-z hi`) never started.
+    let probed = std::fs::read_to_string(&rig.report).unwrap_or_default();
+    assert!(!probed.contains("-z"), "the session started:\n{probed}");
+    assert!(!probed.contains("config.yaml"), "{probed}");
     assert!(
         rig.home.run_dir_entries().is_empty(),
         "{:?}",
