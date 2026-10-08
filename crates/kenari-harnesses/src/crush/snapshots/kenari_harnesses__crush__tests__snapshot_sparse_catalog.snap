@@ -1,0 +1,41 @@
+---
+source: crates/kenari-harnesses/src/crush/tests.rs
+expression: view(&launch(&w))
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "crush"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "CRUSH_GLOBAL_CONFIG",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadow_real": "/home/u/.config/crush",
+  "data_shadow": null,
+  "crushrc_appended": [
+    "# Kenari, added by `kenari crush` for this session. Not saved anywhere.",
+    "provider add kenari --type openai-compat --name Kenari --base-url https://kenari.id/v1 --api-key \"$KENARI_KEY_0123456789ABCDEF\" --discover-models false --extra-header X-Kenari-Client 'kenari/0.1.0 crush'",
+    "model add kenari/glm-5-2 --name glm-5-2 --default-max-tokens 32000"
+  ],
+  "notices": [
+    {
+      "level": "info",
+      "text": "no default model is set, so Crush picks one itself. Choose with ctrl+l, or set model under [harness.crush] in the kenari config."
+    }
+  ]
+}

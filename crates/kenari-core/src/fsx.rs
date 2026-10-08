@@ -39,6 +39,19 @@ pub enum Mode {
 
 /// Replace `path` with `contents`. See the module docs for the guarantees.
 pub fn write_atomic(path: &Path, contents: &[u8], mode: Mode) -> Result<()> {
+    write_atomic_checked(path, contents, mode, &|| Ok(()))
+}
+
+/// [`write_atomic`] that asks `before_rename` once the new bytes are on disk beside `path`
+/// and the rename is next. When it returns an error nothing replaces `path`: the
+/// temporary file is removed and the error is returned. For a write that must hold a lock
+/// to the last moment (R84): the caller checks there that it still owns it.
+pub fn write_atomic_checked(
+    path: &Path,
+    contents: &[u8],
+    mode: Mode,
+    before_rename: &dyn Fn() -> Result<()>,
+) -> Result<()> {
     let existing_mode = match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(file_err(
@@ -104,6 +117,10 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: Mode) -> Result<()> {
             path,
             format!("cannot write it ({e}). Check that the disk is not full"),
         ));
+    }
+    if let Err(e) = before_rename() {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
     let attempts = if cfg!(windows) { 5 } else { 1 };
     if let Err(e) = rename_with_retry(&tmp, path, attempts) {

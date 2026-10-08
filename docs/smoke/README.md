@@ -1,0 +1,98 @@
+# Real-binary smokes
+
+Manual evidence that a harness module produces a launch the real program accepts, taken on
+2026-10-07 against the release named in each page. They are **not** part of `cargo test`
+(they install software from the network); they stand in for the nightly canary
+(DESIGN.md §10) until it exists, and the canary replaces them.
+
+Each page records the install into a throwaway prefix, the exact commands, and what the fake
+gateway (`kenari-fakegw`) recorded: path, model id, auth header, `X-Kenari-Client`, and the
+request fields the module claims to set. The fake gateway masks credentials in its record
+(`kn-****` means "a `kn-` key was presented and accepted"; the status column says whether
+the gateway accepted it).
+
+| Harness | Page | Release smoked |
+|---|---|---|
+| Aider | [aider.md](aider.md) | `aider-chat` 0.86.2 |
+| Hermes Agent | [hermes.md](hermes.md) | 2026.9.24 (`3569fba6`) |
+| Cline CLI | [cline.md](cline.md) | npm `cline` 3.0.69 |
+| Pi | [pi.md](pi.md) | npm `@earendil-works/pi-coding-agent` 1.0.4 |
+| Kimi Code | [kimi.md](kimi.md) | npm `@moonshot-ai/kimi-code` 2.1.1 |
+| Mistral Vibe | [vibe.md](vibe.md) | PyPI `mistral-vibe` 2.26.0 |
+| Qwen Code | [qwen.md](qwen.md) | npm `@qwen-code/qwen-code` 0.25.0 |
+| OpenCode | [opencode.md](opencode.md) | npm `opencode-ai` 1.18.35 |
+| Kilo CLI | [kilo.md](kilo.md) | npm `@kilocode/cli` 7.8.3 |
+
+## Scripts of the second verification round (R81, R82)
+
+| Script | What it shows |
+|---|---|
+| [`r81-opencode.sh`](r81-opencode.sh) | a project `opencode.json` with a second provider on `{env:KENARI_API_KEY}` and `agent.title.model` selecting it gets no key (control: the old name does) |
+| [`r81-qwen.sh`](r81-qwen.sh), [`r81-qwen-acp.py`](r81-qwen-acp.py) | a provider named `${KENARI_API_KEY}` is a literal label in Qwen's model list, never the key (control: the old name shows the key) |
+| [`r82-dotenv.sh`](r82-dotenv.sh) | an oversized, non-regular, NUL-split or `.op.env` dotenv refuses a Vibe or Hermes launch |
+
+They need the harness installed with `npm install --prefix $P/...` and a `kenari-fakegw` copied to a unique name (`FAKEGW`), and clean up the gateways they start.
+
+## Rules the installs follow
+
+Nothing is installed globally and nothing is written outside a prefix. `P` is that prefix
+below (`/tmp/m3d` when these were taken). Every build, install and run is under
+`nice -n 19 ionice -c3` (the host is production), cargo with `-j 4`.
+
+```sh
+P=/tmp/m3d                      # the throwaway prefix
+REPO=/root/wt/m3d               # this branch, built with: cargo build -p kenari -p kenari-fakegw
+# uv, from its release tarball (the host has no uv and Python 3.13 only)
+curl -sSL -o $P/uv.tgz https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz
+tar xzf $P/uv.tgz -C $P/uv      # uv 0.12.23
+export UV=$P/uv/uv-x86_64-unknown-linux-gnu/uv UV_PYTHON_INSTALL_DIR=$P/pyinst UV_CACHE_DIR=$P/uvcache \
+       UV_NO_MODIFY_PATH=1 UV_PYTHON_PREFERENCE=only-managed
+```
+
+## The common preamble
+
+Every run below starts with this (`env.sh` in this directory; `source` it with `P` set). A fresh `HOME` and `KENARI_HOME`, a fake key, the
+fake gateway on a random port serving the live catalog fixture, and kenari logged in with
+the file credential store so no keychain is involved.
+
+```sh
+REPO=/root/wt/m3d
+T=$(mktemp -d $P/smoke/run.XXXXXX); mkdir -p $T/home $T/kenari $T/work
+KEY=kn-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')          # a fake key, 48 hex chars
+setsid $REPO/target/debug/kenari-fakegw \
+  --fixture ${FIXTURE:-$REPO/crates/kenari-core/fixtures/catalog/live-2026-10-07.json} \
+  --port 0 --record $T/rec.jsonl --script text:pong > $T/gw.out 2>&1 &
+until grep -q listening $T/gw.out; do sleep 0.1; done
+PORT=$(sed -n 's/.*127.0.0.1:\([0-9]*\).*/\1/p' $T/gw.out)
+export HOME=$T/home KENARI_HOME=$T/kenari KENARI_BASE_URL=http://127.0.0.1:$PORT \
+  KENARI_ALLOW_HTTP=1 KENARI_CREDENTIAL_STORE=file
+unset KENARI_API_KEY OPENAI_API_KEY OPENAI_API_BASE
+K=$REPO/target/debug/kenari
+printf '%s\n' "$KEY" | $K login --api-key
+```
+
+`showbody.py` (this directory) prints the POSTs of `rec.jsonl`: the path, the status, the auth and
+`x-kenari-client` headers, and the body without `messages`, `tools` and `stream`.
+
+## The "spy" wrappers
+
+The pages put a small shell script named like the harness first on `PATH`
+(`spy/<harness>` in this directory, copied to `$P/smoke/spy/`). It prints what kenari prepared for the session, with any key
+masked (`kn-****`), then `exec`s the real program. kenari resolves the program on `PATH`, so
+the spy sees exactly the arguments, environment and temp files the real one would; its lines
+are prefixed `-- spy:` in the output. They are test aids only.
+
+## R80 on the real `kenari` binary, harnesses that were stubbed (2026-10-07, branch `m3/fix2-vh`)
+
+`--effort turbo` (a level none of them has) with `--model claude-opus-5`, each harness a stub program printing `STUB <name> STARTED` and a version in its tested range, so only the plan and the refusal are exercised. Base `385fe54` warned, started the program and exited 0 for all six; this branch refuses before the program starts, exit status 1:
+
+```text
+pi     error: Pi cannot express --effort turbo: Pi has no such thinking level (it knows off, minimal, low, medium, high, xhigh, max). Choose one of those, or leave --effort off
+kimi   error: Kimi Code cannot express --effort turbo: Kimi Code takes low, medium, high, xhigh, max for the thinking effort. Choose one of those (or none to turn thinking off), or leave --effort off
+cline  error: Cline CLI cannot express --effort turbo: Cline CLI accepts none, low, medium, high, xhigh (minimal is sent as low, max as xhigh). Choose one of those, or leave --effort off
+droid  error: droid cannot express --effort turbo: droid accepts none, dynamic, off, minimal, low, medium, high, xhigh, max. Choose one of those, or leave --effort off
+goose  error: goose cannot express --effort turbo: goose accepts off, low, medium, high, max. Choose one of those, or leave --effort off
+qwen   error: qwen cannot express --effort turbo: qwen accepts low, medium, high, xhigh, max. Choose one of those, or leave --effort off
+```
+
+The same level saved with `kenari configure droid --model claude-opus-5 --effort turbo` and a plain `kenari run droid`: `warning: ignoring effort "turbo": droid accepts ...` and the program starts. (Mistral Vibe and Hermes Agent were run against the real programs: [vibe.md](vibe.md) section 8, [hermes.md](hermes.md).)

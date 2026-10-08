@@ -209,7 +209,13 @@ fn status_when_logged_out_points_at_login() {
     let text = stdout(&out);
     contains(&text, "not logged in. Run: kenari login");
     contains(&text, "https://kenari.id");
-    contains(&text, "3 supported, none installed");
+    contains(
+        &text,
+        &format!(
+            "{} supported, none installed",
+            kenari_harnesses::all().len()
+        ),
+    );
     contains(&text, "config.toml (not created yet)");
 }
 
@@ -261,7 +267,12 @@ fn status_json_has_a_stable_shape() {
         .iter()
         .map(|h| h["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["claude", "codex", "grok"]);
+    let registry: Vec<&str> = kenari_harnesses::all()
+        .iter()
+        .map(|h| h.meta().id)
+        .collect();
+    assert_eq!(ids, registry);
+    assert_eq!(&ids[..3], ["claude", "codex", "grok"]);
     assert!(v["harnesses"]
         .as_array()
         .unwrap()
@@ -463,6 +474,37 @@ fn models_fetches_live_then_serves_the_cache_when_the_gateway_is_gone() {
 }
 
 #[test]
+fn models_says_what_the_catalog_parse_dropped_or_cleaned() {
+    let gateway = gateway_with_models(serde_json::json!([
+        { "id": "good-one", "name": "{env:KENARI_API_KEY}", "endpoints": ["chat"],
+          "reasoning_options": ["low", "$(id)"] },
+        { "id": "../../etc/passwd", "endpoints": ["chat"] },
+        { "id": "fine-two", "endpoints": ["chat"] },
+    ]));
+    let home = Home::with_gateway(&gateway.url());
+    let out = home
+        .kenari(&["models", "--preset", "all"])
+        .assert()
+        .success();
+    let (table, err) = (stdout(&out), stderr(&out));
+    contains(&table, "good-one");
+    contains(&table, "fine-two");
+    assert!(
+        !table.contains("passwd") && !table.contains("{env:"),
+        "{table}"
+    );
+    contains(
+        &err,
+        "warning: ignored a catalog entry: model id \"../../etc/passwd\"",
+    );
+    contains(
+        &err,
+        "model `good-one`: its display name had characters kenari does not pass on",
+    );
+    contains(&err, "model `good-one`: 1 reasoning level(s) outside");
+}
+
+#[test]
 fn models_json_carries_every_field_and_the_source() {
     let gateway = fake_gateway();
     let home = Home::with_gateway(&gateway.url());
@@ -565,12 +607,15 @@ fn harnesses_lists_the_registry() {
         .assert()
         .success();
     let text = stdout(&out);
-    for row in [
-        "claude  Claude Code",
-        "codex   Codex CLI",
-        "grok    Grok Build",
-    ] {
-        contains(&text, row);
+    // The columns are as wide as the longest id, so the rows are checked by their cells.
+    for harness in kenari_harnesses::all() {
+        let meta = harness.meta();
+        assert!(
+            text.lines()
+                .any(|l| l.starts_with(meta.id) && l.contains(meta.name)),
+            "no row for {}:\n{text}",
+            meta.id
+        );
     }
     contains(&text, "not installed");
     let json = home
@@ -579,7 +624,7 @@ fn harnesses_lists_the_registry() {
         .success();
     let v: serde_json::Value = serde_json::from_str(&stdout(&json)).unwrap();
     let rows = v.as_array().unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), kenari_harnesses::all().len());
     assert_eq!(rows[0]["id"], "claude");
     assert_eq!(rows[0]["installed"], false);
     assert!(rows[0]["config_paths"][0]

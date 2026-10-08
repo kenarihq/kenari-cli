@@ -1,9 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use semver::{Version, VersionReq};
 use serde::Serialize;
 
-use crate::{InstallCx, InstallPlan, LaunchCx, LaunchPlan, OptionSchema, Probe};
+use crate::{
+    FileState, InstallCx, InstallPlan, LaunchCx, LaunchPlan, OptionSchema, Probe, UnreadReason,
+};
 
 /// What kind of thing the harness is. Decides which strategies make sense.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -103,6 +105,76 @@ pub struct Detection {
     /// `Detection`.
     #[serde(skip)]
     pub extra: serde_json::Value,
+    /// Files detection looked at that exist and were not read (R82), recorded by
+    /// [`Detection::read`] and [`Detection::read_project`]. A check over a file's
+    /// contents that finds no file also finds nothing wrong; it must not find nothing
+    /// wrong in a file it could not read. See [`Detection::refuse_if_unread`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<UnreadFile>,
+}
+
+/// A file that exists and that detection did not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnreadFile {
+    pub path: PathBuf,
+    pub reason: UnreadReason,
+}
+
+impl Detection {
+    /// Read `path` through the probe and remember it when it exists but could not be read.
+    /// `None` for an absent file and for an unread one alike; the difference is in
+    /// [`Detection::unread_file`].
+    pub fn read(&mut self, probe: &dyn Probe, path: &Path) -> Option<String> {
+        let state = probe.read_file(path);
+        self.record(path, state)
+    }
+
+    /// [`Detection::read`] for a file of the project the harness will run in.
+    pub fn read_project(&mut self, probe: &dyn Probe, rel: &Path) -> Option<String> {
+        let state = probe.read_project_file_state(rel);
+        let path = probe
+            .cwd()
+            .map(|cwd| cwd.join(rel))
+            .unwrap_or_else(|| rel.to_path_buf());
+        self.record(&path, state)
+    }
+
+    fn record(&mut self, path: &Path, state: FileState) -> Option<String> {
+        match state {
+            FileState::Text(text) => Some(text),
+            FileState::Absent => None,
+            FileState::Unread(reason) => {
+                if !self.unread.iter().any(|u| u.path == path) {
+                    self.unread.push(UnreadFile {
+                        path: path.to_path_buf(),
+                        reason,
+                    });
+                }
+                None
+            }
+        }
+    }
+
+    /// The record for `path` when it exists and was not read.
+    pub fn unread_file(&self, path: &Path) -> Option<&UnreadFile> {
+        self.unread.iter().find(|u| u.path == path)
+    }
+
+    /// Fail closed (R82): an error naming the first of `paths` that exists and was not
+    /// read, for a check (`what`) that could not be made on it. The error carries the
+    /// path and the reason and never the file's text.
+    pub fn refuse_if_unread(&self, paths: &[&Path], what: &str) -> Result<(), PlanError> {
+        for path in paths {
+            if let Some(file) = self.unread_file(path) {
+                return Err(PlanError::Invalid(format!(
+                    "{} exists but could not be read ({}), so kenari cannot check it for {what}. Make it readable, or move it away, then run the command again",
+                    file.path.display(),
+                    file.reason
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The text shown for the Manual strategy, and in `doctor` for every harness.
@@ -127,6 +199,14 @@ pub enum PlanError {
     /// A model or option the user asked for does not fit this harness.
     #[error("{0}")]
     Invalid(String),
+    /// The harness cannot start without a Kenari model and none was chosen. The only
+    /// error that makes `kenari <harness>` ask for one on a terminal; every other failure
+    /// is reported as it is (R67).
+    #[error("{name} needs a Kenari model. Pass --model <id> (kenari models lists them), or set model under [harness.{id}] or [defaults] in the kenari config")]
+    NeedsModel {
+        id: &'static str,
+        name: &'static str,
+    },
     /// The installed version is outside the supported range.
     #[error("{harness} {found} is not supported (needs {required}). {hint}")]
     Version {
@@ -165,6 +245,11 @@ pub trait Harness: Sync {
     /// and continues, persistent edits refuse below the minimum. `None` means no
     /// version has been verified yet, and launch says so.
     fn tested(&self) -> Option<VersionReq>;
+
+    /// The wire protocols this harness speaks to Kenari, most preferred first. Which one a
+    /// model gets is decided per model from `ModelSpec::protocols`; this is the set the
+    /// module can render, and what `docs/harnesses.md` lists.
+    fn protocols(&self) -> &'static [kenari_core::Protocol];
 
     /// Supported strategies for the detected version, in preference order.
     fn strategies(&self, version: Option<&Version>) -> &'static [Strategy];

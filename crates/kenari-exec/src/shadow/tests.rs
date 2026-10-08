@@ -2,6 +2,7 @@
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use super::*;
+use crate::shadow::hooks;
 use kenari_plan::ShadowFile;
 use serde_json::json;
 
@@ -17,14 +18,30 @@ fn replace(rel: &str, text: &str) -> ShadowFile {
         rel,
         ShadowContent::Replace {
             contents: text.into(),
+            key_slots: kenari_plan::count_key_slots(text),
         },
     )
 }
 
 fn spec(real: &Path, files: Vec<ShadowFile>) -> ShadowSpec {
     ShadowSpec {
+        id: kenari_plan::ShadowId("home"),
         real: real.to_path_buf(),
         files,
+    }
+}
+
+impl Fixture {
+    /// Kenari's lock files for this fixture, beside its recovery directory.
+    fn locks(&self) -> Locks {
+        Locks::new(
+            self.recovery
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("locks"),
+        )
     }
 }
 
@@ -51,7 +68,7 @@ fn fixture() -> Fixture {
 }
 
 fn write_back(f: &Fixture, shadow: &Shadow) -> Vec<Writeback> {
-    shadow.write_back(&f.recovery)
+    shadow.write_back(&f.recovery, &f.locks())
 }
 
 /// The conflict copies of `name` that sit beside it in `dir`, sorted.
@@ -367,6 +384,115 @@ fn the_key_placeholder_is_filled_in_owned_files_and_needs_a_key() {
     assert_eq!(
         read(&f.root.join("a.json")),
         "{\"k\":\"kn-abcdefghijklmnop\"}"
+    );
+}
+
+// R72: only text kenari owns is filled in. A placeholder that is already in the user's own
+// file, or that reaches a Merge or a ShellAppend, stays exactly as written: the executor
+// must never turn somebody's literal text into their key, nor demand a login for it.
+#[test]
+fn a_placeholder_in_the_users_own_file_stays_literal_through_a_merge() {
+    let f = fixture();
+    let placeholder = kenari_plan::KEY_PLACEHOLDER;
+    fs::write(
+        f.real.join("settings.json"),
+        format!("{{\"note\":\"{placeholder}\",\"theme\":\"dark\"}}"),
+    )
+    .unwrap();
+    let merge = || {
+        vec![owned(
+            "settings.json",
+            ShadowContent::Merge {
+                format: Format::Json,
+                edits: vec![Edit::Set {
+                    pointer: "/kenari".into(),
+                    value: json!({"u": 2}),
+                }],
+            },
+        )]
+    };
+    for key in [Some("kn-abcdefghijklmnop"), None] {
+        fs::remove_dir_all(&f.root).ok();
+        build_with(&spec(&f.real, merge()), &f.root, key, LinkMode::Auto)
+            .unwrap_or_else(|e| panic!("key {key:?}: {e}"));
+        let merged: Value = serde_json::from_str(&read(&f.root.join("settings.json"))).unwrap();
+        assert_eq!(merged["note"], placeholder, "key {key:?}");
+        assert_eq!(merged["kenari"], json!({"u": 2}));
+        assert!(
+            !read(&f.root.join("settings.json")).contains("kn-"),
+            "key {key:?}"
+        );
+    }
+}
+
+#[test]
+fn a_placeholder_in_a_merge_edit_or_a_shell_append_is_not_filled_in_either() {
+    let f = fixture();
+    let placeholder = kenari_plan::KEY_PLACEHOLDER;
+    build_with(
+        &spec(
+            &f.real,
+            vec![
+                owned(
+                    "settings.json",
+                    ShadowContent::Merge {
+                        format: Format::Json,
+                        edits: vec![Edit::Set {
+                            pointer: "/k".into(),
+                            value: json!(placeholder),
+                        }],
+                    },
+                ),
+                owned(
+                    "rc",
+                    ShadowContent::ShellAppend {
+                        append: format!("echo {placeholder}"),
+                    },
+                ),
+            ],
+        ),
+        &f.root,
+        Some("kn-abcdefghijklmnop"),
+        LinkMode::Auto,
+    )
+    .unwrap();
+    assert!(read(&f.root.join("settings.json")).contains(placeholder));
+    assert!(read(&f.root.join("rc")).contains(placeholder));
+    for name in ["settings.json", "rc"] {
+        assert!(
+            !read(&f.root.join(name)).contains("kn-abcdefghijklmnop"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_placeholder_in_the_path_a_shell_append_sources_stays_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let placeholder = kenari_plan::KEY_PLACEHOLDER;
+    let real = dir.path().join(format!("home-{placeholder}"));
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("rc"), "export A=1\n").unwrap();
+    let root = dir.path().join("shadow");
+    build_with(
+        &spec(
+            &real,
+            vec![owned(
+                "rc",
+                ShadowContent::ShellAppend {
+                    append: "export K=1".into(),
+                },
+            )],
+        ),
+        &root,
+        Some("kn-abcdefghijklmnop"),
+        LinkMode::Auto,
+    )
+    .unwrap();
+    let text = read(&root.join("rc"));
+    assert!(
+        text.contains(placeholder) && !text.contains("kn-"),
+        "{text}"
     );
 }
 
@@ -1019,7 +1145,7 @@ fn when_the_recovery_copy_fails_too_the_outcome_says_the_home_must_be_kept() {
     let shadow = build_with(&spec(&real, vec![]), &f.root, None, LinkMode::Auto).unwrap();
     fs::write(f.root.join("auth.json"), "login").unwrap();
     let blocked = f.real.parent().unwrap().join("blocker").join("recovery");
-    let outcome = shadow.write_back(&blocked);
+    let outcome = shadow.write_back(&blocked, &f.locks());
     assert!(outcome[0].needs_the_home_kept(), "{outcome:?}");
     let warning = outcome[0].warning().unwrap();
     assert!(warning.contains("temporary home is kept"), "{warning}");
@@ -1241,4 +1367,960 @@ fn files_are_symlinks_or_copies_and_a_changed_copy_is_written_back() {
         Writeback::Restored { .. }
     ));
     assert_eq!(read(&f.real.join("auth.json")), "new");
+}
+
+// --- MergeBack: what the session saves in a file kenari edits is kept ------------------
+
+/// A Crush data file as a person has it: a provider key typed into a dialog, a model they
+/// once picked, and a setting.
+const DATA: &str = r#"{"providers":{"mine":{"api_key":"sk-typed"}},"models":{"large":{"model":"old"},"small":{"model":"old-small"}},"options":{"theme":"dark"}}"#;
+
+fn merge_back_file(rel: &str) -> ShadowFile {
+    owned(
+        rel,
+        ShadowContent::MergeBack {
+            format: Format::Json,
+            edits: vec![
+                Edit::Remove {
+                    pointer: "/models/large".into(),
+                },
+                Edit::Remove {
+                    pointer: "/models/small".into(),
+                },
+            ],
+        },
+    )
+}
+
+fn json_of(path: &Path) -> Value {
+    serde_json::from_str(&read(path)).unwrap()
+}
+
+/// The harness saving its own file: write a new file and rename it over ours.
+fn save_as_the_harness_does(path: &Path, value: &Value) {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, serde_json::to_string(value).unwrap()).unwrap();
+    fs::rename(&tmp, path).unwrap();
+}
+
+#[test]
+fn merge_back_hides_what_kenari_removed_and_keeps_the_rest_visible() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    build(&f, vec![merge_back_file("crush.json")]);
+    assert_eq!(
+        json_of(&f.root.join("crush.json")),
+        json!({"providers": {"mine": {"api_key": "sk-typed"}}, "options": {"theme": "dark"}, "models": {}})
+    );
+}
+
+#[test]
+fn merge_back_leaves_a_file_the_session_did_not_touch_exactly_as_it_was() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("crush.json")), DATA);
+}
+
+#[test]
+fn merge_back_applies_what_the_session_saved_and_keeps_what_kenari_removed() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    // The session saves a refreshed login and a theme.
+    let path = f.root.join("crush.json");
+    let mut saved = json_of(&path);
+    saved["providers"]["hyper"] = json!({"oauth": {"refresh_token": "new"}});
+    saved["options"]["theme"] = json!("light");
+    save_as_the_harness_does(&path, &saved);
+
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { rel }] if rel == Path::new("crush.json")),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        json_of(&f.real.join("crush.json")),
+        json!({
+            "providers": {"mine": {"api_key": "sk-typed"}, "hyper": {"oauth": {"refresh_token": "new"}}},
+            // The model the person once picked is still there: the session never touched it.
+            "models": {"large": {"model": "old"}, "small": {"model": "old-small"}},
+            "options": {"theme": "light"},
+        })
+    );
+}
+
+#[test]
+fn merge_back_keeps_a_removal_and_a_pick_the_session_makes() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    let path = f.root.join("crush.json");
+    let mut saved = json_of(&path);
+    saved["providers"].as_object_mut().unwrap().remove("mine");
+    // A model the person chooses in the session is their choice, as it is in plain Crush.
+    saved["models"]["large"] = json!({"model": "chosen-now"});
+    save_as_the_harness_does(&path, &saved);
+
+    write_back(&f, &shadow);
+    let real = json_of(&f.real.join("crush.json"));
+    assert!(real["providers"].get("mine").is_none(), "{real}");
+    assert_eq!(real["models"]["large"], json!({"model": "chosen-now"}));
+    assert_eq!(real["models"]["small"], json!({"model": "old-small"}));
+}
+
+#[test]
+fn merge_back_never_overwrites_a_real_file_that_changed_during_the_session() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    let path = f.root.join("crush.json");
+    let mut saved = json_of(&path);
+    saved["options"]["theme"] = json!("light");
+    save_as_the_harness_does(&path, &saved);
+    // Another crush instance saved in the meantime.
+    fs::write(
+        f.real.join("crush.json"),
+        r#"{"options":{"theme":"other"}}"#,
+    )
+    .unwrap();
+
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Conflict { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        read(&f.real.join("crush.json")),
+        r#"{"options":{"theme":"other"}}"#
+    );
+    let kept = json_of(&the_conflict(&f.real, "crush.json"));
+    assert_eq!(kept["options"]["theme"], "light");
+}
+
+#[test]
+fn merge_back_recovers_a_session_file_it_cannot_read_and_leaves_the_real_one() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    fs::write(f.root.join("crush.json"), "{ half a save").unwrap();
+
+    let outcome = write_back(&f, &shadow);
+    match outcome.as_slice() {
+        [Writeback::Failed {
+            recovery: Recovery::Copied(copy),
+            ..
+        }] => assert_eq!(read(copy), "{ half a save"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(read(&f.real.join("crush.json")), DATA);
+}
+
+#[test]
+fn merge_back_creates_the_real_file_when_there_was_none() {
+    let f = fixture();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    let path = f.root.join("crush.json");
+    save_as_the_harness_does(&path, &json!({"providers": {"new": {"api_key": "k"}}}));
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Created { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        json_of(&f.real.join("crush.json")),
+        json!({"providers": {"new": {"api_key": "k"}}})
+    );
+    // A file the harness made where there was none is its own, byte for byte.
+    assert_eq!(
+        read(&f.real.join("crush.json")),
+        r#"{"providers":{"new":{"api_key":"k"}}}"#
+    );
+}
+
+#[test]
+fn a_plain_merge_file_is_still_never_written_back() {
+    let f = fixture();
+    fs::write(f.real.join("crush.json"), DATA).unwrap();
+    let plain = owned(
+        "crush.json",
+        ShadowContent::Merge {
+            format: Format::Json,
+            edits: vec![],
+        },
+    );
+    let shadow = build(&f, vec![plain]);
+    save_as_the_harness_does(&f.root.join("crush.json"), &json!({"changed": true}));
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("crush.json")), DATA);
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_back_writes_through_a_symlinked_real_file_and_keeps_the_link() {
+    let f = fixture();
+    let dotfiles = f.real.parent().unwrap().join("dotfiles");
+    fs::create_dir(&dotfiles).unwrap();
+    fs::write(dotfiles.join("crush.json"), DATA).unwrap();
+    std::os::unix::fs::symlink(dotfiles.join("crush.json"), f.real.join("crush.json")).unwrap();
+    let shadow = build(&f, vec![merge_back_file("crush.json")]);
+    let path = f.root.join("crush.json");
+    let mut saved = json_of(&path);
+    saved["options"]["theme"] = json!("light");
+    save_as_the_harness_does(&path, &saved);
+    write_back(&f, &shadow);
+    assert!(fs::symlink_metadata(f.real.join("crush.json"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        json_of(&dotfiles.join("crush.json"))["options"]["theme"],
+        "light"
+    );
+}
+
+// ---- an owned file that only had values removed (R10, R64, R71) ----
+//
+// Pi's `auth.json` and Vibe's and Hermes's `.env` are owned so that one stale entry
+// cannot beat the plan, but they are the harness's own state (a login, a refreshed token,
+// a saved key), not a Kenari block, so what the session writes to them is the person's.
+
+fn without(rel: &str, format: Format, pointers: &[&str]) -> ShadowFile {
+    owned(
+        rel,
+        ShadowContent::Merge {
+            format,
+            edits: pointers
+                .iter()
+                .map(|p| Edit::Remove {
+                    pointer: (*p).to_string(),
+                })
+                .collect(),
+        },
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_login_saved_in_a_file_that_only_had_values_removed_reaches_the_real_home_with_them_restored() {
+    let f = fixture();
+    fs::write(
+        f.real.join("auth.json"),
+        r#"{"openrouter": {"key": "sk-or-1"}, "kenari": {"key": "stale"}}"#,
+    )
+    .unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    // What the harness sees: the stale entry is gone.
+    assert_eq!(
+        json_of(&f.root.join("auth.json")),
+        json!({"openrouter": {"key": "sk-or-1"}})
+    );
+    // It saves a new login the way programs do, over the file.
+    atomic_save(
+        &f.root.join("auth.json"),
+        r#"{"openrouter": {"key": "sk-or-1"}, "anthropic": {"refresh": "r-new"}}"#,
+    );
+    assert_eq!(
+        write_back(&f, &shadow),
+        vec![Writeback::Restored {
+            rel: "auth.json".into()
+        }]
+    );
+    // The new login is kept, and so is the entry that was hidden for the session.
+    assert_eq!(
+        json_of(&f.real.join("auth.json")),
+        json!({
+            "openrouter": {"key": "sk-or-1"},
+            "anthropic": {"refresh": "r-new"},
+            "kenari": {"key": "stale"}
+        })
+    );
+    assert!(conflicts(&f.real, "auth.json").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removed_value_the_session_wrote_again_is_the_sessions() {
+    let f = fixture();
+    fs::write(f.real.join("auth.json"), r#"{"kenari": {"key": "stale"}}"#).unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    atomic_save(
+        &f.root.join("auth.json"),
+        r#"{"kenari": {"key": "logged-in-this-session"}}"#,
+    );
+    write_back(&f, &shadow);
+    assert_eq!(
+        json_of(&f.real.join("auth.json")),
+        json!({"kenari": {"key": "logged-in-this-session"}})
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_untouched_or_identically_rewritten_file_leaves_the_real_one_byte_for_byte_alone() {
+    let f = fixture();
+    let original =
+        "{\n  \"openrouter\": {\"key\": \"sk-or-1\"},\n  \"kenari\": {\"key\": \"stale\"}\n}\n";
+    fs::write(f.real.join("auth.json"), original).unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    assert!(write_back(&f, &shadow).is_empty());
+    // The harness saves the same content again, in its own formatting.
+    atomic_save(
+        &f.root.join("auth.json"),
+        r#"{"openrouter":{"key":"sk-or-1"}}"#,
+    );
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("auth.json")), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_real_file_that_changed_meanwhile_keeps_its_content_and_the_session_version_is_saved_beside_it()
+{
+    let f = fixture();
+    fs::write(f.real.join("auth.json"), r#"{"kenari": {"key": "stale"}}"#).unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    atomic_save(
+        &f.root.join("auth.json"),
+        r#"{"anthropic": {"refresh": "r"}}"#,
+    );
+    fs::write(f.real.join("auth.json"), r#"{"edited": "elsewhere"}"#).unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Conflict { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        read(&f.real.join("auth.json")),
+        r#"{"edited": "elsewhere"}"#
+    );
+    let saved = json_of(&the_conflict(&f.real, "auth.json"));
+    assert_eq!(saved["anthropic"]["refresh"], "r");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dotenv_file_keeps_what_the_session_added_and_gets_its_removed_lines_back() {
+    let f = fixture();
+    fs::write(
+        f.real.join(".env"),
+        "MISTRAL_API_KEY=m\nVIBE_ACTIVE_MODEL=devstral-2\nKENARI_API_KEY=kn-old\n",
+    )
+    .unwrap();
+    let shadow = build(
+        &f,
+        vec![without(
+            ".env",
+            Format::DotEnv,
+            &["/VIBE_ACTIVE_MODEL", "/KENARI_API_KEY"],
+        )],
+    );
+    assert_eq!(read(&f.root.join(".env")), "MISTRAL_API_KEY=m\n");
+    fs::write(
+        f.root.join(".env"),
+        "MISTRAL_API_KEY=m\nOPENAI_API_KEY=sk-new\n",
+    )
+    .unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    let doc = kenari_edit::parse(Format::DotEnv, &read(&f.real.join(".env"))).unwrap();
+    assert_eq!(
+        doc,
+        json!({
+            "MISTRAL_API_KEY": "m",
+            "OPENAI_API_KEY": "sk-new",
+            "VIBE_ACTIVE_MODEL": "devstral-2",
+            "KENARI_API_KEY": "kn-old"
+        })
+    );
+}
+
+/// A `.env` as a person keeps it: comments, an `export`, a quoted key, odd spacing, a
+/// value python-dotenv reads with a backslash the old parser dropped, a line python-dotenv
+/// cannot read, CRLF endings, a multi-line value, no final newline.
+const LIVED_IN_ENV: &str = "# work\r\n\r\n  export  WORK_KEY = \"ab\\qcd\"   # keep\r\nKENARI_API_KEY=kn-old\r\nthis line is not an assignment\r\n'Q K'=5\r\nMULTI=\"one\r\ntwo\"\r\nVIBE_ACTIVE_MODEL=devstral-2\r\nTAIL=last";
+
+#[cfg(unix)]
+#[test]
+fn a_dotenv_copy_keeps_every_untouched_line_byte_for_byte() {
+    let f = fixture();
+    fs::write(f.real.join(".env"), LIVED_IN_ENV).unwrap();
+    let _shadow = build(
+        &f,
+        vec![without(
+            ".env",
+            Format::DotEnv,
+            &["/VIBE_ACTIVE_MODEL", "/KENARI_API_KEY"],
+        )],
+    );
+    assert_eq!(
+        read(&f.root.join(".env")),
+        LIVED_IN_ENV
+            .replace("KENARI_API_KEY=kn-old\r\n", "")
+            .replace("VIBE_ACTIVE_MODEL=devstral-2\r\n", "")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dotenv_write_back_changes_only_the_lines_the_session_changed() {
+    let f = fixture();
+    fs::write(f.real.join(".env"), LIVED_IN_ENV).unwrap();
+    let shadow = build(
+        &f,
+        vec![without(
+            ".env",
+            Format::DotEnv,
+            &["/VIBE_ACTIVE_MODEL", "/KENARI_API_KEY"],
+        )],
+    );
+    // The session adds one variable and touches nothing else.
+    let copy = f.root.join(".env");
+    let mut text = read(&copy);
+    text.push_str("\r\nOPENAI_API_KEY=sk-new\r\n");
+    fs::write(&copy, text).unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        read(&f.real.join(".env")),
+        format!("{LIVED_IN_ENV}\r\nOPENAI_API_KEY=sk-new\r\n")
+    );
+}
+
+// ---- R83: a malformed session dotenv never authorises a deletion ----
+
+/// The V4 scenario of the second verification round: a valid saved credential that the
+/// session turns into a statement python-dotenv cannot read is not a deletion of it.
+#[cfg(unix)]
+#[test]
+fn a_valid_assignment_the_session_breaks_is_not_deleted_from_the_real_file() {
+    let f = fixture();
+    let real_text = "WORK_KEY=old\nMISTRAL_API_KEY=m\nVIBE_ACTIVE_MODEL=devstral-2\n";
+    fs::write(f.real.join(".env"), real_text).unwrap();
+    let shadow = build(
+        &f,
+        vec![without(".env", Format::DotEnv, &["/VIBE_ACTIVE_MODEL"])],
+    );
+    let session = "WORK_KEY=\"unterminated\nMISTRAL_API_KEY=m\n";
+    fs::write(f.root.join(".env"), session).unwrap();
+    let outcome = write_back(&f, &shadow);
+    let [Writeback::Failed {
+        recovery: Recovery::Copied(saved),
+        message,
+        ..
+    }] = outcome.as_slice()
+    else {
+        panic!("expected one failure with a recovery copy: {outcome:?}");
+    };
+    assert!(message.contains("cannot be read"), "{message}");
+    assert!(
+        !message.contains("unterminated"),
+        "no content in the message: {message}"
+    );
+    assert_eq!(
+        read(&f.real.join(".env")),
+        real_text,
+        "the real file is untouched"
+    );
+    assert_eq!(
+        read(saved),
+        session,
+        "the session's version is kept as it is"
+    );
+}
+
+/// R87 (F3): the broken statement is the winning one of a duplicate, so the older binding
+/// still parses and no key is missing. The write-back would still have replaced the real
+/// file's current value with the older one, so any new unreadable statement is recovery.
+#[cfg(unix)]
+#[test]
+fn a_broken_duplicate_assignment_never_writes_back_even_though_every_key_still_parses() {
+    let f = fixture();
+    let real_text =
+        "WORK_KEY=older\nWORK_KEY=current\nMISTRAL_API_KEY=m\nVIBE_ACTIVE_MODEL=devstral-2\n";
+    fs::write(f.real.join(".env"), real_text).unwrap();
+    let shadow = build(
+        &f,
+        vec![without(".env", Format::DotEnv, &["/VIBE_ACTIVE_MODEL"])],
+    );
+    let session = "WORK_KEY=older\nWORK_KEY=\"unterminated\nMISTRAL_API_KEY=m\n";
+    fs::write(f.root.join(".env"), session).unwrap();
+    let outcome = write_back(&f, &shadow);
+    let [Writeback::Failed {
+        recovery: Recovery::Copied(saved),
+        message,
+        ..
+    }] = outcome.as_slice()
+    else {
+        panic!("expected one failure with a recovery copy: {outcome:?}");
+    };
+    assert!(message.contains("cannot be read"), "{message}");
+    assert!(!message.contains("unterminated"), "{message}");
+    assert!(!message.contains("current"), "{message}");
+    assert_eq!(
+        read(&f.real.join(".env")),
+        real_text,
+        "the real file is untouched"
+    );
+    assert_eq!(read(saved), session);
+}
+
+/// R87: an addition next to a new broken line is not saved either (R83 saved it, as long
+/// as no key went missing).
+#[cfg(unix)]
+#[test]
+fn a_new_unreadable_statement_sends_the_whole_session_file_to_recovery_even_with_an_addition() {
+    let f = fixture();
+    let real_text = "MISTRAL_API_KEY=m\nKENARI_API_KEY=kn-old\n";
+    fs::write(f.real.join(".env"), real_text).unwrap();
+    let shadow = build(
+        &f,
+        vec![without(".env", Format::DotEnv, &["/KENARI_API_KEY"])],
+    );
+    let session = "MISTRAL_API_KEY=m\nOPENAI_API_KEY=sk-new\nBROKEN=\"open\n";
+    fs::write(f.root.join(".env"), session).unwrap();
+    let outcome = write_back(&f, &shadow);
+    let [Writeback::Failed {
+        recovery: Recovery::Copied(saved),
+        message,
+        ..
+    }] = outcome.as_slice()
+    else {
+        panic!("expected one failure with a recovery copy: {outcome:?}");
+    };
+    assert!(message.contains("cannot be read"), "{message}");
+    assert_eq!(read(&f.real.join(".env")), real_text);
+    assert_eq!(read(saved), session);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_line_the_file_already_had_does_not_block_a_real_removal() {
+    let f = fixture();
+    fs::write(f.real.join(".env"), LIVED_IN_ENV).unwrap();
+    let shadow = build(
+        &f,
+        vec![without(
+            ".env",
+            Format::DotEnv,
+            &["/VIBE_ACTIVE_MODEL", "/KENARI_API_KEY"],
+        )],
+    );
+    // The session deletes `'Q K'=5` on purpose; the unreadable line that was there
+    // byte for byte before is no new unreadable statement.
+    let copy = f.root.join(".env");
+    let text = read(&copy).replace("'Q K'=5\r\n", "");
+    assert_ne!(text, read(&copy));
+    fs::write(&copy, text).unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    let saved = read(&f.real.join(".env"));
+    assert!(!saved.contains("'Q K'"), "{saved}");
+    assert!(saved.contains("this line is not an assignment"), "{saved}");
+    assert!(saved.contains("KENARI_API_KEY=kn-old"), "{saved}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_the_session_creates_where_there_was_none_is_saved_with_the_mode_it_was_given() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    assert_eq!(read(&f.root.join("auth.json")).trim(), "{}");
+    assert!(write_back(&f, &shadow).is_empty(), "nothing happened");
+    assert!(!f.real.join("auth.json").exists());
+    // A login file is private, and the harness saves it so (Pi writes 0600): the copy keeps
+    // the mode of the session's version.
+    let tmp = f.root.join("auth.json.tmp");
+    fs::write(&tmp, r#"{"anthropic": {"refresh": "r"}}"#).unwrap();
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&tmp, f.root.join("auth.json")).unwrap();
+    let outcome = write_back(&f, &shadow);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Created { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        json_of(&f.real.join("auth.json"))["anthropic"]["refresh"],
+        "r"
+    );
+    let mode = fs::metadata(f.real.join("auth.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_that_sets_something_is_a_kenari_block_and_is_still_never_written_back() {
+    let f = fixture();
+    fs::write(f.real.join("models.json"), r#"{"mine": 1}"#).unwrap();
+    let shadow = build(
+        &f,
+        vec![owned(
+            "models.json",
+            ShadowContent::Merge {
+                format: Format::Json,
+                edits: vec![
+                    Edit::Set {
+                        pointer: "/kenari".into(),
+                        value: json!({"baseUrl": "u"}),
+                    },
+                    Edit::Remove {
+                        pointer: "/mine".into(),
+                    },
+                ],
+            },
+        )],
+    );
+    atomic_save(
+        &f.root.join("models.json"),
+        r#"{"kenari": {"baseUrl": "u"}}"#,
+    );
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(read(&f.real.join("models.json")), r#"{"mine": 1}"#);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unparsable_file_the_session_wrote_is_recovered_and_the_real_one_is_left_alone() {
+    let f = fixture();
+    fs::write(f.real.join("auth.json"), r#"{"kenari": 1, "x": 2}"#).unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    atomic_save(&f.root.join("auth.json"), "not json at all");
+    match write_back(&f, &shadow).as_slice() {
+        [Writeback::Failed {
+            recovery: Recovery::Copied(copy),
+            ..
+        }] => assert_eq!(read(copy), "not json at all"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(read(&f.real.join("auth.json")), r#"{"kenari": 1, "x": 2}"#);
+}
+
+// ---- R75: write-back is one locked transaction ----------------------------------------
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
+
+/// Two sessions of the same harness, each with its own shadow home over one real
+/// directory, each having saved a different login into its copy of `auth.json`.
+#[cfg(unix)]
+struct TwoSessions {
+    f: Fixture,
+    a: Shadow,
+    b: Shadow,
+}
+
+#[cfg(unix)]
+fn two_sessions() -> TwoSessions {
+    let f = fixture();
+    fs::write(
+        f.real.join("auth.json"),
+        r#"{"native": "n", "kenari": "old"}"#,
+    )
+    .unwrap();
+    let files = || vec![without("auth.json", Format::Json, &["/kenari"])];
+    let a = build(&f, files());
+    let root_b = f.root.parent().unwrap().join("home-b");
+    let b = build_with(&spec(&f.real, files()), &root_b, None, LinkMode::Auto).unwrap();
+    save_as_the_harness_does(
+        &f.root.join("auth.json"),
+        &json!({"native": "n", "login-a": "token-a"}),
+    );
+    save_as_the_harness_does(
+        &root_b.join("auth.json"),
+        &json!({"native": "n", "login-b": "token-b"}),
+    );
+    TwoSessions { f, a, b }
+}
+
+/// Runs both write-backs at the same moment. The hook holds each inside its transaction,
+/// at `point`, until the other has reached the same point or `window`
+/// has passed: without a lock both are inside at once, with one the second is still
+/// waiting for the lock when the window ends.
+#[cfg(unix)]
+fn overlap(
+    t: &TwoSessions,
+    point: hooks::Point,
+    window: Duration,
+) -> (Vec<Writeback>, Vec<Writeback>) {
+    let inside = Arc::new(AtomicUsize::new(0));
+    let hook_inside = inside.clone();
+    hooks::on(point, &t.f.real.join("auth.json"), move || {
+        hook_inside.fetch_add(1, Ordering::SeqCst);
+        let until = std::time::Instant::now() + window;
+        while hook_inside.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let start = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let ha = scope.spawn(|| {
+            start.wait();
+            write_back(&t.f, &t.a)
+        });
+        let hb = scope.spawn(|| {
+            start.wait();
+            write_back(&t.f, &t.b)
+        });
+        (ha.join().unwrap(), hb.join().unwrap())
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn two_overlapping_write_backs_both_keep_their_login() {
+    let t = two_sessions();
+    let (out_a, out_b) = overlap(&t, hooks::Point::BeforeCommit, Duration::from_millis(400));
+    let outcomes = [out_a, out_b].concat();
+    let real = json_of(&t.f.real.join("auth.json"));
+    // Whichever committed second saw a real file that was no longer the launch one and
+    // put its session's file beside it as a conflict copy: nothing was overwritten.
+    let saved: Vec<Value> = conflicts(&t.f.real, "auth.json")
+        .iter()
+        .map(|p| json_of(p))
+        .collect();
+    let has = |v: &Value, k: &str| v.get(k).is_some();
+    let in_real = ["login-a", "login-b"]
+        .iter()
+        .filter(|k| has(&real, k))
+        .count();
+    let in_copies = saved
+        .iter()
+        .filter(|v| has(v, "login-a") || has(v, "login-b"))
+        .count();
+    assert_eq!(
+        (in_real, in_copies),
+        (1, 1),
+        "one login in the real file, the other in a conflict copy: {real} / {saved:?} / {outcomes:?}"
+    );
+    assert_eq!(real["native"], "n");
+    assert_eq!(
+        real.get("kenari"),
+        Some(&json!("old")),
+        "the hidden login is back"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .any(|o| matches!(o, Writeback::Restored { .. }))
+            && outcomes
+                .iter()
+                .any(|o| matches!(o, Writeback::Conflict { .. })),
+        "{outcomes:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn two_sessions_that_find_no_file_do_not_both_create_it() {
+    let f = fixture();
+    let files = || vec![without("auth.json", Format::Json, &["/kenari"])];
+    let a = build(&f, files());
+    let root_b = f.root.parent().unwrap().join("home-b");
+    let b = build_with(&spec(&f.real, files()), &root_b, None, LinkMode::Auto).unwrap();
+    fs::write(f.root.join("auth.json"), r#"{"login-a": "token-a"}"#).unwrap();
+    fs::write(root_b.join("auth.json"), r#"{"login-b": "token-b"}"#).unwrap();
+    let t = TwoSessions { f, a, b };
+    let _ = overlap(
+        &t,
+        hooks::Point::AfterStampCheck,
+        Duration::from_millis(400),
+    );
+    let real = json_of(&t.f.real.join("auth.json"));
+    let copies = conflicts(&t.f.real, "auth.json");
+    assert_eq!(copies.len(), 1, "{real}");
+    let both = [real, json_of(&copies[0])];
+    assert!(both.iter().any(|v| v.get("login-a").is_some()));
+    assert!(both.iter().any(|v| v.get("login-b").is_some()));
+}
+
+fn pi_lock(wait_ms: u64) -> kenari_plan::LockConvention {
+    kenari_plan::LockConvention::ProperLockfile {
+        stale_ms: 30_000,
+        wait_ms,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_back_waits_for_the_harnesss_own_lock_and_goes_to_recovery_when_it_cannot_have_it() {
+    let f = fixture();
+    fs::write(
+        f.real.join("auth.json"),
+        r#"{"native": "n", "kenari": "old"}"#,
+    )
+    .unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    save_as_the_harness_does(
+        &f.root.join("auth.json"),
+        &json!({"native": "n", "login": "token"}),
+    );
+    // Pi, in another terminal, is in the middle of its own read-modify-write.
+    let pi_lock_dir = f.real.join("auth.json.lock");
+    fs::create_dir(&pi_lock_dir).unwrap();
+    let locks = f.locks().with_native("auth.json", pi_lock(150));
+    let outcome = shadow.write_back(&f.recovery, &locks);
+    let [Writeback::Failed {
+        recovery, message, ..
+    }] = outcome.as_slice()
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!(message.contains("locked by another process"), "{message}");
+    let Recovery::Copied(copy) = recovery else {
+        panic!("{recovery:?}")
+    };
+    assert_eq!(
+        json_of(copy)["login"],
+        "token",
+        "the session's file is kept"
+    );
+    assert_eq!(
+        read(&f.real.join("auth.json")),
+        r#"{"native": "n", "kenari": "old"}"#,
+        "the real file was not written while somebody else held it"
+    );
+    assert!(pi_lock_dir.is_dir(), "their lock is left alone");
+
+    // Once Pi is done the same write-back goes through, under the lock, and gives it back.
+    fs::remove_dir(&pi_lock_dir).unwrap();
+    let outcome = shadow.write_back(&f.recovery, &locks);
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    let real = json_of(&f.real.join("auth.json"));
+    assert_eq!(real["login"], "token");
+    assert_eq!(real["kenari"], "old");
+    assert!(!pi_lock_dir.exists(), "the lock is released");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_back_that_waits_on_the_harnesss_lock_goes_ahead_when_it_is_released() {
+    let f = fixture();
+    fs::write(
+        f.real.join("auth.json"),
+        r#"{"native": "n", "kenari": "old"}"#,
+    )
+    .unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    save_as_the_harness_does(
+        &f.root.join("auth.json"),
+        &json!({"native": "n", "login": "token"}),
+    );
+    let pi_lock_dir = f.real.join("auth.json.lock");
+    fs::create_dir(&pi_lock_dir).unwrap();
+    let locks = f.locks().with_native("auth.json", pi_lock(10_000));
+    let outcome = std::thread::scope(|scope| {
+        let dir = &pi_lock_dir;
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            fs::remove_dir(dir).unwrap();
+        });
+        shadow.write_back(&f.recovery, &locks)
+    });
+    assert!(
+        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
+        "{outcome:?}"
+    );
+    assert_eq!(json_of(&f.real.join("auth.json"))["login"], "token");
+}
+
+// ---- R84: a lock that was lost is never written under ----
+
+/// A stale lock taken over by another process in the middle of the transaction: the
+/// directory is replaced by a new one and the new owner has saved its own change.
+#[cfg(unix)]
+fn another_process_takes_over(real: &Path, name: &str, saved_text: &'static str) {
+    let lock = real.join(format!("{name}.lock"));
+    let file = real.join(name);
+    let target = file.clone();
+    hooks::on(hooks::Point::BeforeRename, &target, move || {
+        fs::remove_dir(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        fs::write(&file, saved_text).unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_back_whose_lock_was_taken_over_before_the_rename_goes_to_recovery() {
+    let f = fixture();
+    fs::write(
+        f.real.join("auth.json"),
+        r#"{"native": "n", "kenari": "old"}"#,
+    )
+    .unwrap();
+    let shadow = build(&f, vec![without("auth.json", Format::Json, &["/kenari"])]);
+    save_as_the_harness_does(
+        &f.root.join("auth.json"),
+        &json!({"native": "n", "login": "token"}),
+    );
+    let theirs = r#"{"native": "n", "kenari": "old", "other": "theirs"}"#;
+    another_process_takes_over(&f.real, "auth.json", theirs);
+    let locks = f.locks().with_native("auth.json", pi_lock(500));
+    let outcome = shadow.write_back(&f.recovery, &locks);
+    let [Writeback::Failed {
+        recovery: Recovery::Copied(copy),
+        message,
+        ..
+    }] = outcome.as_slice()
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!(
+        message.contains("auth.json") && message.contains("taken over"),
+        "{message}"
+    );
+    assert_eq!(read(&f.real.join("auth.json")), theirs, "their save stands");
+    assert_eq!(
+        json_of(copy)["login"],
+        "token",
+        "the session's version is kept"
+    );
+    assert!(
+        f.real.join("auth.json.lock").is_dir(),
+        "and so is their lock"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plain_copy_back_whose_lock_was_taken_over_before_the_rename_goes_to_recovery() {
+    let f = fixture();
+    fs::write(f.real.join("models.json"), "old").unwrap();
+    let shadow = build(&f, vec![]);
+    save_as_the_harness_does(
+        &f.root.join("models.json"),
+        &json!({"edited": "by session"}),
+    );
+    another_process_takes_over(&f.real, "models.json", "theirs");
+    let locks = f.locks().with_native("models.json", pi_lock(500));
+    let outcome = shadow.write_back(&f.recovery, &locks);
+    let [Writeback::Failed {
+        recovery: Recovery::Copied(copy),
+        message,
+        ..
+    }] = outcome.as_slice()
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!(message.contains("taken over"), "{message}");
+    assert_eq!(read(&f.real.join("models.json")), "theirs");
+    assert_eq!(json_of(copy)["edited"], "by session");
 }

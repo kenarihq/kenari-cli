@@ -111,8 +111,10 @@ pub enum Role {
 }
 
 /// An effort level, trimmed. R52: a value shaped like a Kenari key is a mistake, and
-/// the message does not repeat it (levels are printed in notices and recorded).
-fn effort_value(text: &str, at: &str) -> Result<String> {
+/// the message does not repeat it (levels are printed in notices and recorded). `at` names
+/// where the value came from (`--effort`, `harness.aider.effort`). Public so every path a
+/// level can arrive by (a flag, a prompt, a saved config) says the same thing (R67).
+pub fn check_effort(text: &str, at: &str) -> Result<String> {
     let text = text.trim();
     if crate::redact::redact(text) != text {
         return Err(config_error(format!(
@@ -158,7 +160,7 @@ impl Role {
                     // a client-side allowlist would reject levels that work. The
                     // gateway clamps what a model cannot do.
                     Some(Value::String(s)) if !s.trim().is_empty() => {
-                        Some(effort_value(s, &format!("{path}.effort"))?)
+                        Some(check_effort(s, &format!("{path}.effort"))?)
                     }
                     Some(_) => {
                         return Err(config_error(format!(
@@ -509,7 +511,7 @@ fn v2_role(
         let effort = match object.get("effort") {
             None => None,
             Some(Json::String(s)) if !s.trim().is_empty() => Some(
-                effort_value(s, &format!("{at}.effort"))
+                check_effort(s, &format!("{at}.effort"))
                     .map_err(|e| e.to_string().replace(".effort", " effort"))?,
             ),
             Some(_) => return Err(format!("{at} effort must be a non-empty string")),

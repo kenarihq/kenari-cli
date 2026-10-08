@@ -1,0 +1,140 @@
+---
+source: crates/kenari-harnesses/src/pi/tests.rs
+expression: "launch(&with_model(world(\"rich\"), \"claude-fable-5\"))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "pi"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "--provider"
+    },
+    {
+      "kind": "lit",
+      "value": "kenari"
+    },
+    {
+      "kind": "lit",
+      "value": "--model"
+    },
+    {
+      "kind": "lit",
+      "value": "claude-fable-5"
+    }
+  ],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "PI_CODING_AGENT_DIR",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.pi/agent",
+      "files": [
+        {
+          "rel": "models.json",
+          "content": {
+            "kind": "merge",
+            "format": "jsonc",
+            "edits": [
+              {
+                "op": "set",
+                "pointer": "/providers/kenari",
+                "value": {
+                  "name": "Kenari",
+                  "baseUrl": "https://kenari.id/v1",
+                  "api": "openai-completions",
+                  "apiKey": "$KENARI_KEY_0123456789ABCDEF",
+                  "headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 pi/1.0.4"
+                  },
+                  "models": [
+                    {
+                      "id": "claude-fable-5",
+                      "name": "Claude Fable 5",
+                      "api": "anthropic-messages",
+                      "baseUrl": "https://kenari.id",
+                      "reasoning": true,
+                      "thinkingLevelMap": {
+                        "off": null,
+                        "minimal": null,
+                        "xhigh": "xhigh",
+                        "max": "max"
+                      },
+                      "input": [
+                        "text",
+                        "image"
+                      ],
+                      "contextWindow": 1000000,
+                      "maxTokens": 128000,
+                      "compat": {
+                        "forceAdaptiveThinking": true
+                      }
+                    },
+                    {
+                      "id": "agnes-2-0-flash:free",
+                      "name": "Agnes 2.0 Flash (free)",
+                      "reasoning": false,
+                      "input": [
+                        "text",
+                        "image"
+                      ],
+                      "contextWindow": 256000,
+                      "maxTokens": 16384,
+                      "compat": {
+                        "supportsDeveloperRole": false,
+                        "supportsStore": false
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "rel": "auth.json",
+          "content": {
+            "kind": "merge",
+            "format": "json",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/kenari"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "native_locks": [
+    {
+      "shadow": "home",
+      "rel": "auth.json",
+      "convention": {
+        "kind": "proper-lockfile",
+        "stale_ms": 30000,
+        "wait_ms": 10000
+      }
+    }
+  ],
+  "router": null,
+  "notices": []
+}

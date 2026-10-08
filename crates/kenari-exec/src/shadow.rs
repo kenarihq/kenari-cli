@@ -23,8 +23,14 @@
 //! create, so two sessions ending together cannot pick the same one, R25). Files the
 //! harness created fresh (a first login, a new session log) follow the same rule against
 //! a missing real file. Owned
-//! files are never written back: they hold the Kenari block, which must not leak into
-//! the user's own config.
+//! files are never written back as they are: they hold the Kenari block, which must not
+//! leak into the user's own config. The exception is a file whose session changes are kept
+//! ([`ShadowContent::MergeBack`], and a `Merge` whose edits only remove values, which is the
+//! same thing): the harness's own state with something hidden for the session (Crush's data
+//! file, Pi's `auth.json`, the `.env` of Vibe and Hermes). What the session changed in it,
+//! relative to the text kenari wrote, is applied to the real file under the same rules (unchanged
+//! since launch, else a conflict copy, never a loss, R10), and what kenari removed and the
+//! session left alone stays in the real file.
 //!
 //! Write-back follows a destination symlink, deliberately (R19, DESIGN.md §5.4). A real
 //! file that is a symlink (dotfile managers keep `auth.json` that way) is written through,
@@ -50,7 +56,8 @@ use kenari_core::{Error, Result};
 use kenari_plan::{Edit, Format, ShadowContent, ShadowSpec};
 use serde_json::{Map, Value};
 
-use crate::launch::substitute_key;
+use crate::launch::{check_slots, substitute_key};
+use crate::lock::{Held, Locks};
 use crate::store::{file_err, io_err};
 
 /// Files up to this size are compared by content as well as size and mtime, so an
@@ -201,11 +208,29 @@ impl Writeback {
     }
 }
 
+/// An owned file whose session changes are kept ([`ShadowContent::MergeBack`]).
+#[derive(Debug)]
+struct MergeBack {
+    format: Format,
+    /// The document kenari wrote: what the session's version is compared with.
+    base: Value,
+    /// The statements of the document kenari wrote that its format's reader cannot read
+    /// (a dotenv file only), as the bytes they span: a malformed statement the session
+    /// leaves exactly as it was is not the session's doing (R83).
+    base_unparsed: Vec<String>,
+    /// The file in the shadow as kenari wrote it, to tell "not touched" without parsing.
+    built: Stamp,
+    /// The user's real file at launch.
+    launch: Stamp,
+}
+
 #[derive(Debug)]
 pub struct Shadow {
     root: PathBuf,
     real: PathBuf,
     owned: BTreeSet<PathBuf>,
+    /// The owned files the session may change for good, by path in the home.
+    merged: BTreeMap<PathBuf, MergeBack>,
     /// Directories that are real directories in the shadow (relative to it, the root
     /// excluded), because an owned file lives below them.
     real_dirs: BTreeSet<PathBuf>,
@@ -214,7 +239,8 @@ pub struct Shadow {
 
 impl Shadow {
     /// Build the shadow at `root` (which must not exist yet). `key` fills
-    /// [`kenari_plan::KEY_PLACEHOLDER`] in owned files.
+    /// [`kenari_plan::KEY_PLACEHOLDER`] in files the plan owns whole
+    /// ([`ShadowContent::Replace`]) and nowhere else (R72).
     pub fn build(spec: &ShadowSpec, root: &Path, key: Option<&ApiKey>) -> Result<Shadow> {
         Shadow::build_with_key(spec, root, key.map(ApiKey::expose))
     }
@@ -227,7 +253,7 @@ impl Shadow {
         build_with(spec, root, key, LinkMode::Auto)
     }
 
-    /// The directory to hand to the harness (`EnvValue::ShadowHome`).
+    /// The directory to hand to the harness (`EnvValue::ShadowPath`).
     pub fn path(&self) -> &Path {
         &self.root
     }
@@ -235,9 +261,14 @@ impl Shadow {
     /// Apply the write-back rule. Never fails as a whole: each outcome says what
     /// happened to one entry. Call it after the harness has exited. What cannot be
     /// written back is copied under `recovery` (created when needed, private).
-    pub fn write_back(&self, recovery: &Path) -> Vec<Writeback> {
+    ///
+    /// A file the session's changes are merged into is written under `locks` (R75): the
+    /// check that the real file is as it was at launch, the read, the merge and the
+    /// rename are one transaction, so another kenari's write-back, or the harness's own
+    /// writer where the plan declares its lock, cannot slip in between.
+    pub fn write_back(&self, recovery: &Path, locks: &Locks) -> Vec<Writeback> {
         let mut out = Vec::new();
-        self.write_back_dir(&self.root, Path::new(""), recovery, &mut out);
+        self.write_back_dir(&self.root, Path::new(""), recovery, locks, &mut out);
         out
     }
 
@@ -246,6 +277,7 @@ impl Shadow {
         shadow_dir: &Path,
         rel_dir: &Path,
         recovery: &Path,
+        locks: &Locks,
         out: &mut Vec<Writeback>,
     ) {
         // Anything but "the directory is gone" may hide the session's only copy of
@@ -277,6 +309,23 @@ impl Shadow {
         for name in names {
             let rel = rel_dir.join(&name);
             if self.owned.contains(&rel) {
+                // An owned file holds kenari's edits, so it is never copied back as it
+                // is. Only a `MergeBack` file has what the session changed applied.
+                if let Some(merge) = self.merged.get(&rel) {
+                    let path = shadow_dir.join(&name);
+                    let real = self.real.join(&rel);
+                    match self.merge_back(merge, &path, &real, &rel, locks) {
+                        None => {}
+                        Some(Outcome::Done(done)) => out.push(done),
+                        Some(Outcome::Failed(message)) => out.push(Writeback::Failed {
+                            recovery: recover(&path, &rel, recovery),
+                            rel,
+                            real,
+                            shadow: path,
+                            message,
+                        }),
+                    }
+                }
                 continue;
             }
             let path = shadow_dir.join(&name);
@@ -298,7 +347,7 @@ impl Shadow {
                 continue;
             }
             if meta.is_dir() && self.real_dirs.contains(&rel) {
-                self.write_back_dir(&path, &rel, recovery, out);
+                self.write_back_dir(&path, &rel, recovery, locks, out);
                 continue;
             }
             let record = self.links.get(&rel);
@@ -318,22 +367,23 @@ impl Shadow {
                     if meta.is_file()
                         && matches!(rec.stamp, Stamp::File { .. } | Stamp::Missing) =>
                 {
-                    if stamp(&real) == rec.stamp {
-                        restore(&path, &real, &rel)
-                    } else {
-                        conflict(&path, &real, &rel)
+                    // The check and the write are one transaction (R75).
+                    match locks.hold(&real, &rel) {
+                        Ok(held) if stamp(&real) == rec.stamp => restore(&path, &real, &rel, &held),
+                        Ok(_held) => conflict(&path, &real, &rel),
+                        Err(message) => Outcome::Failed(message),
                     }
                 }
                 // A linked directory replaced by a real one cannot be compared
                 // cheaply, and merging two trees silently is worse than keeping both.
                 Some(_) => conflict(&path, &real, &rel),
-                None => {
-                    if fs::symlink_metadata(&real).is_err() {
-                        create(&path, &real, &rel)
-                    } else {
-                        conflict(&path, &real, &rel)
+                None => match locks.hold(&real, &rel) {
+                    Ok(held) if fs::symlink_metadata(&real).is_err() => {
+                        create(&path, &real, &rel, &held)
                     }
-                }
+                    Ok(_held) => conflict(&path, &real, &rel),
+                    Err(message) => Outcome::Failed(message),
+                },
             };
             out.push(match outcome {
                 Outcome::Done(done) => done,
@@ -345,6 +395,198 @@ impl Shadow {
                     message,
                 },
             });
+        }
+    }
+}
+
+impl Shadow {
+    /// Apply what the session changed in a [`ShadowContent::MergeBack`] file to the real
+    /// one: every key the session added, changed or removed, relative to the document
+    /// kenari wrote. What kenari removed from the copy and the session left alone stays in
+    /// the real file. `None` when there is nothing to save.
+    fn merge_back(
+        &self,
+        merge: &MergeBack,
+        path: &Path,
+        real: &Path,
+        rel: &Path,
+        locks: &Locks,
+    ) -> Option<Outcome> {
+        // Removed, or replaced by something that is not a file: nothing to save.
+        if !fs::symlink_metadata(path).ok()?.is_file() || stamp(path) == merge.built {
+            return None;
+        }
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => return Some(Outcome::Failed(io_err(path, "read it", &e).to_string())),
+        };
+        let session = match read_doc(merge.format, &text) {
+            Ok(value) => value,
+            Err(e) => {
+                return Some(Outcome::Failed(format!(
+                    "the session's version no longer parses as {:?} ({})",
+                    merge.format,
+                    kenari_core::redact::redact(&e.to_string())
+                )))
+            }
+        };
+        if session == merge.base {
+            return None;
+        }
+        if let Some(message) = broken_by_the_session(merge, &text) {
+            return Some(Outcome::Failed(message));
+        }
+        // From here to the rename nobody else may change the file (R75). The stamp is
+        // looked at again under the lock: it can have changed while this waited.
+        let held = match locks.hold(real, rel) {
+            Ok(held) => held,
+            Err(message) => return Some(Outcome::Failed(message)),
+        };
+        if stamp(real) != merge.launch {
+            return Some(conflict(path, real, rel));
+        }
+        #[cfg(test)]
+        hooks::reached(hooks::Point::AfterStampCheck, real);
+        // A file the harness made where there was none is its own, as it wrote it.
+        if merge.launch == Stamp::Missing {
+            return Some(create(path, real, rel, &held));
+        }
+        // Through a link, as a native save would (R19).
+        let dest = dunce::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
+        let result = (|| -> Result<bool> {
+            let current_text = match fs::read_to_string(&dest) {
+                Ok(text) => text,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(io_err(&dest, "read it", &e)),
+            };
+            let current = read_doc(merge.format, &current_text)
+                .map_err(|e| file_err(&dest, e.to_string()))?;
+            let mut merged = current.clone();
+            apply_changes(&merge.base, &session, &mut merged);
+            if merged == current {
+                return Ok(false);
+            }
+            #[cfg(test)]
+            hooks::reached(hooks::Point::BeforeCommit, real);
+            let text = if merge.format == Format::DotEnv {
+                // Line by line (R78): the real file's other lines stay as they are, and a
+                // name the session changed is written as the session wrote it.
+                kenari_edit::dotenv::merge_session(&current_text, &merge.base, &text)
+                    .map_err(|e| file_err(&dest, e.to_string()))?
+            } else {
+                kenari_edit::render(merge.format, &merged)
+                    .map_err(|e| file_err(&dest, e.to_string()))?
+            };
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| io_err(parent, "create the directory", &e))?;
+            }
+            // The lock is looked at once more as the rename is about to happen (R84).
+            fsx::write_atomic_checked(
+                &dest,
+                text.as_bytes(),
+                Mode::Keep { new: 0o600 },
+                &lock_guard(&held, real),
+            )?;
+            Ok(true)
+        })();
+        match result {
+            Ok(false) => None,
+            Ok(true) => Some(Outcome::Done(Writeback::Restored {
+                rel: rel.to_path_buf(),
+            })),
+            Err(e) => Some(Outcome::Failed(e.to_string())),
+        }
+    }
+}
+
+/// The statements of `text` the format's reader skips, as bytes. Only a dotenv file has
+/// such statements; every other format fails to parse as a whole instead.
+fn unparsed_statements(format: Format, text: &str) -> Vec<String> {
+    if format == Format::DotEnv {
+        kenari_edit::dotenv::unparsed(text)
+    } else {
+        Vec::new()
+    }
+}
+
+/// R83 and R87: the session's dotenv version has a statement python-dotenv cannot read that
+/// the document kenari wrote did not have byte for byte. Which variables still parse does
+/// not matter: a statement that stopped parsing (`WORK_KEY="open`) can make its variable
+/// look deleted, or expose an older binding of a duplicate (`WORK_KEY=older` then
+/// `WORK_KEY="open` reads as `older`), and a write-back that took either for the session's
+/// intent would damage a saved credential in the real file because of a typo. Nothing is
+/// written; the message counts statements, never names a value, and the caller keeps the
+/// session's file.
+fn broken_by_the_session(merge: &MergeBack, session_text: &str) -> Option<String> {
+    if merge.format != Format::DotEnv {
+        return None;
+    }
+    let mut known = merge.base_unparsed.clone();
+    let new_unreadable = kenari_edit::dotenv::unparsed(session_text)
+        .into_iter()
+        .filter(
+            |statement| match known.iter().position(|k| k == statement) {
+                Some(at) => {
+                    known.swap_remove(at);
+                    false
+                }
+                None => true,
+            },
+        )
+        .count();
+    if new_unreadable == 0 {
+        return None;
+    }
+    Some(format!(
+        "the session's version has {new_unreadable} statement(s) that cannot be read as KEY=value that the file did not have before. kenari does not save a file it cannot read whole, so the real file is untouched; the session's version is kept, fix it there"
+    ))
+}
+
+/// The document a shadow file is compared as: an empty file is an empty object, and a
+/// dotenv file is read the way python-dotenv reads it, skipping what it cannot read (R78).
+fn read_doc(format: Format, text: &str) -> std::result::Result<Value, kenari_edit::EditError> {
+    if format == Format::DotEnv {
+        return Ok(kenari_edit::dotenv::values(text));
+    }
+    if text.trim().is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    kenari_edit::parse(format, text)
+}
+
+/// Apply to `real` what separates `session` from `base`: keys the session added or changed
+/// are set, keys it removed are removed, objects are followed key by key, and anything
+/// else (a list, a value) is taken whole. Keys the session did not change are not touched,
+/// which is how what kenari removed from the copy survives in the real file.
+fn apply_changes(base: &Value, session: &Value, real: &mut Value) {
+    if base == session {
+        return;
+    }
+    let (Value::Object(base), Value::Object(session), Value::Object(real_map)) =
+        (base, session, &mut *real)
+    else {
+        *real = session.clone();
+        return;
+    };
+    let keys: BTreeSet<&String> = base.keys().chain(session.keys()).collect();
+    for key in keys {
+        match (base.get(key), session.get(key)) {
+            (before, after) if before == after => {}
+            (_, None) => {
+                real_map.remove(key);
+            }
+            (Some(before), Some(after)) => match real_map.get_mut(key) {
+                Some(slot) if before.is_object() && after.is_object() && slot.is_object() => {
+                    apply_changes(before, after, slot)
+                }
+                _ => {
+                    real_map.insert(key.clone(), after.clone());
+                }
+            },
+            (None, Some(after)) => {
+                real_map.insert(key.clone(), after.clone());
+            }
         }
     }
 }
@@ -367,14 +609,33 @@ enum Outcome {
     Failed(String),
 }
 
-fn restore(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
+/// Asked just before a file of the real home is replaced: still true when the locks the
+/// transaction took are still its own (R84). In tests it first reaches the
+/// [`hooks::Point::BeforeRename`] hook, so a takeover can be staged at that very moment.
+type Guard<'a> = &'a dyn Fn() -> Result<()>;
+
+/// For a copy that holds no lock of anyone's: kenari's own files and the recovery directory.
+fn unguarded() -> Result<()> {
+    Ok(())
+}
+
+fn lock_guard<'a>(held: &'a Held, real: &'a Path) -> impl Fn() -> Result<()> + 'a {
+    move || {
+        #[cfg(test)]
+        hooks::reached(hooks::Point::BeforeRename, real);
+        let _ = real;
+        held.check_owned().map_err(Error::msg)
+    }
+}
+
+fn restore(shadow: &Path, real: &Path, rel: &Path, held: &Held) -> Outcome {
     // Intended (R19, DESIGN.md §5.4): the user may keep their config as a symlink into a
     // dotfiles repo, and a native save by the harness would go through it. Replacing the
     // link would sever it, so the write goes to what it points at. This is not an
     // oversight of the symlink refusal that `fsx::write_atomic` makes: the destination is
     // resolved here on purpose, and only here.
     let dest = dunce::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
-    match put_file(shadow, &dest, CopyAs::Keep) {
+    match put_file(shadow, &dest, CopyAs::Keep, &lock_guard(held, real)) {
         Ok(()) => Outcome::Done(Writeback::Restored {
             rel: rel.to_path_buf(),
         }),
@@ -382,7 +643,8 @@ fn restore(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
     }
 }
 
-fn create(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
+fn create(shadow: &Path, real: &Path, rel: &Path, held: &Held) -> Outcome {
+    let guard = lock_guard(held, real);
     let result = (|| {
         if let Some(parent) = real.parent() {
             fs::create_dir_all(parent).map_err(|e| io_err(parent, "create the directory", &e))?;
@@ -391,9 +653,9 @@ fn create(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
             .map_err(|e| io_err(shadow, "inspect it", &e))?
             .is_dir();
         if is_dir {
-            copy_tree(shadow, real, CopyAs::Keep)
+            copy_tree(shadow, real, CopyAs::Keep, &guard)
         } else {
-            put_file(shadow, real, CopyAs::Keep)
+            put_file(shadow, real, CopyAs::Keep, &guard)
         }
     })();
     match result {
@@ -414,7 +676,7 @@ fn conflict(shadow: &Path, real: &Path, rel: &Path) -> Outcome {
             .is_dir();
         if is_dir {
             let saved = reserve_conflict_dir(real)?;
-            copy_tree(shadow, &saved, CopyAs::Keep)?;
+            copy_tree(shadow, &saved, CopyAs::Keep, &unguarded)?;
             Ok::<PathBuf, Error>(saved)
         } else {
             save_conflict_file(shadow, real)
@@ -518,7 +780,7 @@ enum CopyAs {
 }
 
 /// Put `from`'s bytes at `to` atomically, through `fsx`.
-fn put_file(from: &Path, to: &Path, how: CopyAs) -> Result<()> {
+fn put_file(from: &Path, to: &Path, how: CopyAs, guard: Guard<'_>) -> Result<()> {
     let bytes = fs::read(from).map_err(|e| io_err(from, "read it", &e))?;
     let mode = match how {
         CopyAs::Private => Mode::Private,
@@ -526,10 +788,10 @@ fn put_file(from: &Path, to: &Path, how: CopyAs) -> Result<()> {
             new: crate::store::existing_mode(from).map_or(0o644, |m| m & 0o777),
         },
     };
-    fsx::write_atomic(to, &bytes, mode)
+    fsx::write_atomic_checked(to, &bytes, mode, guard)
 }
 
-fn copy_tree(from: &Path, to: &Path, how: CopyAs) -> Result<()> {
+fn copy_tree(from: &Path, to: &Path, how: CopyAs, guard: Guard<'_>) -> Result<()> {
     fs::create_dir_all(to).map_err(|e| io_err(to, "create the directory", &e))?;
     for entry in fs::read_dir(from).map_err(|e| io_err(from, "list it", &e))? {
         let entry = entry.map_err(|e| io_err(from, "list it", &e))?;
@@ -539,9 +801,9 @@ fn copy_tree(from: &Path, to: &Path, how: CopyAs) -> Result<()> {
             .file_type()
             .map_err(|e| io_err(&src, "inspect it", &e))?;
         if kind.is_dir() {
-            copy_tree(&src, &dst, how)?;
+            copy_tree(&src, &dst, how, guard)?;
         } else if kind.is_file() {
-            put_file(&src, &dst, how)?;
+            put_file(&src, &dst, how, guard)?;
         } else if kind.is_symlink() {
             #[cfg(unix)]
             {
@@ -564,9 +826,9 @@ fn recover(shadow: &Path, rel: &Path, recovery: &Path) -> Recovery {
             .map_err(|e| io_err(shadow, "inspect it", &e))?
             .is_dir();
         if is_dir {
-            copy_tree(shadow, &dest, CopyAs::Private)?;
+            copy_tree(shadow, &dest, CopyAs::Private, &unguarded)?;
         } else {
-            put_file(shadow, &dest, CopyAs::Private)?;
+            put_file(shadow, &dest, CopyAs::Private, &unguarded)?;
         }
         Ok::<PathBuf, Error>(dest)
     })();
@@ -610,6 +872,7 @@ pub(crate) fn build_with(
         root: root.to_path_buf(),
         real: real.clone(),
         owned,
+        merged: BTreeMap::new(),
         real_dirs: BTreeSet::new(),
         links: BTreeMap::new(),
     };
@@ -624,15 +887,52 @@ pub(crate) fn build_with(
             ancestor = dir.parent();
         }
         let user_file = real.join(&rel);
+        // R72: the key placeholder is filled in only in a file kenari owns whole. The
+        // text of a merge or an append contains the user's own file (or the path of
+        // it), and a `{{kenari:api-key}}` that is already there is theirs to keep
+        // literal, not something to turn into their key.
         let text = match &file.content {
-            ShadowContent::Replace { contents } => contents.clone(),
-            ShadowContent::Merge { format, edits } => merged_text(*format, &user_file, edits)?,
+            ShadowContent::Replace {
+                contents,
+                key_slots,
+            } => {
+                check_slots(&rel.display().to_string(), contents, *key_slots)?;
+                substitute_key(contents, key)?
+            }
+            ShadowContent::Merge { format, edits } | ShadowContent::MergeBack { format, edits } => {
+                merged_text(*format, &user_file, edits)?
+            }
             ShadowContent::ShellAppend { append } => shell_append(&user_file, append),
         };
-        let text = substitute_key(&text, key)?;
         // Private, and the directories on the way too: they are kenari's, inside the
         // private run directory.
+        let launch = stamp(&user_file);
         fsx::write_atomic(&dest, text.as_bytes(), Mode::Private)?;
+        // A `MergeBack`, or a merge that only removes values, is the harness's own state with
+        // something hidden: what the session saves in it is kept.
+        let keeps = match &file.content {
+            ShadowContent::MergeBack { .. } => true,
+            ShadowContent::Merge { edits, .. } => removes_only(edits),
+            _ => false,
+        };
+        if let (
+            true,
+            ShadowContent::Merge { format, .. } | ShadowContent::MergeBack { format, .. },
+        ) = (keeps, &file.content)
+        {
+            let base = read_doc(*format, &text)
+                .map_err(|e| file_err(&dest, format!("cannot read what was just written ({e})")))?;
+            shadow.merged.insert(
+                rel,
+                MergeBack {
+                    format: *format,
+                    base,
+                    base_unparsed: unparsed_statements(*format, &text),
+                    built: stamp(&dest),
+                    launch,
+                },
+            );
+        }
     }
     Ok(shadow)
 }
@@ -693,7 +993,7 @@ fn link_entry(
     let is_dir = *real_stamp == Stamp::Dir;
     let copy_file = || -> Result<Option<Stamp>> {
         // Into the private session home, so only the owner can read the copy.
-        put_file(real, shadow, CopyAs::Private)?;
+        put_file(real, shadow, CopyAs::Private, &unguarded)?;
         Ok(Some(stamp(shadow)))
     };
     if !is_dir && matches!(real_stamp, Stamp::File { .. }) && mode == LinkMode::CopyFiles {
@@ -749,6 +1049,13 @@ fn shell_append(user_file: &Path, append: &str) -> String {
     text
 }
 
+/// Whether a merge only removes values: it holds no Kenari block, it is the harness's own state
+/// with something hidden, so what the session saves in it is kept.
+fn removes_only(edits: &[Edit]) -> bool {
+    !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::Remove { .. }))
+}
+
+/// The user's file with `edits` applied.
 fn merged_text(format: Format, user_file: &Path, edits: &[Edit]) -> Result<String> {
     let from_edit = |what: &str, e: kenari_edit::EditError| {
         file_err(
@@ -759,15 +1066,70 @@ fn merged_text(format: Format, user_file: &Path, edits: &[Edit]) -> Result<Strin
             ),
         )
     };
-    let mut doc = match fs::read_to_string(user_file) {
-        Ok(text) if text.trim().is_empty() => Value::Object(Map::new()),
-        Ok(text) => kenari_edit::parse(format, &text).map_err(|e| from_edit("read it", e))?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Object(Map::new()),
+    let current = match fs::read_to_string(user_file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io_err(user_file, "read it", &e)),
+    };
+    if format == Format::DotEnv {
+        // Line by line (R78): every line the edits do not name is kept byte for byte,
+        // whatever the parser makes of it.
+        return kenari_edit::dotenv::apply_edits(&current, edits)
+            .map_err(|e| from_edit("apply the Kenari settings to it", e));
+    }
+    let mut doc = if current.trim().is_empty() {
+        Value::Object(Map::new())
+    } else {
+        kenari_edit::parse(format, &current).map_err(|e| from_edit("read it", e))?
     };
     kenari_edit::apply_value(&mut doc, edits)
         .map_err(|e| from_edit("apply the Kenari settings to it", e))?;
-    kenari_edit::render(format, &doc).map_err(|e| from_edit("write it", e))
+    let text = kenari_edit::render(format, &doc).map_err(|e| from_edit("write it", e))?;
+    Ok(text)
+}
+
+/// Test seams: callbacks that run inside a write-back transaction for the real file they
+/// are registered for, at a point where an unlocked transaction can be overtaken.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    type Hook = Arc<dyn Fn() + Send + Sync>;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Point {
+        /// The stamp has been checked and nothing has been read yet.
+        AfterStampCheck,
+        /// The real file has been read and the merge is ready to be written.
+        BeforeCommit,
+        /// The new bytes are on disk beside the real file and the rename is next: the last
+        /// moment anything can happen before the real file changes.
+        BeforeRename,
+    }
+
+    static HOOKS: Mutex<Vec<(Point, PathBuf, Hook)>> = Mutex::new(Vec::new());
+
+    pub(crate) fn on(point: Point, real: &Path, hook: impl Fn() + Send + Sync + 'static) {
+        HOOKS.lock().unwrap_or_else(|e| e.into_inner()).push((
+            point,
+            real.to_path_buf(),
+            Arc::new(hook),
+        ));
+    }
+
+    pub(super) fn reached(point: Point, real: &Path) {
+        let hooks: Vec<Hook> = HOOKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(pt, p, _)| *pt == point && p == real)
+            .map(|(_, _, h)| h.clone())
+            .collect();
+        for hook in hooks {
+            hook();
+        }
+    }
 }
 
 #[cfg(test)]

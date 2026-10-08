@@ -12,6 +12,27 @@
 //! - writes a report of what it saw (its whole environment, its arguments, the catalog
 //!   file's contents, every response) to `FAKE_HARNESS_REPORT`, for the test to assert on.
 //!
+//! Four more kinds stand in for one harness of each launch strategy family that is not the
+//! router. Each reads what the real one reads and reports it, so a test can see what the
+//! plan put where the harness looks:
+//!
+//! - `opencode` (Env): `OPENCODE_CONFIG_CONTENT` and the key variable its `env` list names
+//!   (a name made for the launch, R81);
+//! - `qwen` (Overlay): the temp file `QWEN_CODE_SYSTEM_SETTINGS_PATH` names, read while the
+//!   session runs, with its mode;
+//! - `aider` (Flags): `--model`, `--openai-api-base` and the three files its flags name
+//!   (`--model-metadata-file`, `--env-file`, `--model-settings-file`);
+//! - `pi` (ShadowHome): the directory `PI_CODING_AGENT_DIR` names: a listing of what is
+//!   linked and what is a file of its own, the Kenari `models.json`, and the user's
+//!   `settings.json` read through the link. The scenario's `actions` make it save files
+//!   the way real programs do: `atomic_save` (write a temporary beside the file and rename
+//!   it over, which replaces the link), `create` (a new file), `append_linked` (write
+//!   through a linked directory), `edit_owned` (write into the file the plan owns).
+//!
+//! These kinds send one chat request to the base URL they find, with the key they were
+//! given and the attribution header the plan configured, unless the scenario lists
+//! `requests` of its own.
+//!
 //! What it requests comes from the JSON scenario in `FAKE_HARNESS_SCENARIO`:
 //!
 //! ```json
@@ -42,8 +63,10 @@ fn main() {
     let rest: Vec<String> = args.collect();
     let is_session = !matches!(
         (kind.as_str(), rest.first().map(String::as_str)),
-        ("claude" | "codex", Some("--version"))
-            | ("codex", Some("login"))
+        (
+            "claude" | "codex" | "opencode" | "qwen" | "aider" | "pi",
+            Some("--version")
+        ) | ("codex", Some("login"))
             | ("codex", Some("debug"))
     );
     if !is_session {
@@ -52,6 +75,11 @@ fn main() {
     match (kind.as_str(), rest.first().map(String::as_str)) {
         ("claude", Some("--version")) => println!("2.1.290 (Claude Code)"),
         ("codex", Some("--version")) => println!("codex-cli 0.144.1"),
+        ("opencode", Some("--version")) => println!("1.18.35"),
+        ("qwen", Some("--version")) => println!("0.25.0"),
+        ("aider", Some("--version")) => println!("aider 0.86.2"),
+        ("pi", Some("--version")) => println!("1.0.4"),
+        ("opencode" | "qwen" | "aider" | "pi", _) => family_session(&kind, &rest),
         ("codex", Some("login")) => println!("Logged in using ChatGPT"),
         ("codex", Some("debug")) => println!("{}", native_catalog()),
         ("claude" | "codex", _) => session(&kind, &rest),
@@ -332,4 +360,310 @@ fn dechunk(mut data: &[u8]) -> Vec<u8> {
         data = data.get(size + 2..).unwrap_or(&[]);
     }
     out
+}
+
+// ---- one stand-in per strategy family ----
+
+/// What a file looked like to the session: where it was, its mode, its text.
+fn file_report(path: &str) -> Value {
+    json!({
+        "path": path,
+        "mode": file_mode(path),
+        "contents": std::fs::read_to_string(path).ok(),
+    })
+}
+
+/// The chat request a harness sends once it has found its endpoint: the model, the key,
+/// and the headers its configuration names.
+fn chat_request(
+    base: &str,
+    model: &str,
+    key: Option<&str>,
+    headers: &BTreeMap<String, String>,
+) -> Value {
+    let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+    let mut all: Vec<(String, String)> = vec![("content-type".into(), "application/json".into())];
+    if let Some(key) = key {
+        all.push(("authorization".into(), format!("Bearer {key}")));
+    }
+    all.extend(headers.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let body = json!({"model": model, "messages": [{"role": "user", "content": "hi"}]});
+    match http_post(&url, &all, &body.to_string()) {
+        Ok((status, text)) => json!({
+            "name": "chat", "model": model, "url": url, "status": status,
+            "body": serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)),
+        }),
+        Err(error) => json!({"name": "chat", "model": model, "url": url, "error": error}),
+    }
+}
+
+/// Base URL, model id, key and headers of the one request a family session makes.
+type Target = (String, String, Option<String>, BTreeMap<String, String>);
+
+fn family_session(kind: &str, args: &[String]) {
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let scenario: Value = env
+        .get("FAKE_HARNESS_SCENARIO")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    let mut report = json!({ "kind": kind, "args": args, "env": env });
+    // (base url, model id, key, headers) the one request is made with.
+    let mut target: Option<Target> = None;
+
+    match kind {
+        "opencode" => {
+            let config: Value = env
+                .get("OPENCODE_CONFIG_CONTENT")
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or(Value::Null);
+            report["config"] = config.clone();
+            let model = config["model"].as_str().unwrap_or_default();
+            let model = model.strip_prefix("kenari/").unwrap_or(model).to_string();
+            let provider = &config["provider"]["kenari"];
+            let headers = string_map(&provider["options"]["headers"]);
+            // The key is in the variable the provider's `env` list names, as OpenCode
+            // finds it.
+            let key_var = provider["env"][0].as_str().unwrap_or_default().to_string();
+            report["key_var"] = json!(key_var);
+            if let Some(base) = provider["api"].as_str() {
+                target = Some((base.to_string(), model, env.get(&key_var).cloned(), headers));
+            }
+        }
+        "qwen" => {
+            let path = env
+                .get("QWEN_CODE_SYSTEM_SETTINGS_PATH")
+                .cloned()
+                .unwrap_or_default();
+            let file = file_report(&path);
+            let settings: Value = file["contents"]
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or(Value::Null);
+            report["settings_file"] = file;
+            let model = settings["model"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let entry = ["openai", "anthropic"]
+                .iter()
+                .flat_map(|g| {
+                    settings["modelProviders"][g]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                })
+                .find(|m| m["id"] == model.as_str())
+                .cloned()
+                .unwrap_or(Value::Null);
+            report["key_var"] = entry["envKey"].clone();
+            if let Some(base) = entry["baseUrl"].as_str() {
+                let key = entry["envKey"]
+                    .as_str()
+                    .and_then(|name| env.get(name))
+                    .cloned();
+                let headers = string_map(&entry["generationConfig"]["customHeaders"]);
+                target = Some((base.to_string(), model, key, headers));
+            }
+        }
+        "aider" => {
+            let flag = |name: &str| {
+                args.iter()
+                    .position(|a| a == name)
+                    .and_then(|i| args.get(i + 1))
+                    .cloned()
+            };
+            for (name, field) in [
+                ("--model-metadata-file", "metadata_file"),
+                ("--env-file", "env_file"),
+                ("--model-settings-file", "settings_file"),
+            ] {
+                if let Some(path) = flag(name) {
+                    report[field] = file_report(&path);
+                }
+            }
+            let model = flag("--model").unwrap_or_default();
+            let model = model.strip_prefix("openai/").unwrap_or(&model).to_string();
+            // The settings file is a list of model settings; `extra_headers` is what Aider
+            // hands to the client.
+            let settings: Value = report["settings_file"]["contents"]
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or(Value::Null);
+            let headers = string_map(&settings[0]["extra_params"]["extra_headers"]);
+            // Aider loads the env file over the environment, so its key is the one used.
+            let env_file_key = report["env_file"]["contents"]
+                .as_str()
+                .and_then(|text| text.lines().find_map(|l| l.strip_prefix("OPENAI_API_KEY=")))
+                .map(str::to_string);
+            if let Some(base) = flag("--openai-api-base") {
+                target = Some((
+                    base,
+                    model,
+                    env_file_key.or_else(|| env.get("OPENAI_API_KEY").cloned()),
+                    headers,
+                ));
+            }
+        }
+        "pi" => {
+            let dir = env.get("PI_CODING_AGENT_DIR").cloned().unwrap_or_default();
+            report["dir"] = json!(dir);
+            report["listing"] = listing(&dir);
+            report["models_file"] = file_report(&format!("{dir}/models.json"));
+            // `apiKey` is a reference to a variable (`$NAME`), resolved here as Pi
+            // resolves it. No file of the session's own may hold the key: it is in the
+            // environment only.
+            let reference = report["models_file"]["contents"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .and_then(|doc| {
+                    doc["providers"]["kenari"]["apiKey"]
+                        .as_str()
+                        .map(str::to_string)
+                });
+            let key_var = reference
+                .as_deref()
+                .and_then(|r| r.strip_prefix('$'))
+                .unwrap_or_default()
+                .to_string();
+            report["key_var"] = json!(key_var);
+            report["files_with_the_key"] = json!(env
+                .get(&key_var)
+                .map(|key| files_containing(std::path::Path::new(&dir), key))
+                .unwrap_or_default());
+            // The user's own file, read through the link the plan left in place.
+            report["settings_before"] =
+                json!(std::fs::read_to_string(format!("{dir}/settings.json")).ok());
+            let models: Value = report["models_file"]["contents"]
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or(Value::Null);
+            let provider = &models["providers"]["kenari"];
+            let flag = |name: &str| {
+                args.iter()
+                    .position(|a| a == name)
+                    .and_then(|i| args.get(i + 1))
+                    .cloned()
+            };
+            // `apiKey` is a reference to a variable, resolved here as Pi resolves it.
+            let key = provider["apiKey"]
+                .as_str()
+                .and_then(|r| r.strip_prefix('$'))
+                .and_then(|name| env.get(name))
+                .cloned();
+            if let (Some(base), Some(model)) = (provider["baseUrl"].as_str(), flag("--model")) {
+                target = Some((
+                    base.to_string(),
+                    model,
+                    key,
+                    string_map(&provider["headers"]),
+                ));
+            }
+            let mut done = Vec::new();
+            for action in scenario["actions"].as_array().into_iter().flatten() {
+                done.push(pi_action(&dir, action));
+            }
+            report["actions"] = json!(done);
+        }
+        _ => {}
+    }
+
+    let mut responses = Vec::new();
+    for request in scenario["requests"].as_array().into_iter().flatten() {
+        if let Some((base, model, key, headers)) = &target {
+            let model = request["model"].as_str().unwrap_or(model);
+            responses.push(chat_request(base, model, key.as_deref(), headers));
+        }
+    }
+    if scenario["requests"].is_null() {
+        responses.push(match &target {
+            Some((base, model, key, headers)) => chat_request(base, model, key.as_deref(), headers),
+            None => json!({"name": "chat", "error": "no endpoint found in the configuration"}),
+        });
+    }
+    report["responses"] = json!(responses);
+    if let Ok(path) = std::env::var("FAKE_HARNESS_REPORT") {
+        let _ = std::fs::write(
+            path,
+            serde_json::to_string_pretty(&report).unwrap_or_default(),
+        );
+    }
+    let code: i32 = env
+        .get("FAKE_HARNESS_EXIT")
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    std::process::exit(code);
+}
+
+fn string_map(value: &Value) -> BTreeMap<String, String> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+        .collect()
+}
+
+/// Each entry of `dir`: `link` when it is a symlink (a mirrored entry of the real home),
+/// `dir` or `file` otherwise (something the plan wrote or the session made itself).
+fn listing(dir: &str) -> Value {
+    let mut out = serde_json::Map::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let kind = match entry.file_type() {
+            Ok(t) if t.is_symlink() => "link",
+            Ok(t) if t.is_dir() => "dir",
+            _ => "file",
+        };
+        out.insert(
+            entry.file_name().to_string_lossy().into_owned(),
+            json!(kind),
+        );
+    }
+    Value::Object(out)
+}
+
+/// One thing a real program does to its home while it runs.
+fn pi_action(dir: &str, action: &Value) -> Value {
+    let name = action["file"].as_str().unwrap_or_default();
+    let text = action["text"].as_str().unwrap_or_default();
+    let path = format!("{dir}/{name}");
+    let result: std::io::Result<()> = match action["do"].as_str().unwrap_or_default() {
+        // Write-temp-then-rename: the file is a plain file in the shadow afterwards.
+        "atomic_save" => {
+            let temp = format!("{path}.tmp-{}", std::process::id());
+            std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, &path))
+        }
+        "create" => std::fs::write(&path, text),
+        // Through a linked directory: lands in the real one.
+        "append_linked" => std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(text.as_bytes())),
+        // In place, in a file the plan wrote.
+        "edit_owned" => std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(text.as_bytes())),
+        other => Err(std::io::Error::other(format!("unknown action {other}"))),
+    };
+    json!({"do": action["do"], "file": name, "error": result.err().map(|e| e.to_string())})
+}
+
+/// The files under `dir` (links not followed) whose text contains `needle`.
+fn files_containing(dir: &std::path::Path, needle: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            found.extend(files_containing(&entry.path(), needle));
+        } else if kind.is_file()
+            && std::fs::read_to_string(entry.path()).is_ok_and(|text| text.contains(needle))
+        {
+            found.push(entry.path().to_string_lossy().into_owned());
+        }
+    }
+    found
 }

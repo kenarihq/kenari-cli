@@ -33,11 +33,44 @@ use kenari_plan::{
 };
 
 use crate::common::{
-    capability_notices, json_with_array, parse_version, program, state_dir, tidy_env,
+    capability_notices, guard_passthrough, json_with_array, placeholder_notice, program,
+    strip_key_placeholder_value, tidy_env, Guard, Keyed,
 };
+use crate::gwmodel::{detect_binary, probe_home};
 use crate::roles::{Roles, SlotDef};
 
 pub struct Codex;
+
+/// R61, moved here from the check that was Codex's alone. Flags that would let a session
+/// leave the router, or switch off what the router depends on. The router has to see each
+/// request's model id before choosing an upstream, and a body compressed by Codex hides
+/// it. `-c`/`--config` carry `key=value` overrides in `--config=k=v`, `-ck=v`, `-c=k=v`
+/// and as the next argument; clap drops the optional `=` after a short option, so
+/// `-c=k=v` is the override `k=v`.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "Codex 0.144.1 `codex --help` and config overrides: --oss, --local-provider, -c/--config keys, --enable",
+    flags: &["--oss", "--local-provider"],
+    keyed: &[
+        Keyed {
+            flags: &["-c", "--config"],
+            keys: &[
+                "model_provider",
+                "openai_base_url",
+                "model_catalog_json",
+                "features.enable_request_compression",
+            ],
+            prefixes: &["model_providers."],
+            toml: true,
+        },
+        Keyed {
+            flags: &["--enable"],
+            keys: &["enable_request_compression"],
+            prefixes: &[],
+            toml: false,
+        },
+    ],
+    ..Guard::none("")
+};
 
 static META: Meta = Meta {
     id: "codex",
@@ -85,23 +118,12 @@ impl Harness for Codex {
     }
 
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
-        let home = state_dir(probe, "CODEX_HOME", ".codex");
-        let mut detection = Detection {
-            config_paths: vec![home.join("config.toml")],
-            ..Detection::default()
-        };
-        let Some(binary) = probe.which("codex") else {
+        let home = probe_home(probe, "CODEX_HOME", ".codex");
+        let mut detection = detect_binary(probe, "codex", vec![home.join("config.toml")]);
+        let Some(binary) = detection.binary.clone() else {
             return detection;
         };
-        if let Some(output) = probe
-            .output(&binary, &["--version"], SMALL_OUTPUT)
-            .map(|o| o.text)
-        {
-            (detection.version, detection.version_raw) = parse_version(&output);
-        }
-        detection.installed = true;
         if depth == Depth::Quick {
-            detection.binary = Some(binary);
             return detection;
         }
 
@@ -116,8 +138,11 @@ impl Harness for Codex {
             "models": models,
             "models_error": models_error,
         });
-        detection.binary = Some(binary);
         detection
+    }
+
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[kenari_core::Protocol::OpenAiResponses]
     }
 
     /// The oldest version tested, bounded below the next minor: an initial range,
@@ -148,7 +173,7 @@ impl Harness for Codex {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
-        reject_unsafe_overrides(cx.args)?;
+        guard_passthrough("Codex", cx.args, &GUARD)?;
         let roles = Roles::resolve("codex", &shared.choices.options, &slot_defs())?;
         roles.check_catalog(shared)?;
 
@@ -204,18 +229,28 @@ impl Harness for Codex {
             {
                 return Err(PlanError::Invalid(reason.to_string()));
             }
-            let native_models = cx
+            let mut native_models: Vec<Value> = cx
                 .detection
                 .extra
                 .get("models")
                 .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let merged = merged_catalog(native_models, &models)?;
+                .cloned()
+                .unwrap_or_default();
+            // R73(a): the catalog is Codex's own output and carries text the account and
+            // the server supplied; it is copied into a file the key is filled into.
+            let mut cleaned = false;
+            for entry in &mut native_models {
+                cleaned |= strip_key_placeholder_value(entry);
+            }
+            if cleaned {
+                plan.notices
+                    .push(placeholder_notice("the output of `codex debug models`"));
+            }
+            let merged = merged_catalog(&native_models, &models)?;
             let contents = serde_json::to_string_pretty(&json!({ "models": merged }))
                 .expect("a JSON value always serializes")
                 + "\n";
-            plan = plan.temp(CATALOG_ID, "models.json", contents);
+            plan = plan.temp(CATALOG_ID, "models.json", contents, 0);
             plan.args.extend([
                 Arg::Lit("-c".into()),
                 Arg::Concat(vec![
@@ -366,75 +401,6 @@ fn native_models(probe: &dyn Probe, binary: &std::path::Path) -> Result<Vec<Valu
         );
     }
     Ok(Vec::new())
-}
-
-/// Flags that would let a session leave the router, or switch off what the router
-/// depends on. The router has to see each request's model id before choosing an
-/// upstream, and a body compressed by Codex hides it.
-fn reject_unsafe_overrides(args: &[String]) -> Result<(), PlanError> {
-    let unsafe_override =
-        |what: &str| PlanError::Invalid(format!("unsafe Codex routing override: {what}"));
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if arg == "--enable" {
-            if args.get(i + 1).map(String::as_str) == Some("enable_request_compression") {
-                return Err(unsafe_override("enable_request_compression"));
-            }
-            i += 2;
-            continue;
-        }
-        if arg == "--enable=enable_request_compression" {
-            return Err(unsafe_override("enable_request_compression"));
-        }
-        if arg == "--oss" || arg == "--local-provider" || arg.starts_with("--local-provider=") {
-            return Err(unsafe_override(arg));
-        }
-        // `--config=k=v`, `-ck=v` and `-c=k=v` carry the override in the argument itself;
-        // `-c k=v` and `--config k=v` carry it in the next one. clap accepts the attached
-        // short form, which the Node CLI did not look for, and drops the optional `=`
-        // after a short option, so `-c=k=v` is the override `k=v` and not one with an
-        // empty key.
-        let inline = arg.strip_prefix("--config=").or_else(|| {
-            arg.strip_prefix("-c")
-                .filter(|rest| !rest.is_empty() && !arg.starts_with("--"))
-                .map(|rest| rest.strip_prefix('=').unwrap_or(rest))
-        });
-        let value = match inline {
-            Some(value) => value,
-            None if arg == "-c" || arg == "--config" => {
-                args.get(i + 1).map(String::as_str).unwrap_or("")
-            }
-            None => {
-                i += 1;
-                continue;
-            }
-        };
-        // A TOML key may be quoted or spaced (`"model_provider" = ...`) and is the same key.
-        let key: String = value
-            .split('=')
-            .next()
-            .unwrap_or("")
-            .chars()
-            .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
-            .collect();
-        let key = key.as_str();
-        if matches!(
-            key,
-            "model_provider"
-                | "openai_base_url"
-                | "model_catalog_json"
-                | "features.enable_request_compression"
-        ) || key.starts_with("model_providers.")
-        {
-            return Err(unsafe_override(key));
-        }
-        if inline.is_none() {
-            i += 1;
-        }
-        i += 1;
-    }
-    Ok(())
 }
 
 /// The models the generated catalog adds: the preset's, plus any model a slot is fixed

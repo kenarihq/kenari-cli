@@ -1,0 +1,44 @@
+# R79 on the real OpenCode 1.18.35 and Kilo 7.8.3 (docs/smoke/opencode.md, kilo.md). Needs P, REPO,
+# FAKEGW (smoke-lib.sh) and the tools installed under $P/inst/{opencode,kilo}.
+# usage: oc-variants-smoke <kenari bin> <label> <opencode|kilo>
+source $(dirname $0)/smoke-lib.sh
+BIN=$1; LABEL=$2; TOOL=$3
+if [ $TOOL = opencode ]; then SPYDIR=$P/inst/opencode/node_modules/.bin; CONF=opencode; else SPYDIR=$P/inst/kilo/node_modules/.bin; CONF=kilo; fi
+EXTRA_ENV=()
+setup $FIXD/rich.json
+EXTRA_ENV=(XDG_DATA_HOME=$T/data XDG_CACHE_HOME=$T/cache XDG_STATE_HOME=$T/state OPENCODE_DISABLE_MODELS_FETCH=1 KILO_DISABLE_MODELS_FETCH=1)
+login $BIN
+M='agnes-2-0-flash:free'
+mkdir -p $T/home/.config/$CONF
+cat > $T/home/.config/$CONF/$CONF.json <<EOF
+{"provider": {"kenari": {"models": {"$M": {"variants": {"custom": {"reasoningEffort": "high"}}}}}}}
+EOF
+cat > $T/work/$CONF.jsonc <<EOF
+// the project's own
+{"provider": {"kenari": {"models": {"$M": {"variants": {"fancy": {"reasoningEffort": "low"},},}}}}}
+EOF
+cd $T/work
+echo "### $LABEL ($TOOL)"
+envrun $BIN run $TOOL --model $M -- models kenari --verbose 2>&1 | python3 -c '
+import sys,re,json
+t=sys.stdin.read()
+for m in re.finditer(r"^kenari/(\S+)\n(\{.*?^\})", t, re.S|re.M):
+    try:
+        d=json.loads(m.group(2))
+    except Exception as e:
+        continue
+    if m.group(1).startswith("agnes-2-0-flash"):
+        print("  variants offered for", m.group(1), "->", sorted((d.get("variants") or {}).keys()))
+        print("  reasoning flag ->", d.get("capabilities",{}).get("reasoning"))
+' 
+envrun $BIN run $TOOL --model $M -- run -m kenari/$M --variant custom "say hi" > $T/run.out 2>&1
+echo "  run --variant custom: $(head -c 200 $T/run.out | tr '\n' ' ')"
+python3 - $T/rec.jsonl <<'P'
+import json,sys
+for l in open(sys.argv[1]):
+    r=json.loads(l)
+    if r['method']=='POST':
+        b=r['body_json'] or {}
+        print("  POST",r['path'],'model=',b.get('model'),'reasoning_effort=',b.get('reasoning_effort'),'reasoning=',b.get('reasoning'),'status',r.get('status'))
+P
+done_

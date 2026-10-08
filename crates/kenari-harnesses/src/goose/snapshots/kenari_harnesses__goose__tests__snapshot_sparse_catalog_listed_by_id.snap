@@ -1,0 +1,78 @@
+---
+source: crates/kenari-harnesses/src/goose/tests.rs
+expression: "view(&launch(&w, &[]))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "goose"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "GOOSE_PROVIDER",
+      {
+        "kind": "lit",
+        "value": "kenari"
+      }
+    ],
+    [
+      "GOOSE_MODEL",
+      {
+        "kind": "lit",
+        "value": "glm-5-2"
+      }
+    ],
+    [
+      "XDG_CONFIG_HOME",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.config",
+      "files": [
+        {
+          "rel": "goose/custom_providers/kenari.json",
+          "content": {
+            "kind": "replace",
+            "contents": {
+              "name": "kenari",
+              "engine": "openai",
+              "display_name": "Kenari",
+              "api_key_env": "KENARI_KEY_0123456789ABCDEF",
+              "base_url": "https://kenari.id",
+              "base_path": "v1/chat/completions?",
+              "requires_auth": true,
+              "supports_streaming": true,
+              "dynamic_models": false,
+              "headers": {
+                "X-Kenari-Client": "kenari/0.1.0 goose"
+              },
+              "models": [
+                {
+                  "name": "glm-5-2"
+                }
+              ]
+            },
+            "key_slots": 0
+          }
+        }
+      ]
+    }
+  ],
+  "router": null,
+  "notices": []
+}

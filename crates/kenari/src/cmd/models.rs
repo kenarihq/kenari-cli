@@ -40,15 +40,22 @@ pub fn fallback_notice(source: &CatalogSource) -> Option<String> {
     }
 }
 
-/// [`fallback_notice`] as a warning, once per command.
+/// [`fallback_notice`] as a warning, once per command, then whatever the catalog parse
+/// dropped or cleaned (R59).
 pub fn warn_on_fallback(ctx: &Ctx, catalog: &Catalog) {
     if let Some(notice) = catalog.source.as_ref().and_then(fallback_notice) {
         ctx.warn_once(&notice);
+    }
+    for warning in &catalog.warnings {
+        ctx.warn_once(warning);
     }
 }
 
 pub fn models(ctx: &Ctx, json: bool, preset: Option<PresetArg>, refresh: bool) -> Result<i32> {
     let catalog = load_catalog(ctx, refresh)?;
+    for warning in &catalog.warnings {
+        ctx.warn_once(warning);
+    }
     let preset = match preset {
         Some(arg) => Preset::Named(arg.name()),
         None => configured_preset(ctx)?,

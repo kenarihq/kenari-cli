@@ -12,7 +12,7 @@ use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 
 use crate::endpoint::DEFAULT_GATEWAY;
-use crate::model::{is_valid_model_id, PresetName};
+use crate::model::{is_catalog_model_id, is_effort_level, sanitize_display_name, PresetName};
 use crate::{Effort, Error, Modality, ModelSpec, Preset, Price, Protocol, Reasoning, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +34,19 @@ pub struct Catalog {
     pub gateway: String,
     #[serde(skip)]
     pub source: Option<CatalogSource>,
+    /// What parsing dropped or cleaned (R59), for the CLI to print. Not cached: the
+    /// models in the cache are already clean.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
     pub models: Vec<ModelSpec>,
+}
+
+/// The result of parsing a `/v1/models` body: the usable models, and one warning for
+/// everything that was dropped or cleaned on the way (R59).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedModels {
+    pub models: Vec<ModelSpec>,
+    pub warnings: Vec<String>,
 }
 
 pub const CACHE_VERSION: u32 = 3;
@@ -88,24 +100,97 @@ const ID_ERROR: &str = "Kenari catalog contains an invalid or duplicate model ID
 /// `YYYY-MM-DD` date (anything else reads as no sunset), and `subscriber_only` is a
 /// plain boolean field.
 pub fn parse_models_response(body: &serde_json::Value) -> Result<Vec<ModelSpec>> {
+    parse_models(body).map(|parsed| parsed.models)
+}
+
+/// [`parse_models_response`] with the warnings kept.
+pub fn parse_models(body: &serde_json::Value) -> Result<ParsedModels> {
     let data = body
         .get("data")
         .and_then(Value::as_array)
         .ok_or_else(|| Error::msg(SCHEMA_ERROR))?;
     let mut seen = BTreeSet::new();
     let mut models = Vec::with_capacity(data.len());
+    let mut warnings = Vec::new();
     for entry in data {
         let id = entry
             .get("id")
             .and_then(Value::as_str)
-            .filter(|id| is_valid_model_id(id))
             .ok_or_else(|| Error::msg(ID_ERROR))?;
+        if !is_catalog_model_id(id) {
+            warnings.push(format!(
+                "ignored a catalog entry: model id \"{}\" is not 1 to 128 of A-Z a-z 0-9 . _ : + -",
+                shown(id)
+            ));
+            continue;
+        }
         if !seen.insert(id) {
             return Err(Error::msg(ID_ERROR));
         }
-        models.push(parse_model(id, entry));
+        let mut spec = parse_model(id, entry);
+        warnings.extend(clean(&mut spec));
+        models.push(spec);
     }
-    Ok(models)
+    Ok(ParsedModels { models, warnings })
+}
+
+/// Make the text of one parsed model inert (R59): its display name and reasoning
+/// levels. Returns what was changed, one line each, never repeating the text itself.
+fn clean(spec: &mut ModelSpec) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Some(raw) = spec.name.take() {
+        let name = sanitize_display_name(&raw);
+        if name != raw.trim() {
+            warnings.push(format!(
+                "model `{}`: its display name had characters kenari does not pass on, so it was cleaned",
+                spec.id
+            ));
+        }
+        // Nothing left: `display_name()` falls back to the id.
+        spec.name = (!name.is_empty()).then_some(name);
+    }
+    if let Some(efforts) = &mut spec.reasoning.efforts {
+        let before = efforts.len();
+        efforts.retain(|e| is_effort_level(e.as_str()));
+        if efforts.len() != before {
+            warnings.push(format!(
+                "model `{}`: {} reasoning level(s) outside a-z 0-9 _ - were dropped",
+                spec.id,
+                before - efforts.len()
+            ));
+        }
+    }
+    if spec
+        .reasoning
+        .default
+        .as_ref()
+        .is_some_and(|e| !is_effort_level(e.as_str()))
+    {
+        spec.reasoning.default = None;
+        warnings.push(format!(
+            "model `{}`: its default reasoning level is outside a-z 0-9 _ - and was dropped",
+            spec.id
+        ));
+    }
+    warnings
+}
+
+/// Untrusted text for a message: printable ASCII as is, everything else as `\u{..}`, cut
+/// at 40 characters.
+fn shown(text: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in text.chars().enumerate() {
+        if i == 40 {
+            out.push_str("...");
+            break;
+        }
+        if c.is_ascii_graphic() || c == ' ' {
+            out.push(c);
+        } else {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        }
+    }
+    out
 }
 
 fn parse_model(id: &str, m: &Value) -> ModelSpec {
@@ -307,17 +392,15 @@ pub fn load(
 
     let mut fetch_error = None;
     if refresh {
-        match fetcher
-            .fetch_models()
-            .and_then(|body| parse_models_response(&body))
-        {
-            Ok(models) => {
+        match fetcher.fetch_models().and_then(|body| parse_models(&body)) {
+            Ok(parsed) => {
                 let catalog = Catalog {
                     version: CACHE_VERSION,
                     fetched_at: now,
                     gateway,
                     source: Some(CatalogSource::Live),
-                    models,
+                    warnings: parsed.warnings,
+                    models: parsed.models,
                 };
                 // A cache we cannot write (read-only home, full disk) must not fail a
                 // launch that already has a good list in hand.
@@ -363,6 +446,7 @@ pub fn embedded() -> Result<Catalog> {
         time::macros::format_description!("[year]-[month]-[day]"),
     )
     .map_err(|e| Error::msg(format!("embedded Kenari catalog has a bad date: {e}")))?;
+    let parsed = parse_models(&body)?;
     Ok(Catalog {
         version: CACHE_VERSION,
         fetched_at: built.midnight().assume_utc().unix_timestamp(),
@@ -370,7 +454,8 @@ pub fn embedded() -> Result<Catalog> {
         source: Some(CatalogSource::Embedded {
             built_at: EMBEDDED_BUILT_AT.to_owned(),
         }),
-        models: parse_models_response(&body)?,
+        warnings: parsed.warnings,
+        models: parsed.models,
     })
 }
 
@@ -395,11 +480,19 @@ fn read_cache(path: &std::path::Path, gateway: &str) -> Option<Catalog> {
         return None;
     }
     let mut ids = BTreeSet::new();
-    catalog
+    if !catalog
         .models
         .iter()
-        .all(|m| is_valid_model_id(&m.id) && ids.insert(m.id.as_str()))
-        .then_some(catalog)
+        .all(|m| is_catalog_model_id(&m.id) && ids.insert(m.id.as_str()))
+    {
+        return None;
+    }
+    // Written by us, but a file in the user's cache directory is not trusted text.
+    let mut catalog = catalog;
+    for spec in &mut catalog.models {
+        clean(spec);
+    }
+    Some(catalog)
 }
 
 #[cfg(test)]

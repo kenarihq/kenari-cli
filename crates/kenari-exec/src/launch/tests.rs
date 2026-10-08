@@ -11,7 +11,7 @@ use kenari_plan::Program;
 use super::rundir::parse_run_dir_name;
 use super::*;
 use kenari_core::paths::Os;
-use kenari_plan::{NoticeLevel, ShadowContent, ShadowFile, ShadowSpec};
+use kenari_plan::{NoticeLevel, ShadowContent, ShadowFile, ShadowId, ShadowSpec};
 use std::sync::{Mutex, MutexGuard};
 
 mod router;
@@ -29,6 +29,7 @@ struct Sandbox {
     dir: tempfile::TempDir,
     runtime: PathBuf,
     recovery: PathBuf,
+    locks: PathBuf,
     state: PathBuf,
     env: Env,
     exclude: Vec<PathBuf>,
@@ -40,6 +41,7 @@ impl Sandbox {
         let runtime = dir.path().join("run");
         let state = dir.path().join("state");
         let recovery = state.join("recovery");
+        let locks = state.join("locks");
         let mut env = Env::new();
         env.insert("PATH".into(), "/usr/bin:/bin".into());
         env.insert("KEEP".into(), "kept".into());
@@ -48,6 +50,7 @@ impl Sandbox {
             dir,
             runtime,
             recovery,
+            locks,
             state,
             env,
             exclude: Vec::new(),
@@ -60,6 +63,7 @@ impl Sandbox {
             os: host_os(),
             runtime: &self.runtime,
             recovery: &self.recovery,
+            locks: &self.locks,
             state: &self.state,
             router: RouterInputs::default(),
             exclude: &self.exclude,
@@ -312,15 +316,59 @@ fn an_explicit_key_value_still_reaches_the_harness() {
         .insert("KENARI_API_KEY".into(), "kn-ambient123456789".into());
     let out = sb.path("env.out");
     let plan = sh(&format!(
-        "echo \"named=[$KENARI_API_KEY]\" > {}",
+        "echo \"legacy=[$KENARI_API_KEY] launch=[$KENARI_KEY_0123456789ABCDEF]\" > {}",
         out.display()
     ))
-    .env("KENARI_API_KEY", EnvValue::Key);
+    .env("KENARI_KEY_0123456789ABCDEF", EnvValue::Key);
     assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
     assert_eq!(
         fs::read_to_string(&out).unwrap(),
-        "named=[kn-ambient123456789]\n"
+        "legacy=[] launch=[kn-ambient123456789]\n"
     );
+}
+
+// R81: a reference a user wrote to `KENARI_API_KEY` (`${KENARI_API_KEY}`, `{env:..}`,
+// `key_env: ..`) must resolve to nothing, so the executor removes the name from the child
+// environment whatever the plan did, including a plan that assigns the key to it.
+#[cfg(unix)]
+#[test]
+fn the_legacy_key_name_is_removed_even_when_the_plan_assigns_it() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("env.out");
+    let plan = sh(&format!(
+        "echo \"legacy=[$KENARI_API_KEY] via_value=[$VIA_VALUE] launch=[$KENARI_KEY_0123456789ABCDEF]\" > {}",
+        out.display()
+    ))
+    .env("KENARI_API_KEY", EnvValue::Key)
+    .env_lit("KENARI_API_KEY", "kn-literal-copy123456")
+    .env("KENARI_KEY_0123456789ABCDEF", EnvValue::Key);
+    assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        "legacy=[] via_value=[] launch=[kn-ambient123456789]\n"
+    );
+}
+
+// R81: a per-launch name left in kenari's own environment (a nested `kenari` run inside a
+// harness) is not handed on to the next harness, whatever it holds.
+#[cfg(unix)]
+#[test]
+fn a_stale_launch_key_name_is_not_inherited() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    sb.env.insert(
+        "KENARI_KEY_FEDCBA9876543210".into(),
+        "something-else".into(),
+    );
+    sb.env.insert("KENARI_KEYSTONE".into(), "kept".into());
+    let out = sb.path("env.out");
+    let plan = sh(&format!(
+        "echo \"stale=[$KENARI_KEY_FEDCBA9876543210] other=[$KENARI_KEYSTONE]\" > {}",
+        out.display()
+    ));
+    assert_eq!(sb.run_ok(plan, Some("kn-ambient123456789")), 0);
+    assert_eq!(fs::read_to_string(&out).unwrap(), "stale=[] other=[kept]\n");
 }
 
 #[cfg(unix)]
@@ -337,19 +385,21 @@ fn the_key_stand_in_and_paths_resolve_into_the_env() {
     .env("S1", EnvValue::StandIn)
     .env("S2", EnvValue::StandIn)
     .env("T", EnvValue::TempPath(TempId("cfg")))
-    .env("H", EnvValue::ShadowHome)
+    .env("H", EnvValue::ShadowPath(ShadowId("home")))
     .temp(
         TempId("cfg"),
         "cfg.json",
         "{\"key\":\"{{kenari:api-key}}\"}",
+        1,
     );
     let mut plan = plan;
-    plan.shadow_home = Some(ShadowSpec {
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: sb.path("nohome"),
         files: vec![],
     });
     plan.args.push(Arg::TempPath(TempId("cfg")));
-    plan.args.push(Arg::ShadowHome);
+    plan.args.push(Arg::ShadowPath(ShadowId("home")));
     assert_eq!(sb.run_ok(plan, Some("kn-test-key")), 0);
     let text = fs::read_to_string(&out).unwrap();
     let lines: Vec<&str> = text.lines().collect();
@@ -365,7 +415,7 @@ fn the_key_stand_in_and_paths_resolve_into_the_env() {
         "{}",
         lines[3]
     );
-    assert!(lines[4].ends_with("/home"), "{}", lines[4]);
+    assert!(lines[4].ends_with("/shadow-home"), "{}", lines[4]);
 }
 
 #[cfg(unix)]
@@ -419,7 +469,7 @@ fn temp_files_are_private_substituted_and_gone_after_exit() {
         out.display()
     ))
     .env("CFG", EnvValue::TempPath(TempId("cfg")))
-    .temp(TempId("cfg"), "settings.json", "{\"apiKey\":\"{{kenari:api-key}}\"}");
+    .temp(TempId("cfg"), "settings.json", "{\"apiKey\":\"{{kenari:api-key}}\"}", 1);
     assert_eq!(sb.run_ok(plan, Some("kn-secret")), 0);
     assert_eq!(
         fs::read_to_string(&out).unwrap(),
@@ -434,10 +484,13 @@ fn temp_files_are_private_substituted_and_gone_after_exit() {
 fn the_run_dir_is_removed_when_the_harness_fails_or_cannot_start() {
     let _guard = serial();
     let sb = Sandbox::new();
-    assert_eq!(sb.run_ok(sh("exit 3").temp(TempId("a"), "a", "x"), None), 3);
+    assert_eq!(
+        sb.run_ok(sh("exit 3").temp(TempId("a"), "a", "x", 0), None),
+        3
+    );
     assert!(sb.leftovers().is_empty());
     let (result, _) = sb.run(
-        LaunchPlan::new(Program::Path(sb.path("does-not-exist"))).temp(TempId("a"), "a", "x"),
+        LaunchPlan::new(Program::Path(sb.path("does-not-exist"))).temp(TempId("a"), "a", "x", 0),
         None,
     );
     let err = result.unwrap_err().to_string();
@@ -460,7 +513,7 @@ fn a_run_dir_is_named_pid_dash_random() {
             out.display()
         ))
         .env("F", EnvValue::TempPath(TempId("f")))
-        .temp(TempId("f"), "f", ""),
+        .temp(TempId("f"), "f", "", 0),
         None,
     );
     let name = fs::read_to_string(&out).unwrap();
@@ -485,13 +538,15 @@ fn a_shadow_home_is_built_run_against_written_back_and_removed() {
         "cat \"$H/auth.json\" > {out}; cat \"$H/models.json\" >> {out}; echo new > \"$H/tmp\"; mv \"$H/tmp\" \"$H/auth.json\"",
         out = out.display()
     );
-    let mut plan = sh(&script).env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    let mut plan = sh(&script).env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: real.clone(),
         files: vec![ShadowFile {
             rel: "models.json".into(),
             content: ShadowContent::Replace {
                 contents: "kenari".into(),
+                key_slots: 0,
             },
         }],
     });
@@ -515,7 +570,8 @@ fn cleanup_never_follows_shadow_links_into_the_real_home() {
     fs::create_dir_all(real.join("sessions")).unwrap();
     fs::write(real.join("sessions/s"), "precious").unwrap();
     let mut plan = sh("exit 0");
-    plan.shadow_home = Some(ShadowSpec {
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: real.clone(),
         files: vec![],
     });
@@ -539,8 +595,9 @@ fn a_write_back_conflict_is_reported_on_stderr_before_launch_returns() {
         "echo s > \"$H/t\"; mv \"$H/t\" \"$H/a\"; echo other > {}/a",
         real.display()
     );
-    let mut plan = sh(&script).env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    let mut plan = sh(&script).env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: real.clone(),
         files: vec![],
     });
@@ -551,6 +608,311 @@ fn a_write_back_conflict_is_reported_on_stderr_before_launch_returns() {
         "{diag}"
     );
     assert_eq!(fs::read_to_string(real.join("a")).unwrap(), "other\n");
+}
+
+// ---- R67: the key is never on a launch's command line ----
+
+const SHAPED: &str = "kn-testkey1234abcdWXYZ";
+
+#[cfg(unix)]
+#[test]
+fn a_command_line_that_carries_the_key_or_anything_key_shaped_is_refused_before_anything_runs() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let touch = format!("touch {}", marker.display());
+    // The key kenari holds need not look like a key, so the exact value is refused too.
+    let plain_key = "plain-secret-without-prefix";
+    let cases: Vec<(LaunchPlan, &str)> = vec![
+        (sh(&touch).arg(SHAPED), SHAPED),
+        (
+            sh(&touch).arg(format!("--reasoning-effort={SHAPED}")),
+            SHAPED,
+        ),
+        (
+            sh(&touch).arg("--k").arg("kn-0123456789zzzz"),
+            "kn-0123456789zzzz",
+        ),
+        (sh(&touch).arg(format!("--api-key={plain_key}")), plain_key),
+        (
+            sh(&touch).arg(kenari_plan::KEY_PLACEHOLDER),
+            kenari_plan::KEY_PLACEHOLDER,
+        ),
+        (
+            {
+                let mut plan = sh(&touch);
+                plan.args.push(Arg::Concat(vec![
+                    Part::Lit("--effort=".into()),
+                    Part::Lit(SHAPED.into()),
+                ]));
+                plan
+            },
+            SHAPED,
+        ),
+        (
+            {
+                // Split across pieces: only the joined argument is key-shaped.
+                let mut plan = sh(&touch);
+                plan.args.push(Arg::Concat(vec![
+                    Part::Lit("kn-0123".into()),
+                    Part::Lit("456789zzzz".into()),
+                ]));
+                plan
+            },
+            "kn-0123456789zzzz",
+        ),
+    ];
+    for (plan, shown) in cases {
+        let (result, diag) = sb.run(plan, Some(plain_key));
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("command line"), "{err}");
+        assert!(err.contains("Kenari key"), "{err}");
+        // The refusal says what, never the value.
+        assert!(
+            !err.contains(shown) && !diag.contains(shown),
+            "{err} / {diag}"
+        );
+        assert!(!marker.exists(), "the harness must not have started");
+        assert!(sb.leftovers().is_empty(), "nothing was created");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ordinary_arguments_and_key_shaped_environment_values_are_not_mistaken_for_a_key_on_argv() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("out");
+    let mut plan = sh(&format!("echo \"$0 $1 $2\" > {}", out.display()))
+        .arg("--model=kn-x")
+        .arg("kn-short")
+        .env("KENARI_API_KEY", EnvValue::Key);
+    plan.args.push(Arg::Concat(vec![
+        Part::Lit("a=".into()),
+        Part::Lit("kn-".into()),
+    ]));
+    assert_eq!(sb.run_ok(plan, Some("kn-realkey1234567890")), 0);
+    assert!(fs::read_to_string(&out).unwrap().contains("--model=kn-x"));
+}
+
+// ---- R63: several shadow homes per launch ----
+
+fn shadow(id: &'static str, real: &Path, files: Vec<ShadowFile>) -> ShadowSpec {
+    ShadowSpec {
+        id: ShadowId(id),
+        real: real.to_path_buf(),
+        files,
+    }
+}
+
+fn owned_text(rel: &str, text: &str) -> ShadowFile {
+    ShadowFile {
+        rel: rel.into(),
+        content: ShadowContent::Replace {
+            contents: text.into(),
+            key_slots: kenari_plan::count_key_slots(text),
+        },
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn two_shadow_homes_are_built_reached_by_id_written_back_and_removed_independently() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let (a, b) = (sb.path("real-a"), sb.path("real-b"));
+    for dir in [&a, &b] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(a.join("auth.json"), "a-old").unwrap();
+    fs::write(a.join("owned.json"), "a user").unwrap();
+    fs::write(b.join("state.db"), "b-old").unwrap();
+    fs::write(b.join("owned.json"), "b user").unwrap();
+    let out = sb.path("seen");
+    // Each home is reached through its own variable, and the second also through an
+    // argument and a piece of a composite value.
+    let script = format!(
+        "{{ for f in \"$HA/auth.json\" \"$HA/owned.json\" \"$HB/state.db\" \"$HB/owned.json\"; do cat \"$f\"; echo; done; echo \"$1\"; echo \"$CC\"; }} > {out}; \
+         echo a-new > \"$HA/t\"; mv \"$HA/t\" \"$HA/auth.json\"; \
+         echo b-new > \"$HB/t\"; mv \"$HB/t\" \"$HB/state.db\"",
+        out = out.display()
+    );
+    let mut plan = sh(&script)
+        .env("HA", EnvValue::ShadowPath(ShadowId("a")))
+        .env("HB", EnvValue::ShadowPath(ShadowId("b")))
+        .env(
+            "CC",
+            EnvValue::Concat(vec![
+                Part::Lit("root=".into()),
+                Part::ShadowPath(ShadowId("b")),
+            ]),
+        );
+    plan.args.push(Arg::Lit("--".into()));
+    plan.args.push(Arg::ShadowPath(ShadowId("a")));
+    plan.shadows = vec![
+        shadow("a", &a, vec![owned_text("owned.json", "a kenari")]),
+        shadow("b", &b, vec![owned_text("owned.json", "b kenari")]),
+    ];
+    assert_eq!(sb.run_ok(plan, None), 0);
+    let seen = fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = seen.lines().collect();
+    assert_eq!(
+        lines[..4],
+        ["a-old", "a kenari", "b-old", "b kenari"],
+        "{seen}"
+    );
+    // `sh -c script -- <a>`: `$1` is the argument after the script's name slot.
+    assert!(lines[4].ends_with("/shadow-a"), "{seen}");
+    assert!(
+        lines[5].starts_with("root=") && lines[5].ends_with("/shadow-b"),
+        "{seen}"
+    );
+    assert_ne!(lines[4], lines[5].trim_start_matches("root="));
+    // Each session save went to its own real home, and nowhere else.
+    assert_eq!(fs::read_to_string(a.join("auth.json")).unwrap(), "a-new\n");
+    assert_eq!(fs::read_to_string(b.join("state.db")).unwrap(), "b-new\n");
+    assert!(!a.join("state.db").exists() && !b.join("auth.json").exists());
+    assert_eq!(fs::read_to_string(a.join("owned.json")).unwrap(), "a user");
+    assert_eq!(fs::read_to_string(b.join("owned.json")).unwrap(), "b user");
+    assert!(sb.leftovers().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_conflict_in_one_shadow_home_does_not_stop_the_other_being_written_back() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let (a, b) = (sb.path("real-a"), sb.path("real-b"));
+    for dir in [&a, &b] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("f"), "old").unwrap();
+    }
+    let script = format!(
+        "echo s-a > \"$HA/t\"; mv \"$HA/t\" \"$HA/f\"; echo s-b > \"$HB/t\"; mv \"$HB/t\" \"$HB/f\"; echo other > {}/f",
+        a.display()
+    );
+    let mut plan = sh(&script)
+        .env("HA", EnvValue::ShadowPath(ShadowId("a")))
+        .env("HB", EnvValue::ShadowPath(ShadowId("b")));
+    plan.shadows = vec![shadow("a", &a, vec![]), shadow("b", &b, vec![])];
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(fs::read_to_string(b.join("f")).unwrap(), "s-b\n");
+    assert_eq!(fs::read_to_string(a.join("f")).unwrap(), "other\n");
+    assert_eq!(diag.matches("warning:").count(), 1, "{diag}");
+    assert!(diag.contains("f.kenari-conflict"), "{diag}");
+    assert!(sb.leftovers().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_back_in_one_shadow_home_is_recovered_under_that_homes_own_name() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let good = sb.path("real-good");
+    fs::create_dir(&good).unwrap();
+    let mut plan = sh("echo g > \"$HG/auth.json\"; echo b > \"$HB/auth.json\"")
+        .env("HG", EnvValue::ShadowPath(ShadowId("good")))
+        .env("HB", EnvValue::ShadowPath(ShadowId("bad")));
+    plan.shadows = vec![
+        shadow("good", &good, vec![]),
+        shadow("bad", &unwritable_home(&sb), vec![]),
+    ];
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(fs::read_to_string(good.join("auth.json")).unwrap(), "g\n");
+    let runs: Vec<_> = fs::read_dir(&sb.recovery).unwrap().collect();
+    assert_eq!(runs.len(), 1);
+    let run = runs[0].as_ref().unwrap().path();
+    // The same file name in two homes never collides in recovery.
+    assert_eq!(
+        fs::read_to_string(run.join("bad").join("auth.json")).unwrap(),
+        "b\n"
+    );
+    assert!(!run.join("good").exists(), "{diag}");
+    assert!(sb.leftovers().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn when_one_shadow_homes_only_copy_cannot_be_kept_elsewhere_the_whole_run_dir_is_kept() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    let blocker = sb.path("blocker2");
+    fs::write(&blocker, "x").unwrap();
+    sb.recovery = blocker.join("recovery");
+    let good = sb.path("real-good");
+    fs::create_dir(&good).unwrap();
+    let mut plan = sh("echo g > \"$HG/a\"; echo only-copy > \"$HB/session.log\"")
+        .env("HG", EnvValue::ShadowPath(ShadowId("good")))
+        .env("HB", EnvValue::ShadowPath(ShadowId("bad")));
+    plan.shadows = vec![
+        shadow("good", &good, vec![]),
+        shadow("bad", &unwritable_home(&sb), vec![]),
+    ];
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0);
+    let left = sb.leftovers();
+    let kept: Vec<_> = left.iter().filter(|n| n.starts_with("kept-")).collect();
+    assert_eq!(kept.len(), 1, "{left:?}\n{diag}");
+    assert_eq!(
+        fs::read_to_string(sb.runtime.join(kept[0]).join("shadow-bad/session.log")).unwrap(),
+        "only-copy\n"
+    );
+    assert_eq!(fs::read_to_string(good.join("a")).unwrap(), "g\n");
+}
+
+#[test]
+fn shadow_ids_must_be_plain_unique_and_defined() {
+    let sb = Sandbox::new();
+    let real = sb.path("real");
+    let cases: Vec<(Vec<ShadowSpec>, &str)> = vec![
+        (
+            vec![shadow("a", &real, vec![]), shadow("a", &real, vec![])],
+            "shadow home `a` twice",
+        ),
+        (vec![shadow("", &real, vec![])], "not a plain id"),
+        (vec![shadow("Up", &real, vec![])], "not a plain id"),
+        (vec![shadow("a/b", &real, vec![])], "not a plain id"),
+        (vec![shadow("..", &real, vec![])], "not a plain id"),
+    ];
+    for (shadows, expect) in cases {
+        let mut plan = sh("exit 0");
+        plan.shadows = shadows;
+        let (result, _) = sb.run(plan, None);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains(expect), "{expect}: {err}");
+    }
+    assert!(sb.leftovers().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shadow_that_fails_to_build_takes_the_earlier_ones_with_it() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let real = sb.path("real");
+    fs::create_dir(&real).unwrap();
+    // The second home owns a file that must be parsed as JSON, and the user's is not.
+    fs::write(real.join("c.json"), "{ not json").unwrap();
+    let mut plan = sh("exit 0");
+    plan.shadows = vec![
+        shadow("a", &real, vec![]),
+        shadow(
+            "b",
+            &real,
+            vec![ShadowFile {
+                rel: "c.json".into(),
+                content: ShadowContent::Merge {
+                    format: kenari_plan::Format::Json,
+                    edits: vec![],
+                },
+            }],
+        ),
+    ];
+    let (result, _) = sb.run(plan, None);
+    assert!(result.is_err());
+    assert!(sb.leftovers().is_empty());
 }
 
 // ---- notices ----
@@ -631,7 +993,7 @@ fn composite_values_join_their_pieces_and_escape_a_toml_path() {
         out.display()
     ))
     .arg("sh")
-    .temp(TempId("cat"), "models.json", "{}")
+    .temp(TempId("cat"), "models.json", "{}", 0)
     .env(
         "V",
         EnvValue::Concat(vec![
@@ -663,7 +1025,7 @@ fn a_toml_path_escapes_backslashes_and_quotes() {
     let resolver = Resolver {
         router: None,
         temp_paths: &BTreeMap::from([("p", PathBuf::from("C:\\Users\\a \"b\"\\m.json"))]),
-        shadow: None,
+        shadows: BTreeMap::new(),
     };
     let toml = resolver.concat(&[Part::TempPathToml(TempId("p"))]).unwrap();
     assert_eq!(toml, "C:\\\\Users\\\\a \\\"b\\\"\\\\m.json");
@@ -680,11 +1042,121 @@ fn a_plan_that_needs_the_key_without_one_asks_for_login() {
     let (result, _) = sb.run(sh("exit 0").env("K", EnvValue::Key), None);
     assert!(matches!(result.unwrap_err(), Error::LoginRequired));
     let (result, _) = sb.run(
-        sh("exit 0").temp(TempId("c"), "c", "{{kenari:api-key}}"),
+        sh("exit 0").temp(TempId("c"), "c", "{{kenari:api-key}}", 1),
         None,
     );
     assert!(matches!(result.unwrap_err(), Error::LoginRequired));
     assert!(sb.leftovers().is_empty());
+}
+
+// ---- R73(b): the key is substituted only where the plan declared a slot ----
+
+/// A plan whose temp file or replaced shadow file holds a different number of key
+/// placeholders than it declared, with a marker the harness would create. The launch
+/// must fail without creating the run directory and without starting anything.
+#[cfg(unix)]
+fn key_slot_mismatch(plan: LaunchPlan, marker: &Path, sb: &Sandbox, key: Option<&str>) -> String {
+    let (result, _) = sb.run(plan, key);
+    let err = result
+        .expect_err("a key-slot mismatch must refuse the launch")
+        .to_string();
+    assert!(!marker.exists(), "the harness started");
+    assert!(
+        !sb.runtime.exists(),
+        "the run directory was created: {:?}",
+        sb.leftovers()
+    );
+    err
+}
+
+#[cfg(unix)]
+#[test]
+fn a_temp_file_with_more_placeholders_than_declared_is_refused_before_the_run_dir_exists() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let script = format!("touch {}", marker.display());
+    // The plan wrote one slot; text copied from a user's file brought a second.
+    let plan = sh(&script).temp(
+        TempId("cfg"),
+        "settings.json",
+        "{\"apiKey\":\"{{kenari:api-key}}\",\"name\":\"{{kenari:api-key}}\"}",
+        1,
+    );
+    let err = key_slot_mismatch(plan, &marker, &sb, Some("kn-secret"));
+    assert!(err.contains("settings.json"), "{err}");
+    assert!(err.contains('1') && err.contains('2'), "{err}");
+    assert!(!err.contains("kn-secret"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_temp_file_that_declares_no_slot_refuses_a_placeholder_that_arrived_anyway() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let script = format!("touch {}", marker.display());
+    let plan = sh(&script).temp(
+        TempId("cfg"),
+        "settings.json",
+        "{\"name\":\"{{kenari:api-key}}\"}",
+        0,
+    );
+    // With and without a key: the count is checked before the key is looked at.
+    key_slot_mismatch(plan.clone(), &marker, &sb, Some("kn-secret"));
+    key_slot_mismatch(plan, &marker, &sb, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_temp_file_with_fewer_placeholders_than_declared_is_refused_too() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let script = format!("touch {}", marker.display());
+    let plan = sh(&script).temp(TempId("cfg"), "settings.json", "{}", 1);
+    key_slot_mismatch(plan, &marker, &sb, Some("kn-secret"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_shadow_file_is_held_to_its_declared_slots_before_the_run_dir_exists() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let marker = sb.path("started");
+    let script = format!("touch {}", marker.display());
+    let mut plan = sh(&script);
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
+        real: sb.path("nohome"),
+        files: vec![ShadowFile {
+            rel: "a.json".into(),
+            content: ShadowContent::Replace {
+                contents: "{{kenari:api-key}} {{kenari:api-key}}".into(),
+                key_slots: 1,
+            },
+        }],
+    });
+    let err = key_slot_mismatch(plan, &marker, &sb, Some("kn-secret"));
+    assert!(err.contains("a.json"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn declared_slots_are_filled_and_nothing_else() {
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let out = sb.path("seen");
+    let plan = sh(&format!("cat \"$CFG\" > {}", out.display()))
+        .env("CFG", EnvValue::TempPath(TempId("cfg")))
+        .temp(
+            TempId("cfg"),
+            "c",
+            "a={{kenari:api-key}};b={{kenari:api-key}}",
+            2,
+        );
+    assert_eq!(sb.run_ok(plan, Some("kn-secret")), 0);
+    assert_eq!(fs::read_to_string(&out).unwrap(), "a=kn-secret;b=kn-secret");
 }
 
 #[test]
@@ -696,32 +1168,52 @@ fn a_plan_with_a_dangling_reference_or_bad_temp_name_is_rejected() {
             "does not define it",
         ),
         (
-            sh("x").env("H", EnvValue::ShadowHome),
+            sh("x").env("H", EnvValue::ShadowPath(ShadowId("home"))),
             "does not define one",
         ),
         (
-            sh("x").temp(TempId("a"), "../escape", ""),
+            sh("x").temp(TempId("a"), "../escape", "", 0),
             "not a plain file name",
         ),
         (
-            sh("x").temp(TempId("a"), "dir/file", ""),
+            sh("x").temp(TempId("a"), "dir/file", "", 0),
             "not a plain file name",
         ),
-        (sh("x").temp(TempId("a"), "", ""), "not a plain file name"),
         (
-            sh("x").temp(TempId("a"), "home", ""),
+            sh("x").temp(TempId("a"), "", "", 0),
             "not a plain file name",
+        ),
+        (
+            sh("x").temp(TempId("a"), "shadow-home", "", 0),
+            "not a plain file name",
+        ),
+        (
+            sh("x").temp(TempId("a"), "shadow-", "", 0),
+            "not a plain file name",
+        ),
+        (
+            sh("x").env("H", EnvValue::ShadowPath(ShadowId("other"))),
+            "does not define one",
+        ),
+        (
+            {
+                let mut plan = sh("x");
+                plan.args
+                    .push(Arg::Concat(vec![Part::ShadowPath(ShadowId("other"))]));
+                plan
+            },
+            "does not define one",
         ),
         (
             sh("x")
-                .temp(TempId("a"), "one", "")
-                .temp(TempId("a"), "two", ""),
+                .temp(TempId("a"), "one", "", 0)
+                .temp(TempId("a"), "two", "", 0),
             "twice",
         ),
         (
             sh("x")
-                .temp(TempId("a"), "same", "")
-                .temp(TempId("b"), "same", ""),
+                .temp(TempId("a"), "same", "", 0)
+                .temp(TempId("b"), "same", "", 0),
             "twice",
         ),
     ];
@@ -936,6 +1428,7 @@ fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
     let runtime = sb.runtime.clone();
     let env = sb.env.clone();
     let recovery = sb.recovery.clone();
+    let locks = sb.locks.clone();
     let state = sb.state.clone();
     let handle = std::thread::spawn(move || {
         let host = Host {
@@ -943,6 +1436,7 @@ fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
             os: host_os(),
             runtime: &runtime,
             recovery: &recovery,
+            locks: &locks,
             state: &state,
             router: RouterInputs::default(),
             exclude: &[],
@@ -1002,7 +1496,7 @@ fn launch_runs_under_paths_runtime_with_the_process_environment() {
         out.display()
     ))
     .env("F", EnvValue::TempPath(TempId("f")))
-    .temp(TempId("f"), "f", "");
+    .temp(TempId("f"), "f", "", 0);
     assert_eq!(
         launch(&plan, None, &paths, &RouterInputs::default()).unwrap(),
         4
@@ -1025,12 +1519,74 @@ fn unwritable_home(sb: &Sandbox) -> PathBuf {
 
 #[cfg(unix)]
 #[test]
+fn a_native_lock_the_plan_declares_is_taken_around_the_write_back() {
+    use kenari_plan::{Edit, Format, LockConvention, ShadowContent};
+    let _guard = serial();
+    let sb = Sandbox::new();
+    let real = sb.path("agent");
+    fs::create_dir(&real).unwrap();
+    fs::write(
+        real.join("auth.json"),
+        r#"{"native": "n", "kenari": "old"}"#,
+    )
+    .unwrap();
+    let mut plan = sh("echo '{\"native\": \"n\", \"login\": \"token\"}' > \"$H/auth.json.tmp\" && mv \"$H/auth.json.tmp\" \"$H/auth.json\"")
+        .env("H", EnvValue::ShadowPath(ShadowId("home")))
+        .native_lock(
+            ShadowId("home"),
+            "auth.json",
+            LockConvention::ProperLockfile {
+                stale_ms: 30_000,
+                wait_ms: 100,
+            },
+        );
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
+        real: real.clone(),
+        files: vec![ShadowFile {
+            rel: "auth.json".into(),
+            content: ShadowContent::Merge {
+                format: Format::Json,
+                edits: vec![Edit::Remove {
+                    pointer: "/kenari".into(),
+                }],
+            },
+        }],
+    });
+    // Another process holds the harness's own lock: the session's login is not written
+    // over its file, it is kept in recovery, and the user is told.
+    let held = real.join("auth.json.lock");
+    fs::create_dir(&held).unwrap();
+    let (result, diag) = sb.run(plan.clone(), None);
+    assert_eq!(result.unwrap(), 0);
+    assert!(diag.contains("locked by another process"), "{diag}");
+    assert_eq!(
+        fs::read_to_string(real.join("auth.json")).unwrap(),
+        r#"{"native": "n", "kenari": "old"}"#
+    );
+    let kept: Vec<_> = fs::read_dir(&sb.recovery).unwrap().collect();
+    assert_eq!(kept.len(), 1, "{diag}");
+    // With the lock free the same launch merges the login in and leaves nothing behind.
+    fs::remove_dir(&held).unwrap();
+    let (result, diag) = sb.run(plan, None);
+    assert_eq!(result.unwrap(), 0, "{diag}");
+    let real_now: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(real.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(real_now["login"], "token");
+    assert_eq!(real_now["kenari"], "old");
+    assert!(!held.exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_write_back_keeps_the_sessions_file_in_the_recovery_directory() {
     use std::os::unix::fs::PermissionsExt;
     let _guard = serial();
     let sb = Sandbox::new();
-    let mut plan = sh("echo refreshed-login > \"$H/auth.json\"").env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    let mut plan = sh("echo refreshed-login > \"$H/auth.json\"")
+        .env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: unwritable_home(&sb),
         files: vec![],
     });
@@ -1043,7 +1599,12 @@ fn a_failed_write_back_keeps_the_sessions_file_in_the_recovery_directory() {
     // One run directory under recovery, holding the file the session made.
     let runs: Vec<_> = fs::read_dir(&sb.recovery).unwrap().collect();
     assert_eq!(runs.len(), 1);
-    let kept = runs[0].as_ref().unwrap().path().join("auth.json");
+    let kept = runs[0]
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("home")
+        .join("auth.json");
     assert_eq!(fs::read_to_string(&kept).unwrap(), "refreshed-login\n");
     assert!(
         diag.contains(&kept.display().to_string()),
@@ -1055,7 +1616,7 @@ fn a_failed_write_back_keeps_the_sessions_file_in_the_recovery_directory() {
         "it may hold a login"
     );
     assert_eq!(
-        fs::metadata(kept.parent().unwrap())
+        fs::metadata(kept.parent().unwrap().parent().unwrap())
             .unwrap()
             .permissions()
             .mode()
@@ -1080,8 +1641,10 @@ fn when_even_the_recovery_copy_fails_the_temporary_home_is_kept() {
     let blocker = sb.path("blocker2");
     fs::write(&blocker, "x").unwrap();
     sb.recovery = blocker.join("recovery");
-    let mut plan = sh("echo only-copy > \"$H/session.log\"").env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    let mut plan =
+        sh("echo only-copy > \"$H/session.log\"").env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: unwritable_home(&sb),
         files: vec![],
     });
@@ -1090,7 +1653,7 @@ fn when_even_the_recovery_copy_fails_the_temporary_home_is_kept() {
     let left = sb.leftovers();
     let kept: Vec<_> = left.iter().filter(|n| n.starts_with("kept-")).collect();
     assert_eq!(kept.len(), 1, "{left:?}");
-    let home = sb.runtime.join(kept[0]).join("home");
+    let home = sb.runtime.join(kept[0]).join("shadow-home");
     assert_eq!(
         fs::read_to_string(home.join("session.log")).unwrap(),
         "only-copy\n"
@@ -1123,8 +1686,9 @@ fn when_keeping_the_home_fails_too_it_stays_in_place_and_its_path_is_printed() {
     let mut plan = sh(
         "d=$(dirname \"$H\"); mkdir -p \"$(dirname \"$d\")/kept-$(basename \"$d\")/x\"; echo only-copy > \"$H/session.log\"",
     )
-    .env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    .env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: unwritable_home(&sb),
         files: vec![],
     });
@@ -1140,7 +1704,7 @@ fn when_keeping_the_home_fails_too_it_stays_in_place_and_its_path_is_printed() {
         1,
         "the run directory was deleted: {left:?}\n{diag}"
     );
-    let home = sb.runtime.join(runs[0]).join("home");
+    let home = sb.runtime.join(runs[0]).join("shadow-home");
     assert_eq!(
         fs::read_to_string(home.join("session.log")).unwrap(),
         "only-copy\n",
@@ -1295,8 +1859,10 @@ fn a_session_that_writes_back_cleanly_leaves_no_recovery_directory() {
     let sb = Sandbox::new();
     let real = sb.path("real-home");
     fs::create_dir(&real).unwrap();
-    let mut plan = sh("echo fine > \"$H/new.json\"").env("H", EnvValue::ShadowHome);
-    plan.shadow_home = Some(ShadowSpec {
+    let mut plan =
+        sh("echo fine > \"$H/new.json\"").env("H", EnvValue::ShadowPath(ShadowId("home")));
+    plan.shadows.push(ShadowSpec {
+        id: ShadowId("home"),
         real: real.clone(),
         files: vec![],
     });

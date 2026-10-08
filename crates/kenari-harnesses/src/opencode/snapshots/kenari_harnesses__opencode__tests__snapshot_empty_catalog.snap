@@ -1,0 +1,54 @@
+---
+source: crates/kenari-harnesses/src/opencode/tests.rs
+expression: "view(&launch(&w, &[]))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "opencode"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "OPENCODE_CONFIG_CONTENT",
+      {
+        "kind": "lit",
+        "value": {
+          "provider": {
+            "kenari": {
+              "name": "Kenari",
+              "npm": "@ai-sdk/openai-compatible",
+              "api": "https://kenari.id/v1",
+              "env": [
+                "KENARI_KEY_0123456789ABCDEF"
+              ],
+              "options": {
+                "apiKey": "{env:KENARI_KEY_0123456789ABCDEF}",
+                "baseURL": "https://kenari.id/v1",
+                "headers": {
+                  "X-Kenari-Client": "kenari/0.1.0 opencode"
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadows": [],
+  "router": null,
+  "notices": [
+    {
+      "level": "warning",
+      "text": "Kenari's model list is empty, so OpenCode shows its own built-in list for Kenari, which may be out of date. Run: kenari models"
+    }
+  ]
+}

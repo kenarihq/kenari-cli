@@ -1,0 +1,127 @@
+---
+source: crates/kenari-harnesses/src/hermes/tests.rs
+expression: "launch(&w, &[])"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "hermes"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "HERMES_HOME",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ]
+  ],
+  "env_remove": [
+    "HERMES_INFERENCE_PROVIDER",
+    "HERMES_INFERENCE_MODEL",
+    "HERMES_MODEL"
+  ],
+  "temp_files": [],
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.hermes",
+      "files": [
+        {
+          "rel": "config.yaml",
+          "content": {
+            "kind": "merge",
+            "format": "yaml",
+            "edits": [
+              {
+                "op": "set",
+                "pointer": "/providers/kenari",
+                "value": {
+                  "name": "Kenari",
+                  "api": "https://kenari.id/v1",
+                  "key_env": "KENARI_KEY_0123456789ABCDEF",
+                  "transport": "chat_completions",
+                  "extra_headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 hermes"
+                  },
+                  "models": {
+                    "chatty": {}
+                  }
+                }
+              },
+              {
+                "op": "set",
+                "pointer": "/providers/kenari-messages",
+                "value": {
+                  "name": "Kenari (Messages)",
+                  "api": "https://kenari.id",
+                  "key_env": "KENARI_KEY_0123456789ABCDEF",
+                  "transport": "anthropic_messages",
+                  "default_model": "claude-only",
+                  "extra_headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 hermes"
+                  },
+                  "models": {
+                    "claude-only": {}
+                  }
+                }
+              },
+              {
+                "op": "set",
+                "pointer": "/model",
+                "value": {
+                  "provider": "kenari-messages",
+                  "default": "claude-only"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "rel": ".env",
+          "content": {
+            "kind": "merge",
+            "format": "dot-env",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/KENARI_API_KEY"
+              },
+              {
+                "op": "remove",
+                "pointer": "/HERMES_INFERENCE_PROVIDER"
+              },
+              {
+                "op": "remove",
+                "pointer": "/HERMES_INFERENCE_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/HERMES_MODEL"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "native_locks": [
+    {
+      "shadow": "home",
+      "rel": ".env",
+      "convention": {
+        "kind": "sibling-flock",
+        "wait_ms": 15000
+      }
+    }
+  ],
+  "router": null,
+  "notices": []
+}

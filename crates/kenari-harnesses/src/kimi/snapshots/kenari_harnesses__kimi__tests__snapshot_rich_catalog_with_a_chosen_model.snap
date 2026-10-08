@@ -1,0 +1,115 @@
+---
+source: crates/kenari-harnesses/src/kimi/tests.rs
+expression: "launch(&with_model(world(\"rich\"), \"claude-fable-5\"))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "kimi"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "KIMI_CODE_HOME",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.kimi-code",
+      "files": [
+        {
+          "rel": "config.toml",
+          "content": {
+            "kind": "merge",
+            "format": "toml",
+            "edits": [
+              {
+                "op": "set",
+                "pointer": "/default_model",
+                "value": "kenari/claude-fable-5"
+              },
+              {
+                "op": "set",
+                "pointer": "/providers/kenari",
+                "value": {
+                  "type": "openai",
+                  "base_url": "https://kenari.id/v1",
+                  "api_key_env": "KENARI_KEY_0123456789ABCDEF",
+                  "custom_headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 kimi/2.1.1"
+                  }
+                }
+              },
+              {
+                "op": "set",
+                "pointer": "/providers/kenari-anthropic",
+                "value": {
+                  "type": "anthropic",
+                  "base_url": "https://kenari.id",
+                  "api_key_env": "KENARI_KEY_0123456789ABCDEF",
+                  "custom_headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 kimi/2.1.1"
+                  }
+                }
+              },
+              {
+                "op": "set",
+                "pointer": "/models/kenari~1claude-fable-5",
+                "value": {
+                  "provider": "kenari-anthropic",
+                  "model": "claude-fable-5",
+                  "max_context_size": 1000000,
+                  "max_output_size": 128000,
+                  "display_name": "Claude Fable 5",
+                  "capabilities": [
+                    "image_in",
+                    "always_thinking",
+                    "tool_use"
+                  ],
+                  "support_efforts": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ],
+                  "default_effort": "high"
+                }
+              },
+              {
+                "op": "set",
+                "pointer": "/models/kenari~1agnes-2-0-flash:free",
+                "value": {
+                  "provider": "kenari",
+                  "model": "agnes-2-0-flash:free",
+                  "max_context_size": 256000,
+                  "max_output_size": 16384,
+                  "display_name": "Agnes 2.0 Flash (free)",
+                  "capabilities": [
+                    "image_in",
+                    "tool_use"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "router": null,
+  "notices": []
+}

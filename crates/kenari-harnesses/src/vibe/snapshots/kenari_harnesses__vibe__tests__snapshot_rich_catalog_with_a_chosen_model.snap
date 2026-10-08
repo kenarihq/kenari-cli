@@ -1,0 +1,142 @@
+---
+source: crates/kenari-harnesses/src/vibe/tests.rs
+expression: "launch(&with_model(world(\"rich\"), \"claude-fable-5\"))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "vibe"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "VIBE_HOME",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ],
+    [
+      "VIBE_ACTIVE_MODEL",
+      {
+        "kind": "lit",
+        "value": "kenari/claude-fable-5"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.vibe",
+      "files": [
+        {
+          "rel": "config.toml",
+          "content": {
+            "kind": "merge",
+            "format": "toml",
+            "edits": [
+              {
+                "op": "upsert",
+                "pointer": "/providers",
+                "key": "name",
+                "value": {
+                  "name": "kenari",
+                  "api_base": "https://kenari.id/v1",
+                  "api_key_env_var": "KENARI_KEY_0123456789ABCDEF",
+                  "api_style": "openai",
+                  "backend": "generic",
+                  "extra_headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 vibe/2.26.0"
+                  }
+                }
+              },
+              {
+                "op": "upsert",
+                "pointer": "/providers",
+                "key": "name",
+                "value": {
+                  "name": "kenari-anthropic",
+                  "api_base": "https://kenari.id",
+                  "api_key_env_var": "KENARI_KEY_0123456789ABCDEF",
+                  "api_style": "anthropic",
+                  "backend": "generic",
+                  "extra_headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 vibe/2.26.0"
+                  }
+                }
+              },
+              {
+                "op": "upsert",
+                "pointer": "/models",
+                "key": "alias",
+                "value": {
+                  "name": "claude-fable-5",
+                  "provider": "kenari-anthropic",
+                  "alias": "kenari/claude-fable-5",
+                  "display_name": "Claude Fable 5",
+                  "supports_images": true,
+                  "max_context_length": 1000000,
+                  "thinking": "high",
+                  "thinking_levels": [
+                    "low",
+                    "medium",
+                    "high",
+                    "max"
+                  ]
+                }
+              },
+              {
+                "op": "upsert",
+                "pointer": "/models",
+                "key": "alias",
+                "value": {
+                  "name": "agnes-2-0-flash:free",
+                  "provider": "kenari",
+                  "alias": "kenari/agnes-2-0-flash:free",
+                  "display_name": "Agnes 2.0 Flash (free)",
+                  "supports_images": true,
+                  "max_context_length": 256000,
+                  "thinking_levels": [
+                    "off"
+                  ]
+                }
+              },
+              {
+                "op": "set",
+                "pointer": "/active_model",
+                "value": "kenari/claude-fable-5"
+              }
+            ]
+          }
+        },
+        {
+          "rel": ".env",
+          "content": {
+            "kind": "merge",
+            "format": "dot-env",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/VIBE_ACTIVE_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/KENARI_API_KEY"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "router": null,
+  "notices": []
+}

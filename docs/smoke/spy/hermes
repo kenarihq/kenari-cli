@@ -1,0 +1,11 @@
+#!/bin/sh
+# prints what kenari prepared for this session (the key masked), then runs the real hermes
+case "$1" in --version) exec ${P:-/tmp/m3d}/hermes/venv/bin/hermes "$@";; esac
+echo "-- spy: argv: $*"
+echo "-- spy: HERMES_HOME=$HERMES_HOME (real home: $HOME/.hermes)"
+echo "-- spy: KENARI_API_KEY=$(printf %s "$KENARI_API_KEY" | sed 's/kn-[0-9a-f]\{8,\}/kn-****/')"
+stat -c '-- spy: config.yaml mode %a, symlink: %F' "$HERMES_HOME/config.yaml" 
+for f in .env skills; do printf -- '-- spy: %s -> %s\n' "$f" "$(readlink "$HERMES_HOME/$f")"; done
+sed 's/^/-- spy: config.yaml | /' "$HERMES_HOME/config.yaml" | { head -n 16; echo "-- spy: config.yaml | ... ($(wc -l < "$HERMES_HOME/config.yaml") lines)"; }
+sed 's/^/-- spy: config.yaml | /' "$HERMES_HOME/config.yaml" | tail -n 6
+exec ${P:-/tmp/m3d}/hermes/venv/bin/hermes "$@"

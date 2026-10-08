@@ -1,0 +1,11 @@
+#!/bin/sh
+# Installed as `qwen` ahead of the real one on PATH. Prints what kenari prepared for this
+# session (the key never printed: only how many times its text is in the settings file, and
+# the provider names), then runs the real Qwen Code. Qwen: $QWEN_BIN.
+f=$QWEN_CODE_SYSTEM_SETTINGS_PATH
+echo "-- spy: argv: $*"
+echo "-- spy: settings file mode $(stat -c %a "$f")"
+echo "-- spy: key text in the settings file: $(grep -c "$KENARI_API_KEY" "$f")"
+echo "-- spy: provider ids and names: $(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1]));for(const [g,l] of Object.entries(s.modelProviders)) for(const e of l) console.log(g+":"+e.id+" | "+e.name)' "$f" | tr '\n' ';' | sed 's/kn-[0-9a-f]\{8,\}/kn-****/g')"
+echo "-- spy: security: $(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1])).security))' "$f")"
+exec ${QWEN_BIN:-${P:-/tmp/m3d}/inst/qwen/node_modules/.bin/qwen} "$@"

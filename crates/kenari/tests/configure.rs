@@ -1186,19 +1186,21 @@ fn configure_without_a_tool_asks_which_one_unless_only_one_is_installed() {
     contains(&term.output, "Claude roles to use Kenari");
     assert!(config(&home)["harness"].get("claude").is_some());
 
-    // Two installed: the question, with all of them as the default.
+    // Two installed: the question about those two, with both as the default. A tool that
+    // is not installed is not offered, so the list stays short as harnesses are added.
     let both = home.bin_with_fakes(&["claude", "codex"]);
     let term = home.in_terminal(
         &both,
         &["configure"],
-        // All | claude: not advanced, no roles | codex: not advanced, picker, not
-        // independent | grok: native
-        "\nn\nnone\nn\n\nn\n\n",
+        // Both | claude: not advanced, no roles | codex: not advanced, picker, not
+        // independent
+        "\nn\nnone\nn\n\nn\n",
     );
     assert_eq!(term.code, Some(0), "{}", term.output);
     contains(&term.output, "Configure which tool?");
-    contains(&term.output, "4) All");
-    contains(&term.output, "pick [Enter = 4]");
+    contains(&term.output, "3) Both");
+    lacks(&term.output, "Grok Build");
+    contains(&term.output, "pick [Enter = 3]");
     let table = config(&home);
     assert_eq!(
         table["harness"]["codex"]["roles"]["main"].as_str(),

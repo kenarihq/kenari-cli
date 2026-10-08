@@ -10,11 +10,15 @@ use kenari_core::Result;
 use serde_json::{json, Value};
 
 use crate::cmd::harnesses::{self, detect_all};
-use crate::cmd::routing;
+use crate::cmd::routing::{self, ModelChoice};
 use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 use crate::fmt;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What a harness row says when the config file that would hold its choices cannot be
+/// read: the problem is on the `config` row, and "run configure" would not fix it.
+const UNREADABLE: &str = "config unreadable (see the config row)";
 
 /// One mixed-routing harness as `status` shows it: its slots and what each one does, or
 /// nothing when it has never been configured.
@@ -39,6 +43,27 @@ fn routing_view(config: &Result<Option<kenari_core::config::Parsed>>) -> Vec<Rou
                 id: h.meta().id,
                 roles,
             }
+        })
+        .collect()
+}
+
+/// Every harness with a default model, in registry order, with what `kenari configure`
+/// saved for it, or `None` when nothing was. A config that cannot be read shows every one
+/// as not configured; the config problem is reported on its own row.
+fn model_view(
+    config: &Result<Option<kenari_core::config::Parsed>>,
+) -> Vec<(&'static str, Option<ModelChoice>)> {
+    let parsed = config.as_ref().ok().and_then(Option::as_ref);
+    kenari_harnesses::all()
+        .iter()
+        .copied()
+        .filter(|h| !routing::is_routed(*h) && routing::declares(*h, "model"))
+        .map(|h| {
+            let id = h.meta().id;
+            let choice = parsed
+                .map(|p| ModelChoice::from_config(&p.config, id))
+                .filter(|c| !c.is_empty());
+            (id, choice)
         })
         .collect()
 }
@@ -316,7 +341,9 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
     let config = Config::load_with_warnings(&ctx.paths.config_file());
     let catalog = catalog_view(ctx);
     let rows = detect_all(ctx);
+    let config_unreadable = config.is_err();
     let routes = routing_view(&config);
+    let models = model_view(&config);
     let efforts = kenari_exec::effort::load(&ctx.paths.state);
     let probe = check.then(|| probe_gateway(ctx));
     let named = if check {
@@ -371,6 +398,14 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
                         .collect::<serde_json::Map<String, Value>>()
                 });
                 (r.id.to_string(), json!(roles))
+            }).collect::<serde_json::Map<String, Value>>(),
+            "models": models.iter().map(|(id, choice)| {
+                let value = choice.as_ref().map(|c| json!({
+                    "model": c.model,
+                    "small_model": c.small_model,
+                    "effort": c.effort,
+                }));
+                (id.to_string(), json!(value))
             }).collect::<serde_json::Map<String, Value>>(),
             "effort_pins": routes.iter().filter_map(|r| {
                 let pins: serde_json::Map<String, Value> = r.roles.iter().flatten().filter_map(|(slot, role)| match role {
@@ -483,11 +518,41 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
             r.id,
             match &r.roles {
                 Some(_) => "configured".to_string(),
+                // Advice to configure would be wrong: the file is there and cannot be read.
+                None if config_unreadable => UNREADABLE.to_string(),
                 None => format!("not configured. Run: kenari configure {}", r.id),
             },
         );
         for (slot, role) in r.roles.iter().flatten() {
             say!("  {slot:<12} {}", routing::target_with_pin(role));
+        }
+    }
+    // A harness with a default model shows a line once it is configured, or installed and
+    // waiting for one; the twelve that are neither would only be noise.
+    let default_small_model = config
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .and_then(|p| p.config.defaults.small_model.clone());
+    for (id, choice) in &models {
+        let installed = rows
+            .iter()
+            .any(|r| r.meta.id == *id && r.detection.installed);
+        let harness = kenari_harnesses::find(id);
+        match choice {
+            Some(c) => {
+                row(id, "configured".to_string());
+                let name = harness.map_or(*id, |h| h.meta().name);
+                let default = default_small_model
+                    .as_deref()
+                    .filter(|_| harness.is_some_and(|h| routing::declares(h, "small_model")));
+                for (label, value) in c.lines(name, default) {
+                    say!("  {label:<12} {value}");
+                }
+            }
+            None if installed && config_unreadable => row(id, UNREADABLE.to_string()),
+            None if installed => row(id, format!("no model chosen. Run: kenari configure {id}")),
+            None => {}
         }
     }
     if let Some(c) = &probe {

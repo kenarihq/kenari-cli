@@ -6,19 +6,20 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::path::PathBuf;
 
-use kenari_core::config::{Config, Role};
+use kenari_core::config::{check_effort, Config, Role};
 use kenari_core::paths::{EnvSource, RealEnv};
 use kenari_core::{Effort, Error, ModelSpec, Result};
 use kenari_exec::describe::describe_launch;
 use kenari_exec::launch::{launch, RouterInputs};
-use kenari_plan::{Choices, Depth, Harness, LaunchCx, SharedCx};
+use kenari_plan::{Choices, Depth, Harness, LaunchCx, PlanError, SharedCx};
 
 use crate::cli::RunArgs;
-use crate::cmd::configure::configure_interactively_and_save;
+use crate::cmd::configure::{configure_interactively_and_save, configure_model_harness_and_save};
 use crate::cmd::harnesses::real_probe;
 use crate::cmd::models::{load_catalog, warn_on_fallback};
-use crate::cmd::routing;
+use crate::cmd::routing::{self, ModelFlags, NO_SMALL_MODEL};
 use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 
 pub fn run(ctx: &Ctx, args: &RunArgs) -> Result<i32> {
@@ -113,6 +114,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
 
     let mut config = ctx.load_config()?;
     routing::validate_harness_table(&config, harness)?;
+    routing::validate_option_values(&config, harness)?;
 
     // Claude Code, Codex and Grok Build mix native and Kenari models by slot. What each
     // slot does is `[harness.<id>.roles]`, written by `kenari configure`; the model
@@ -137,13 +139,15 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
             }
         };
         routed = Some(roles);
+    } else {
+        reject_undeclared_flags(harness, opts)?;
     }
 
     // A native-only launch needs no login and no model list. Anything that sends a
     // request to Kenari needs both.
     let needs_kenari = routed.as_ref().is_none_or(routing::routes_to_kenari);
     let key = key?.map(|(key, _)| key);
-    if needs_kenari && routed.is_some() && key.is_none() && !opts.dry_run {
+    if needs_kenari && key.is_none() && !opts.dry_run {
         return Err(Error::LoginRequired);
     }
     let models: Vec<ModelSpec> = if needs_kenari {
@@ -164,7 +168,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         }
     }
 
-    let choices = resolve_choices(&config, meta.id, opts)?;
+    let mut choices = resolve_choices(&config, harness, opts)?;
     // The default model and small model belong to harnesses that take one of each (R47).
     // A slot-routed harness never reads them, and an unrelated default the catalog lacks
     // must not stop it, all native or mixed.
@@ -185,26 +189,64 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     // harness module's view of the environment is text; the harness itself inherits the
     // whole environment untouched from the executor.
     let env = text_env(std::env::vars_os());
+    // The harness inherits kenari's working directory, so that is its project directory.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let client = format!("kenari/{}", env!("CARGO_PKG_VERSION"));
-    let shared = SharedCx {
-        gateway: &ctx.gateway,
-        catalog: &models,
-        now: now(),
-        os: RealEnv.os(),
-        home: &home,
-        env: &env,
-        choices: &choices,
-        client: &client,
-        attribution: config.defaults.attribution.unwrap_or(true),
+    let attribution_on = config.defaults.attribution.unwrap_or(true);
+    // R81: new for every launch, so no file written before it can name the variable.
+    let key_env = kenari_core::endpoint::new_key_env()?;
+    let build = |choices: &Choices| -> std::result::Result<
+        (kenari_plan::LaunchPlan, Vec<(String, String)>),
+        PlanError,
+    > {
+        let shared = SharedCx {
+            gateway: &ctx.gateway,
+            catalog: &models,
+            now: now(),
+            os: RealEnv.os(),
+            home: &home,
+            cwd: &cwd,
+            env: &env,
+            choices,
+            client: &client,
+            attribution: attribution_on,
+            key_env: &key_env,
+        };
+        let attribution = shared.attribution_headers(meta.id, &detection);
+        let cx = LaunchCx {
+            shared,
+            detection: &detection,
+            args: &opts.args,
+            trace: opts.trace,
+        };
+        let plan = harness.launch(&cx)?;
+        Ok((plan, attribution))
     };
-    let attribution = shared.attribution_headers(meta.id, &detection);
-    let cx = LaunchCx {
-        shared,
-        detection: &detection,
-        args: &opts.args,
-        trace: opts.trace,
+    let first = build(&choices);
+    // A harness that cannot start without a model says so, with its own error, when no
+    // model is chosen. On a terminal that is a question to ask, as for the routed
+    // harnesses, not a dead end; the answer is saved so it is asked once. No other error
+    // is turned into a question (R67).
+    let (plan, attribution) = match first {
+        Err(error)
+            if asks_for_a_model(
+                &error,
+                opts.dry_run,
+                !models.is_empty(),
+                stdin_is_tty() && stdout_is_tty(),
+            ) =>
+        {
+            ctx.out.note(&format!(
+                "{} needs a Kenari model. Choose one (saved to your kenari config):",
+                meta.name
+            ));
+            configure_model_harness_and_save(ctx, harness, &models, &config)?;
+            config = ctx.load_config()?;
+            choices = resolve_choices(&config, harness, opts)?;
+            build(&choices).map_err(plan_error)?
+        }
+        other => other.map_err(plan_error)?,
     };
-    let plan = harness.launch(&cx).map_err(|e| Error::msg(e.to_string()))?;
 
     if opts.dry_run {
         say!("{}", describe_launch(&plan).trim_end());
@@ -217,18 +259,42 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     launch(&plan, key.as_ref(), &ctx.paths, &router)
 }
 
+/// Whether a failed plan is the one that means "ask which model" (R67): the typed
+/// [`PlanError::NeedsModel`], on a terminal, with models to choose from, and not in a
+/// preview that must not ask questions or write a file.
+fn asks_for_a_model(
+    error: &PlanError,
+    dry_run: bool,
+    have_models: bool,
+    interactive: bool,
+) -> bool {
+    matches!(error, PlanError::NeedsModel { .. }) && !dry_run && have_models && interactive
+}
+
+fn plan_error(error: PlanError) -> Error {
+    Error::msg(error.to_string())
+}
+
+impl Options {
+    fn model_flags(&self) -> ModelFlags {
+        ModelFlags {
+            model: self.model.clone(),
+            small_model: self.small_model.clone(),
+            effort: self.effort.clone(),
+        }
+    }
+}
+
 /// `--model`, `--small-model` and `--effort` choose one default model. These harnesses
 /// have several slots, and a default would silently send the main one to Kenari, so
 /// the flags are refused instead of ignored.
 fn reject_model_flags(id: &str, opts: &Options) -> Result<()> {
-    let given: Vec<&str> = [
-        ("--model", opts.model.is_some()),
-        ("--small-model", opts.small_model.is_some()),
-        ("--effort", opts.effort.is_some()),
-    ]
-    .into_iter()
-    .filter_map(|(flag, set)| set.then_some(flag))
-    .collect();
+    let given: Vec<&str> = opts
+        .model_flags()
+        .given()
+        .into_iter()
+        .map(|(flag, _)| flag)
+        .collect();
     if given.is_empty() {
         return Ok(());
     }
@@ -244,8 +310,36 @@ fn text_env(vars: impl Iterator<Item = (OsString, OsString)>) -> BTreeMap<String
         .collect()
 }
 
-/// Flags win over `[harness.<id>]`, which wins over `[defaults]`.
-fn resolve_choices(config: &Config, id: &str, opts: &Options) -> Result<Choices> {
+/// `--small-model` and `--effort` for a harness that declares no such option would be
+/// dropped without a word, and the run would look as if they had been honoured (R43).
+fn reject_undeclared_flags(harness: &dyn Harness, opts: &Options) -> Result<()> {
+    let id = harness.meta().id;
+    let refused: Vec<&str> = opts
+        .model_flags()
+        .undeclared(harness)
+        .into_iter()
+        .map(|(flag, _)| flag)
+        .collect();
+    if refused.is_empty() {
+        return Ok(());
+    }
+    let takes = routing::declared_flags(harness);
+    Err(Error::msg(format!(
+        "{} does not apply to {id}, which {}",
+        refused.join(" and "),
+        if takes.is_empty() {
+            "takes none of --model, --small-model or --effort".to_string()
+        } else {
+            format!("takes only {}", takes.join(", "))
+        }
+    )))
+}
+
+/// Flags win over `[harness.<id>]`, which wins over `[defaults]`. Only what the harness
+/// declares is read: `[defaults] small_model` for a harness that has no small model is
+/// not an error and not a model the catalog has to contain (R47).
+fn resolve_choices(config: &Config, harness: &dyn Harness, opts: &Options) -> Result<Choices> {
+    let id = harness.meta().id;
     let table = config.harness.get(id);
     let string = |key: &str| -> Option<String> {
         table
@@ -253,21 +347,49 @@ fn resolve_choices(config: &Config, id: &str, opts: &Options) -> Result<Choices>
             .and_then(|v| v.as_str())
             .map(str::to_string)
     };
+    let declared = |key: &str| routing::declares(harness, key);
     let preset = routing::resolve_preset(config, id)?;
     let options = routing::harness_options(config, id);
+    // `none` for the small model is an answer of its own: no small model, and the
+    // `[defaults]` one is not consulted (R67).
+    let small_model = if !declared("small_model") {
+        None
+    } else {
+        match opts.small_model.clone().or_else(|| string("small_model")) {
+            Some(own) if own == NO_SMALL_MODEL => None,
+            Some(own) => Some(routing::bare_id(&own).to_string()),
+            None => config
+                .defaults
+                .small_model
+                .as_deref()
+                .filter(|m| *m != NO_SMALL_MODEL)
+                .map(|m| routing::bare_id(m).to_string()),
+        }
+    };
+    // R52: a level shaped like a key is refused wherever it came from.
+    let effort = if declared("effort") {
+        match (&opts.effort, string("effort")) {
+            (Some(flag), _) => Some(check_effort(flag, "--effort")?),
+            (None, Some(saved)) => Some(check_effort(&saved, &format!("harness.{id}.effort"))?),
+            (None, None) => None,
+        }
+    } else {
+        None
+    };
     Ok(Choices {
-        model: opts
-            .model
-            .clone()
-            .or_else(|| string("model"))
-            .or_else(|| config.defaults.model.clone()),
-        small_model: opts
-            .small_model
-            .clone()
-            .or_else(|| string("small_model"))
-            .or_else(|| config.defaults.small_model.clone()),
+        model: declared("model")
+            .then(|| {
+                opts.model
+                    .clone()
+                    .or_else(|| string("model"))
+                    .or_else(|| config.defaults.model.clone())
+            })
+            .flatten()
+            .map(|m| routing::bare_id(&m).to_string()),
+        small_model,
         preset,
-        effort: opts.effort.clone().or_else(|| string("effort")).map(Effort),
+        effort: effort.map(Effort),
+        effort_explicit: declared("effort") && opts.effort.is_some(),
         options,
     })
 }
@@ -332,15 +454,138 @@ mod tests {
         assert!(message.contains("kenari harnesses"), "{message}");
     }
 
+    fn options(harness: &str) -> Options {
+        Options {
+            harness: harness.into(),
+            model: None,
+            small_model: None,
+            effort: None,
+            trace: false,
+            dry_run: false,
+            args: vec![],
+        }
+    }
+
+    fn config(text: &str) -> Config {
+        Config::parse(text).unwrap().config
+    }
+
+    // R67: only the typed "needs a model" error is a question, and only where a question
+    // can be asked.
+    #[test]
+    fn only_a_missing_model_on_a_terminal_with_models_is_turned_into_a_question() {
+        let needs = PlanError::NeedsModel {
+            id: "aider",
+            name: "Aider",
+        };
+        assert!(asks_for_a_model(&needs, false, true, true));
+        assert!(
+            !asks_for_a_model(&needs, true, true, true),
+            "a preview never asks"
+        );
+        assert!(
+            !asks_for_a_model(&needs, false, false, true),
+            "nothing to choose from"
+        );
+        assert!(!asks_for_a_model(&needs, false, true, false), "no terminal");
+        for other in [
+            PlanError::Invalid("model `x` is not in Kenari's catalog. Run: kenari models".into()),
+            PlanError::LaunchUnsupported {
+                harness: "aider",
+                reason: "x".into(),
+            },
+        ] {
+            assert!(!asks_for_a_model(&other, false, true, true), "{other}");
+        }
+    }
+
+    #[test]
+    fn none_for_the_small_model_does_not_fall_back_to_the_default() {
+        let c = config(
+            "version = 3\n[defaults]\nmodel = \"d\"\nsmall_model = \"ds\"\n[harness.opencode]\nsmall_model = \"none\"\n",
+        );
+        let h = kenari_harnesses::find("opencode").unwrap();
+        let mut opts = options("opencode");
+        assert_eq!(resolve_choices(&c, h, &opts).unwrap().small_model, None);
+        // The default alone still applies, and a flag beats either.
+        let unset = config("version = 3\n[defaults]\nsmall_model = \"ds\"\n");
+        assert_eq!(
+            resolve_choices(&unset, h, &opts)
+                .unwrap()
+                .small_model
+                .as_deref(),
+            Some("ds")
+        );
+        opts.small_model = Some("none".into());
+        assert_eq!(resolve_choices(&unset, h, &opts).unwrap().small_model, None);
+        opts.small_model = Some("kenari/own".into());
+        assert_eq!(
+            resolve_choices(&c, h, &opts)
+                .unwrap()
+                .small_model
+                .as_deref(),
+            Some("own")
+        );
+    }
+
+    #[test]
+    fn a_key_shaped_level_is_refused_from_the_flag_and_from_the_saved_table() {
+        let h = kenari_harnesses::find("droid").unwrap();
+        let mut opts = options("droid");
+        opts.effort = Some("kn-testkey1234abcdWXYZ".into());
+        let message = resolve_choices(&config("version = 3\n"), h, &opts)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("--effort looks like a Kenari key"),
+            "{message}"
+        );
+        assert!(!message.contains("kn-testkey"), "{message}");
+        let saved = config("version = 3\n[harness.droid]\neffort = \"kn-testkey1234abcdWXYZ\"\n");
+        let message = resolve_choices(&saved, h, &options("droid"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("harness.droid.effort looks like a Kenari key"),
+            "{message}"
+        );
+        assert!(!message.contains("kn-testkey"), "{message}");
+        let fine = config("version = 3\n[harness.droid]\neffort = \"high\"\n");
+        assert_eq!(
+            resolve_choices(&fine, h, &options("droid")).unwrap().effort,
+            Some(Effort("high".into()))
+        );
+    }
+
+    #[test]
+    fn only_the_flag_makes_an_effort_explicit_a_saved_level_stays_a_default() {
+        // R80: a level the person typed this run is refused when the harness cannot
+        // express it; one saved long ago only warns and is withheld.
+        let h = kenari_harnesses::find("droid").unwrap();
+        let saved = config("version = 3\n[harness.droid]\neffort = \"high\"\n");
+        let from_table = resolve_choices(&saved, h, &options("droid")).unwrap();
+        assert_eq!(from_table.effort, Some(Effort("high".into())));
+        assert!(!from_table.effort_explicit);
+        let mut opts = options("droid");
+        opts.effort = Some("low".into());
+        let from_flag = resolve_choices(&saved, h, &opts).unwrap();
+        assert_eq!(from_flag.effort, Some(Effort("low".into())));
+        assert!(from_flag.effort_explicit);
+        let none = resolve_choices(&config("version = 3\n"), h, &options("droid")).unwrap();
+        assert_eq!(none.effort, None);
+        assert!(!none.effort_explicit);
+    }
+
     #[test]
     fn flags_beat_the_harness_table_which_beats_defaults() {
         let config = Config::parse(
-            "version = 3\n[defaults]\nmodel = \"d\"\nsmall_model = \"ds\"\n[harness.h]\nmodel = \"h\"\n",
+            "version = 3\n[defaults]\nmodel = \"d\"\nsmall_model = \"ds\"\n[harness.opencode]\nmodel = \"h\"\n",
         )
         .unwrap()
         .config;
+        let h = kenari_harnesses::find("opencode").unwrap();
         let mut opts = Options {
-            harness: "h".into(),
+            harness: "opencode".into(),
             model: None,
             small_model: None,
             effort: None,
@@ -348,15 +593,12 @@ mod tests {
             dry_run: false,
             args: vec![],
         };
-        let c = resolve_choices(&config, "h", &opts).unwrap();
+        let c = resolve_choices(&config, h, &opts).unwrap();
         assert_eq!(c.model.as_deref(), Some("h"));
         assert_eq!(c.small_model.as_deref(), Some("ds"));
         opts.model = Some("flag".into());
         assert_eq!(
-            resolve_choices(&config, "h", &opts)
-                .unwrap()
-                .model
-                .as_deref(),
+            resolve_choices(&config, h, &opts).unwrap().model.as_deref(),
             Some("flag")
         );
     }

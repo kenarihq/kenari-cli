@@ -1,0 +1,76 @@
+---
+source: crates/kenari-harnesses/src/kimi/tests.rs
+expression: launch(&w)
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "kimi"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "KIMI_CODE_HOME",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [],
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.kimi-code",
+      "files": [
+        {
+          "rel": "config.toml",
+          "content": {
+            "kind": "merge",
+            "format": "toml",
+            "edits": [
+              {
+                "op": "set",
+                "pointer": "/default_model",
+                "value": "kenari/glm-5-2"
+              },
+              {
+                "op": "set",
+                "pointer": "/providers/kenari",
+                "value": {
+                  "type": "openai",
+                  "base_url": "https://kenari.id/v1",
+                  "api_key_env": "KENARI_KEY_0123456789ABCDEF",
+                  "custom_headers": {
+                    "X-Kenari-Client": "kenari/0.1.0 kimi/2.1.1"
+                  }
+                }
+              },
+              {
+                "op": "set",
+                "pointer": "/models/kenari~1glm-5-2",
+                "value": {
+                  "provider": "kenari",
+                  "model": "glm-5-2",
+                  "max_context_size": 131072,
+                  "capabilities": [
+                    "tool_use"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "router": null,
+  "notices": []
+}

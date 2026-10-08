@@ -13,10 +13,10 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kenari_core::endpoint::KEY_ENV;
+use kenari_core::endpoint::{is_launch_key_env, LEGACY_KEY_ENVS};
 use kenari_core::paths::Os;
 use kenari_core::{Error, Result};
-use kenari_plan::{Probe, ProbeOutput, Program};
+use kenari_plan::{FileState, Probe, ProbeOutput, Program, UnreadReason};
 
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
@@ -41,17 +41,29 @@ pub(crate) fn process_env() -> Env {
     std::env::vars_os().collect()
 }
 
-/// `env` as a child may see it (R35): without `KENARI_API_KEY` and without any variable
+/// Whether `name` is a variable the Kenari key travels under, or ever did (R81): a legacy
+/// name (`KENARI_API_KEY`) or one shaped like a per-launch name. Windows folds case.
+pub(crate) fn is_key_name(name: &str, os: Os) -> bool {
+    let matches = |candidate: &str| match os {
+        Os::Windows => name.eq_ignore_ascii_case(candidate),
+        _ => name == candidate,
+    };
+    LEGACY_KEY_ENVS.iter().any(|n| matches(n))
+        || is_launch_key_env(&match os {
+            Os::Windows => name.to_ascii_uppercase(),
+            _ => name.to_string(),
+        })
+}
+
+/// `env` as a child may see it (R35, R81): without `KENARI_API_KEY`, without a variable
+/// named like a per-launch key (a stale one from a nested run) and without any variable
 /// whose value is the current Kenari key. A child gets the key only from an explicit
 /// `EnvValue::Key`, never by inheriting it.
 pub(crate) fn without_key(env: &Env, key: Option<&str>, os: Os) -> Env {
     let key = key.filter(|k| !k.is_empty());
     env.iter()
         .filter(|(name, value)| {
-            let named = name.to_str().is_some_and(|n| match os {
-                Os::Windows => n.eq_ignore_ascii_case(KEY_ENV),
-                _ => n == KEY_ENV,
-            });
+            let named = name.to_str().is_some_and(|n| is_key_name(n, os));
             let copy = key.is_some_and(|k| value.to_str() == Some(k));
             !named && !copy
         })
@@ -390,6 +402,25 @@ fn stop(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+/// The file is not there: missing, or a parent that is not a directory.
+fn is_absent(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// Why a read failed, in words that carry no path and no content (R82).
+pub(crate) fn classify_unread(e: &io::Error) -> UnreadReason {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => UnreadReason::PermissionDenied,
+        // `read_to_string` reports bytes that are not UTF-8 this way.
+        io::ErrorKind::InvalidData => UnreadReason::NotUtf8,
+        // `Display` of an `io::Error` can carry the OS message only; the path is not in it.
+        _ => UnreadReason::Other(format!("the read failed: {e}")),
+    }
+}
+
 // ---- the probe --------------------------------------------------------------------
 
 /// A snapshot of the machine as the launcher will see it.
@@ -401,6 +432,8 @@ pub struct RealProbe {
     exclude: Vec<PathBuf>,
     /// The current Kenari key, when the caller has it: no child inherits it (R35).
     key: Option<String>,
+    /// The directory the harness will be launched in.
+    cwd: Option<PathBuf>,
 }
 
 impl RealProbe {
@@ -411,6 +444,7 @@ impl RealProbe {
             os,
             exclude: Vec::new(),
             key: None,
+            cwd: None,
         }
     }
 
@@ -423,6 +457,8 @@ impl RealProbe {
             os: host_os(),
             exclude: own_exclusions(shim_dirs),
             key: None,
+            // A launch inherits kenari's own working directory.
+            cwd: std::env::current_dir().ok(),
         }
     }
 
@@ -430,6 +466,12 @@ impl RealProbe {
     /// the commands it runs either. `KENARI_API_KEY` is never passed, key or not.
     pub fn without_key(mut self, key: &str) -> RealProbe {
         self.key = Some(key.to_string());
+        self
+    }
+
+    /// The directory the harness will be launched in, for [`Probe::read_project_file`].
+    pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> RealProbe {
+        self.cwd = Some(cwd.into());
         self
     }
 
@@ -465,10 +507,35 @@ impl Probe for RealProbe {
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {
-        let file = std::fs::File::open(path).ok()?;
+        self.read_file(path).into_text()
+    }
+
+    /// Regular files only, decided before opening: a project file is the repository's,
+    /// and opening a named pipe there would block this process for good. Anything that
+    /// is there and not read says why (R82); a missing file, a path below a file and a
+    /// link to nothing are `Absent`, as a loader would find them.
+    fn read_file(&self, path: &Path) -> FileState {
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if is_absent(&e) => return FileState::Absent,
+            Err(e) => return FileState::Unread(classify_unread(&e)),
+        };
+        if !meta.is_file() {
+            return FileState::Unread(UnreadReason::NotRegular);
+        }
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if is_absent(&e) => return FileState::Absent,
+            Err(e) => return FileState::Unread(classify_unread(&e)),
+        };
         let mut text = String::new();
-        file.take(READ_LIMIT + 1).read_to_string(&mut text).ok()?;
-        (text.len() as u64 <= READ_LIMIT).then_some(text)
+        if let Err(e) = file.take(READ_LIMIT + 1).read_to_string(&mut text) {
+            return FileState::Unread(classify_unread(&e));
+        }
+        if text.len() as u64 > READ_LIMIT {
+            return FileState::Unread(UnreadReason::TooLarge { limit: READ_LIMIT });
+        }
+        FileState::Text(text)
     }
 
     fn home(&self) -> &Path {
@@ -483,6 +550,22 @@ impl Probe for RealProbe {
 
     fn os(&self) -> Os {
         self.os
+    }
+
+    fn cwd(&self) -> Option<PathBuf> {
+        self.cwd.clone()
+    }
+
+    fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+        let real = std::fs::canonicalize(path).ok()?;
+        // Windows answers `\\?\C:\x`; Node's `realpath` and every other tool print `C:\x`.
+        #[cfg(windows)]
+        if let Some(plain) = real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            if !plain.starts_with("UNC\\") {
+                return Some(PathBuf::from(plain));
+            }
+        }
+        Some(real)
     }
 }
 

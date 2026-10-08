@@ -1,0 +1,59 @@
+---
+source: crates/kenari-harnesses/src/droid/tests.rs
+expression: "view(&launch(&w, &[]))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "droid"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "--settings"
+    },
+    {
+      "kind": "temp-path",
+      "value": "droid-settings"
+    }
+  ],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "key"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [
+    {
+      "id": "droid-settings",
+      "name": "settings.json",
+      "contents": {
+        "model": "custom:glm-5-2",
+        "customModels": [
+          {
+            "model": "glm-5-2",
+            "displayName": "Kenari glm-5-2",
+            "baseUrl": "https://kenari.id/v1",
+            "apiKey": "${KENARI_KEY_0123456789ABCDEF}",
+            "provider": "generic-chat-completion-api",
+            "extraHeaders": {
+              "X-Kenari-Client": "kenari/0.1.0 droid"
+            }
+          }
+        ]
+      },
+      "key_slots": 0
+    }
+  ],
+  "shadows": [],
+  "router": null,
+  "notices": [
+    {
+      "level": "info",
+      "text": "Droid's interactive app asks for a Factory login even with custom models (droid exec does not). That is Factory's requirement; sign in there once and kenari's models are used from then on"
+    }
+  ]
+}

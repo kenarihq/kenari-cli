@@ -17,6 +17,10 @@ pub struct Choices {
     pub small_model: Option<String>,
     pub preset: Preset,
     pub effort: Option<Effort>,
+    /// `effort` was typed on the command line for this run (`--effort`), not read from
+    /// the saved config (R80). A harness that cannot express an explicit level refuses
+    /// the launch; for a saved default it says so and leaves the level out.
+    pub effort_explicit: bool,
     /// The raw `[harness.<id>]` table. The CLI validates it against the harness's
     /// `OptionSchema` (`Harness::validate_options`) before any plan is built, so a
     /// harness sees only keys it declared.
@@ -32,12 +36,25 @@ pub struct SharedCx<'a> {
     pub now: i64,
     pub os: Os,
     pub home: &'a Path,
+    /// The directory the harness is launched in (the process's working directory), so a
+    /// module can say where a project-level file lives. To *read* one during detection
+    /// use [`Probe::read_project_file`](crate::Probe::read_project_file), which resolves
+    /// against the same directory without any I/O in `launch`.
+    pub cwd: &'a Path,
     pub env: &'a BTreeMap<String, String>,
     pub choices: &'a Choices,
     /// `kenari/<version>`.
     pub client: &'a str,
     /// `[defaults] attribution`. When false, no `X-Kenari-Client` header anywhere.
     pub attribution: bool,
+    /// The name of the environment variable that carries the Kenari key in this launch
+    /// (R81): `KENARI_KEY_` and 16 random uppercase hex characters, new for every launch
+    /// (`kenari_core::endpoint::new_key_env`). A harness uses it in every reference it
+    /// writes (`{env:NAME}`, `$NAME`, `${NAME}`, `key_env`, `envKey`, `api_key_env_var`,
+    /// `apiKeyEnv`, `env: [NAME]`) and in the `.env(name, EnvValue::Key)` assignment,
+    /// never the `KEY_ENV` constant. The executor removes `KENARI_API_KEY` from the
+    /// child environment, so a reference a user wrote to that name resolves to nothing.
+    pub key_env: &'a str,
 }
 
 impl<'a> SharedCx<'a> {

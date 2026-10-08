@@ -1,0 +1,132 @@
+---
+source: crates/kenari-harnesses/src/aider/tests.rs
+expression: readable(&plan)
+---
+{
+  "plan": {
+    "program": {
+      "kind": "name",
+      "value": "aider"
+    },
+    "args": [
+      {
+        "kind": "lit",
+        "value": "--model"
+      },
+      {
+        "kind": "lit",
+        "value": "openai/legacy-chat-1"
+      },
+      {
+        "kind": "lit",
+        "value": "--model-metadata-file"
+      },
+      {
+        "kind": "temp-path",
+        "value": "aider-metadata"
+      },
+      {
+        "kind": "lit",
+        "value": "--env-file"
+      },
+      {
+        "kind": "temp-path",
+        "value": "aider-env"
+      },
+      {
+        "kind": "lit",
+        "value": "--openai-api-base"
+      },
+      {
+        "kind": "lit",
+        "value": "https://kenari.id/v1"
+      }
+    ],
+    "env_set": [
+      [
+        "OPENAI_API_BASE",
+        {
+          "kind": "lit",
+          "value": "https://kenari.id/v1"
+        }
+      ],
+      [
+        "OPENAI_API_KEY",
+        {
+          "kind": "key"
+        }
+      ],
+      [
+        "AIDER_OPENAI_API_KEY",
+        {
+          "kind": "key"
+        }
+      ],
+      [
+        "AIDER_OPENAI_API_BASE",
+        {
+          "kind": "lit",
+          "value": "https://kenari.id/v1"
+        }
+      ]
+    ],
+    "env_remove": [
+      "OPENAI_ORGANIZATION",
+      "OPENAI_ORG_ID"
+    ],
+    "temp_files": [
+      {
+        "id": "aider-metadata",
+        "name": "model-metadata.json",
+        "contents": "{\n  \"openai/claude-fable-5\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 1000000,\n    \"max_output_tokens\": 128000,\n    \"max_tokens\": 128000,\n    \"supports_vision\": true,\n    \"supports_pdf_input\": true,\n    \"supports_function_calling\": true,\n    \"supports_reasoning\": true\n  },\n  \"openai/agnes-2-0-flash:free\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 256000,\n    \"max_output_tokens\": 16384,\n    \"max_tokens\": 16384,\n    \"supports_vision\": true,\n    \"supports_pdf_input\": false,\n    \"supports_function_calling\": true,\n    \"supports_reasoning\": false\n  },\n  \"openai/legacy-chat-1\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\",\n    \"max_input_tokens\": 32000,\n    \"max_output_tokens\": 4096,\n    \"max_tokens\": 4096,\n    \"supports_vision\": false,\n    \"supports_pdf_input\": false,\n    \"supports_function_calling\": false\n  }\n}\n",
+        "key_slots": 0
+      },
+      {
+        "id": "aider-env",
+        "name": "aider.env",
+        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
+        "key_slots": 2
+      }
+    ],
+    "shadows": [],
+    "router": null,
+    "notices": []
+  },
+  "files": {
+    "model-metadata.json": {
+      "openai/claude-fable-5": {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "max_input_tokens": 1000000,
+        "max_output_tokens": 128000,
+        "max_tokens": 128000,
+        "supports_vision": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_reasoning": true
+      },
+      "openai/agnes-2-0-flash:free": {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "max_input_tokens": 256000,
+        "max_output_tokens": 16384,
+        "max_tokens": 16384,
+        "supports_vision": true,
+        "supports_pdf_input": false,
+        "supports_function_calling": true,
+        "supports_reasoning": false
+      },
+      "openai/legacy-chat-1": {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "max_input_tokens": 32000,
+        "max_output_tokens": 4096,
+        "max_tokens": 4096,
+        "supports_vision": false,
+        "supports_pdf_input": false,
+        "supports_function_calling": false
+      }
+    },
+    "aider.env": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n"
+  }
+}

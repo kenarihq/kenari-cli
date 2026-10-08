@@ -72,11 +72,11 @@ pub enum Command {
     },
     /// Launch a harness through Kenari (same as `kenari <harness>`).
     Run(RunArgs),
-    /// Choose which model slots of Claude Code, Codex or Grok Build use Kenari.
+    /// Choose which models a harness uses: slots for Claude Code, Codex and Grok Build, a default model for the rest.
     Configure(Box<ConfigureArgs>),
-    /// Clear the routing configuration of Claude Code, Codex or Grok Build.
+    /// Clear what `kenari configure` saved for a harness.
     Reset {
-        /// claude, codex or grok. Without one, every harness with routing is reset.
+        /// A harness id. Without one, every configured harness is reset.
         harness: Option<String>,
     },
     /// Update kenari to the latest release.
@@ -138,7 +138,7 @@ pub struct RunArgs {
     /// Kenari model to use (default: your config).
     #[arg(long)]
     pub model: Option<String>,
-    /// Kenari model for background tasks.
+    /// Kenari model for background tasks, or `none` for no small model.
     #[arg(long = "small-model")]
     pub small_model: Option<String>,
     /// Reasoning level to pin.
@@ -155,14 +155,16 @@ pub struct RunArgs {
     pub args: Vec<String>,
 }
 
-/// `kenari configure [claude|codex|grok] [--yes --main V --opus V ...]`.
+/// `kenari configure [<harness>] [--yes --main V --opus V ...]` for the harnesses with
+/// slots, `kenari configure <harness> [--model M --small-model M --effort L]` for the
+/// others.
 ///
 /// A slot's value is `native`, `inherit` or `picker` (where the harness has them) or
 /// `kenari/<model-id>`. With `--yes` every slot of the tool is required; a slot pinned to
 /// a Kenari model can take `--<slot>-effort <level>`.
 #[derive(Debug, Args)]
 pub struct ConfigureArgs {
-    /// claude, codex or grok. Without one, ask which.
+    /// A harness id from `kenari harnesses`. Without one, ask which.
     pub harness: Option<String>,
     /// Never prompt: take every slot from its flag.
     #[arg(long)]
@@ -170,6 +172,15 @@ pub struct ConfigureArgs {
     /// The session's main model.
     #[arg(long, value_name = "VALUE")]
     pub main: Option<String>,
+    /// The Kenari model of a harness that takes one (see `kenari harnesses`).
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// The Kenari model for background tasks, where the harness has one, or `none` for no small model even when [defaults] sets one.
+    #[arg(long = "small-model", value_name = "MODEL")]
+    pub small_model: Option<String>,
+    /// Reasoning level to pin, where the harness takes one.
+    #[arg(long, value_name = "LEVEL")]
+    pub effort: Option<String>,
     /// Claude Code's opus slot.
     #[arg(long, value_name = "VALUE")]
     pub opus: Option<String>,

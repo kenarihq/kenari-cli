@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use kenari_core::config::{Config, Role};
-use kenari_core::Result;
+use kenari_core::config::{check_effort, Config, Role};
+use kenari_core::{ModelSpec, Result};
 use kenari_plan::{Harness, OptionValueKind};
 
 /// A model slot of a harness and the words it accepts besides `native` and a model.
@@ -70,6 +70,239 @@ pub fn validate_harness_table(config: &Config, harness: &dyn Harness) -> Result<
         .map_err(|e| kenari_core::Error::Config(format!("{e}. Fix or remove it in config.toml")))
 }
 
+/// Whether the harness declares `key` in its option schema.
+pub fn declares(harness: &dyn Harness, key: &str) -> bool {
+    harness.options().specs.iter().any(|spec| spec.key == key)
+}
+
+/// The values of `[harness.<id>]` against the kinds the harness declared (R43). Keys were
+/// checked by `validate_harness_table`; this checks what is written under them, so a
+/// number where a model id belongs fails here, by name, instead of being read as unset.
+/// Presets and roles are parsed by their own readers, which already name the key.
+pub fn validate_option_values(config: &Config, harness: &dyn Harness) -> Result<()> {
+    let id = harness.meta().id;
+    let Some(table) = config.harness.get(id) else {
+        return Ok(());
+    };
+    let fail = |key: &str, want: &str| {
+        Err(kenari_core::Error::Config(format!(
+            "harness.{id}.{key} must be {want}. Fix or remove it in config.toml"
+        )))
+    };
+    for spec in harness.options().specs {
+        let Some(value) = table.get(spec.key) else {
+            continue;
+        };
+        match spec.kind {
+            OptionValueKind::Model | OptionValueKind::Effort => match value.as_str() {
+                // R52: a level shaped like a key is refused wherever it is read from.
+                Some(text) if !text.trim().is_empty() => {
+                    if matches!(spec.kind, OptionValueKind::Effort) {
+                        check_effort(text, &format!("harness.{id}.{}", spec.key))?;
+                    }
+                }
+                _ => return fail(spec.key, "a non-empty string"),
+            },
+            OptionValueKind::Bool if !value.is_bool() => return fail(spec.key, "true or false"),
+            OptionValueKind::Choice { values } => match value.as_str() {
+                Some(text) if values.contains(&text) => {}
+                _ => return fail(spec.key, &format!("one of {}", values.join(", "))),
+            },
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+// ---- the generic model options (R67) ----
+
+/// The words a Kenari model id may be written with: `kenari/glm-5-2` is `glm-5-2`.
+pub fn bare_id(id: &str) -> &str {
+    id.strip_prefix("kenari/").unwrap_or(id)
+}
+
+/// What `small_model` holds when the person chose to have none: an explicit "do not
+/// override", which is not the same as leaving it out (R67). Leaving it out follows
+/// `[defaults] small_model`; this does not. A catalog id is never this word, because ids
+/// are checked against the gateway's list and the picker offers it only as its own line.
+pub const NO_SMALL_MODEL: &str = "none";
+
+/// The model options the generic harnesses share, as flags: the flag and the
+/// `[harness.<id>]` key each one sets. One list for `run` and `configure`.
+pub const MODEL_FLAGS: [(&str, &str); 3] = [
+    ("--model", "model"),
+    ("--small-model", "small_model"),
+    ("--effort", "effort"),
+];
+
+/// `--model`, `--small-model` and `--effort` as given to `run` or `configure`.
+#[derive(Debug, Default, Clone)]
+pub struct ModelFlags {
+    pub model: Option<String>,
+    pub small_model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl ModelFlags {
+    /// The flags that were given, with the `[harness.<id>]` key each sets.
+    pub fn given(&self) -> Vec<(&'static str, &'static str)> {
+        [&self.model, &self.small_model, &self.effort]
+            .into_iter()
+            .zip(MODEL_FLAGS)
+            .filter_map(|(value, flag)| value.is_some().then_some(flag))
+            .collect()
+    }
+
+    pub fn any(&self) -> bool {
+        !self.given().is_empty()
+    }
+
+    pub fn first_given(&self) -> Option<&'static str> {
+        self.given().first().map(|(flag, _)| *flag)
+    }
+
+    /// The flags given that `harness` does not declare: they would be dropped without a
+    /// word, and the run would look as if they had been honoured (R43).
+    pub fn undeclared(&self, harness: &dyn Harness) -> Vec<(&'static str, &'static str)> {
+        self.given()
+            .into_iter()
+            .filter(|(_, key)| !declares(harness, key))
+            .collect()
+    }
+}
+
+/// The flags `harness` takes, in order.
+pub fn declared_flags(harness: &dyn Harness) -> Vec<&'static str> {
+    MODEL_FLAGS
+        .into_iter()
+        .filter(|(_, key)| declares(harness, key))
+        .map(|(flag, _)| flag)
+        .collect()
+}
+
+/// What a harness with a default model keeps under `[harness.<id>]`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ModelChoice {
+    pub model: Option<String>,
+    pub small_model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// The `[harness.<id>]` keys a [`ModelChoice`] owns. `preset` and everything else a person
+/// wrote there is left alone.
+pub const CHOICE_KEYS: [&str; 3] = ["model", "small_model", "effort"];
+
+impl ModelChoice {
+    /// What `[harness.<id>]` holds. A model written `kenari/<id>` reads as `<id>`, the
+    /// same as it does for a launch.
+    pub fn from_config(config: &Config, id: &str) -> ModelChoice {
+        let string = |key: &str| {
+            config
+                .harness
+                .get(id)
+                .and_then(|t| t.get(key))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        };
+        ModelChoice {
+            model: string("model").map(|m| bare_id(&m).to_string()),
+            small_model: string("small_model").map(|m| bare_id(&m).to_string()),
+            effort: string("effort"),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&String> {
+        match key {
+            "model" => self.model.as_ref(),
+            "small_model" => self.small_model.as_ref(),
+            _ => self.effort.as_ref(),
+        }
+    }
+
+    /// The Kenari models it names: not the word that means "no small model".
+    pub fn models(&self) -> impl Iterator<Item = &str> {
+        [&self.model, &self.small_model]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .filter(|m| *m != NO_SMALL_MODEL)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == ModelChoice::default()
+    }
+
+    /// The lines that show it, `(label, value)`: the model, the small model and the level,
+    /// each only when there is something to say. A small model left unset says which
+    /// `[defaults]` one it follows; `none` says it overrides that one.
+    pub fn lines(
+        &self,
+        harness_name: &str,
+        default_small_model: Option<&str>,
+    ) -> Vec<(&'static str, String)> {
+        let mut lines = Vec::new();
+        if let Some(model) = &self.model {
+            lines.push(("model", format!("kenari/{model}")));
+        }
+        match (self.small_model.as_deref(), default_small_model) {
+            (Some(NO_SMALL_MODEL), Some(default)) => lines.push((
+                "small model",
+                format!(
+                    "none (no small model; the [defaults] one, kenari/{}, is not used)",
+                    bare_id(default)
+                ),
+            )),
+            (Some(NO_SMALL_MODEL), None) => {
+                lines.push(("small model", format!("none ({harness_name} decides)")))
+            }
+            (Some(model), _) => lines.push(("small model", format!("kenari/{model}"))),
+            (None, Some(default)) => lines.push((
+                "small model",
+                format!("kenari/{} (from [defaults])", bare_id(default)),
+            )),
+            (None, None) => {}
+        }
+        if let Some(effort) = &self.effort {
+            lines.push(("effort", effort.clone()));
+        }
+        lines
+    }
+}
+
+/// Whether `harness` can be given `model`: a chat model that speaks a protocol the harness
+/// renders. A model the gateway lists with `protocols: []`, or without a chat endpoint, is
+/// not one (R62).
+pub fn can_use(harness: &dyn Harness, model: &ModelSpec) -> bool {
+    model.is_chat()
+        && harness
+            .protocols()
+            .iter()
+            .any(|p| model.protocols.contains(p))
+}
+
+/// The protocols a harness speaks, as the gateway names them: `openai-chat or openai-responses`.
+pub fn speaks(harness: &dyn Harness) -> String {
+    harness
+        .protocols()
+        .iter()
+        .map(|p| p.wire_name())
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// The protocols a model offers, as the gateway names them, or `none`.
+pub fn offers(model: &ModelSpec) -> String {
+    if model.protocols.is_empty() {
+        return "none".to_string();
+    }
+    model
+        .protocols
+        .iter()
+        .map(|p| p.wire_name())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Every slot, in the order the harness lists them. Empty for a harness that has none
 /// (it takes `model` and `small_model` instead).
 pub fn slots(harness: &dyn Harness) -> Vec<Slot> {
@@ -93,11 +326,6 @@ pub fn slots(harness: &dyn Harness) -> Vec<Slot> {
 /// Whether this harness mixes native and Kenari models by slot.
 pub fn is_routed(harness: &dyn Harness) -> bool {
     !slots(harness).is_empty()
-}
-
-/// [`is_routed`] by id.
-pub fn is_routed_id(id: &str) -> bool {
-    kenari_harnesses::find(id).is_some_and(is_routed)
 }
 
 /// The slots a person is asked about and shown.
@@ -251,6 +479,9 @@ mod tests {
             ) -> kenari_plan::Detection {
                 Default::default()
             }
+            fn protocols(&self) -> &'static [kenari_core::Protocol] {
+                &[]
+            }
             fn tested(&self) -> Option<semver::VersionReq> {
                 None
             }
@@ -283,5 +514,107 @@ mod tests {
             ("main".into(), Role::Native),
             ("review".into(), Role::Inherit)
         ])));
+    }
+}
+
+#[cfg(test)]
+mod model_choice_tests {
+    use super::*;
+
+    fn config(text: &str) -> Config {
+        Config::parse(text).unwrap().config
+    }
+
+    #[test]
+    fn a_saved_model_reads_without_the_kenari_prefix() {
+        let c = ModelChoice::from_config(
+            &config(
+                "version = 3\n[harness.opencode]\nmodel = \"kenari/glm-5-2\"\nsmall_model = \"kenari/agnes\"\neffort = \"high\"\n",
+            ),
+            "opencode",
+        );
+        assert_eq!(c.model.as_deref(), Some("glm-5-2"));
+        assert_eq!(c.small_model.as_deref(), Some("agnes"));
+        assert_eq!(c.effort.as_deref(), Some("high"));
+        assert_eq!(bare_id("kenari/a"), "a");
+        assert_eq!(bare_id("a"), "a");
+        assert_eq!(bare_id("kenari/kenari/a"), "kenari/a");
+    }
+
+    #[test]
+    fn the_lines_show_the_default_an_unset_small_model_follows_and_the_one_none_overrides() {
+        let line = |c: &ModelChoice, default| {
+            c.lines("OpenCode", default)
+                .into_iter()
+                .find(|(label, _)| *label == "small model")
+                .map(|(_, v)| v)
+        };
+        let unset = ModelChoice {
+            model: Some("m".into()),
+            ..ModelChoice::default()
+        };
+        assert_eq!(line(&unset, None), None);
+        assert_eq!(
+            line(&unset, Some("kenari/d")).as_deref(),
+            Some("kenari/d (from [defaults])")
+        );
+        let none = ModelChoice {
+            small_model: Some(NO_SMALL_MODEL.into()),
+            ..unset.clone()
+        };
+        assert_eq!(
+            line(&none, None).as_deref(),
+            Some("none (OpenCode decides)")
+        );
+        assert!(line(&none, Some("d"))
+            .unwrap()
+            .contains("kenari/d, is not used"));
+        let own = ModelChoice {
+            small_model: Some("s".into()),
+            ..unset
+        };
+        assert_eq!(line(&own, Some("d")).as_deref(), Some("kenari/s"));
+    }
+
+    #[test]
+    fn a_harness_can_use_a_chat_model_that_speaks_one_of_its_protocols() {
+        use kenari_core::Protocol::*;
+        let aider = kenari_harnesses::find("aider").unwrap();
+        let spec = |endpoints: &[&str], protocols: &[kenari_core::Protocol]| {
+            let mut m: ModelSpec =
+                serde_json::from_value(serde_json::json!({"id": "m", "endpoints": endpoints}))
+                    .unwrap();
+            m.protocols = protocols.iter().copied().collect();
+            m
+        };
+        assert!(can_use(
+            aider,
+            &spec(&["chat"], &[OpenAiChat, OpenAiResponses])
+        ));
+        assert!(!can_use(aider, &spec(&["chat"], &[OpenAiResponses])));
+        assert!(!can_use(aider, &spec(&["chat"], &[])));
+        assert!(!can_use(aider, &spec(&["images"], &[OpenAiChat])));
+        assert_eq!(speaks(aider), "openai-chat");
+        assert_eq!(offers(&spec(&["chat"], &[])), "none");
+    }
+
+    #[test]
+    fn the_model_flags_know_which_are_given_and_which_a_harness_lacks() {
+        let flags = ModelFlags {
+            model: Some("m".into()),
+            small_model: Some("s".into()),
+            effort: None,
+        };
+        assert_eq!(flags.first_given(), Some("--model"));
+        let aider = kenari_harnesses::find("aider").unwrap();
+        let droid = kenari_harnesses::find("droid").unwrap();
+        assert_eq!(
+            flags.undeclared(droid),
+            [("--small-model", "small_model")],
+            "droid has no small model"
+        );
+        assert!(!ModelFlags::default().any());
+        assert_eq!(declared_flags(droid), ["--model", "--effort"]);
+        let _ = aider;
     }
 }

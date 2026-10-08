@@ -1,0 +1,64 @@
+---
+source: crates/kenari-harnesses/src/qwen/tests.rs
+expression: "view(&launch(&w, &[]))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "qwen"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "key"
+      }
+    ],
+    [
+      "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+      {
+        "kind": "temp-path",
+        "value": "qwen-settings"
+      }
+    ]
+  ],
+  "env_remove": [],
+  "temp_files": [
+    {
+      "id": "qwen-settings",
+      "name": "settings.json",
+      "contents": {
+        "modelProviders": {
+          "openai": [
+            {
+              "id": "glm-5-2",
+              "name": "glm-5-2 (Kenari)",
+              "baseUrl": "https://kenari.id/v1",
+              "envKey": "KENARI_KEY_0123456789ABCDEF",
+              "wireApi": "chat-completions",
+              "generationConfig": {
+                "customHeaders": {
+                  "X-Kenari-Client": "kenari/0.1.0 qwen"
+                }
+              }
+            }
+          ]
+        },
+        "security": {
+          "auth": {
+            "selectedType": "openai"
+          }
+        },
+        "model": {
+          "name": "glm-5-2",
+          "baseUrl": "https://kenari.id/v1"
+        }
+      },
+      "key_slots": 0
+    }
+  ],
+  "shadows": [],
+  "router": null,
+  "notices": []
+}

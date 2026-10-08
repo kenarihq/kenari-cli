@@ -1,0 +1,504 @@
+---
+source: crates/kenari-harnesses/src/kimi/tests.rs
+expression: "merged(&plan, \"config.toml\", \"\")"
+---
+default_model = "kenari/claude-opus-5"
+
+[providers.kenari]
+type = "openai"
+base_url = "https://kenari.id/v1"
+api_key_env = "KENARI_KEY_0123456789ABCDEF"
+
+[providers.kenari-anthropic]
+type = "anthropic"
+base_url = "https://kenari.id"
+api_key_env = "KENARI_KEY_0123456789ABCDEF"
+
+[models."kenari/agnes-2-0-flash:free"]
+provider = "kenari"
+model = "agnes-2-0-flash:free"
+max_context_size = 256000
+capabilities = ["image_in", "tool_use"]
+
+[models."kenari/agnes-2-5-flash:free"]
+provider = "kenari"
+model = "agnes-2-5-flash:free"
+max_context_size = 512000
+capabilities = ["image_in", "tool_use"]
+
+[models."kenari/agnes-3-0-flash:free"]
+provider = "kenari"
+model = "agnes-3-0-flash:free"
+max_context_size = 512000
+capabilities = ["image_in", "tool_use"]
+
+[models."kenari/claude-fable-5"]
+provider = "kenari-anthropic"
+model = "claude-fable-5"
+max_context_size = 1000000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/claude-opus-4-7"]
+provider = "kenari-anthropic"
+model = "claude-opus-4-7"
+max_context_size = 1000000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/claude-opus-4-8"]
+provider = "kenari-anthropic"
+model = "claude-opus-4-8"
+max_context_size = 1000000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/claude-opus-5"]
+provider = "kenari-anthropic"
+model = "claude-opus-5"
+max_context_size = 1000000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/claude-opus-5-5"]
+provider = "kenari-anthropic"
+model = "claude-opus-5-5"
+max_context_size = 1000000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/claude-sonnet-4-6"]
+provider = "kenari-anthropic"
+model = "claude-sonnet-4-6"
+max_context_size = 1000000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "max"]
+
+[models."kenari/claude-sonnet-5"]
+provider = "kenari-anthropic"
+model = "claude-sonnet-5"
+max_context_size = 1000000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/claude-sonnet-5-5"]
+provider = "kenari-anthropic"
+model = "claude-sonnet-5-5"
+max_context_size = 1000000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/deepseek-v4-1-flash"]
+provider = "kenari"
+model = "deepseek-v4-1-flash"
+max_context_size = 1000000
+capabilities = ["image_in", "thinking", "tool_use"]
+support_efforts = ["low", "high", "max"]
+
+[models."kenari/deepseek-v4-flash"]
+provider = "kenari"
+model = "deepseek-v4-flash"
+max_context_size = 1000000
+capabilities = ["always_thinking", "tool_use"]
+support_efforts = ["low", "high", "max"]
+
+[models."kenari/deepseek-v4-pro"]
+provider = "kenari"
+model = "deepseek-v4-pro"
+max_context_size = 1000000
+capabilities = ["always_thinking", "tool_use"]
+support_efforts = ["low", "high", "max"]
+
+[models."kenari/gemini-3-1-flash-lite"]
+provider = "kenari"
+model = "gemini-3-1-flash-lite"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "audio_in", "always_thinking", "tool_use"]
+support_efforts = ["minimal", "low", "medium", "high"]
+
+[models."kenari/gemini-3-1-pro"]
+provider = "kenari"
+model = "gemini-3-1-pro"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "audio_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high"]
+
+[models."kenari/gemini-3-6-flash"]
+provider = "kenari"
+model = "gemini-3-6-flash"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "audio_in", "always_thinking", "tool_use"]
+support_efforts = ["minimal", "low", "medium", "high"]
+
+[models."kenari/gemini-3-7-flash"]
+provider = "kenari"
+model = "gemini-3-7-flash"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "audio_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high"]
+
+[models."kenari/gemini-3-8-flash"]
+provider = "kenari"
+model = "gemini-3-8-flash"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "audio_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high"]
+
+[models."kenari/gemma-4-31b-it"]
+provider = "kenari"
+model = "gemma-4-31b-it"
+max_context_size = 262144
+capabilities = ["image_in", "video_in", "thinking", "tool_use"]
+
+[models."kenari/glm-4-7-flash:free"]
+provider = "kenari"
+model = "glm-4-7-flash:free"
+max_context_size = 131072
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/glm-5-2"]
+provider = "kenari"
+model = "glm-5-2"
+max_context_size = 1048576
+capabilities = ["always_thinking", "tool_use"]
+support_efforts = ["high", "xhigh"]
+
+[models."kenari/glm-5-3"]
+provider = "kenari"
+model = "glm-5-3"
+max_context_size = 1000000
+capabilities = ["always_thinking", "tool_use"]
+support_efforts = ["low", "high", "max"]
+
+[models."kenari/glm-5-3-flash"]
+provider = "kenari"
+model = "glm-5-3-flash"
+max_context_size = 1000000
+capabilities = ["image_in", "video_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "high", "max"]
+
+[models."kenari/gpt-5-4"]
+provider = "kenari"
+model = "gpt-5-4"
+max_context_size = 1050000
+capabilities = ["image_in", "thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh"]
+off_effort = "none"
+
+[models."kenari/gpt-5-4-mini"]
+provider = "kenari"
+model = "gpt-5-4-mini"
+max_context_size = 272000
+capabilities = ["image_in", "thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh"]
+off_effort = "none"
+
+[models."kenari/gpt-5-5"]
+provider = "kenari"
+model = "gpt-5-5"
+max_context_size = 272000
+capabilities = ["image_in", "thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh"]
+off_effort = "none"
+
+[models."kenari/gpt-5-6-luna"]
+provider = "kenari"
+model = "gpt-5-6-luna"
+max_context_size = 872000
+capabilities = ["image_in", "thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+off_effort = "none"
+
+[models."kenari/gpt-5-6-sol"]
+provider = "kenari"
+model = "gpt-5-6-sol"
+max_context_size = 872000
+capabilities = ["image_in", "thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+off_effort = "none"
+
+[models."kenari/gpt-5-6-terra"]
+provider = "kenari"
+model = "gpt-5-6-terra"
+max_context_size = 872000
+capabilities = ["image_in", "thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+off_effort = "none"
+
+[models."kenari/gpt-6-1-sol"]
+provider = "kenari"
+model = "gpt-6-1-sol"
+max_context_size = 1050000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/gpt-6-astra"]
+provider = "kenari"
+model = "gpt-6-astra"
+max_context_size = 1050000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/gpt-6-luna"]
+provider = "kenari"
+model = "gpt-6-luna"
+max_context_size = 872000
+capabilities = ["image_in", "thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+off_effort = "none"
+
+[models."kenari/gpt-6-sol"]
+provider = "kenari"
+model = "gpt-6-sol"
+max_context_size = 1050000
+capabilities = ["image_in", "thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+off_effort = "none"
+
+[models."kenari/gpt-oss-120b"]
+provider = "kenari"
+model = "gpt-oss-120b"
+max_context_size = 128000
+capabilities = ["thinking", "tool_use"]
+support_efforts = ["low", "medium", "high"]
+
+[models."kenari/gpt-oss-20b"]
+provider = "kenari"
+model = "gpt-oss-20b"
+max_context_size = 128000
+capabilities = ["thinking", "tool_use"]
+support_efforts = ["low", "medium", "high"]
+
+[models."kenari/grok-4-5"]
+provider = "kenari"
+model = "grok-4-5"
+max_context_size = 500000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high"]
+
+[models."kenari/grok-4-6"]
+provider = "kenari"
+model = "grok-4-6"
+max_context_size = 500000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh"]
+
+[models."kenari/grok-4-7"]
+provider = "kenari"
+model = "grok-4-7"
+max_context_size = 500000
+capabilities = ["image_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high", "xhigh"]
+
+[models."kenari/hy3"]
+provider = "kenari"
+model = "hy3"
+max_context_size = 262144
+capabilities = ["thinking", "tool_use"]
+support_efforts = ["low", "high"]
+off_effort = "none"
+
+[models."kenari/hy3:free"]
+provider = "kenari"
+model = "hy3:free"
+max_context_size = 262144
+capabilities = ["thinking", "tool_use"]
+support_efforts = ["low", "high"]
+off_effort = "none"
+
+[models."kenari/hy4-preview"]
+provider = "kenari"
+model = "hy4-preview"
+max_context_size = 1048576
+capabilities = ["thinking", "tool_use"]
+support_efforts = ["low", "high"]
+off_effort = "none"
+
+[models."kenari/kimi-k2-6"]
+provider = "kenari"
+model = "kimi-k2-6"
+max_context_size = 262144
+capabilities = ["image_in", "thinking", "tool_use"]
+
+[models."kenari/kimi-k2-7-code"]
+provider = "kenari"
+model = "kimi-k2-7-code"
+max_context_size = 262144
+capabilities = ["image_in", "thinking", "tool_use"]
+
+[models."kenari/kimi-k3"]
+provider = "kenari"
+model = "kimi-k3"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "high", "max"]
+
+[models."kenari/laguna-s-2-1:free"]
+provider = "kenari"
+model = "laguna-s-2-1:free"
+max_context_size = 262144
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/laguna-xs-2-1:free"]
+provider = "kenari"
+model = "laguna-xs-2-1:free"
+max_context_size = 262144
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/mimo-v2-5"]
+provider = "kenari"
+model = "mimo-v2-5"
+max_context_size = 1050000
+capabilities = ["image_in", "video_in", "audio_in", "thinking", "tool_use"]
+
+[models."kenari/mimo-v2-5-pro"]
+provider = "kenari"
+model = "mimo-v2-5-pro"
+max_context_size = 1050000
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/mimo-v2-6-flash"]
+provider = "kenari"
+model = "mimo-v2-6-flash"
+max_context_size = 1050000
+capabilities = ["image_in", "video_in", "audio_in", "thinking", "tool_use"]
+
+[models."kenari/mimo-v2-6-flash:free"]
+provider = "kenari"
+model = "mimo-v2-6-flash:free"
+max_context_size = 1050000
+capabilities = ["image_in", "video_in", "audio_in", "thinking", "tool_use"]
+
+[models."kenari/mimo-v2-6-pro"]
+provider = "kenari"
+model = "mimo-v2-6-pro"
+max_context_size = 1050000
+capabilities = ["image_in", "video_in", "audio_in", "thinking", "tool_use"]
+
+[models."kenari/minimax-m2-7"]
+provider = "kenari"
+model = "minimax-m2-7"
+max_context_size = 204800
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/minimax-m2-7-highspeed"]
+provider = "kenari"
+model = "minimax-m2-7-highspeed"
+max_context_size = 204800
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/minimax-m3"]
+provider = "kenari"
+model = "minimax-m3"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "thinking", "tool_use"]
+
+[models."kenari/muse-spark-1-2"]
+provider = "kenari"
+model = "muse-spark-1-2"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "always_thinking", "tool_use"]
+support_efforts = ["minimal", "low", "medium", "high", "xhigh"]
+
+[models."kenari/muse-spark-1-2-contributor"]
+provider = "kenari"
+model = "muse-spark-1-2-contributor"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "always_thinking", "tool_use"]
+support_efforts = ["minimal", "low", "medium", "high", "xhigh"]
+
+[models."kenari/muse-spark-1-3"]
+provider = "kenari"
+model = "muse-spark-1-3"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "always_thinking", "tool_use"]
+support_efforts = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/muse-spark-1-3-contributor"]
+provider = "kenari"
+model = "muse-spark-1-3-contributor"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "always_thinking", "tool_use"]
+support_efforts = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+[models."kenari/muse-spark-1-3-contributor:free"]
+provider = "kenari"
+model = "muse-spark-1-3-contributor:free"
+max_context_size = 1048576
+capabilities = ["image_in", "video_in", "always_thinking", "tool_use"]
+support_efforts = ["minimal", "low", "medium", "high", "xhigh"]
+
+[models."kenari/nemotron-3-super-120b-a12b"]
+provider = "kenari"
+model = "nemotron-3-super-120b-a12b"
+max_context_size = 262144
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/nemotron-3-super-120b-a12b:free"]
+provider = "kenari"
+model = "nemotron-3-super-120b-a12b:free"
+max_context_size = 262144
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/nemotron-3-ultra-550b-a55b"]
+provider = "kenari"
+model = "nemotron-3-ultra-550b-a55b"
+max_context_size = 1000000
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/nemotron-3-ultra-550b-a55b:free"]
+provider = "kenari"
+model = "nemotron-3-ultra-550b-a55b:free"
+max_context_size = 1000000
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/north-mini-code:free"]
+provider = "kenari"
+model = "north-mini-code:free"
+max_context_size = 256000
+capabilities = ["thinking", "tool_use"]
+
+[models."kenari/qwen3-7-plus"]
+provider = "kenari"
+model = "qwen3-7-plus"
+max_context_size = 1000000
+capabilities = ["image_in", "thinking", "tool_use"]
+
+[models."kenari/qwen3-8-27b:free"]
+provider = "kenari"
+model = "qwen3-8-27b:free"
+max_context_size = 262000
+capabilities = ["image_in", "video_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "xhigh"]
+
+[models."kenari/qwen3-8-flash"]
+provider = "kenari"
+model = "qwen3-8-flash"
+max_context_size = 1000000
+capabilities = ["image_in", "video_in", "thinking", "tool_use"]
+
+[models."kenari/qwen3-8-max"]
+provider = "kenari"
+model = "qwen3-8-max"
+max_context_size = 131072
+capabilities = ["tool_use"]
+
+[models."kenari/space-bunny-alpha:free"]
+provider = "kenari"
+model = "space-bunny-alpha:free"
+max_context_size = 1000000
+capabilities = ["image_in", "video_in", "tool_use"]
+
+[models."kenari/step-3-7-flash"]
+provider = "kenari"
+model = "step-3-7-flash"
+max_context_size = 262144
+capabilities = ["image_in", "video_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high"]
+
+[models."kenari/step-3-7-flash:free"]
+provider = "kenari"
+model = "step-3-7-flash:free"
+max_context_size = 262144
+capabilities = ["image_in", "video_in", "always_thinking", "tool_use"]
+support_efforts = ["low", "medium", "high"]

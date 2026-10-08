@@ -50,8 +50,8 @@ The skeleton still has `todo!()` markers, so CI runs clippy with `-A clippy::tod
 Not open yet: the first harnesses land in milestone M3 (DESIGN.md §14), after the executor and the Claude Code, Codex and Grok parity work in M2. This section is a stub that will be filled in with a worked example then. The shape, so you can plan ahead:
 
 1. Pick the delivery strategy from the taxonomy in DESIGN.md §5 (launch-time options first, persistent edits only where launching is impossible).
-2. Add one module under `crates/kenari-harnesses/src/` that implements `kenari_plan::Harness` (§6.3): `meta`, `detect`, `tested`, `strategies`, `options`, `launch` and/or `install`, and `guide`. It turns the typed context into a plan and renders `ModelSpec`s into the harness's own schema. It does no I/O.
-3. Register it in `all()` in `crates/kenari-harnesses/src/lib.rs`.
+2. Add one module under `crates/kenari-harnesses/src/` that implements `kenari_plan::Harness` (§6.3): `meta`, `detect`, `tested`, `protocols`, `strategies`, `options`, `launch` and/or `install`, and `guide`. It turns the typed context into a plan and renders `ModelSpec`s into the harness's own schema. It does no I/O.
+3. Register it in `all()` in `crates/kenari-harnesses/src/lib.rs` (one line), then run `cargo xtask docs` and commit `docs/harnesses.md`: a test fails while the table is stale. The registry tests in `crates/kenari-harnesses/src/registry_tests.rs` hold every harness to the shared rules (id shape, meta, how the key may reach the child) without being asked.
 4. Add plan snapshot fixtures (rich, sparse and empty catalogs, for launch and install), DESIGN.md §11.1.
 5. Declare the version range it was tested with in `tested()`, so the canary can widen it.
 

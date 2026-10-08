@@ -1,0 +1,128 @@
+---
+source: crates/kenari-harnesses/src/aider/tests.rs
+expression: "readable(&launch(&world(\"sparse\", Some(\"glm-5-2\")), &[]))"
+---
+{
+  "plan": {
+    "program": {
+      "kind": "name",
+      "value": "aider"
+    },
+    "args": [
+      {
+        "kind": "lit",
+        "value": "--model"
+      },
+      {
+        "kind": "lit",
+        "value": "openai/glm-5-2"
+      },
+      {
+        "kind": "lit",
+        "value": "--model-metadata-file"
+      },
+      {
+        "kind": "temp-path",
+        "value": "aider-metadata"
+      },
+      {
+        "kind": "lit",
+        "value": "--env-file"
+      },
+      {
+        "kind": "temp-path",
+        "value": "aider-env"
+      },
+      {
+        "kind": "lit",
+        "value": "--openai-api-base"
+      },
+      {
+        "kind": "lit",
+        "value": "https://kenari.id/v1"
+      },
+      {
+        "kind": "lit",
+        "value": "--model-settings-file"
+      },
+      {
+        "kind": "temp-path",
+        "value": "aider-settings"
+      }
+    ],
+    "env_set": [
+      [
+        "OPENAI_API_BASE",
+        {
+          "kind": "lit",
+          "value": "https://kenari.id/v1"
+        }
+      ],
+      [
+        "OPENAI_API_KEY",
+        {
+          "kind": "key"
+        }
+      ],
+      [
+        "AIDER_OPENAI_API_KEY",
+        {
+          "kind": "key"
+        }
+      ],
+      [
+        "AIDER_OPENAI_API_BASE",
+        {
+          "kind": "lit",
+          "value": "https://kenari.id/v1"
+        }
+      ]
+    ],
+    "env_remove": [
+      "OPENAI_ORGANIZATION",
+      "OPENAI_ORG_ID"
+    ],
+    "temp_files": [
+      {
+        "id": "aider-metadata",
+        "name": "model-metadata.json",
+        "contents": "{\n  \"openai/glm-5-2\": {\n    \"litellm_provider\": \"openai\",\n    \"mode\": \"chat\"\n  }\n}\n",
+        "key_slots": 0
+      },
+      {
+        "id": "aider-env",
+        "name": "aider.env",
+        "contents": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
+        "key_slots": 2
+      },
+      {
+        "id": "aider-settings",
+        "name": "model-settings.yml",
+        "contents": "[\n  {\n    \"name\": \"aider/extra_params\",\n    \"extra_params\": {\n      \"extra_headers\": {\n        \"X-Kenari-Client\": \"kenari/0.1.0 aider\"\n      }\n    }\n  }\n]\n",
+        "key_slots": 0
+      }
+    ],
+    "shadows": [],
+    "router": null,
+    "notices": []
+  },
+  "files": {
+    "model-metadata.json": {
+      "openai/glm-5-2": {
+        "litellm_provider": "openai",
+        "mode": "chat"
+      }
+    },
+    "aider.env": "OPENAI_API_BASE=https://kenari.id/v1\nOPENAI_API_KEY={{kenari:api-key}}\nAIDER_OPENAI_API_BASE=https://kenari.id/v1\nAIDER_OPENAI_API_KEY={{kenari:api-key}}\nOPENAI_ORGANIZATION=\nOPENAI_ORG_ID=\n",
+    "model-settings.yml": [
+      {
+        "name": "aider/extra_params",
+        "extra_params": {
+          "extra_headers": {
+            "X-Kenari-Client": "kenari/0.1.0 aider"
+          }
+        }
+      }
+    ]
+  }
+}

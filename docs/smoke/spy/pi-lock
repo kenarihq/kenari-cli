@@ -1,0 +1,15 @@
+#!/bin/sh
+# Installed as `pi` ahead of the real one on PATH (R75 smoke). It plays two Pi processes with
+# the real Pi's own auth storage: this session, which saves a login into its copy of auth.json,
+# and a second Pi "in another terminal" that holds the REAL auth.json's lock for a while and
+# then writes its own login. It leaves before that second one is done, so kenari's write-back
+# runs while the lock is held.
+PIROOT=${PIROOT:-/tmp/m3b/pi/node_modules/@earendil-works/pi-coding-agent}
+HERE=$(dirname "$0")
+case "$1" in --version) exec ${PIROOT%/node_modules/*}/node_modules/.bin/pi "$@";; esac
+echo "-- spy: session home $PI_CODING_AGENT_DIR (real: $HOME/.pi/agent)"
+node "$HERE/pi-lock-holder.mjs" save "$PIROOT" "$PI_CODING_AGENT_DIR/auth.json" login-a
+rm -f "$LOCKED"
+node "$HERE/pi-lock-holder.mjs" hold "$PIROOT" "$HOME/.pi/agent/auth.json" native-b "${HOLD_MS:-2500}" &
+until [ -e "$LOCKED" ]; do sleep 0.05; done
+echo "-- spy: the other Pi holds $(ls -d "$HOME/.pi/agent/auth.json.lock") and the session is ending"

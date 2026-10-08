@@ -1,0 +1,23 @@
+#!/bin/sh
+# prints what kenari prepared for this Vibe session (any key masked), then runs the real vibe.
+# R74/R76 smoke: VIBE_ACTIVE_MODEL and its spellings in the child, and what the shadow home's
+# .env makes of its references under the Vibe install's own python-dotenv (names only).
+P=${P:-/tmp/m3f2vh}
+VENV=$P/uv-tools/mistral-vibe/bin
+case "$1" in --version) exec $VENV/vibe "$@";; esac
+echo "-- spy: argv: $*"
+echo "-- spy: VIBE_HOME=$VIBE_HOME"
+env | grep -i '^vibe_active_model=' | sed 's/^\([^=]*\)=.*/-- spy: env has \1 (value hidden)/' ; env | grep '^VIBE_ACTIVE_MODEL=' | sed 's/^/-- spy: /'
+echo "-- spy: KENARI_API_KEY=$(printf %s "$KENARI_API_KEY" | sed 's/kn-[0-9a-f]\{8,\}/kn-****/')"
+if [ -f "$VIBE_HOME/.env" ]; then
+  $VENV/python -I -c '
+import os, sys, logging
+logging.disable(logging.CRITICAL)
+from dotenv import dotenv_values
+# Vibe: load_dotenv_values() puts every non-empty assignment into environ unless already set
+key = os.environ.get("KENARI_API_KEY", "")
+for name, value in dotenv_values(sys.argv[1]).items():
+    note = "is the injected Kenari key" if value and value == key else "other value"
+    print("-- spy: .env %s: %s" % (name, note))' "$VIBE_HOME/.env"
+fi
+exec $VENV/vibe "$@"

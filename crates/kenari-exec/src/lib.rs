@@ -20,6 +20,7 @@ pub mod describe;
 pub mod effort;
 pub mod install;
 pub mod launch;
+pub mod lock;
 pub mod manifest;
 pub mod probe;
 pub mod shadow;

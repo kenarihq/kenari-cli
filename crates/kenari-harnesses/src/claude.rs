@@ -26,15 +26,27 @@ use serde_json::{json, Value};
 
 use kenari_plan::{
     Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
-    OptionSchema, Part, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier, SMALL_OUTPUT,
+    OptionSchema, Part, PlanError, Probe, RouterSpec, SharedCx, Strategy, Tier,
 };
 
 use crate::common::{
-    capability_notices, override_notice, parse_version, program, put, state_dir, tidy_env,
+    capability_notices, guard_passthrough, override_notice, program, put, tidy_env, Guard,
 };
+use crate::gwmodel::{detect_binary, probe_home};
 use crate::roles::{Roles, SlotDef};
 
 pub struct Claude;
+
+/// R61. Claude Code 2.1 (`claude --help`): `--settings` merges another settings file or
+/// JSON over the user's, and its `env` block can point `ANTHROPIC_BASE_URL` somewhere else
+/// than the router the plan sets. The key never reaches Claude (the router holds it and
+/// Claude sees a stand-in), so a redirect sends the prompts, not the key.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed:
+        "Claude Code 2.1.x `claude --help`: --settings (env block can set ANTHROPIC_BASE_URL)",
+    flags: &["--settings"],
+    ..Guard::none("")
+};
 
 static META: Meta = Meta {
     id: "claude",
@@ -116,24 +128,10 @@ impl Harness for Claude {
     }
 
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
-        let dir = state_dir(probe, "CLAUDE_CONFIG_DIR", ".claude");
+        let dir = probe_home(probe, "CLAUDE_CONFIG_DIR", ".claude");
         let settings = dir.join("settings.json");
-        let mut detection = Detection {
-            config_paths: vec![settings.clone()],
-            ..Detection::default()
-        };
-        let Some(binary) = probe.which("claude") else {
-            return detection;
-        };
-        if let Some(output) = probe
-            .output(&binary, &["--version"], SMALL_OUTPUT)
-            .map(|o| o.text)
-        {
-            (detection.version, detection.version_raw) = parse_version(&output);
-        }
-        detection.installed = true;
-        detection.binary = Some(binary);
-        if depth == Depth::Quick {
+        let mut detection = detect_binary(probe, "claude", vec![settings.clone()]);
+        if !detection.installed || depth == Depth::Quick {
             return detection;
         }
         // Settings that name the variables kenari takes over are reported at launch,
@@ -144,6 +142,10 @@ impl Harness for Claude {
             .unwrap_or_default();
         detection.extra = json!({ "settings_conflicts": conflicts });
         detection
+    }
+
+    fn protocols(&self) -> &'static [kenari_core::Protocol] {
+        &[kenari_core::Protocol::AnthropicMessages]
     }
 
     /// 2.1.206 is the oldest version tested; 2.1.282 is the release the Node
@@ -178,6 +180,7 @@ impl Harness for Claude {
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
+        guard_passthrough(META.name, cx.args, &GUARD)?;
         let roles = Roles::resolve("claude", &shared.choices.options, &slot_defs())?;
         roles.check_catalog(shared)?;
         let uses_kenari = roles.any_fixed();

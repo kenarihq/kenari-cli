@@ -3,18 +3,74 @@
 
 use kenari_plan::Harness;
 
+pub mod aider;
 pub mod claude;
+pub mod cline;
 pub mod codex;
+pub mod crush;
+pub mod droid;
+pub mod goose;
 pub mod grok;
+pub mod hermes;
+pub mod kilo;
+pub mod kimi;
+pub mod opencode;
+pub mod pi;
+pub mod qwen;
+pub mod vibe;
 
 mod common;
+mod gwmodel;
+mod ocfamily;
+#[cfg(test)]
+mod registry_tests;
 mod roles;
 #[cfg(test)]
 mod testkit;
 
 /// All harnesses, in the order `kenari harnesses` lists them.
 pub fn all() -> &'static [&'static dyn Harness] {
-    &[&claude::Claude, &codex::Codex, &grok::Grok]
+    &[
+        &claude::Claude,
+        &codex::Codex,
+        &grok::Grok,
+        &opencode::OpenCode,
+        &kilo::Kilo,
+        &crush::Crush,
+        &kimi::Kimi,
+        &pi::Pi,
+        &vibe::Vibe,
+        &droid::Droid,
+        &qwen::Qwen,
+        &goose::Goose,
+        &aider::Aider,
+        &hermes::Hermes,
+        &cline::Cline,
+    ]
+}
+
+/// The passthrough guard each harness declares (R61), by registry id. A harness added
+/// without one fails the registry test that asks for it.
+#[cfg(test)]
+pub(crate) fn guard_of(id: &str) -> &'static common::Guard {
+    match id {
+        "claude" => &claude::GUARD,
+        "codex" => &codex::GUARD,
+        "grok" => &grok::GUARD,
+        "opencode" => &opencode::GUARD,
+        "kilo" => &kilo::GUARD,
+        "crush" => &crush::GUARD,
+        "kimi" => &kimi::GUARD,
+        "pi" => &pi::GUARD,
+        "vibe" => &vibe::GUARD,
+        "droid" => &droid::GUARD,
+        "qwen" => &qwen::GUARD,
+        "goose" => &goose::GUARD,
+        "aider" => &aider::GUARD,
+        "hermes" => &hermes::GUARD,
+        "cline" => &cline::GUARD,
+        other => panic!("{other} declares no passthrough guard: add it to `guard_of`"),
+    }
 }
 
 pub fn find(id_or_alias: &str) -> Option<&'static dyn Harness> {
@@ -66,20 +122,32 @@ mod tests {
     }
 
     // R43 through the real schemas: F6's example, `role` for `roles`, must be refused
-    // by name instead of launching with native roles.
+    // by name instead of launching with native roles. Harnesses without slots have no
+    // `roles` to misspell, but the same typo is an unknown key there too.
     #[test]
     fn a_misspelled_roles_key_is_refused_by_every_harness() {
         for harness in all() {
             let id = harness.meta().id;
+            let has_slots = harness
+                .options()
+                .specs
+                .iter()
+                .any(|spec| spec.key.starts_with("roles."));
+            let given = if has_slots {
+                json!({"roles": {}, "role": {"sonnet": {}}})
+            } else {
+                json!({"role": {"sonnet": {}}})
+            };
             let err = harness
-                .validate_options(&table(json!({"roles": {}, "role": {"sonnet": {}}})))
+                .validate_options(&table(given))
                 .expect_err(id)
                 .to_string();
             assert!(
                 err.contains(&format!("unknown key \"harness.{id}.role\"")),
                 "{err}"
             );
-            assert!(err.contains("accepted keys: roles.main"), "{err}");
+            let first = harness.options().specs[0].key;
+            assert!(err.contains(&format!("accepted keys: {first}")), "{err}");
         }
     }
 

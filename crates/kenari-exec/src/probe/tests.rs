@@ -86,6 +86,48 @@ fn write_exec(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// `probe.output(tool, args, limit)` for a tool [`write_exec`] has just written: tried
+/// again while it "cannot start", up to about two seconds. `None` also means a program
+/// that is not there at all, so this is only for tools that are.
+#[cfg(unix)]
+fn output_of(
+    probe: &RealProbe,
+    tool: &Path,
+    args: &[&str],
+    limit: usize,
+) -> Option<kenari_plan::ProbeOutput> {
+    for _ in 0..100 {
+        if let Some(out) = probe.output(tool, args, limit) {
+            return Some(out);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+// R70: the flake. A script written a moment ago can fail to start with ETXTBSY ("text file
+// busy") when another test thread forks in the instant its write descriptor is open: the
+// child holds a copy until it execs. Writing and closing first does not close that window,
+// so the exec is retried. Held open here on purpose, so the race is deterministic.
+#[cfg(unix)]
+#[test]
+fn a_script_that_is_busy_for_writing_is_retried_until_it_can_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("tool");
+    write_exec(&tool, "#!/bin/sh\necho ran\n");
+    let probe = probe_with_path(dir.path());
+    let held = std::fs::OpenOptions::new().write(true).open(&tool).unwrap();
+    // The premise: while somebody holds it open for writing, one attempt cannot start it.
+    assert_eq!(probe.output(&tool, &[], SMALL_OUTPUT), None);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    let out = output_of(&probe, &tool, &[], SMALL_OUTPUT).expect("started once it was free");
+    assert_eq!(out.text, "ran\n");
+    release.join().unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn resolve_binary_prefers_the_runnable_windows_shim_over_the_bare_one() {
@@ -217,8 +259,7 @@ fn probe_output_returns_stdout_then_stderr_whatever_the_exit_status() {
     write_exec(&tool, "#!/bin/sh\necho out-$1\necho err >&2\nexit 3\n");
     let probe = probe_with_path(dir.path());
     assert_eq!(
-        probe
-            .output(&tool, &["--version"], SMALL_OUTPUT)
+        output_of(&probe, &tool, &["--version"], SMALL_OUTPUT)
             .map(|o| o.text)
             .as_deref(),
         Some("out---version\nerr\n")
@@ -236,7 +277,7 @@ fn probe_output_has_no_stdin_and_only_the_snapshot_environment() {
         "#!/bin/sh\nread line; echo \"stdin=[$line]\"; echo \"var=$KENARI_TEST_VAR home=$HOME\"\n",
     );
     let probe = probe_with_path(dir.path());
-    let out = probe.output(&tool, &[], SMALL_OUTPUT).unwrap().text;
+    let out = output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap().text;
     // HOME is whatever the snapshot says, not the test runner's.
     assert_eq!(out, "stdin=[]\nvar=yes home=/home/test\n");
 }
@@ -259,9 +300,17 @@ fn probe_output_gives_up_after_five_seconds() {
     let tool = dir.path().join("tool");
     write_exec(&tool, "#!/bin/sh\nexec /bin/sleep 30\n");
     let probe = probe_with_path(dir.path());
-    let started = Instant::now();
-    assert_eq!(probe.output(&tool, &[], SMALL_OUTPUT), None);
-    let took = started.elapsed();
+    // A start that failed at once (the busy script of R70) is not the give-up: try again.
+    let mut took = Duration::ZERO;
+    for _ in 0..100 {
+        let started = Instant::now();
+        assert_eq!(probe.output(&tool, &[], SMALL_OUTPUT), None);
+        took = started.elapsed();
+        if took >= Duration::from_secs(1) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(
         took >= Duration::from_secs(5) && took < Duration::from_secs(10),
         "{took:?}"
@@ -292,6 +341,62 @@ fn probe_reads_small_files_only_and_reports_the_snapshot() {
     assert_eq!(probe.env("EMPTY"), None);
     assert_eq!(probe.env("NOPE"), None);
     assert_eq!(probe.os(), Os::MacOs);
+}
+
+// R71: detection may read project-level config, relative to the launch directory.
+#[test]
+fn probe_reads_a_project_file_relative_to_the_launch_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".vibe")).unwrap();
+    std::fs::write(
+        dir.path().join(".vibe/config.toml"),
+        "active_model = \"x\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().parent().unwrap().join("outside.toml"), "a = 1\n").ok();
+    let probe = RealProbe::new("/h".into(), BTreeMap::new(), Os::Linux).with_cwd(dir.path());
+    assert_eq!(probe.cwd().as_deref(), Some(dir.path()));
+    assert_eq!(
+        probe
+            .read_project_file(Path::new(".vibe/config.toml"))
+            .as_deref(),
+        Some("active_model = \"x\"\n")
+    );
+    assert_eq!(probe.read_project_file(Path::new(".vibe/none.toml")), None);
+    // Nothing outside the directory, by `..` or by an absolute path.
+    let outside = dir.path().parent().unwrap().join("outside.toml");
+    assert_eq!(probe.read_project_file(Path::new("../outside.toml")), None);
+    assert_eq!(probe.read_project_file(&outside), None);
+    // No launch directory, no project file.
+    let bare = RealProbe::new("/h".into(), BTreeMap::new(), Os::Linux);
+    assert_eq!(bare.cwd(), None);
+    assert_eq!(bare.read_project_file(Path::new(".vibe/config.toml")), None);
+}
+
+#[test]
+fn from_process_launches_where_kenari_runs() {
+    let probe = RealProbe::from_process("/h".into(), &[]);
+    assert_eq!(probe.cwd(), std::env::current_dir().ok());
+}
+
+// A project file belongs to whoever made the repository. Reading it must never block on
+// a named pipe or follow a name to a device.
+#[cfg(unix)]
+#[test]
+fn probe_never_opens_anything_but_a_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("pipe.toml");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let probe = RealProbe::new("/h".into(), BTreeMap::new(), Os::Linux).with_cwd(dir.path());
+    // Returns at once instead of waiting for a writer.
+    assert_eq!(probe.read_project_file(Path::new("pipe.toml")), None);
+    assert_eq!(probe.read_to_string(&fifo), None);
+    assert_eq!(probe.read_to_string(Path::new("/dev/zero")), None);
+    assert_eq!(probe.read_to_string(dir.path()), None, "a directory");
 }
 
 #[cfg(unix)]
@@ -513,15 +618,15 @@ fn probe_output_keeps_up_to_the_callers_limit_and_reports_truncation() {
     );
     let probe = probe_with_path(dir.path());
 
-    let whole = probe.output(&tool, &[], 1024 * 1024).unwrap();
+    let whole = output_of(&probe, &tool, &[], 1024 * 1024).unwrap();
     assert_eq!(whole.text.len(), 300_000);
     assert!(!whole.truncated);
 
-    let small = probe.output(&tool, &[], SMALL_OUTPUT).unwrap();
+    let small = output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap();
     assert_eq!(small.text.len(), SMALL_OUTPUT);
     assert!(small.truncated);
 
-    let tiny = probe.output(&tool, &[], 1000).unwrap();
+    let tiny = output_of(&probe, &tool, &[], 1000).unwrap();
     assert_eq!(tiny.text.len(), 1000);
     assert!(tiny.truncated);
 }
@@ -549,7 +654,7 @@ fn a_probe_never_hands_the_kenari_key_to_the_command_it_runs() {
         Os::Linux,
     )
     .without_key("kn-ambient123456789");
-    let out = probe.output(&tool, &[], SMALL_OUTPUT).unwrap().text;
+    let out = output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap().text;
     assert_eq!(out, "named=[] copy=[] other=[kept]\n");
 }
 
@@ -568,7 +673,7 @@ fn a_probe_without_a_known_key_still_drops_the_named_variable() {
         Os::Linux,
     );
     assert_eq!(
-        probe.output(&tool, &[], SMALL_OUTPUT).unwrap().text,
+        output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap().text,
         "named=[]\n"
     );
     // The snapshot itself is untouched: the lookup API still answers what was set.
@@ -599,4 +704,133 @@ fn without_key_drops_the_named_variable_and_every_copy_of_the_key() {
     // An empty key never matches empty values.
     let empty = env(&[("E", "")]);
     assert_eq!(without_key(&empty, Some(""), Os::Linux).len(), 1);
+}
+
+// R81: a per-launch name is a key name too, so a stale one is never inherited.
+#[test]
+fn without_key_also_drops_names_shaped_like_a_launch_key() {
+    let e = env(&[
+        ("KENARI_KEY_0123456789ABCDEF", "z"),
+        ("KENARI_KEY_short", "z"),
+        ("kenari_key_0123456789abcdef", "z"),
+        ("PATH", "p"),
+    ]);
+    let linux: Vec<_> = without_key(&e, None, Os::Linux)
+        .keys()
+        .map(|k| k.to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        linux,
+        ["KENARI_KEY_short", "PATH", "kenari_key_0123456789abcdef"]
+    );
+    let win: Vec<_> = without_key(&e, None, Os::Windows)
+        .keys()
+        .map(|k| k.to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(win, ["KENARI_KEY_short", "PATH"]);
+}
+
+// R82: the probe says "absent" and "exists but not read" apart.
+#[test]
+fn read_file_tells_absent_from_every_way_a_file_goes_unread() {
+    use kenari_plan::{FileState, UnreadReason};
+    let dir = tempfile::tempdir().unwrap();
+    let small = dir.path().join("small.env");
+    std::fs::write(&small, "A=1\n").unwrap();
+    let exact = dir.path().join("exact.env");
+    std::fs::write(&exact, vec![b'x'; READ_LIMIT as usize]).unwrap();
+    let big = dir.path().join("big.env");
+    std::fs::write(&big, vec![b'x'; (READ_LIMIT + 1) as usize]).unwrap();
+    let bin = dir.path().join("bin.env");
+    std::fs::write(&bin, [0xff, 0xfe, 0x00]).unwrap();
+    let probe = RealProbe::new("/h".into(), BTreeMap::new(), Os::Linux).with_cwd(dir.path());
+
+    assert_eq!(probe.read_file(&small), FileState::Text("A=1\n".into()));
+    assert!(matches!(probe.read_file(&exact), FileState::Text(t) if t.len() as u64 == READ_LIMIT));
+    assert_eq!(
+        probe.read_file(&big),
+        FileState::Unread(UnreadReason::TooLarge { limit: READ_LIMIT })
+    );
+    assert_eq!(
+        probe.read_file(&bin),
+        FileState::Unread(UnreadReason::NotUtf8)
+    );
+    assert_eq!(
+        probe.read_file(&dir.path().join("missing")),
+        FileState::Absent
+    );
+    assert_eq!(
+        probe.read_file(&small.join("below-a-file")),
+        FileState::Absent,
+        "a path through a file is nothing"
+    );
+    assert_eq!(
+        probe.read_file(dir.path()),
+        FileState::Unread(UnreadReason::NotRegular)
+    );
+    // The old answer for every one of them was the same `None`.
+    for path in [&big, &bin, &dir.path().join("missing")] {
+        assert_eq!(probe.read_to_string(path), None);
+    }
+    assert_eq!(
+        probe.read_project_file_state(Path::new("big.env")),
+        FileState::Unread(UnreadReason::TooLarge { limit: READ_LIMIT })
+    );
+    assert_eq!(
+        probe.read_project_file_state(Path::new("small.env")),
+        FileState::Text("A=1\n".into())
+    );
+    assert_eq!(
+        probe.read_project_file_state(Path::new("../small.env")),
+        FileState::Absent
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn read_file_never_opens_a_pipe_and_a_dangling_link_is_absent() {
+    use kenari_plan::{FileState, UnreadReason};
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("pipe.env");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let probe = RealProbe::new("/h".into(), BTreeMap::new(), Os::Linux);
+    assert_eq!(
+        probe.read_file(&fifo),
+        FileState::Unread(UnreadReason::NotRegular)
+    );
+    assert_eq!(
+        probe.read_file(Path::new("/dev/zero")),
+        FileState::Unread(UnreadReason::NotRegular)
+    );
+    let dangling = dir.path().join("dangling.env");
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), &dangling).unwrap();
+    assert_eq!(probe.read_file(&dangling), FileState::Absent);
+    let real = dir.path().join("real.env");
+    std::fs::write(&real, "B=2\n").unwrap();
+    let link = dir.path().join("link.env");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert_eq!(probe.read_file(&link), FileState::Text("B=2\n".into()));
+}
+
+#[test]
+fn an_io_error_is_classified_without_the_path() {
+    use kenari_plan::UnreadReason;
+    use std::io::{Error, ErrorKind};
+    assert_eq!(
+        classify_unread(&Error::from(ErrorKind::PermissionDenied)),
+        UnreadReason::PermissionDenied
+    );
+    let other = classify_unread(&Error::other("disk on fire"));
+    assert!(
+        matches!(&other, UnreadReason::Other(w) if w.contains("disk on fire")),
+        "{other:?}"
+    );
+    assert_eq!(
+        classify_unread(&Error::from(ErrorKind::InvalidData)),
+        UnreadReason::NotUtf8
+    );
 }
