@@ -3,14 +3,16 @@
 //!
 //! | family | harness | what the stand-in reads |
 //! |---|---|---|
-//! | Env | OpenCode | `OPENCODE_CONFIG_CONTENT` and the key variable its `env` list names |
+//! | Env | OpenCode | `OPENCODE_CONFIG_CONTENT` and the stand-in variable its `env` list names |
 //! | Overlay | Qwen Code | the private temp file `QWEN_CODE_SYSTEM_SETTINGS_PATH` names |
 //! | Flags | Aider | the arguments and the three files they name |
 //! | ShadowHome | Pi | `PI_CODING_AGENT_DIR`, a mirror of the user's directory |
 //!
-//! (Router is `e2e.rs`.) Each one proves the plan's files and variables reach the child,
-//! the child's request reaches the gateway with the right path, model, credential and
-//! attribution header, and everything the plan created is gone after exit. The ShadowHome
+//! (Router is `e2e.rs`, and under R90 every family goes through it.) Each one proves the
+//! plan's files and variables reach the child, the child holds the launch's stand-in and never
+//! the key, the child's request goes to the router and reaches the gateway with the right
+//! path, model, the real key (attached by the router) and the attribution header (added by the
+//! router), and everything the plan created is gone after exit. The ShadowHome
 //! test also proves write-back: a file the harness saves reaches the user's real
 //! directory, a file the plan owns does not.
 
@@ -75,8 +77,8 @@ impl Rig {
     }
 }
 
-/// The request reached the gateway the way the harness's own configuration said, with the
-/// key the harness was given and the attribution header the plan put in its config.
+/// The request reached the gateway through the router: the real key the router attached
+/// (the harness only held the stand-in) and the one attribution header the router added.
 fn assert_request(rig: &Rig, harness_and_version: &str) {
     let request = rig.chat_request();
     assert_eq!(request.status, 200);
@@ -93,23 +95,49 @@ fn assert_request(rig: &Rig, harness_and_version: &str) {
         request.header("x-kenari-client"),
         Some(format!("kenari/{} {harness_and_version}", env!("CARGO_PKG_VERSION")).as_str())
     );
+    // Exactly one: the harness's config no longer carries it, the router adds it.
+    let attribution = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("x-kenari-client"))
+        .count();
+    assert_eq!(attribution, 1, "{:?}", request.headers);
 }
 
-/// The variable the key travels in (R81): `KENARI_KEY_` and 16 uppercase hex digits, the
-/// one the harness's own configuration names, holding the key; the old `KENARI_API_KEY`
-/// is not in the child's environment at all.
+/// The variable the stand-in travels in (R81, R90): `KENARI_KEY_` and 16 uppercase hex
+/// digits, the one the harness's own configuration names, holding the launch's stand-in and
+/// not the Kenari key; the old `KENARI_API_KEY` is not in the child's environment at all.
 fn assert_key_variable(report: &Value) -> String {
     let name = report["key_var"].as_str().unwrap_or_default().to_string();
     assert!(
         kenari_core::endpoint::is_launch_key_env(&name),
         "the configuration names {name:?}"
     );
-    assert_eq!(report["env"][&name], KEY);
+    assert_stand_in(&report["env"][&name]);
     assert!(
         report["env"].get("KENARI_API_KEY").is_none(),
         "the legacy name reached the child"
     );
     name
+}
+
+/// A value the harness holds as its credential: the stand-in, never the key.
+fn assert_stand_in(value: &Value) {
+    let text = value.as_str().unwrap_or_default();
+    assert!(
+        kenari_core::endpoint::is_stand_in_shaped(text),
+        "not a stand-in: {value}"
+    );
+    assert_ne!(text, KEY);
+}
+
+/// The router's address, as a harness's config carries it: on the loopback interface, and not
+/// the gateway the router forwards to (the fake gateway is on loopback too, so the port
+/// tells them apart).
+fn assert_router_url(rig: &Rig, url: &str, suffix: &str) {
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    assert!(url.ends_with(suffix), "{url}");
+    assert_ne!(url, format!("{}{suffix}", rig.gateway.url()), "{url}");
 }
 
 fn response_status(report: &Value) -> u64 {
@@ -119,7 +147,7 @@ fn response_status(report: &Value) -> u64 {
 // ---- Env: the config and the key are variables of the child ----
 
 #[test]
-fn env_family_the_config_and_the_key_reach_the_child_as_variables_and_nothing_is_left() {
+fn env_family_the_config_and_the_stand_in_reach_the_child_as_variables_and_nothing_is_left() {
     let rig = Rig::new("opencode");
     // A value of the user's own is replaced, not merged into the plan.
     rig.home
@@ -144,7 +172,14 @@ fn env_family_the_config_and_the_key_reach_the_child_as_variables_and_nothing_is
         .unwrap()
         .contains("kn-"));
     let base = config["provider"]["kenari"]["api"].as_str().unwrap();
-    assert_eq!(base, format!("{}/v1", rig.gateway.url()));
+    assert_router_url(&rig, base, "/v1");
+    assert_router_url(
+        &rig,
+        config["provider"]["kenari"]["options"]["baseURL"]
+            .as_str()
+            .unwrap(),
+        "/v1",
+    );
     assert_eq!(response_status(&report), 200);
     assert_request(&rig, "opencode/1.18.35");
     rig.assert_clean();
@@ -177,6 +212,7 @@ fn overlay_family_a_private_temp_file_reaches_the_child_and_is_deleted_after_it(
     lacks(text, "kn-");
     let settings: Value = serde_json::from_str(text).unwrap();
     assert_eq!(settings["model"]["name"], "glm-5-2");
+    assert_router_url(&rig, settings["model"]["baseUrl"].as_str().unwrap(), "/v1");
     assert_eq!(settings["security"]["auth"]["selectedType"], "openai");
     let name = assert_key_variable(&report);
     assert_eq!(
@@ -207,17 +243,16 @@ fn flags_family_the_arguments_and_the_files_they_name_reach_the_child() {
         .collect();
     let at = |flag: &str| args.iter().position(|a| *a == flag).unwrap();
     assert_eq!(args[at("--model") + 1], "openai/glm-5-2");
-    assert_eq!(
-        args[at("--openai-api-base") + 1],
-        format!("{}/v1", rig.gateway.url())
-    );
+    assert_router_url(&rig, args[at("--openai-api-base") + 1], "/v1");
     // The user's own arguments come last and untouched.
     assert_eq!(&args[args.len() - 2..], ["--message", "hi"]);
     // The key is on no argument.
     assert!(args.iter().all(|a| !a.contains("kn-")), "{args:?}");
 
     let mut paths = Vec::new();
-    for field in ["metadata_file", "env_file", "settings_file"] {
+    // No model-settings file any more: the router adds the attribution header (R90).
+    assert!(report.get("settings_file").is_none(), "{report}");
+    for field in ["metadata_file", "env_file"] {
         let file = &report[field];
         assert_eq!(file["mode"], 0o600, "{field}");
         paths.push(file["path"].as_str().unwrap().to_string());
@@ -225,13 +260,18 @@ fn flags_family_the_arguments_and_the_files_they_name_reach_the_child() {
     let metadata: Value =
         serde_json::from_str(report["metadata_file"]["contents"].as_str().unwrap()).unwrap();
     assert!(metadata["openai/glm-5-2"]["max_input_tokens"].is_number());
-    // The env file is where the placeholder became the key, in a file only the user reads.
+    // The env file is where the placeholders became the stand-in and the router's address,
+    // in a file only the user reads; the key is in none of it.
     let env_file = report["env_file"]["contents"].as_str().unwrap();
-    contains(env_file, &format!("OPENAI_API_KEY={KEY}"));
+    let stand_in = report["env"]["OPENAI_API_KEY"].as_str().unwrap().to_string();
+    contains(env_file, &format!("OPENAI_API_KEY={stand_in}"));
+    contains(env_file, &format!("AIDER_OPENAI_API_KEY={stand_in}"));
+    lacks(env_file, KEY);
     lacks(report["metadata_file"]["contents"].as_str().unwrap(), "kn-");
-    lacks(report["settings_file"]["contents"].as_str().unwrap(), "kn-");
-    assert_eq!(report["env"]["OPENAI_API_KEY"], KEY);
-    assert_eq!(report["env"]["AIDER_OPENAI_API_KEY"], KEY);
+    assert_stand_in(&report["env"]["OPENAI_API_KEY"]);
+    assert_stand_in(&report["env"]["AIDER_OPENAI_API_KEY"]);
+    assert_eq!(report["env"]["OPENAI_API_KEY"], report["env"]["AIDER_OPENAI_API_KEY"]);
+    assert_router_url(&rig, report["env"]["OPENAI_API_BASE"].as_str().unwrap(), "/v1");
     assert!(report["env"].get("KENARI_API_KEY").is_none());
     assert_eq!(response_status(&report), 200);
     assert_request(&rig, "aider/0.86.2");
@@ -285,9 +325,10 @@ fn shadow_home_family_the_mirror_reaches_the_child_and_what_it_saves_is_written_
     assert_eq!(report["settings_before"], USER_SETTINGS);
     let models: Value =
         serde_json::from_str(report["models_file"]["contents"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        models["providers"]["kenari"]["baseUrl"],
-        format!("{}/v1", rig.gateway.url())
+    assert_router_url(
+        &rig,
+        models["providers"]["kenari"]["baseUrl"].as_str().unwrap(),
+        "/v1",
     );
     let name = assert_key_variable(&report);
     assert_eq!(models["providers"]["kenari"]["apiKey"], format!("${name}"));

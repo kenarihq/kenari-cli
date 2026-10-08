@@ -256,26 +256,19 @@ fn trace_records_the_requests_without_the_stand_in_or_the_key() {
 }
 
 // ---------------------------------------------------------------------------------
-// the third-party harnesses, through the real binary (TRANSITION)
+// the third-party harnesses, through the real binary
 // ---------------------------------------------------------------------------------
 
-/// TRANSITION (R90). The third-party harnesses with a stand-in of their own in this rig:
-/// each is launched by `kenari run <kind>` against the fake gateway and must (a) never hold
-/// the key in its environment, its arguments, its process image or any file under the run
-/// directory, (b) make its first request with the stand-in and have it arrive at the gateway
-/// with the real key and the attribution header, and (c) have a request with a wrong
-/// stand-in refused at the router without the gateway seeing it.
-///
-/// The modules hand over the key while `ENFORCE_KEY_BOUNDARY` is false, so this has nothing
-/// to check yet and says so. The harness branch flips the switch (and the modules move to
-/// the stand-in) in the same step, and this test then runs for real: when it does, delete
-/// the guard line and this comment. Extend `KINDS` with every kind `fake_harness` gains.
+/// The third-party harnesses with a stand-in of their own in this rig: each is launched by
+/// `kenari run <kind>` against the fake gateway and must (a) never hold the key in its
+/// environment, its arguments, its process image or any file under the run directory, (b)
+/// make its first request with the stand-in and have it arrive at the gateway with the real
+/// key and the attribution header, and (c) have a request with a wrong stand-in refused at
+/// the router without the gateway seeing it. Extend `KINDS` with every kind `fake_harness`
+/// gains; `every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir` covers all
+/// twelve modules with a script instead of a request.
 #[test]
 fn every_third_party_harness_launched_through_the_binary_never_holds_the_key() {
-    if !kenari_exec::launch::ENFORCE_KEY_BOUNDARY {
-        eprintln!("R90 transition switch is off: the modules still hand over the key; nothing to check yet");
-        return;
-    }
     const KINDS: [&str; 4] = ["opencode", "qwen", "aider", "pi"];
     for kind in KINDS {
         let gateway = fake_gateway();
@@ -330,6 +323,80 @@ fn every_third_party_harness_launched_through_the_binary_never_holds_the_key() {
             chats(&gateway).len(),
             1,
             "{kind}: the gateway saw a refused request"
+        );
+    }
+}
+
+/// What the stand-in program of `every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir`
+/// reports: its own environment and arguments as the kernel holds them, and every file under
+/// the run directory (links followed, so the shadow homes are read through) that holds the
+/// key. The key comes from a file, so it is in nobody's environment or argument list.
+const PROBE: &str = r#"
+if [ "$1" = "--version" ]; then echo 1.0.0; exit 0; fi
+{
+  echo "=== environ"
+  tr '\0' '\n' < /proc/$$/environ
+  echo "=== cmdline"
+  tr '\0' '\n' < /proc/$$/cmdline
+  echo "=== run dir files"
+  find -L "$KENARI_HOME/run" -type f 2>/dev/null
+  echo "=== run dir files holding the key"
+  grep -RlFf "$NEEDLE_FILE" "$KENARI_HOME/run" 2>/dev/null
+  echo "=== run dir text"
+  find -L "$KENARI_HOME/run" -type f -exec cat {} + 2>/dev/null
+  echo "=== end"
+} > "$REPORT"
+"#;
+
+/// R90 spec, Tests/Executor: the real key appears in no child environment value, no
+/// argument and no file under the run directory, for every harness. All twelve modules run
+/// through the real binary with a script as the tool: the report is searched for the key (and
+/// for the legacy variable), the run directory is searched with the key as the pattern, and
+/// the stand-in has to be somewhere the harness can read it.
+#[test]
+fn every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir() {
+    const HARNESSES: [&str; 12] = [
+        "opencode", "kilo", "crush", "pi", "kimi", "vibe", "droid", "qwen", "goose", "aider",
+        "hermes", "cline",
+    ];
+    for id in HARNESSES {
+        let gateway = fake_gateway();
+        let home = Home::with_gateway(&gateway.url());
+        home.login();
+        let bin = home.bin_with_script(id, PROBE);
+        let needle = home.path().join("needle");
+        fs::write(&needle, KEY).unwrap();
+        let report = home.path().join("probe.txt");
+        // The system's own directories too: the probe needs `tr`, `find` and `grep`.
+        let path = std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+            .unwrap();
+        home.kenari_with_path(Path::new(&path), &["run", id, "--model", "glm-5-2"])
+            .env("KENARI_API_KEY", KEY)
+            .env("NEEDLE_FILE", &needle)
+            .env("REPORT", &report)
+            .assert()
+            .success();
+        let text = fs::read_to_string(&report).unwrap_or_else(|e| panic!("{id}: no report: {e}"));
+        assert!(text.contains("=== end"), "{id}: the probe did not finish:\n{text}");
+        assert!(!text.contains(KEY), "{id}: the key reached the harness:\n{text}");
+        assert!(!text.contains("KENARI_API_KEY"), "{id}: the legacy name reached it:\n{text}");
+        let hits: Vec<&str> = text
+            .split("=== run dir files holding the key\n")
+            .nth(1)
+            .and_then(|rest| rest.split("=== run dir text").next())
+            .unwrap_or("")
+            .lines()
+            .collect();
+        assert!(hits.is_empty(), "{id}: files under the run dir hold the key: {hits:?}");
+        // The harness can read the stand-in: in its environment, or in a file kenari wrote.
+        assert!(
+            text.contains(kenari_core::endpoint::STAND_IN_PREFIX),
+            "{id}: the harness was given no stand-in:\n{text}"
+        );
+        assert!(
+            home.run_dir_entries().is_empty(),
+            "{id}: {:?}",
+            home.run_dir_entries()
         );
     }
 }

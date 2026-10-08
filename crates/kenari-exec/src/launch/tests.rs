@@ -15,7 +15,6 @@ use kenari_plan::{NoticeLevel, ShadowContent, ShadowFile, ShadowId, ShadowSpec};
 use std::sync::{Mutex, MutexGuard};
 
 mod key_boundary;
-mod legacy_key;
 mod router;
 
 /// A launch registers process-wide signal handlers, and the signal tests send
@@ -69,16 +68,6 @@ impl Sandbox {
             state: &self.state,
             router: RouterInputs::default(),
             exclude: &self.exclude,
-            enforce_key_boundary: true,
-        }
-    }
-
-    /// TRANSITION (R90): [`Sandbox::host`] with the switch off, for the tests in
-    /// `legacy_key.rs` that still exercise a plan which hands the harness the key.
-    fn legacy_host(&self) -> Host<'_> {
-        Host {
-            enforce_key_boundary: false,
-            ..self.host()
         }
     }
 
@@ -98,19 +87,6 @@ impl Sandbox {
     fn run_as_is(&self, plan: LaunchPlan, key: Option<&str>) -> (Result<i32>, String) {
         let mut diag = Vec::new();
         let result = launch_with(&plan, key, &self.host(), &mut diag);
-        (result, String::from_utf8(diag).unwrap())
-    }
-
-    /// TRANSITION (R90): [`Sandbox::run_legacy`] for a plan that must succeed.
-    fn run_ok_legacy(&self, plan: LaunchPlan, key: Option<&str>) -> i32 {
-        let (result, diag) = self.run_legacy(plan, key);
-        result.unwrap_or_else(|e| panic!("launch failed: {e}\n{diag}"))
-    }
-
-    /// TRANSITION (R90): [`Sandbox::run`] with the switch off and no router added.
-    fn run_legacy(&self, plan: LaunchPlan, key: Option<&str>) -> (Result<i32>, String) {
-        let mut diag = Vec::new();
-        let result = launch_with(&plan, key, &self.legacy_host(), &mut diag);
         (result, String::from_utf8(diag).unwrap())
     }
 
@@ -1230,7 +1206,6 @@ fn two_concurrent_launches_do_not_share_or_sweep_each_other() {
             state: &state,
             router: RouterInputs::default(),
             exclude: &[],
-            enforce_key_boundary: true,
         };
         launch_with(&with_inert_router(first), None, &host, &mut io::sink())
     });

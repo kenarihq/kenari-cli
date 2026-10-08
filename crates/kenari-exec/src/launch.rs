@@ -8,8 +8,8 @@
 //! R90: on a per-run launch no harness process receives the Kenari key. The plan points the
 //! harness at the router and hands it the launch's stand-in (`EnvValue::StandIn`,
 //! `Part::StandIn`, `STAND_IN_PLACEHOLDER`); the router alone attaches the key when it
-//! forwards. [`ENFORCE_KEY_BOUNDARY`] says whether the executor already refuses plans that
-//! would hand the key over.
+//! forwards. A plan that would hand the key over, or has no router to attach it, is refused
+//! before anything is created ([`check_key_boundary`]).
 //!
 //! Everything a launch creates lives in one per-process directory,
 //! `<runtime>/<pid>-<random>` (mode 0700, see `rundir`), and is removed again on every
@@ -53,17 +53,6 @@ use rundir::RunDir;
 /// with it, so the two never meet.
 const SHADOW_PREFIX: &str = "shadow-";
 
-/// R90 TRANSITION SWITCH. While it is `false`, the executor still starts a launch plan that
-/// hands the key to the harness (`EnvValue::Key`, `KEY_PLACEHOLDER`, `key_slots > 0`) or has
-/// no router, so harness modules that have not moved to the stand-in yet keep compiling and
-/// passing. When it is `true` such a plan is refused before the run directory exists
-/// ([`check_key_boundary`]).
-///
-/// The harness branch flips it to `true` in the commit that moves the last module over, and
-/// deletes it in the next one: see the `TRANSITION` markers in this crate (`launch.rs`,
-/// `launch/tests.rs`, `launch/tests/legacy_key.rs`), which list everything that goes with it.
-pub const ENFORCE_KEY_BOUNDARY: bool = false;
-
 /// Run the plan's harness to completion and return its exit code. `key` is required
 /// when the plan uses the Kenari key (`EnvValue::Key` or the key placeholder in a
 /// file). Notices and warnings go to stderr, before the harness takes the terminal.
@@ -88,8 +77,6 @@ pub fn launch(
         state: &paths.state,
         router: *router,
         exclude: &exclude,
-        // TRANSITION (R90): becomes `true` and the field goes with the switch.
-        enforce_key_boundary: ENFORCE_KEY_BOUNDARY,
     };
     launch_with(plan, key.map(ApiKey::expose), &host, &mut io::stderr())
 }
@@ -108,8 +95,6 @@ pub(crate) struct Host<'a> {
     pub state: &'a Path,
     pub router: RouterInputs<'a>,
     pub exclude: &'a [PathBuf],
-    /// TRANSITION (R90): [`ENFORCE_KEY_BOUNDARY`], injected so a test can run both ways.
-    pub enforce_key_boundary: bool,
 }
 
 pub(crate) fn launch_with(
@@ -119,10 +104,7 @@ pub(crate) fn launch_with(
     diag: &mut dyn Write,
 ) -> Result<i32> {
     let who = host.router.harness_label(plan);
-    // TRANSITION (R90): the condition goes, the call stays.
-    if host.enforce_key_boundary {
-        check_key_boundary(plan, &who)?;
-    }
+    check_key_boundary(plan, &who)?;
     check_stand_in_use(plan, &who)?;
     check_router_use(plan)?;
     check_argv_has_no_key(plan, key)?;
@@ -346,9 +328,6 @@ fn plan_text(plan: &LaunchPlan) -> String {
     serde_json::to_string(plan).expect("a LaunchPlan is plain data and always serializes")
 }
 
-/// TRANSITION (R90): the whole function, and its call, stay; only the `enforce` condition
-/// around the call goes.
-///
 /// R90 item 5, the hard rule. A launch plan that would hand the Kenari key to the harness
 /// process, or that has no router to attach it instead, is a bug in the harness module and
 /// is refused before the run directory exists. The key is attached by the router alone.
