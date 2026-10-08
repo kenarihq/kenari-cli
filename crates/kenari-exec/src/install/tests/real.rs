@@ -628,6 +628,7 @@ fn a_stale_deletion_is_put_back_by_rollback_unless_something_new_took_its_place(
     let cleanup = super::super::prepare::Cleanup::Delete {
         path: dropped.clone(),
         before: before.clone(),
+        dirs: vec![],
     };
     tx.perform_cleanup(&cleanup, &mut report).unwrap();
     assert!(!dropped.exists());
@@ -659,6 +660,7 @@ fn a_stale_rewrite_is_put_back_by_rollback_only_while_it_is_our_output() {
         path: target.clone(),
         before: b"old contents".to_vec(),
         after: b"reverted".to_vec(),
+        restore_mode: None,
     };
     let mut tx = Tx::new(&f.paths, &o, &f.machine, KEY);
     tx.perform_cleanup(&cleanup, &mut report).unwrap();

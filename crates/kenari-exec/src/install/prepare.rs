@@ -78,11 +78,16 @@ pub(super) enum Cleanup {
     Delete {
         path: PathBuf,
         before: Vec<u8>,
+        /// Directories kenari made for it, to take away when empty.
+        dirs: Vec<PathBuf>,
     },
     Rewrite {
         path: PathBuf,
         before: Vec<u8>,
         after: Vec<u8>,
+        /// `(mode kenari left, mode to give back)`: applied only while the file still has
+        /// the first.
+        restore_mode: Option<(u32, u32)>,
     },
     Undo {
         command: UndoRecord,
@@ -127,6 +132,31 @@ impl Prep<'_> {
             _ => false,
         })
     }
+}
+
+/// The directories this write may take away again on `remove`: the ones it creates, and the
+/// ones another setup of kenari's created above it, so whichever setup is removed last
+/// leaves nothing behind. Outermost first.
+fn dirs_to_claim(manifest: &Manifest, path: &Path) -> Vec<PathBuf> {
+    let mut dirs = store::missing_dirs(path);
+    let others: HashSet<&PathBuf> = manifest
+        .harnesses
+        .values()
+        .flat_map(|record| record.ops.iter())
+        .flat_map(|op| match op {
+            OpRecord::OwnedFile { dirs, .. } | OpRecord::Patch { dirs, .. } => dirs.iter(),
+            _ => [].iter(),
+        })
+        .collect();
+    let mut shared: Vec<PathBuf> = path
+        .ancestors()
+        .skip(1)
+        .filter(|a| others.contains(&a.to_path_buf()) && !dirs.contains(&a.to_path_buf()))
+        .map(Path::to_path_buf)
+        .collect();
+    shared.reverse();
+    shared.extend(dirs.drain(..));
+    shared
 }
 
 /// The places the key goes: every declared copy of this plan and every file copy the
@@ -391,10 +421,16 @@ fn prepare_owned(prep: &Prep<'_>, path: &Path, contents: &str, mode: Option<u32>
             }
         }
     }
+    // Directories kenari made on an earlier install stay its to remove.
+    let dirs = match prep.previous_op_for(path, false) {
+        Some(OpRecord::OwnedFile { dirs, .. }) => dirs.clone(),
+        _ => dirs_to_claim(prep.manifest, path),
+    };
     let record = OpRecord::OwnedFile {
         path: path.to_path_buf(),
         sha256: store::hash_bytes(&after),
         mode,
+        dirs,
     };
     Ok(Step::File(FileStep {
         path: path.to_path_buf(),
@@ -426,6 +462,12 @@ fn prepare_patch(
     }
     // Where the edits start from: the user's original file, rebuilt from our old record
     // when this is a re-apply.
+    let (previous_mode, previous_dirs) = match prep.previous_op_for(path, true) {
+        Some(OpRecord::Patch {
+            pre_mode, dirs, ..
+        }) => (Some(*pre_mode), Some(dirs.clone())),
+        _ => (None, None),
+    };
     let (base, created, pre_sha256) = match (prep.previous_op_for(path, true), &current) {
         (
             Some(OpRecord::Patch {
@@ -471,6 +513,15 @@ fn prepare_patch(
         .apply(format, &base, &edits)
         .map_err(|e| edit_err(path, e))?;
     let post_sha256 = store::hash_bytes(after.as_bytes());
+    let before_mode = current_bytes
+        .as_ref()
+        .and_then(|_| store::existing_mode(path));
+    let mode = write_mode(prep, path, None);
+    let post_mode = match mode {
+        Mode::Exact(m) => Some(m),
+        Mode::Keep { new } => Some(before_mode.unwrap_or(new)),
+        Mode::Private => Some(PRIVATE_FILE_MODE),
+    };
     let record = OpRecord::Patch {
         path: path.to_path_buf(),
         format,
@@ -479,15 +530,17 @@ fn prepare_patch(
         pre_sha256,
         post_sha256,
         created,
+        // The first install's modes are the person's; a re-apply keeps them.
+        pre_mode: previous_mode.unwrap_or(before_mode),
+        post_mode,
+        dirs: previous_dirs.unwrap_or_else(|| dirs_to_claim(prep.manifest, path)),
     };
     Ok(Step::File(FileStep {
         path: path.to_path_buf(),
-        before_mode: current_bytes
-            .as_ref()
-            .and_then(|_| store::existing_mode(path)),
+        before_mode,
         before: current_bytes,
         after: after.into_bytes(),
-        mode: write_mode(prep, path, None),
+        mode,
         secret: prep.secret_paths.contains(path),
         record,
     }))
@@ -704,12 +757,12 @@ fn already_reverted(applied: &Applied, drifts: &[Drift]) -> bool {
 /// dropped by a new plan).
 pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> Result<Cleanup> {
     match record {
-        OpRecord::OwnedFile { path, sha256, .. } => {
+        OpRecord::OwnedFile { path, sha256, dirs, .. } => {
             let Some(current) = store::read_optional(path)? else {
                 return Ok(Cleanup::Forget { warning: Some(format!("{} was already gone", path.display())) });
             };
             if store::hash_bytes(&current) == *sha256 || prep.force {
-                return Ok(Cleanup::Delete { path: path.clone(), before: current });
+                return Ok(Cleanup::Delete { path: path.clone(), before: current, dirs: dirs.clone() });
             }
             let message = format!(
                 "{} was edited after kenari wrote it, so kenari will not delete it",
@@ -723,7 +776,7 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
                 Ok(Cleanup::Keep { record: record.clone(), warning: format!("{message}; it is yours now") })
             }
         }
-        OpRecord::Patch { path, format, applied, pre_sha256, post_sha256, created } => {
+        OpRecord::Patch { path, format, applied, pre_sha256, post_sha256, created, pre_mode, post_mode, dirs } => {
             let Some(current) = store::read_optional_string(path)? else {
                 return Ok(Cleanup::Forget { warning: Some(format!("{} was already gone", path.display())) });
             };
@@ -764,9 +817,13 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
                 _ => false,
             };
             if *created && nothing_left {
-                Ok(Cleanup::Delete { path: path.clone(), before: current.into_bytes() })
+                Ok(Cleanup::Delete { path: path.clone(), before: current.into_bytes(), dirs: dirs.clone() })
             } else {
-                Ok(Cleanup::Rewrite { path: path.clone(), before: current.into_bytes(), after: reverted.into_bytes() })
+                let restore_mode = match (pre_mode, post_mode) {
+                    (Some(pre), Some(post)) if pre != post => Some((*post, *pre)),
+                    _ => None,
+                };
+                Ok(Cleanup::Rewrite { path: path.clone(), before: current.into_bytes(), after: reverted.into_bytes(), restore_mode })
             }
         }
         OpRecord::Run { command, undo } => Ok(match undo {

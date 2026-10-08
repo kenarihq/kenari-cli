@@ -153,6 +153,10 @@ pub enum OpRecord {
         path: PathBuf,
         sha256: String,
         mode: Option<u32>,
+        /// Directories kenari made to hold it, outermost first. `remove` takes the empty
+        /// ones away, so HOME is as it was.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dirs: Vec<PathBuf>,
     },
     /// Keys kenari set inside a shared file.
     Patch {
@@ -166,6 +170,16 @@ pub enum OpRecord {
         post_sha256: String,
         /// kenari created the file, so it is deleted again when nothing else is in it.
         created: bool,
+        /// The file's mode before kenari first wrote it, and the mode it wrote (a key
+        /// copy is private). `remove` gives the first back while the file still has the
+        /// second: a mode the person changed since is theirs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pre_mode: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post_mode: Option<u32>,
+        /// As for an owned file.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dirs: Vec<PathBuf>,
     },
     /// The harness's own CLI ran. `command` is the redacted display form.
     Run {
@@ -376,6 +390,7 @@ mod tests {
                         path: "/h/.config/a.json".into(),
                         sha256: "ab".into(),
                         mode: Some(0o600),
+                        dirs: vec![],
                     },
                     OpRecord::Patch {
                         path: "/h/.config/zed/settings.json".into(),
@@ -394,6 +409,9 @@ mod tests {
                         pre_sha256: None,
                         post_sha256: "cd".into(),
                         created: true,
+                        pre_mode: Some(0o644),
+                        post_mode: Some(0o600),
+                        dirs: vec!["/h/.config/zed".into()],
                     },
                     OpRecord::Run {
                         command: "cline auth kenari -k ***".into(),

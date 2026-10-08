@@ -296,6 +296,7 @@ fn backups(fx: &Fx, path: &Path) -> usize {
 fn install_writes_an_owned_file_and_records_it() {
     let f = fx();
     let target = f.file(".config/goose/kenari.json");
+    let made = store::missing_dirs(&target);
     let report = f
         .install("goose", &plan(vec![owned(&target, "{\"a\":1}\n")]))
         .unwrap();
@@ -309,7 +310,8 @@ fn install_writes_an_owned_file_and_records_it() {
         vec![OpRecord::OwnedFile {
             path: target.clone(),
             sha256: store::hash_bytes(b"{\"a\":1}\n"),
-            mode: None
+            mode: None,
+            dirs: made,
         }]
     );
     assert_eq!(m.owner_of_file(&target), Some("goose"));
@@ -1503,6 +1505,7 @@ fn a_file_changed_between_prepare_and_write_aborts_the_install() {
             path: target.clone(),
             sha256: String::new(),
             mode: None,
+            dirs: vec![],
         },
     };
     let o = opts();

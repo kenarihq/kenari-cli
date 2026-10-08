@@ -354,3 +354,103 @@ mod inspect {
         assert!(check.files.is_empty() && check.is_intact());
     }
 }
+
+// ---- byte-identical restoration: modes and the directories kenari made ----
+
+#[cfg(unix)]
+#[test]
+fn remove_gives_back_the_mode_a_private_key_copy_took_away() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx();
+    let target = f.write("app/settings.json", "{\"a\":1}\n");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut p = plan(vec![kenari_plan::Op::Patch {
+        path: target.clone(),
+        format: kenari_plan::Format::Json,
+        edits: vec![kenari_plan::Edit::Merge {
+            pointer: "/providers/kenari".into(),
+            value: json!({"api_key": KEY_PLACEHOLDER}),
+        }],
+        create_if_missing: true,
+    }]);
+    p.secret_copies = vec![secret(&target)];
+    install::install("app", &p, KEY, &f.paths, &key_opts()).unwrap();
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&target), 0o600, "a key copy is private while it is there");
+    install::remove("app", &f.paths, &opts()).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"a\":1}\n");
+    assert_eq!(mode(&target), 0o644, "and the file is as open as it was");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mode_the_person_changed_after_kenari_wrote_the_file_is_theirs_and_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx();
+    let target = f.write("app/settings.json", "{\"a\":1}\n");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut p = plan(vec![kenari_plan::Op::Patch {
+        path: target.clone(),
+        format: kenari_plan::Format::Json,
+        edits: vec![kenari_plan::Edit::Merge {
+            pointer: "/providers/kenari".into(),
+            value: json!({"api_key": KEY_PLACEHOLDER}),
+        }],
+        create_if_missing: true,
+    }]);
+    p.secret_copies = vec![secret(&target)];
+    install::install("app", &p, KEY, &f.paths, &key_opts()).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+    install::remove("app", &f.paths, &opts()).unwrap();
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
+}
+
+#[test]
+fn remove_deletes_the_directories_kenari_made_and_keeps_every_other() {
+    let f = fx();
+    let existing = f.file("app");
+    std::fs::create_dir_all(&existing).unwrap();
+    let target = existing.join("b/c/models.json");
+    install::install("app", &plan(vec![owned(&target, "{}\n")]), "", &f.paths, &opts()).unwrap();
+    assert!(target.exists());
+    install::remove("app", &f.paths, &opts()).unwrap();
+    assert!(existing.is_dir(), "the directory the person had stays");
+    assert!(!existing.join("b").exists(), "the ones kenari made go");
+}
+
+#[test]
+fn a_directory_that_is_not_empty_any_more_is_not_removed() {
+    let f = fx();
+    let target = f.file("app/b/models.json");
+    std::fs::create_dir_all(f.file("app")).unwrap();
+    install::install("app", &plan(vec![owned(&target, "{}\n")]), "", &f.paths, &opts()).unwrap();
+    std::fs::write(f.file("app/b/theirs.txt"), "mine").unwrap();
+    install::remove("app", &f.paths, &opts()).unwrap();
+    assert!(f.file("app/b/theirs.txt").exists());
+    assert!(!target.exists());
+}
+
+#[test]
+fn a_directory_two_setups_share_goes_with_the_last_one_that_used_it() {
+    let f = fx();
+    std::fs::create_dir_all(f.file("home")).ok();
+    let a = f.file("shared/a.json");
+    let b = f.file("shared/b.json");
+    install::install("a", &plan(vec![owned(&a, "{}\n")]), "", &f.paths, &opts()).unwrap();
+    install::install("b", &plan(vec![owned(&b, "{}\n")]), "", &f.paths, &opts()).unwrap();
+    install::remove("a", &f.paths, &opts()).unwrap();
+    assert!(f.file("shared").is_dir(), "b still lives there");
+    install::remove("b", &f.paths, &opts()).unwrap();
+    assert!(!f.file("shared").exists());
+}
+
+#[test]
+fn a_re_apply_keeps_the_record_of_the_directories_the_first_install_made() {
+    let f = fx();
+    let target = f.file("fresh/dir/models.json");
+    let p = plan(vec![owned(&target, "{}\n")]);
+    install::install("app", &p, "", &f.paths, &opts()).unwrap();
+    install::sync("app", &p, "", &f.paths, &opts()).unwrap();
+    install::remove("app", &f.paths, &opts()).unwrap();
+    assert!(!f.file("fresh").exists());
+}

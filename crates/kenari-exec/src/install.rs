@@ -402,14 +402,26 @@ impl<'a> Tx<'a> {
         Ok(())
     }
 
-    fn rewrite_file(&mut self, path: &Path, before: &[u8], after: &[u8]) -> Result<()> {
+    fn rewrite_file(
+        &mut self,
+        path: &Path,
+        before: &[u8],
+        after: &[u8],
+        restore_mode: Option<(u32, u32)>,
+    ) -> Result<()> {
         let _lock = store::lock(self.paths, path, self.opts.lock_timeout)?;
         if store::read_optional(path)?.as_deref() != Some(before) {
             return Err(changed_meanwhile(path));
         }
         let mode = store::existing_mode(path);
         self.backup(path, before)?;
-        fsx::write_atomic(path, after, Mode::Keep { new: 0o644 })?;
+        // The mode the file had before kenari made it private is given back, but only if
+        // it still has the one kenari left: a mode the person set since is theirs.
+        let write_mode = match restore_mode {
+            Some((left, original)) if mode == Some(left) => Mode::Exact(original),
+            _ => Mode::Keep { new: 0o644 },
+        };
+        fsx::write_atomic(path, after, write_mode)?;
         self.done.push(Done::Rewrote {
             path: path.to_path_buf(),
             before: before.to_vec(),
@@ -474,8 +486,9 @@ impl<'a> Tx<'a> {
 
     fn perform_cleanup(&mut self, cleanup: &Cleanup, report: &mut Report) -> Result<()> {
         match cleanup {
-            Cleanup::Delete { path, before } => {
+            Cleanup::Delete { path, before, dirs } => {
                 self.delete_file(path, before)?;
+                store::remove_empty_dirs(dirs);
                 report.changes.push(Change {
                     action: Action::Removed,
                     target: path.display().to_string(),
@@ -486,9 +499,10 @@ impl<'a> Tx<'a> {
                 path,
                 before,
                 after,
+                restore_mode,
             } => {
                 if before != after {
-                    self.rewrite_file(path, before, after)?;
+                    self.rewrite_file(path, before, after, *restore_mode)?;
                 }
                 report.changes.push(Change {
                     action: Action::Updated,
@@ -734,6 +748,7 @@ fn preview_cleanup(key: &str, cleanup: &Cleanup, report: &mut Report) {
             path,
             before,
             after,
+            ..
         } => report.changes.push(Change {
             action: if before == after {
                 Action::Unchanged

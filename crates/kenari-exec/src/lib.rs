@@ -30,3 +30,5 @@ pub mod protect;
 pub mod shadow;
 pub mod shim;
 pub mod store;
+#[cfg(feature = "targetkit")]
+pub mod targetkit;
