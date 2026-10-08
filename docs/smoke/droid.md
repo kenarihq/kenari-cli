@@ -181,3 +181,64 @@ The settings file is mode 600 in a 700 directory, holds no `kn-` text, and names
 - The interactive model picker (needs a Factory login, which was not made): that the `Kenari <name>` entries show up in `/model`, and `noImageSupport` taking effect (a headless text prompt cannot attach an image).
 - Whether the real gateway accepts `x-api-key` (Droid's default for `anthropic`) as well as `Authorization: Bearer` on `/v1/messages`. The fake gateway accepts both, as its documentation says the real one does; DESIGN.md section 16 still lists it. `authMode: "bearer"` is available if it turns out otherwise.
 - Windows and macOS.
+
+
+## R90: the harness holds a stand-in, never the key (2026-10-08, branch `r90/smoke-b`)
+
+Taken 2026-10-08 on branch `r90/smoke-b` (base `origin/r90/harnesses`, `315f494`): R90, the harness holds only a per-launch stand-in and talks to kenari's loopback router, which alone attaches the real key. Driver: [`r90-smoke-b.sh`](r90-smoke-b.sh) (`P=$P REPO=<checkout> FAKEGW=<unique copy of kenari-fakegw> docs/smoke/r90-smoke-b.sh droid`), with the spy [`spy/r90-wrap`](spy/r90-wrap) first on `PATH` under the harness's name, [`r90-environ.py`](r90-environ.py) and [`r90-record.py`](r90-record.py). `$P` is the throwaway prefix on disk (`/root/wt/r90-sb-smoke`), `$T` the run's scratch tree below it; the fake `kn-` key is only in a file (`$T/keyfile`) and in kenari's credential store, never in an environment variable of the driver.
+
+What the driver does, and what each line of the evidence means:
+
+- `exe=` and `/proc/<pid>/environ`: the spy records the harness's pid and copies `/proc/$$/environ` just before it `exec`s the real program; a poller copies `/proc/<pid>/environ` again every 0.15 s while the real program runs (`environ.live`, the same pid after the `exec`). Both are searched for the key (as a value, as a name, shaped like `kn-` plus hex) and the variables holding a stand-in are listed with the stand-in masked.
+- The poller also searches the `environ` and `cmdline` of every process on the host, and the run directory, for the key text, every 0.15 s while the session runs.
+- At launch the spy copies the run directory (the shadow home, temp files) and searches it, the fake `HOME` and the launch directory for the key; afterwards the whole scratch tree is searched. The only file allowed to hold the key is kenari's own credential store (`kenari/config/credentials`); it is listed on purpose, to show the search finds a key when there is one.
+- The gateway record is the fake gateway's, which masks credentials as `kn-****` and answers 401 to a request without a `kn-` key, so `status 200` with a masked credential header is the real key arriving, and `x-kenari-client x1` is exactly one attribution header.
+
+Factory Droid **0.236.0** (the binary `LATEST` served on 2026-10-08, sha256 `059d002a7c0109135bab60308435795039e76f82e3eacf740807c6f64065a145` matching its `.sha256`, into `$P/inst/droid`). **kenari warns that 0.236.0 is outside the tested range (`>=0.235.0, <0.236.0`) and continues**; the range was not changed (the orchestrator decides). The wire smoked is OpenAI Chat (`glm-5-2`); the Messages and Responses routes of Droid were not run here. The credential is the stand-in in the launch variable, the `--settings` file in the run dir names the variable.
+
+`kenari run` with one fake gateway, a fresh `HOME` and `KENARI_HOME` per run (output of `r90-smoke-b.sh droid`, paths shortened):
+
+```text
+## droid: version
+0.236.0
+## command: kenari run droid --model glm-5-2 -- exec say hi
+exit=0
+## harness output (tail)
+warning: Factory Droid 0.236.0 is outside the tested range (>=0.235.0, <0.236.0); continuing
+pong
+## gateway record (the credential is masked by the gateway; status 200 means it accepted the real key)
+GET /v1/models status 200
+POST /v1/chat/completions status 200 | x-kenari-client x1 ['kenari/0.1.0 droid/0.236.0'] | credential headers [('authorization', 'kn-****')] | {"model": "glm-5-2", "max_tokens": 32000, "temperature": 1}
+## spied process 3862822: exe=$P/inst/droid/bin/droid cwd=$T/work
+   argv (preexec): /bin/sh $T/spy/droid --settings $T/kenari/run/<pid>-<id>/settings.json exec say hi 
+$T/r90/3862822/environ.preexec: 56 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: [('KENARI_KEY_E9B3EDAD5AFE0BDB', 'kenari-router-****')]
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME', 'KENARI_KEY_E9B3EDAD5AFE0BDB']
+  proxy variables: none
+$T/r90/3862822/environ.live: 56 variables
+  values containing the Kenari key itself: none
+  values shaped like a kn- key: none
+  names containing the key: none
+  stand-in carriers: [('KENARI_KEY_E9B3EDAD5AFE0BDB', 'kenari-router-****')]
+  KENARI_API_KEY present: False
+  other KENARI_* names: ['KENARI_ALLOW_HTTP', 'KENARI_BASE_URL', 'KENARI_CREDENTIAL_STORE', 'KENARI_HOME', 'KENARI_KEY_E9B3EDAD5AFE0BDB']
+  proxy variables: none
+   files under run dir at launch: 2
+     kenari/run/<pid>-<id>.lock
+     kenari/run/<pid>-<id>/settings.json
+   files of the run dir holding a stand-in: 
+   files holding the key (run dir, HOME, launch dir) at launch: 0
+   key in the argv: 0
+## poller: processes on the host whose environ or cmdline held the key: 0
+## poller: run-dir files holding the key while the session ran: 0
+## after the run: every file under the scratch tree holding the key (only kenari's own credential store is expected; it proves the grep finds a key)
+     kenari/config/credentials
+   (end of list)
+## after the run: files under the scratch tree holding the stand-in (inert after exit): 
+## run dir left behind: 0
+## scratch: $T
+```

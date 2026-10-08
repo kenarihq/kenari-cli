@@ -6,7 +6,7 @@
 #   B. control, no kenari: the key exported directly (KENARI_API_KEY) is in the body.
 # kenari-fakegw redacts key-shaped text (kn-...) in recorded bodies as kn-****, so a kn- key in
 # the body shows as that mask; the stand-in (kenari-router-...) is not key-shaped and shows whole.
-#   P, REPO as in r90-smoke.sh;  FAKEGW, FAKEGW2 = two copies of kenari-fakegw under unique names
+#   P, REPO as in r90-smoke-a.sh;  FAKEGW, FAKEGW2 = two copies of kenari-fakegw under unique names
 set -u
 : "${P:?}" "${REPO:?}" "${FAKEGW:?}" "${FAKEGW2:?}"
 export TMPDIR=${TMPDIR:-$P/tmp}

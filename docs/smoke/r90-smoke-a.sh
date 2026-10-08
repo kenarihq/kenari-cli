@@ -8,7 +8,7 @@
 #   REPO=<checkout built with: cargo build -p kenari -p kenari-fakegw>
 #   FAKEGW=<copy of target/debug/kenari-fakegw under a unique name>
 #   AMBIENT=1 also exports KENARI_API_KEY=<the key> in kenari's own environment (the child must still not get it)
-#   usage: r90-smoke.sh opencode|kilo|crush|pi|kimi|vibe [model]
+#   usage: r90-smoke-a.sh opencode|kilo|crush|pi|kimi|vibe [model]
 set -u
 : "${P:?}" "${REPO:?}" "${FAKEGW:?}"
 H=$1; MODEL=${2:-glm-5-2}
