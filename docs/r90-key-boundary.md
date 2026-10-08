@@ -136,3 +136,16 @@ Reports: `.review90/fable.md`, `.review90/astra.md` (in the integrate worktree, 
 - **R98.** `strip_placeholders` removes every `{{kenari:...}}` (and an opening with no end) from copied text, repeating until none is left. Codex's native catalog, Qwen's providers (user and project), Claude's `ANTHROPIC_CUSTOM_HEADERS` lines and Grok's `GROK_CONFIG` use it and say which source had one. Qwen drops an entry of theirs that is one of ours through the router placeholder before cleaning the rest. A registry test plants each placeholder in every source of inherited text of every harness.
 - **R91.** DESIGN §8 and this spec are narrowed as the table says, with the keychain recommendation; a registry test pins that no module's plan names a directory of kenari on any platform.
 - **R100.** Pi's note is corrected (above), Droid's tested range is `>=0.235.0, <0.237.0`.
+
+## Verification round (Astra, r90/fix-harn)
+
+Report: `/root/wt/r90v/.review90v/verify.astra.md`. Fixed: Fable F1 to F6 and F8, Astra F2, F3, F5, F7; R93, R97 to R100. Five gaps remain:
+
+| # | Decision |
+|---|---|
+| R101 | **A mirror never links anything that resolves into a protected directory (R91 gap).** Before linking an entry, the shadow builder resolves its target; an entry whose resolved target is inside, or contains, a protected directory is not linked (a parent that contains one becomes a real directory down to the hole, as for the named case). Tests: a sibling alias to `kenari/`, an alias to an ancestor of it, a chain of links, a relative link. |
+| R102 | **The authored-content scan covers object keys and every edit field (R92 gap).** The scan walks keys as well as values in every JSON, TOML and YAML value a plan writes, and every field an edit introduces; the merge-source exception for the user's own file stays. Test: the key planted in a non-default Hermes model id from the catalog is refused before any runtime file exists. |
+| R103 | **The account guard checks the effective upstream path (R96 gap).** The check runs on the path the router will actually request (base path plus request path, normalised), after any rewrite, for every mode. Tests with a Codex-like `/v1` base and `/usage`, `/usage/daily`, `/usage/log` carrying a Kenari model: local 403, nothing forwarded. The `/api/v1/*` and `/api/tags` exemption is narrowed to the exact probe paths Hermes sends (from the smokes), each listed. |
+| R104 | **Body accounting follows the body (R95 gap).** The reservation moves with the body into blocking planning and is released only when that work drops the body. Test: block planning, cancel the client, the bytes stay charged until planning ends. |
+| R105 | **The router supports an `https://` proxy (R94 gap).** TLS to the proxy (verified against the system roots, or the proxy CA the core client honours), CONNECT inside it, then TLS to the gateway inside the tunnel. Test with a TLS proxy endpoint and a test CA. |
+| R106 | **Coverage.** An OPTIONS request without authentication is refused in every authenticated mode; a pipelined keep-alive sequence mixing a valid and an invalid authenticator gets the key on the valid one only. |
