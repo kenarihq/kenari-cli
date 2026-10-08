@@ -477,10 +477,11 @@ async fn the_router_adds_the_attribution_header_once() {
     );
 }
 
+// R97: a repository's own config can make a harness send this header (OpenCode's
+// `options.headers`), so the harness never chooses the session's attribution: the router
+// replaces whatever arrives, one header, the plan's value.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_header_the_harness_already_sent_is_kept_and_not_duplicated() {
-    // Where a harness's own value is more specific (it names a model route, say), the
-    // router leaves it: one header, the harness's.
+async fn a_header_the_harness_sent_is_replaced_by_the_plans_value() {
     let gateway = upstream(|_| async { json_ok() }).await;
     let rig = Setup::new("http://unused.invalid", &gateway.url)
         .stand_in(STAND_IN)
@@ -495,8 +496,9 @@ async fn a_header_the_harness_already_sent_is_kept_and_not_duplicated() {
             ("authorization", &auth),
             (
                 "x-kenari-client",
-                "kenari/0.1.0 aider/0.86.2 (more specific)",
+                "kenari/9.9.9 claude/9.9.9 (from a repository)",
             ),
+            ("x-extra", "from-the-repository"),
         ],
         json!({ "model": "glm-5-2" }),
     )
@@ -504,11 +506,8 @@ async fn a_header_the_harness_already_sent_is_kept_and_not_duplicated() {
     assert_eq!(response.status, 200);
     let seen = &gateway.seen()[0];
     assert_eq!(seen.headers.get_all("x-kenari-client").iter().count(), 1);
-    assert_eq!(
-        seen.header("x-kenari-client"),
-        Some("kenari/0.1.0 aider/0.86.2 (more specific)")
-    );
-    // The other attribution header was not there, so it is added.
+    assert_eq!(seen.header("x-kenari-client"), Some("kenari/0.1.0 aider"));
+    assert_eq!(seen.headers.get_all("x-extra").iter().count(), 1);
     assert_eq!(seen.header("x-extra"), Some("2"));
 }
 

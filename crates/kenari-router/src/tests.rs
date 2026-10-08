@@ -71,7 +71,7 @@ async fn r40_an_idle_upstream_connection_is_closed_after_the_idle_timeout() {
         let _ = closed_tx.send(eof);
     });
 
-    let client = build_client_with(Duration::from_millis(100));
+    let client = build_client_with(Duration::from_millis(100), UpstreamProxy::none());
     let request = Request::get(format!("http://{addr}/"))
         .body(Full::new(Bytes::new()))
         .unwrap();
