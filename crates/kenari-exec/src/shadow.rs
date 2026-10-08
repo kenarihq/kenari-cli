@@ -433,7 +433,7 @@ impl Shadow {
         if session == merge.base {
             return None;
         }
-        if let Some(message) = broken_by_the_session(merge, &text, &session) {
+        if let Some(message) = broken_by_the_session(merge, &text) {
             return Some(Outcome::Failed(message));
         }
         // From here to the rename nobody else may change the file (R75). The stamp is
@@ -510,13 +510,15 @@ fn unparsed_statements(format: Format, text: &str) -> Vec<String> {
     }
 }
 
-/// R83: the session's dotenv version has a statement python-dotenv cannot read that the
-/// document kenari wrote did not have byte for byte, and a variable of that document is
-/// missing from what is left readable. A statement that stopped parsing (`WORK_KEY="open`)
-/// makes its variable look deleted, and a write-back that took that for a deletion would
-/// remove a saved credential from the real file because of a typo. Nothing is written; the
-/// message names the variables, never a value, and the caller keeps the session's file.
-fn broken_by_the_session(merge: &MergeBack, session_text: &str, session: &Value) -> Option<String> {
+/// R83 and R87: the session's dotenv version has a statement python-dotenv cannot read that
+/// the document kenari wrote did not have byte for byte. Which variables still parse does
+/// not matter: a statement that stopped parsing (`WORK_KEY="open`) can make its variable
+/// look deleted, or expose an older binding of a duplicate (`WORK_KEY=older` then
+/// `WORK_KEY="open` reads as `older`), and a write-back that took either for the session's
+/// intent would damage a saved credential in the real file because of a typo. Nothing is
+/// written; the message counts statements, never names a value, and the caller keeps the
+/// session's file.
+fn broken_by_the_session(merge: &MergeBack, session_text: &str) -> Option<String> {
     if merge.format != Format::DotEnv {
         return None;
     }
@@ -536,20 +538,8 @@ fn broken_by_the_session(merge: &MergeBack, session_text: &str, session: &Value)
     if new_unreadable == 0 {
         return None;
     }
-    let (Value::Object(base), Value::Object(now)) = (&merge.base, session) else {
-        return None;
-    };
-    let missing: Vec<&str> = base
-        .keys()
-        .filter(|key| !now.contains_key(*key))
-        .map(String::as_str)
-        .collect();
-    if missing.is_empty() {
-        return None;
-    }
     Some(format!(
-        "the session's version has {new_unreadable} statement(s) that cannot be read as KEY=value and no longer defines {}. kenari does not delete a saved variable on that evidence, so the real file is untouched; the session's version is kept, fix it there",
-        missing.join(", ")
+        "the session's version has {new_unreadable} statement(s) that cannot be read as KEY=value that the file did not have before. kenari does not save a file it cannot read whole, so the real file is untouched; the session's version is kept, fix it there"
     ))
 }
 

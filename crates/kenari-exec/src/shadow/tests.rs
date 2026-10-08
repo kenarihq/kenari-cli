@@ -1836,34 +1836,67 @@ fn a_valid_assignment_the_session_breaks_is_not_deleted_from_the_real_file() {
     );
 }
 
+/// R87 (F3): the broken statement is the winning one of a duplicate, so the older binding
+/// still parses and no key is missing. The write-back would still have replaced the real
+/// file's current value with the older one, so any new unreadable statement is recovery.
 #[cfg(unix)]
 #[test]
-fn a_new_unreadable_statement_alone_changes_nothing_but_does_not_stop_other_changes() {
+fn a_broken_duplicate_assignment_never_writes_back_even_though_every_key_still_parses() {
     let f = fixture();
-    fs::write(
-        f.real.join(".env"),
-        "MISTRAL_API_KEY=m\nKENARI_API_KEY=kn-old\n",
-    )
-    .unwrap();
+    let real_text = "WORK_KEY=older\nWORK_KEY=current\nMISTRAL_API_KEY=m\nVIBE_ACTIVE_MODEL=devstral-2\n";
+    fs::write(f.real.join(".env"), real_text).unwrap();
+    let shadow = build(
+        &f,
+        vec![without(".env", Format::DotEnv, &["/VIBE_ACTIVE_MODEL"])],
+    );
+    let session = "WORK_KEY=older\nWORK_KEY=\"unterminated\nMISTRAL_API_KEY=m\n";
+    fs::write(f.root.join(".env"), session).unwrap();
+    let outcome = write_back(&f, &shadow);
+    let [Writeback::Failed {
+        recovery: Recovery::Copied(saved),
+        message,
+        ..
+    }] = outcome.as_slice()
+    else {
+        panic!("expected one failure with a recovery copy: {outcome:?}");
+    };
+    assert!(message.contains("cannot be read"), "{message}");
+    assert!(!message.contains("unterminated"), "{message}");
+    assert!(!message.contains("current"), "{message}");
+    assert_eq!(
+        read(&f.real.join(".env")),
+        real_text,
+        "the real file is untouched"
+    );
+    assert_eq!(read(saved), session);
+}
+
+/// R87: an addition next to a new broken line is not saved either (R83 saved it, as long
+/// as no key went missing).
+#[cfg(unix)]
+#[test]
+fn a_new_unreadable_statement_sends_the_whole_session_file_to_recovery_even_with_an_addition() {
+    let f = fixture();
+    let real_text = "MISTRAL_API_KEY=m\nKENARI_API_KEY=kn-old\n";
+    fs::write(f.real.join(".env"), real_text).unwrap();
     let shadow = build(
         &f,
         vec![without(".env", Format::DotEnv, &["/KENARI_API_KEY"])],
     );
-    // An addition and a broken new line, and no removal: the addition is saved.
-    fs::write(
-        f.root.join(".env"),
-        "MISTRAL_API_KEY=m\nOPENAI_API_KEY=sk-new\nBROKEN=\"open\n",
-    )
-    .unwrap();
+    let session = "MISTRAL_API_KEY=m\nOPENAI_API_KEY=sk-new\nBROKEN=\"open\n";
+    fs::write(f.root.join(".env"), session).unwrap();
     let outcome = write_back(&f, &shadow);
-    assert!(
-        matches!(outcome.as_slice(), [Writeback::Restored { .. }]),
-        "{outcome:?}"
-    );
-    let doc = kenari_edit::dotenv::values(&read(&f.real.join(".env")));
-    assert_eq!(doc["OPENAI_API_KEY"], "sk-new");
-    assert_eq!(doc["KENARI_API_KEY"], "kn-old");
-    assert_eq!(doc["MISTRAL_API_KEY"], "m");
+    let [Writeback::Failed {
+        recovery: Recovery::Copied(saved),
+        message,
+        ..
+    }] = outcome.as_slice()
+    else {
+        panic!("expected one failure with a recovery copy: {outcome:?}");
+    };
+    assert!(message.contains("cannot be read"), "{message}");
+    assert_eq!(read(&f.real.join(".env")), real_text);
+    assert_eq!(read(saved), session);
 }
 
 #[cfg(unix)]
