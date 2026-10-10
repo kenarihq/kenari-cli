@@ -228,38 +228,47 @@ pub(super) fn masked(text: &str) -> String {
     out
 }
 
-/// The store of the keys held for restore.
+/// The store of the keys held for restore. Opened on first use: most setups hold none, and
+/// opening the OS keychain is not free.
 pub struct Held {
-    secrets: Option<ChildSecrets>,
+    paths: Option<Paths>,
+    store: HeldStore,
+    secrets: std::cell::OnceCell<ChildSecrets>,
 }
 
 impl Held {
     pub fn open(paths: &Paths, store: HeldStore) -> Held {
         Held {
-            secrets: Some(match store {
-                HeldStore::File => ChildSecrets::file_only(paths),
-                HeldStore::Credentials => ChildSecrets::open(&RealEnv, paths),
-            }),
+            paths: Some(paths.clone()),
+            store,
+            secrets: std::cell::OnceCell::new(),
         }
     }
 
     /// A store that holds nothing, for a look that never restores.
     pub fn none() -> Held {
-        Held { secrets: None }
+        Held {
+            paths: None,
+            store: HeldStore::File,
+            secrets: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn secrets(&self) -> Option<&ChildSecrets> {
+        let paths = self.paths.as_ref()?;
+        Some(self.secrets.get_or_init(|| match self.store {
+            HeldStore::File => ChildSecrets::file_only(paths),
+            HeldStore::Credentials => ChildSecrets::open(&RealEnv, paths),
+        }))
     }
 
     pub fn get(&self, id: &str) -> Option<String> {
-        let (key, _) = self
-            .secrets
-            .as_ref()?
-            .get(&store_name(id), None)
-            .ok()
-            .flatten()?;
+        let (key, _) = self.secrets()?.get(&store_name(id), None).ok().flatten()?;
         Some(key.expose().to_string())
     }
 
     pub(super) fn hold(&self, found: &Found) -> Result<()> {
-        let Some(secrets) = &self.secrets else {
+        let Some(secrets) = self.secrets() else {
             return Ok(());
         };
         let key = ApiKey::parse(&found.key).map_err(|_| {
@@ -271,7 +280,7 @@ impl Held {
     }
 
     pub fn release(&self, id: &str) -> Result<()> {
-        match &self.secrets {
+        match self.secrets() {
             Some(secrets) => secrets.delete(&store_name(id)).map(|_| ()),
             None => Ok(()),
         }
