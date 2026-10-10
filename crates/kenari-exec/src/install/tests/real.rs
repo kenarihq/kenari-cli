@@ -30,6 +30,7 @@ fn jsonc(path: &Path, edits: Vec<Edit>) -> Op {
         format: Format::Jsonc,
         edits,
         create_if_missing: true,
+        volatile: Vec::new(),
     }
 }
 
@@ -265,6 +266,7 @@ fn a_toml_config_is_edited_in_place_and_restored_byte_for_byte() {
             },
         ],
         create_if_missing: true,
+        volatile: Vec::new(),
     };
     install_real(&f, "codex", &plan(vec![op]), &opts()).unwrap();
     let text = read(&target);
@@ -293,6 +295,7 @@ fn an_error_from_a_file_with_a_key_in_it_never_echoes_the_key() {
             value: json!(1),
         }],
         create_if_missing: false,
+        volatile: Vec::new(),
     };
     let err = install_real(&f, "codex", &plan(vec![op]), &opts())
         .unwrap_err()
@@ -1691,4 +1694,125 @@ fn syncing_under_a_new_key_keeps_the_users_before_image_that_held_the_old_one() 
         original,
         "the value the user had held the old key, not the new one"
     );
+}
+
+// ---- volatile keys: the app rewrites them in normal use (M4-1) ----
+
+const STAMPED: &str = "{\n  \"theme\": \"dark\",\n  \"provider\": {\n    \"kenari\": {\n      \"note\": \"mine\",\n      \"updatedAt\": \"u0\"\n    }\n  }\n}\n";
+
+fn stamped_plan(target: &Path, volatile: &[&str]) -> InstallPlan {
+    plan(vec![Op::Patch {
+        path: target.to_path_buf(),
+        format: Format::Jsonc,
+        edits: vec![
+            Edit::Merge {
+                pointer: "/provider/kenari".into(),
+                value: json!({"name": "Kenari", "updatedAt": "t0"}),
+            },
+            Edit::Set {
+                pointer: "/provider/other".into(),
+                value: json!({"model": "m", "updatedAt": "t0"}),
+            },
+        ],
+        create_if_missing: true,
+        volatile: volatile.iter().map(|s| s.to_string()).collect(),
+    }])
+}
+
+const BOTH: [&str; 2] = ["/provider/kenari/updatedAt", "/provider/other/updatedAt"];
+
+fn restamp(target: &Path, to: &str) {
+    let text = read(target);
+    let re = |s: &str| {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(i) = rest.find("\"updatedAt\": \"") {
+            let (head, tail) = rest.split_at(i + "\"updatedAt\": \"".len());
+            out.push_str(head);
+            let end = tail.find('"').unwrap();
+            out.push_str(to);
+            rest = &tail[end..];
+        }
+        out.push_str(rest);
+        out
+    };
+    fs::write(target, re(&text)).unwrap();
+}
+
+#[test]
+fn a_key_the_app_rewrites_does_not_stop_sync_or_remove() {
+    let f = fx();
+    let target = f.write("settings.jsonc", STAMPED);
+    let p = stamped_plan(&target, &BOTH);
+    install_real(&f, "cline", &p, &opts()).unwrap();
+    restamp(&target, "2026-10-10T10:52:52Z");
+    // sync writes the key it owns again, with the rest of its keys.
+    let again = install::sync("cline", &p, KEY, &f.paths, &opts()).unwrap();
+    assert!(again.changed());
+    assert_eq!(
+        parse(&read(&target))["provider"]["kenari"]["updatedAt"],
+        "t0"
+    );
+    assert_eq!(
+        parse(&read(&target))["provider"]["other"]["updatedAt"],
+        "t0"
+    );
+    restamp(&target, "2026-10-11T00:00:00Z");
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(
+        read(&target),
+        STAMPED,
+        "byte for byte, the user's own stamp too"
+    );
+    assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
+}
+
+#[test]
+fn without_the_mark_the_same_restamp_stops_and_a_real_edit_next_to_it_always_does() {
+    let f = fx();
+    let target = f.write("settings.jsonc", STAMPED);
+    let unmarked = stamped_plan(&target, &[]);
+    install_real(&f, "cline", &unmarked, &opts()).unwrap();
+    restamp(&target, "2026-10-10T10:52:52Z");
+    let err = install::remove("cline", &f.paths, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("updatedAt"), "{err}");
+    // Marked, a restamp plus a real edit still stops, naming only the real edit.
+    install::remove(
+        "cline",
+        &f.paths,
+        &InstallOpts {
+            force: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    let marked = stamped_plan(&target, &BOTH);
+    install_real(&f, "cline", &marked, &opts()).unwrap();
+    restamp(&target, "2026-10-10T10:52:52Z");
+    fs::write(&target, read(&target).replace("\"Kenari\"", "\"Mine now\"")).unwrap();
+    let before = read(&target);
+    let err = install::sync("cline", &marked, KEY, &f.paths, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("/provider/kenari/name") && err.contains("Mine now"),
+        "{err}"
+    );
+    assert!(!err.contains("updatedAt"), "{err}");
+    assert_eq!(read(&target), before, "nothing was written");
+}
+
+#[test]
+fn a_volatile_pointer_that_is_empty_or_not_a_pointer_is_a_bug_in_the_module() {
+    let f = fx();
+    let target = f.write("settings.jsonc", STAMPED);
+    for bad in ["", "no-slash", "/a/~2"] {
+        let err = install_real(&f, "cline", &stamped_plan(&target, &[bad]), &opts())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bug in the harness module"), "{bad:?}: {err}");
+    }
+    assert_eq!(read(&target), STAMPED);
 }

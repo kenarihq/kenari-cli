@@ -43,6 +43,9 @@
 //!
 //! Not done: a `provider.kenari` in `opencode.json` or `opencode.jsonc` loads after
 //! `kilo.jsonc` and would win over it. Only the one file Kilo writes is patched.
+//!
+//! Volatile keys (M4-1): none. A plain `kilo run` adds keys of its own outside `provider.kenari` (`permission.bash`,
+//! docs/smoke/kilo-persistent.md), which are not kenari's; nothing inside `provider.kenari` was seen rewritten.
 
 use std::path::PathBuf;
 
@@ -201,6 +204,7 @@ pub(crate) fn install(cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
         format: Format::Jsonc,
         edits,
         create_if_missing: true,
+        volatile: Vec::new(),
     });
 
     match cx.placement {
@@ -214,6 +218,7 @@ pub(crate) fn install(cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
                     value: json!({ "type": "api", "key": KEY_PLACEHOLDER }),
                 }],
                 create_if_missing: true,
+                volatile: Vec::new(),
             });
             plan.secret_copies.push(SecretCopy {
                 path: auth,

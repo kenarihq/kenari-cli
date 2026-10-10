@@ -253,9 +253,21 @@ pub fn revert(format: Format, text: &str, applied: &Applied) -> Result<String, E
 }
 
 pub fn drifted(format: Format, text: &str, applied: &Applied) -> Result<Vec<Drift>, EditError> {
+    drifted_with(format, text, applied, &[])
+}
+
+/// [`drifted`], leaving out the `volatile` keys (JSON pointers): ones the app rewrites in
+/// normal use, so a change to one, or to anything inside one, is not the person's edit
+/// (M4-1). Everything else inside kenari's keys is compared as before.
+pub fn drifted_with(
+    format: Format,
+    text: &str,
+    applied: &Applied,
+    volatile: &[String],
+) -> Result<Vec<Drift>, EditError> {
     match format {
-        Format::Json | Format::Jsonc => jsonc::drifted(format, text, applied),
-        Format::Toml => toml::drifted(text, applied),
+        Format::Json | Format::Jsonc => jsonc::drifted(format, text, applied, volatile),
+        Format::Toml => toml::drifted(text, applied, volatile),
         Format::Yaml | Format::DotEnv => Err(EditError::Unsupported { format }),
     }
 }

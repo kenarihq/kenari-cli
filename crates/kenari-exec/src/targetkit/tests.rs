@@ -30,6 +30,7 @@ fn plan(home: &Path, with_key: bool) -> InstallPlan {
                     value: provider,
                 }],
                 create_if_missing: true,
+                volatile: Vec::new(),
             },
             Op::WriteOwnedFile {
                 path: home.join(".config/app/kenari-models.json"),

@@ -69,6 +69,10 @@
 //! inline completions (BYOK does not cover them), Copilot Business's organization policy
 //! ("Bring Your Own Language Model Key in VS Code" must be on; the guide says so), and
 //! `chat.utilityModel`, which a signed-out BYOK session needs for titles and commit messages.
+//!
+//! Volatile keys (M4-1): none. The group is an element of an array, which a volatile pointer cannot name; VS Code
+//! writes into it only when the person pastes the key (an `apiKey` reference), which is an edit of kenari's entry
+//! that `sync` reports, not a routine rewrite (docs/smoke/copilot-vscode.md).
 
 use std::path::{Path, PathBuf};
 
@@ -247,6 +251,7 @@ impl Harness for Copilot {
                         value: group.clone(),
                     }],
                     create_if_missing: true,
+                    volatile: Vec::new(),
                 });
                 if literal {
                     plan.secret_copies.push(SecretCopy {

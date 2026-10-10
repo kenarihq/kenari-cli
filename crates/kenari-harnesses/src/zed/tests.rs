@@ -179,6 +179,7 @@ fn the_settings_get_one_merge_per_provider_and_the_urls_are_the_ones_zed_complet
         format,
         edits,
         create_if_missing,
+        ..
     }) = plan.ops.first()
     else {
         panic!("a patch first");

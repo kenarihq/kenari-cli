@@ -163,6 +163,10 @@ pub enum OpRecord {
         path: PathBuf,
         format: Format,
         applied: Applied,
+        /// Keys of `applied` the app rewrites in normal use (the plan's `volatile`): a
+        /// change to one is not drift (M4-1).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        volatile: Vec<String>,
         /// Hash of the file before kenari touched it (`None`: it did not exist).
         pre_sha256: Option<String>,
         /// Hash of the file right after kenari wrote it. Equal to the current hash means
@@ -406,6 +410,7 @@ mod tests {
                                 parent_raw: None,
                             }],
                         },
+                        volatile: vec!["/x/a".into()],
                         pre_sha256: None,
                         post_sha256: "cd".into(),
                         created: true,

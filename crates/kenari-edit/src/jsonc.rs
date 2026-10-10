@@ -50,8 +50,9 @@ pub(crate) fn drifted(
     format: Format,
     text: &str,
     applied: &Applied,
+    volatile: &[String],
 ) -> Result<Vec<Drift>, EditError> {
-    engine::drifted(&parse_value(format, text)?, applied)
+    engine::drifted(&parse_value(format, text)?, applied, volatile)
 }
 
 // ---- the backend --------------------------------------------------------------------

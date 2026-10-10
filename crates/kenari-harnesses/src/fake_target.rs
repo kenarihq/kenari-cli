@@ -223,6 +223,7 @@ impl Harness for Fake {
                         },
                     ],
                     create_if_missing: true,
+                    volatile: Vec::new(),
                 });
             }
             "fake-paste" => {

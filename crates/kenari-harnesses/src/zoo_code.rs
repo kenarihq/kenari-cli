@@ -38,6 +38,9 @@
 //! add the profile there or clear the setting. Zoo imports the profile into its secret
 //! storage, which kenari cannot clean: after `remove` the profile `Kenari` stays in Zoo with a
 //! key that has been revoked, and a notice says to delete it there.
+//!
+//! Volatile keys (M4-1): none. Zoo reads the import file and the one setting; it writes neither (the
+//! import file is kenari's own, and the setting is a single key of VS Code's `settings.json`).
 
 use std::path::{Path, PathBuf};
 
@@ -245,6 +248,7 @@ impl Harness for ZooCode {
                     value: json!(SETTING_VALUE),
                 }],
                 create_if_missing: true,
+                volatile: Vec::new(),
             });
         }
         plan.secret_copies.push(SecretCopy {

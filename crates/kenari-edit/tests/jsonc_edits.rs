@@ -1358,3 +1358,92 @@ fn merging_an_element_upsert_after_a_whole_array_record_does_not_report_drift() 
     assert_eq!(drifted(Format::Jsonc, &out2, &applied).unwrap(), vec![]);
     assert_eq!(revert(Format::Jsonc, &out2, &applied).unwrap(), text);
 }
+
+// ---- volatile keys (M4-1) -------------------------------------------------------------
+
+mod volatile {
+    use super::*;
+    use kenari_edit::drifted_with;
+
+    const THEIRS: &str = "{\n  \"p\": {\n    \"mine\": 1,\n    \"updatedAt\": \"u0\"\n  }\n}\n";
+
+    fn volatile() -> Vec<String> {
+        vec!["/p/updatedAt".to_string()]
+    }
+
+    #[test]
+    fn a_change_to_a_leaf_key_the_edit_replaced_is_not_drift_but_its_siblings_are() {
+        let (out, applied) = jc(
+            THEIRS,
+            &[merge("/p", json!({"updatedAt": "t0", "model": "m"}))],
+        );
+        let restamped = out.replace("\"t0\"", "\"t1\"");
+        assert_eq!(
+            drifted(Format::Jsonc, &restamped, &applied).unwrap().len(),
+            1
+        );
+        assert!(
+            drifted_with(Format::Jsonc, &restamped, &applied, &volatile())
+                .unwrap()
+                .is_empty()
+        );
+        // The key vanishing is the app's doing as much as rewriting it.
+        let gone = restamped.replace("\"updatedAt\": \"t1\"", "\"other\": 1");
+        assert!(drifted_with(Format::Jsonc, &gone, &applied, &volatile())
+            .unwrap()
+            .is_empty());
+        // A real edit next to it is still reported, and only that one.
+        let both = restamped.replace("\"m\"", "\"hand\"");
+        let d = drifted_with(Format::Jsonc, &both, &applied, &volatile()).unwrap();
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].pointer, "/p/model");
+    }
+
+    #[test]
+    fn a_volatile_key_inside_a_value_the_edit_created_is_left_out_of_that_values_comparison() {
+        let (out, applied) = jc(
+            "{\n  \"a\": 1\n}\n",
+            &[set("/p", json!({"model": "m", "updatedAt": "t0"}))],
+        );
+        let restamped = out.replace("\"t0\"", "\"t1\"");
+        assert_eq!(
+            drifted(Format::Jsonc, &restamped, &applied).unwrap().len(),
+            1
+        );
+        assert!(
+            drifted_with(Format::Jsonc, &restamped, &applied, &volatile())
+                .unwrap()
+                .is_empty()
+        );
+        let both = restamped.replace("\"m\"", "\"hand\"");
+        let d = drifted_with(Format::Jsonc, &both, &applied, &volatile()).unwrap();
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].pointer, "/p");
+        // The comparison shown is without the volatile key: the diff is only the real edit.
+        assert_eq!(d[0].written, json!({"model": "m"}));
+        assert_eq!(d[0].current, Some(json!({"model": "hand"})));
+    }
+
+    #[test]
+    fn a_volatile_object_covers_everything_inside_it() {
+        let (out, applied) = jc(
+            THEIRS,
+            &[merge("/p", json!({"stamp": {"at": "t0", "by": "x"}}))],
+        );
+        let changed = out.replace("\"t0\"", "\"t1\"").replace("\"x\"", "\"y\"");
+        let ptr = vec!["/p/stamp".to_string()];
+        assert!(!drifted(Format::Jsonc, &changed, &applied)
+            .unwrap()
+            .is_empty());
+        assert!(drifted_with(Format::Jsonc, &changed, &applied, &ptr)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn revert_puts_the_users_value_back_whatever_the_app_wrote_into_a_volatile_key() {
+        let (out, applied) = jc(THEIRS, &[merge("/p", json!({"updatedAt": "t0"}))]);
+        let restamped = out.replace("\"t0\"", "\"t1\"");
+        assert_eq!(revert(Format::Jsonc, &restamped, &applied).unwrap(), THEIRS);
+    }
+}

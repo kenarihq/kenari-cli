@@ -60,9 +60,13 @@ IDENTICAL: sha256 of each of the 3 files that existed before
 key-shaped strings left in HOME or kenari's directories (credentials aside): none
 ```
 
-Nothing is lost (`--force` restores the user's `updatedAt`, `apiKey`, `lastUsedProvider` exactly) but it is one extra step after Cline has run. A
-`volatile` list on `Op::Patch` that drift ignores would remove it; that is a platform change (every `Op::Patch` constructor), so it is reported, not made here.
+Nothing is lost (`--force` restores the user's `updatedAt`, `apiKey`, `lastUsedProvider` exactly) but it was one extra step after Cline has run.
 A second `setup` then `remove` with no Cline run between them is byte-identical without `--force` (`IDENTICAL: 16 files` in the script's last step).
+
+**Resolved on `m4/integrate` (M4-1).** `Op::Patch` has a `volatile` list and the plan marks `/providers/kenari/updatedAt`: a change to it is not drift, `sync`
+writes the epoch again and `remove` gives back the person's own stamp, neither stops, and any other change inside kenari's keys still does (tests
+`cline_restamping_updated_at_does_not_stop_sync_or_remove_and_remove_restores_the_home`, `a_restamp_next_to_a_real_edit_still_stops_and_names_only_the_real_edit`,
+and through the binary `cline_vscode_sync_and_remove_go_through_when_cline_restamped_the_entry`). The transcript above is the behaviour before M4-1.
 
 ## Not verified
 

@@ -53,6 +53,9 @@
 //! Anthropic models' `mode` (extended thinking) and `extra_beta_headers` are left at Zed's
 //! defaults. `reasoning_effort` is set only for a model that says it reasons and has a level
 //! Zed knows, preferring the catalog's own default.
+//!
+//! Volatile keys (M4-1): none known. Zed was not run (docs/smoke/zed.md), so this is read from its source, which
+//! saves `settings.json` only when the person changes a setting in the UI.
 
 use std::path::{Path, PathBuf};
 
@@ -231,6 +234,7 @@ impl Harness for Zed {
                 format: Format::Jsonc,
                 edits,
                 create_if_missing: true,
+                volatile: Vec::new(),
             });
             let places = ids.join(" and ");
             let into = format!("Zed > Settings > AI > LLM Providers > {places} > API key");

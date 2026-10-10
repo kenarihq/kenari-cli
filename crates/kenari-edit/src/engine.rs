@@ -595,7 +595,15 @@ struct Owner {
     expected: Value,
 }
 
-pub(crate) fn drifted(doc: &Value, applied: &Applied) -> Result<Vec<Drift>, EditError> {
+pub(crate) fn drifted(
+    doc: &Value,
+    applied: &Applied,
+    volatile: &[String],
+) -> Result<Vec<Drift>, EditError> {
+    let volatile: Vec<Vec<String>> = volatile
+        .iter()
+        .map(|p| pointer::parse(p))
+        .collect::<Result<_, _>>()?;
     // Replay the changes in order: a later edit to a key replaces the earlier claim on
     // it, and an edit inside a value kenari wrote is part of that value. Created parents
     // make no claim.
@@ -623,14 +631,34 @@ pub(crate) fn drifted(doc: &Value, applied: &Applied) -> Result<Vec<Drift>, Edit
     }
 
     let mut out = Vec::new();
-    for o in owners {
-        let current = match &o.element {
+    for mut o in owners {
+        // A volatile key (M4-1) is the app's to rewrite: an owner that is one, or lies
+        // inside one, makes no claim, and one that encloses one is compared without it.
+        // Pointers never step into an array, so an upserted element has none.
+        let mut hidden: Vec<&[String]> = Vec::new();
+        if o.element.is_none() {
+            if volatile.iter().any(|v| o.segs.starts_with(v)) {
+                continue;
+            }
+            hidden = volatile
+                .iter()
+                .filter(|v| v.len() > o.segs.len() && v.starts_with(&o.segs))
+                .map(|v| &v[o.segs.len()..])
+                .collect();
+        }
+        let mut current = match &o.element {
             None => lookup(doc, &o.segs).cloned(),
             Some(el) => match lookup(doc, &o.segs) {
                 Some(Value::Array(items)) => element_index(items, el).map(|i| items[i].clone()),
                 _ => None,
             },
         };
+        for rel in hidden {
+            remove_at(&mut o.expected, rel);
+            if let Some(current) = current.as_mut() {
+                remove_at(current, rel);
+            }
+        }
         if current.as_ref() != Some(&o.expected) {
             let at = pointer::from_segments(&o.segs);
             let pointer = match &o.element {
@@ -645,6 +673,26 @@ pub(crate) fn drifted(doc: &Value, applied: &Applied) -> Result<Vec<Drift>, Edit
         }
     }
     Ok(out)
+}
+
+/// Take the key at `rel` out of `v`, when every step down to it is an object.
+fn remove_at(v: &mut Value, rel: &[String]) {
+    let Some((last, parent)) = rel.split_last() else {
+        return;
+    };
+    let mut cur = v;
+    for seg in parent {
+        match cur {
+            Value::Object(map) => match map.get_mut(seg) {
+                Some(next) => cur = next,
+                None => return,
+            },
+            _ => return,
+        }
+    }
+    if let Value::Object(map) = cur {
+        map.remove(last);
+    }
 }
 
 /// A change at `segs` (an upserted element when `el` is set) replaces an earlier claim

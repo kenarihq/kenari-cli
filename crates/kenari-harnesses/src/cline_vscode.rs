@@ -34,6 +34,11 @@
 //! theirs that kenari has no opinion on stays (`timeout`), and the key, the model, the limits
 //! and the capabilities are replaced and given back on `remove`. `updatedAt` is the epoch:
 //! Cline only displays it, and a clock value would make every `sync` rewrite the file.
+//! `updatedAt` is also the one volatile key (M4-1): the CLI saves the entry on every run and the
+//! extension whenever the provider or model is changed, each time setting `updatedAt` to the clock
+//! (docs/smoke/cline-vscode.md), so the plan marks `/providers/kenari/updatedAt` and a change to it
+//! is not drift: `sync` writes the epoch again, `remove` gives back the person's own stamp. Nothing
+//! else in the entry is rewritten by a run (the smoke compared the file byte for byte but the stamp).
 //! The entry carries no `X-Kenari-Client` header (M4-5): the child key's label already names the tool
 //! and host, and a version in the file would make every kenari upgrade rewrite it.
 //! When no model is chosen the entry names none, and Cline starts on its own default for the
@@ -227,6 +232,9 @@ impl Harness for ClineVsCode {
                 },
             ],
             create_if_missing: true,
+            // Cline saves the entry on every run and sets `updatedAt` to the clock
+            // (docs/smoke/cline-vscode.md): the key is the app's, not drift (M4-1).
+            volatile: vec![format!("/providers/{PROVIDER_ID}/updatedAt")],
         });
         plan.secret_copies.push(SecretCopy {
             path: file,

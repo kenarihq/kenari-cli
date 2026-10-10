@@ -280,6 +280,7 @@ mod inspect {
                     value: json!({"api_url": "https://kenari.id/v1"}),
                 }],
                 create_if_missing: true,
+                volatile: Vec::new(),
             },
             owned(&owned_file, "{\"models\":[]}\n"),
         ]);
@@ -382,6 +383,7 @@ fn remove_gives_back_the_mode_a_private_key_copy_took_away() {
             value: json!({"api_key": KEY_PLACEHOLDER}),
         }],
         create_if_missing: true,
+        volatile: Vec::new(),
     }]);
     p.secret_copies = vec![secret(&target)];
     install::install("app", &p, KEY, &f.paths, &key_opts()).unwrap();
@@ -411,6 +413,7 @@ fn a_mode_the_person_changed_after_kenari_wrote_the_file_is_theirs_and_stays() {
             value: json!({"api_key": KEY_PLACEHOLDER}),
         }],
         create_if_missing: true,
+        volatile: Vec::new(),
     }]);
     p.secret_copies = vec![secret(&target)];
     install::install("app", &p, KEY, &f.paths, &key_opts()).unwrap();

@@ -41,7 +41,10 @@ expression: shown
           }
         }
       ],
-      "create_if_missing": true
+      "create_if_missing": true,
+      "volatile": [
+        "/providers/kenari/updatedAt"
+      ]
     }
   ],
   "secret_copies": [

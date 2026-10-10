@@ -92,6 +92,7 @@ mod tests {
                 value,
             }],
             create_if_missing: true,
+            volatile: Vec::new(),
         }
     }
 

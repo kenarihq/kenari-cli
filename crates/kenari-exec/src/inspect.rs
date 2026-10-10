@@ -77,6 +77,7 @@ pub fn check_target(paths: &Paths, harness_id: &str) -> Result<Option<TargetChec
                 format,
                 applied,
                 post_sha256,
+                volatile,
                 ..
             } => {
                 let health = match store::read_optional_string(path) {
@@ -86,7 +87,7 @@ pub fn check_target(paths: &Paths, harness_id: &str) -> Result<Option<TargetChec
                     }
                     Ok(Some(text)) => {
                         match install::patch_drifts(
-                            &manifest, harness_id, path, *format, &text, applied,
+                            &manifest, harness_id, path, *format, &text, applied, volatile,
                         ) {
                             Ok(drifts) if drifts.is_empty() => FileHealth::EditedOutside,
                             Ok(drifts) => FileHealth::Drifted(drifts),

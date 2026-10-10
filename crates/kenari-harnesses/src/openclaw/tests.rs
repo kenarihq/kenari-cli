@@ -252,6 +252,7 @@ fn the_config_gets_one_include_and_the_provider_lives_in_a_file_of_its_own() {
         edits,
         format,
         create_if_missing,
+        ..
     }) = plan.ops.last()
     else {
         panic!("a patch last");

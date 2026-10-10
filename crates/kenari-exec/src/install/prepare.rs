@@ -351,7 +351,8 @@ pub(super) fn prepare_step(prep: &Prep<'_>, op: &Op) -> Result<Step> {
             format,
             edits,
             create_if_missing,
-        } => prepare_patch(prep, path, *format, edits, *create_if_missing),
+            volatile,
+        } => prepare_patch(prep, path, *format, edits, volatile, *create_if_missing),
         Op::Run {
             program,
             args,
@@ -448,8 +449,10 @@ fn prepare_patch(
     path: &Path,
     format: Format,
     edits: &[Edit],
+    volatile: &[String],
     create_if_missing: bool,
 ) -> Result<Step> {
+    check_volatile(path, volatile)?;
     let current_bytes = store::read_optional(path)?;
     let current = store::read_optional_string(path)?;
     if prep.enforce_ownership {
@@ -473,11 +476,12 @@ fn prepare_patch(
                 created,
                 pre_sha256,
                 format: recorded,
+                volatile: recorded_volatile,
                 ..
             }),
             Some(text),
         ) => {
-            let scan = scan_drifts(prep, *recorded, text, applied, path)?;
+            let scan = scan_drifts(prep, *recorded, text, applied, recorded_volatile, path)?;
             if !scan.drifts.is_empty() && !prep.force {
                 return Err(drift_error(path, applied, &scan.drifts));
             }
@@ -525,6 +529,7 @@ fn prepare_patch(
         format,
         // R2: what is recorded never holds the key.
         applied: placeholderize(&applied, prep.key),
+        volatile: volatile.to_vec(),
         pre_sha256,
         post_sha256,
         created,
@@ -542,6 +547,21 @@ fn prepare_patch(
         secret: prep.secret_paths.contains(path),
         record,
     }))
+}
+
+/// A volatile pointer is a key inside the file: an empty one would name the whole document
+/// and hide every drift, and one that does not parse could never match anything.
+fn check_volatile(path: &Path, volatile: &[String]) -> Result<()> {
+    for pointer in volatile {
+        let valid = !pointer.is_empty() && kenari_edit::pointer::parse(pointer).is_ok();
+        if !valid {
+            return Err(file_err(
+                path,
+                format!("lists {pointer:?} as a key the app rewrites, which is not a key of the file. This is a bug in the harness module"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What looking at a patched file against its record found.
@@ -565,11 +585,12 @@ pub(super) fn scan_drifts(
     format: Format,
     text: &str,
     applied: &Applied,
+    volatile: &[String],
     path: &Path,
 ) -> Result<Scan> {
     let drifted = |applied: &Applied| {
         prep.editor
-            .drifted(format, text, applied)
+            .drifted(format, text, applied, volatile)
             .map_err(|e| edit_err(path, e))
     };
     let mut found = drifted(applied)?;
@@ -774,7 +795,7 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
                 Ok(Cleanup::Keep { record: record.clone(), warning: format!("{message}; it is yours now") })
             }
         }
-        OpRecord::Patch { path, format, applied, pre_sha256, post_sha256, created, pre_mode, post_mode, dirs } => {
+        OpRecord::Patch { path, format, applied, volatile, pre_sha256, post_sha256, created, pre_mode, post_mode, dirs } => {
             let Some(current) = store::read_optional_string(path)? else {
                 return Ok(Cleanup::Forget { warning: Some(format!("{} was already gone", path.display())) });
             };
@@ -782,7 +803,7 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
             if prep.resuming && pre_sha256.as_deref() == Some(store::hash_bytes(current.as_bytes()).as_str()) {
                 return Ok(Cleanup::Forget { warning: None });
             }
-            let scan = scan_drifts(prep, *format, &current, applied, path)?;
+            let scan = scan_drifts(prep, *format, &current, applied, volatile, path)?;
             // The same, when the file was edited since (a key kenari does not own): what
             // is left of kenari's keys is the user's own values, or nothing.
             if prep.resuming && already_reverted(applied, &scan.drifts) {

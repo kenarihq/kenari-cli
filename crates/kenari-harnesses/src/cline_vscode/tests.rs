@@ -542,6 +542,68 @@ fn an_edit_inside_kenaris_keys_stops_sync_and_remove_with_a_diff_and_changes_not
     assert!(c.manifest().harnesses.contains_key(ID));
 }
 
+// M4-1: Cline re-stamps `providers.kenari.updatedAt` on every run (docs/smoke/cline-vscode.md).
+// That key is volatile: a change to it is not drift.
+const RESTAMPED: &str = "2026-10-10T10:52:52.658Z";
+
+fn restamp(c: &Canary, to: &str) {
+    let file = c.at(SETTINGS);
+    let mut doc = providers(c);
+    doc["providers"]["kenari"]["updatedAt"] = json!(to);
+    std::fs::write(&file, serde_json::to_string_pretty(&doc).unwrap() + "\n").unwrap();
+}
+
+#[test]
+fn cline_restamping_updated_at_does_not_stop_sync_or_remove_and_remove_restores_the_home() {
+    for scenario in ["existing", "fresh"] {
+        let c = canary(scenario);
+        let before = c.snapshot();
+        let plan = set_up(&c, Some("claude-fable-5"));
+        restamp(&c, RESTAMPED);
+        // sync rewrites the key it owns, with the rest of kenari's keys.
+        let opts = targetkit::opts_for(&plan);
+        if let Err(e) = install::sync(ID, &plan, KEY, &c.paths, &opts) {
+            panic!("{scenario}: sync stopped on Cline's own re-stamp: {e}");
+        }
+        assert_eq!(
+            providers(&c)["providers"]["kenari"]["updatedAt"],
+            NOT_STAMPED,
+            "{scenario}: sync writes the key again"
+        );
+        restamp(&c, "2026-10-11T08:00:00.000Z");
+        if let Err(e) = install::remove(ID, &c.paths, &InstallOpts::default()) {
+            panic!("{scenario}: remove stopped on Cline's own re-stamp: {e}");
+        }
+        let diff = before.diff(&c.snapshot());
+        assert!(diff.is_empty(), "{scenario}: {diff:?}");
+    }
+}
+
+#[test]
+fn a_restamp_next_to_a_real_edit_still_stops_and_names_only_the_real_edit() {
+    let c = canary("existing");
+    let plan = set_up(&c, Some("claude-fable-5"));
+    let file = c.at(SETTINGS);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("\"claude-fable-5\"", "\"hand-picked\"")).unwrap();
+    restamp(&c, RESTAMPED);
+    let edited = std::fs::read(&file).unwrap();
+    let opts = targetkit::opts_for(&plan);
+    let err = install::sync(ID, &plan, KEY, &c.paths, &opts)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("/providers/kenari/settings/model"), "{err}");
+    assert!(!err.contains("updatedAt"), "{err}");
+    assert_eq!(std::fs::read(&file).unwrap(), edited, "sync wrote nothing");
+    let err = install::remove(ID, &c.paths, &InstallOpts::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("hand-picked") && !err.contains("updatedAt"),
+        "{err}"
+    );
+}
+
 #[test]
 fn an_edit_outside_kenaris_keys_survives_sync_and_remove() {
     let c = canary("existing");

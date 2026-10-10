@@ -74,6 +74,14 @@ pub enum Op {
         format: Format,
         edits: Vec<Edit>,
         create_if_missing: bool,
+        /// JSON pointers of keys kenari owns that the app itself rewrites in normal use
+        /// (Cline's `providers.kenari.updatedAt`, which it re-stamps on every run). A change
+        /// to a volatile key, or to anything inside it, is not drift (M4-1): `sync` writes
+        /// it again and `remove` takes it away with the rest of kenari's keys, and neither
+        /// stops. Any other change inside kenari's keys still stops with the diff. Each
+        /// target module says what it marks and why, or that its app rewrites nothing.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        volatile: Vec<String>,
     },
     /// The harness's own CLI (ToolCommand). The Kenari key is never allowed here,
     /// in `args` or in `undo`: the executor refuses `KEY_PLACEHOLDER` on any command

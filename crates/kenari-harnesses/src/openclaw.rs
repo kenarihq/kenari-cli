@@ -69,6 +69,9 @@
 //! `OPENCLAW_PROFILE` (`~/.openclaw-<name>`) or `<OPENCLAW_HOME or home>/.openclaw`, plus
 //! `openclaw.json`. A gateway that is already running watches `openclaw.json` (hot reload); the
 //! plan tells the person to restart it if the models do not appear.
+//!
+//! Volatile keys (M4-1): none. OpenClaw left the file byte for byte what kenari wrote after two agent runs and
+//! `models list` (docs/smoke/openclaw.md).
 
 use std::path::{Path, PathBuf};
 
@@ -239,6 +242,7 @@ impl Harness for OpenClaw {
                     value: json!({"$include": format!("./{PROVIDER_FILE}")}),
                 }],
                 create_if_missing: true,
+                volatile: Vec::new(),
             });
         }
         if let KeyPlacement::Env(variable) = cx.placement {

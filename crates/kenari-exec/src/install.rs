@@ -180,11 +180,13 @@ pub(crate) trait Editor {
         text: &str,
         applied: &Applied,
     ) -> std::result::Result<String, EditError>;
+    /// `volatile`: pointers of keys the app rewrites in normal use, left out (M4-1).
     fn drifted(
         &self,
         format: Format,
         text: &str,
         applied: &Applied,
+        volatile: &[String],
     ) -> std::result::Result<Vec<Drift>, EditError>;
     fn parse(&self, format: Format, text: &str) -> std::result::Result<Value, EditError>;
 }
@@ -213,8 +215,9 @@ impl Editor for KenariEdit {
         format: Format,
         text: &str,
         applied: &Applied,
+        volatile: &[String],
     ) -> std::result::Result<Vec<Drift>, EditError> {
-        kenari_edit::drifted(format, text, applied)
+        kenari_edit::drifted_with(format, text, applied, volatile)
     }
     fn parse(&self, format: Format, text: &str) -> std::result::Result<Value, EditError> {
         kenari_edit::parse(format, text)
@@ -888,6 +891,7 @@ pub(crate) fn patch_drifts(
     format: Format,
     text: &str,
     applied: &Applied,
+    volatile: &[String],
 ) -> Result<Vec<String>> {
     let prep = Prep {
         harness: harness_id,
@@ -899,7 +903,7 @@ pub(crate) fn patch_drifts(
         secret_paths: secret_paths(&[], manifest.harnesses.get(harness_id)),
         resuming: false,
     };
-    let scan = prepare::scan_drifts(&prep, format, text, applied, path)?;
+    let scan = prepare::scan_drifts(&prep, format, text, applied, volatile, path)?;
     Ok(scan.drifts.into_iter().map(|d| d.pointer).collect())
 }
 

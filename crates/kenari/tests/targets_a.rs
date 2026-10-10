@@ -185,38 +185,35 @@ fn cline_vscode_setup_sync_remove_through_the_binary_restores_home_and_revokes_t
 }
 
 #[test]
-fn cline_vscode_remove_stops_when_cline_restamped_the_entry_and_force_restores_the_file() {
+fn cline_vscode_sync_and_remove_go_through_when_cline_restamped_the_entry() {
     // Cline writes a new `updatedAt` whenever it saves the provider (the CLI does on every
-    // run), which is an edit inside kenari's keys: remove stops with the one key named, and
-    // `--force` gives the file back exactly.
+    // run). The key is volatile (M4-1): not drift, so sync and remove neither stop nor need
+    // `--force`, and remove gives the file back exactly.
     let rig = rig_with("cline-vscode", "existing");
     let before = rig.snapshot();
     rig.kenari(&["setup", "cline-vscode", "--yes"])
         .assert()
         .success();
     let file = rig.at(CLINE_SETTINGS);
-    let text = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(
-        &file,
-        text.replace("1970-01-01T00:00:00.000Z", "2026-10-10T10:52:52.658Z"),
-    )
-    .unwrap();
-    let out = rig.kenari(&["remove", "cline-vscode"]).assert().code(1);
-    let err = common::stderr(&out);
-    contains(&err, "/providers/kenari/updatedAt");
-    contains(&err, "--force");
-    assert!(
-        rig.gw.children().iter().all(|c| c.active),
-        "nothing was revoked"
+    let restamp = |to: &str, from: &str| {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(&file, text.replace(from, to)).unwrap();
+    };
+    restamp("2026-10-10T10:52:52.658Z", "1970-01-01T00:00:00.000Z");
+    rig.kenari(&["sync", "cline-vscode"]).assert().success();
+    contains(
+        &std::fs::read_to_string(&file).unwrap(),
+        "1970-01-01T00:00:00.000Z",
     );
-    rig.kenari(&["remove", "cline-vscode", "--force"])
-        .assert()
-        .success();
+    restamp("2026-10-11T08:00:00.000Z", "1970-01-01T00:00:00.000Z");
+    rig.kenari(&["remove", "cline-vscode"]).assert().success();
     assert!(
         before.diff(&rig.snapshot()).is_empty(),
         "{:?}",
         before.diff(&rig.snapshot())
     );
+    assert!(rig.gw.children().iter().all(|c| !c.active));
 }
 
 #[test]

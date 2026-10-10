@@ -55,6 +55,7 @@ Rules the executor enforces and you must not fight:
 - A file with a copy of the key is written with mode 0600 and gets its old mode back on `remove`.
 - Directories kenari created are removed again, directories that were there stay.
 - Do not edit shell profiles, and do not write outside the target's own files.
+- A key the app itself rewrites in normal use (Cline's `providers.kenari.updatedAt`, re-stamped on every run) is listed in the `Patch`'s `volatile` pointers (M4-1): a change to it is not drift, `sync` writes it again and `remove` takes it away with the rest of kenari's keys. List only what the app was seen to rewrite; say in the module doc what is marked, or that nothing is.
 
 ## 2. The install plan
 

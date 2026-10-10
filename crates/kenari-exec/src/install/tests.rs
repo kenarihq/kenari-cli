@@ -134,6 +134,7 @@ impl Editor for FakeEditor {
         format: Format,
         text: &str,
         applied: &Applied,
+        _volatile: &[String],
     ) -> std::result::Result<Vec<Drift>, EditError> {
         let doc = parse_doc(format, text)?;
         Ok(applied
@@ -250,6 +251,7 @@ fn patch(path: &Path, pointer: &str, value: Value) -> Op {
             value,
         }],
         create_if_missing: true,
+        volatile: Vec::new(),
     }
 }
 
@@ -614,6 +616,7 @@ fn patch_of_a_file_the_harness_must_not_create_says_what_to_do() {
             value: json!(1),
         }],
         create_if_missing: false,
+        volatile: Vec::new(),
     };
     let err = f.install("zed", &plan(vec![op])).unwrap_err().to_string();
     assert!(err.contains("does not exist"), "{err}");
