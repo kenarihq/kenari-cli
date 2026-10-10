@@ -310,14 +310,23 @@ fn json_is_the_same_in_every_language() {
         // Each rig is its own temporary directory and port; scrub made them equal.
         let en: Value = serde_json::from_str(&en).unwrap_or_else(|e| panic!("{args:?}: {e}"));
         let id: Value = serde_json::from_str(&id).unwrap_or_else(|e| panic!("{args:?}: {e}"));
-        let strip = |mut v: Value| {
-            // Times and counters that differ between two runs of one language too.
-            for key in ["fetched_at", "at", "created_at", "last_used_at"] {
-                v.as_object_mut().map(|o| o.remove(key));
+        // Times and ages differ between two runs of one language too.
+        fn strip(v: &mut Value) {
+            match v {
+                Value::Object(map) => {
+                    for key in ["fetched_at", "age_secs", "at", "created_at", "last_used_at"] {
+                        map.remove(key);
+                    }
+                    map.values_mut().for_each(strip);
+                }
+                Value::Array(items) => items.iter_mut().for_each(strip),
+                _ => {}
             }
-            v
-        };
-        assert_eq!(strip(en), strip(id), "{args:?}");
+        }
+        let (mut en, mut id) = (en, id);
+        strip(&mut en);
+        strip(&mut id);
+        assert_eq!(en, id, "{args:?}");
     }
 }
 
