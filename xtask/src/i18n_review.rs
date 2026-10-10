@@ -133,7 +133,7 @@ const DECISIONS: &str = "
 6. **The yes/no question.** `[Y/n]` is `[Y/t]` (ya/tidak). `y`, `yes` and `ya` all mean yes at any prompt, in either language.
 7. **`kenari run --dry-run`** prints the plan of a launch with the executor's own technical vocabulary (`environment set:`, `<router url>`); it is not translated. `setup --plan`, `sync --plan` and `remove --plan` are (the verbs, the headings, the key and consent sentences), because those are what a person reads before agreeing.
 8. **Errors of the libraries.** An error raised in `kenari-core` or `kenari-exec` keeps its own English words inside the Indonesian sentence around it (\"... gagal: <the library's reason>\"). The three that every command can meet (no login, a rejected credential, an invalid config) are translated, and the first line of every refusal the CLI itself makes is.
-9. **clap.** The one-line help of each command and flag is translated (the `help.*` keys); the fixed words clap prints around it (`Usage:`, `Options:`, `Arguments:`) and its usage errors for a mistyped flag stay English.
+9. **clap.** The help of each command and flag is translated (the `help.*` keys, 78 of them; a test holds the English ones equal to the doc comments of `cli.rs`, so a flag added without its translation fails the build). The fixed words clap prints around it (`Usage:`, `Options:`, `Arguments:`, `Print help`) and its usage errors for a mistyped flag stay English.
 ";
 
 const GLOSSARY: &str = "
@@ -164,8 +164,8 @@ const STAYS_ENGLISH: &str = "
 - Harness module notices, guides, reasons and alternatives (see above).
 - Everything in `--json` documents.
 - The plan of `kenari run --dry-run`.
-- The text of errors raised inside `kenari-core`, `kenari-exec` and the harness modules, inside the sentence around it.
-- clap's fixed headings and its usage errors.
+- The text of errors and warnings raised inside `kenari-core`, `kenari-exec` and the harness modules (a failed launch, a warning in an install report), inside the sentence around it.
+- clap's fixed words and its usage errors: `Usage:`, `Options:`, `Arguments:`, `Print help`, `Print version`, and the text of `kenari help`.
 - The names of commands, flags, config keys and values, check ids, and environment variables.
 ";
 

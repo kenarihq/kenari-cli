@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-538 keys in 32 groups.
+622 keys in 35 groups.
 
 
 ## Judgement calls to confirm
@@ -18,7 +18,7 @@ How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_
 6. **The yes/no question.** `[Y/n]` is `[Y/t]` (ya/tidak). `y`, `yes` and `ya` all mean yes at any prompt, in either language.
 7. **`kenari run --dry-run`** prints the plan of a launch with the executor's own technical vocabulary (`environment set:`, `<router url>`); it is not translated. `setup --plan`, `sync --plan` and `remove --plan` are (the verbs, the headings, the key and consent sentences), because those are what a person reads before agreeing.
 8. **Errors of the libraries.** An error raised in `kenari-core` or `kenari-exec` keeps its own English words inside the Indonesian sentence around it ("... gagal: <the library's reason>"). The three that every command can meet (no login, a rejected credential, an invalid config) are translated, and the first line of every refusal the CLI itself makes is.
-9. **clap.** The one-line help of each command and flag is translated (the `help.*` keys); the fixed words clap prints around it (`Usage:`, `Options:`, `Arguments:`) and its usage errors for a mistyped flag stay English.
+9. **clap.** The help of each command and flag is translated (the `help.*` keys, 78 of them; a test holds the English ones equal to the doc comments of `cli.rs`, so a flag added without its translation fails the build). The fixed words clap prints around it (`Usage:`, `Options:`, `Arguments:`, `Print help`) and its usage errors for a mistyped flag stay English.
 
 ## Glossary
 
@@ -45,8 +45,8 @@ How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_
 - Harness module notices, guides, reasons and alternatives (see above).
 - Everything in `--json` documents.
 - The plan of `kenari run --dry-run`.
-- The text of errors raised inside `kenari-core`, `kenari-exec` and the harness modules, inside the sentence around it.
-- clap's fixed headings and its usage errors.
+- The text of errors and warnings raised inside `kenari-core`, `kenari-exec` and the harness modules (a failed launch, a warning in an install report), inside the sentence around it.
+- clap's fixed words and its usage errors: `Usage:`, `Options:`, `Arguments:`, `Print help`, `Print version`, and the text of `kenari help`.
 - The names of commands, flags, config keys and values, check ids, and environment variables.
 
 ## The catalog
@@ -750,3 +750,102 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `update.cannot_run` | ``cannot run `{program}`: {why}`` | ``tidak dapat menjalankan `{program}`: {why}`` |
 | `update.failed` | `` `{command}` failed ({status}) `` | `` `{command}` gagal ({status}) `` |
 | `update.updater_missing` | `the installer's updater ({name}) is missing next to kenari. Reinstall with: ⏎   {installer}` | `updater dari installer ({name}) tidak ada di samping kenari. Pasang ulang dengan: ⏎   {installer}` |
+
+### What a launch says on stderr (kenari <harness>, kenari trace)
+
+| Key | English | Bahasa Indonesia |
+|---|---|---|
+| `launch.dropped_env` | `note: not passing {name} to {who}: its value contains your Kenari key. The tool is given a stand-in for this run, not the key` | `catatan: {name} tidak diteruskan ke {who}: nilainya memuat API key Kenari Anda. Tool diberi stand-in khusus untuk sesi ini, bukan API key` |
+| `launch.trace_at` | `note: trace of this session (redacted, private): {path}` | `catatan: trace sesi ini (disamarkan, privat): {path}` |
+
+### Help text of the commands and flags (kenari --help)
+
+| Key | English | Bahasa Indonesia |
+|---|---|---|
+| `help.cmd.kenari` | `Run and configure every coding agent on Kenari.` | `Jalankan dan konfigurasi setiap coding agent lewat Kenari.` |
+| `help.after.kenari` | ``Run `kenari <harness> [args...]` to launch a harness through Kenari. See `kenari harnesses` for what is supported.`` | ``Jalankan `kenari <harness> [args...]` untuk menjalankan sebuah harness lewat Kenari. Lihat `kenari harnesses` untuk daftar yang didukung.`` |
+| `help.arg.kenari.quiet` | `Print only what was asked for: no progress or informational lines` | `Cetak hanya yang diminta: tanpa baris progres atau informasi` |
+| `help.arg.kenari.no_color` | `Never use color (also: NO_COLOR in the environment)` | `Jangan pernah memakai warna (juga: NO_COLOR di environment)` |
+| `help.cmd.kenari_login` | `Log in with the browser, or with an API key from a prompt or stdin` | `Login lewat browser, atau dengan API key dari prompt atau stdin` |
+| `help.arg.kenari_login.api_key` | `` Read an API key from a hidden prompt, or from stdin when piped. A key given as a value here is rejected: it would land in shell history and `ps` `` | `` Baca API key dari prompt tersembunyi, atau dari stdin jika lewat pipe. Key yang diberikan sebagai nilai di sini ditolak: key itu akan masuk ke riwayat shell dan terlihat di `ps` `` |
+| `help.cmd.kenari_logout` | `Remove the stored key from the keychain and the credentials file` | `Hapus key yang tersimpan dari keychain dan file kredensial` |
+| `help.arg.kenari_logout.forget_now` | `Drop the login key at once, even when per-tool keys are still waiting to be revoked with it. They are listed by label, to revoke from the dashboard (revoking the login key there revokes them too)` | `Buang login key saat ini juga, meskipun key per tool masih menunggu untuk dicabut bersamanya. Key tersebut ditampilkan menurut labelnya, untuk dicabut dari dashboard (mencabut login key di sana juga mencabut semuanya)` |
+| `help.cmd.kenari_whoami` | `Show the account behind the key: plan, balance and quota` | `Tampilkan akun di balik key: paket, saldo, dan kuota` |
+| `help.arg.kenari_whoami.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
+| `help.cmd.kenari_status` | `Login state, gateway, catalog, config and detected harnesses` | `Status login, gateway, katalog, config, dan harness yang terdeteksi` |
+| `help.arg.kenari_status.check` | `Also probe the gateway (3 second limit)` | `Periksa juga gateway (batas 3 detik)` |
+| `help.arg.kenari_status.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
+| `help.cmd.kenari_models` | `List the models Kenari serves, with context, capabilities and prices` | `Tampilkan model yang disediakan Kenari, beserta konteks, kemampuan, dan harga` |
+| `help.arg.kenari_models.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
+| `help.arg.kenari_models.preset` | `Which models to list (default: the preset in your config, else agentic)` | `Model mana yang ditampilkan (default: preset di config Anda, jika tidak ada agentic)` |
+| `help.arg.kenari_models.refresh` | `Fetch the list from the gateway even when the cache is fresh` | `Ambil daftar dari gateway meskipun cache masih baru` |
+| `help.cmd.kenari_env` | `Print shell exports. Without --harness: never a key. With one: the export of that target's own key, for a target that reads it from a variable` | `Cetak export shell. Tanpa --harness: tidak pernah memuat key. Dengan --harness: export key milik target itu sendiri, untuk target yang membacanya dari variabel` |
+| `help.arg.kenari_env.shell` | `Output syntax (default: detected from your shell)` | `Sintaks output (default: dideteksi dari shell Anda)` |
+| `help.arg.kenari_env.harness` | ``A persistent target that reads its key from a variable (see `kenari setup`)`` | ``Target persisten yang membaca key-nya dari variabel (lihat `kenari setup`)`` |
+| `help.cmd.kenari_setup` | `Log in if needed, find what is installed, show what will change, then apply it` | `Login jika perlu, cari yang terpasang, tampilkan yang akan berubah, lalu terapkan` |
+| `help.arg.kenari_setup.harnesses` | `The harnesses to set up (default: every one that is installed)` | `Harness yang akan disiapkan (default: semua yang terpasang)` |
+| `help.arg.kenari_setup.persist` | `Install the persistent setup where one exists, instead of running through kenari` | `Pasang setup persisten jika ada, alih-alih berjalan lewat kenari` |
+| `help.arg.kenari_setup.yes` | `Never ask: agree to what the plan shows, plain-text key copies included` | `Jangan bertanya: setujui yang ditampilkan plan, termasuk salinan key sebagai teks biasa` |
+| `help.arg.kenari_setup.plan` | `Show the plan and stop. Nothing is changed, minted or asked` | `Tampilkan plan lalu berhenti. Tidak ada yang diubah, dibuat, atau ditanyakan` |
+| `help.arg.kenari_setup.use_login_key` | `Store your login key itself in the target instead of a per-tool key. Only for when no per-tool key can be made (a dashboard key, no connection)` | `Simpan login key Anda sendiri di target, bukan key per tool. Hanya untuk saat key per tool tidak dapat dibuat (key dari dashboard, tanpa koneksi)` |
+| `help.cmd.kenari_sync` | `Render the persistent setups again from the live catalog, and replace keys that were revoked or belong to an earlier login` | `Render ulang setup persisten dari katalog terbaru, dan ganti key yang sudah dicabut atau milik login sebelumnya` |
+| `help.arg.kenari_sync.harnesses` | `The setups to sync (default: all of them)` | `Setup yang akan disinkronkan (default: semuanya)` |
+| `help.arg.kenari_sync.all` | `Every setup kenari recorded` | `Semua setup yang dicatat kenari` |
+| `help.arg.kenari_sync.plan` | `Show what would change and stop` | `Tampilkan yang akan berubah lalu berhenti` |
+| `help.arg.kenari_sync.force` | `Overwrite values you changed inside kenari's keys (a backup is kept)` | `Timpa nilai yang Anda ubah di dalam key milik kenari (cadangan disimpan)` |
+| `help.arg.kenari_sync.yes` | `Agree to a plain-text copy of the key for a setup that recorded no answer to that question. Never needed for a setup that did` | `Setujui salinan key sebagai teks biasa untuk setup yang tidak mencatat jawaban atas pertanyaan itu. Tidak pernah diperlukan untuk setup yang sudah mencatatnya` |
+| `help.cmd.kenari_remove` | `Undo persistent setups and revoke their keys` | `Batalkan setup persisten dan cabut key-nya` |
+| `help.arg.kenari_remove.harnesses` | `The setups to undo` | `Setup yang akan dibatalkan` |
+| `help.arg.kenari_remove.all` | `Every setup kenari recorded, shims included` | `Semua setup yang dicatat kenari, termasuk shim` |
+| `help.arg.kenari_remove.plan` | `Show what would change and stop` | `Tampilkan yang akan berubah lalu berhenti` |
+| `help.arg.kenari_remove.force` | `Delete or overwrite things you changed after kenari wrote them (a backup is kept)` | `Hapus atau timpa hal yang Anda ubah setelah kenari menuliskannya (cadangan disimpan)` |
+| `help.cmd.kenari_doctor` | `Check the login, the gateway, the setups, the shims and this machine` | `Periksa login, gateway, setup, shim, dan mesin ini` |
+| `help.arg.kenari_doctor.harness` | `Limit the per-harness checks to this one` | `Batasi pemeriksaan per harness ke harness ini saja` |
+| `help.arg.kenari_doctor.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
+| `help.arg.kenari_doctor.probe` | `Also send one tiny request per protocol, to a free model` | `Kirim juga satu permintaan kecil per protokol, ke model gratis` |
+| `help.arg.kenari_doctor.revoke_unrecorded` | `Revoke the per-tool keys the server lists for this machine that kenari has no record of, after a confirmation that lists their labels. Needs a terminal` | `Cabut key per tool yang didaftarkan server untuk mesin ini tetapi tidak tercatat di kenari, setelah konfirmasi yang menampilkan labelnya. Memerlukan terminal` |
+| `help.cmd.kenari_shim` | ``Make a plain `opencode` go through kenari`` | ``Buat `opencode` biasa berjalan lewat kenari`` |
+| `help.cmd.kenari_shim_install` | ``Write `~/.kenari/bin/<program>` for each harness and show the line that puts it on PATH`` | ``Tulis `~/.kenari/bin/<program>` untuk setiap harness dan tampilkan baris yang menaruhnya di PATH`` |
+| `help.cmd.kenari_shim_remove` | `Delete the shims` | `Hapus shim` |
+| `help.cmd.kenari_harnesses` | `List the supported harnesses and whether each is installed` | `Tampilkan harness yang didukung dan apakah masing-masing terpasang` |
+| `help.arg.kenari_harnesses.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
+| `help.cmd.kenari_run` | ``Launch a harness through Kenari (same as `kenari <harness>`)`` | ``Jalankan sebuah harness lewat Kenari (sama dengan `kenari <harness>`)`` |
+| `help.arg.kenari_run.harness` | `` The harness to launch, e.g. one listed by `kenari harnesses` `` | `` Harness yang akan dijalankan, misalnya salah satu dari `kenari harnesses` `` |
+| `help.arg.kenari_run.model` | `Kenari model to use (default: your config)` | `Model Kenari yang dipakai (default: config Anda)` |
+| `help.arg.kenari_run.small_model` | ``Kenari model for background tasks, or `none` for no small model`` | ``Model Kenari untuk tugas latar belakang, atau `none` untuk tanpa model kecil`` |
+| `help.arg.kenari_run.effort` | `Reasoning level to pin` | `Level reasoning yang disematkan` |
+| `help.arg.kenari_run.trace` | `Log requests locally (redacted) for support` | `Catat permintaan secara lokal (disamarkan) untuk support` |
+| `help.arg.kenari_run.dry_run` | `Show what would run, without running anything` | `Tampilkan yang akan dijalankan, tanpa menjalankan apa pun` |
+| `help.arg.kenari_run.args` | ``Arguments passed to the harness untouched (after `--`)`` | ``Argumen yang diteruskan ke harness apa adanya (setelah `--`)`` |
+| `help.cmd.kenari_trace` | `Run a harness with request logging (redacted) for support, or write a support bundle` | `Jalankan harness dengan pencatatan permintaan (disamarkan) untuk support, atau tulis bundle support` |
+| `help.arg.kenari_trace.bundle` | ``Write a support bundle instead of running a harness: the newest trace, `kenari doctor --json`, `kenari harnesses --json`, kenari's version and this OS, redacted again, as one private tar.gz. FILE defaults to kenari-support-<UTC time>.tar.gz here. Nothing is uploaded`` | ``Tulis bundle support alih-alih menjalankan harness: trace terbaru, `kenari doctor --json`, `kenari harnesses --json`, versi kenari dan OS ini, disamarkan sekali lagi, sebagai satu tar.gz privat. FILE secara default kenari-support-<waktu UTC>.tar.gz di sini. Tidak ada yang diunggah`` |
+| `help.arg.kenari_trace.harness` | `` The harness to run, e.g. one listed by `kenari harnesses` `` | `` Harness yang akan dijalankan, misalnya salah satu dari `kenari harnesses` `` |
+| `help.arg.kenari_trace.args` | `Arguments passed to the harness untouched` | `Argumen yang diteruskan ke harness apa adanya` |
+| `help.cmd.kenari_configure` | `Choose which models a harness uses: slots for Claude Code, Codex and Grok Build, a default model for the rest` | `Pilih model yang dipakai sebuah harness: slot untuk Claude Code, Codex, dan Grok Build, satu model default untuk yang lain` |
+| `help.arg.kenari_configure.harness` | ``A harness id from `kenari harnesses`. Without one, ask which`` | ``Id harness dari `kenari harnesses`. Tanpa id, ditanyakan yang mana`` |
+| `help.arg.kenari_configure.yes` | `Never prompt: take every slot from its flag` | `Jangan menampilkan prompt: ambil setiap slot dari flag-nya` |
+| `help.arg.kenari_configure.main` | `The session's main model` | `Model utama sesi` |
+| `help.arg.kenari_configure.model` | ``The Kenari model of a harness that takes one (see `kenari harnesses`)`` | ``Model Kenari untuk harness yang menerimanya (lihat `kenari harnesses`)`` |
+| `help.arg.kenari_configure.small_model` | ``The Kenari model for background tasks, where the harness has one, or `none` for no small model even when [defaults] sets one`` | ``Model Kenari untuk tugas latar belakang, jika harness memilikinya, atau `none` untuk tanpa model kecil meskipun [defaults] menentukannya`` |
+| `help.arg.kenari_configure.effort` | `Reasoning level to pin, where the harness takes one` | `Level reasoning yang disematkan, jika harness menerimanya` |
+| `help.arg.kenari_configure.opus` | `Claude Code's opus slot` | `Slot opus milik Claude Code` |
+| `help.arg.kenari_configure.sonnet` | `Claude Code's sonnet slot` | `Slot sonnet milik Claude Code` |
+| `help.arg.kenari_configure.haiku` | `Claude Code's haiku slot` | `Slot haiku milik Claude Code` |
+| `help.arg.kenari_configure.fable` | `Claude Code's fable slot` | `Slot fable milik Claude Code` |
+| `help.arg.kenari_configure.review` | `Codex's /review model` | `Model /review milik Codex` |
+| `help.arg.kenari_configure.subagents` | `The model for subagents` | `Model untuk subagent` |
+| `help.arg.kenari_configure.main_effort` | `Reasoning level to pin on the main slot's Kenari model` | `Level reasoning yang disematkan pada model Kenari di slot utama` |
+| `help.cmd.kenari_reset` | ``Clear what `kenari configure` saved for a harness`` | ``Hapus yang disimpan `kenari configure` untuk sebuah harness`` |
+| `help.arg.kenari_reset.harness` | `A harness id. Without one, every configured harness is reset` | `Id harness. Tanpa id, semua harness yang sudah dikonfigurasi direset` |
+| `help.cmd.kenari_update` | `Update kenari to the latest release` | `Perbarui kenari ke rilis terbaru` |
+| `help.arg.kenari_update.check` | `Report the current and latest versions without changing anything` | `Tampilkan versi saat ini dan versi terbaru tanpa mengubah apa pun` |
+| `help.cmd.kenari_completions` | `Print a shell completion script` | `Cetak skrip completion untuk shell` |
+
+### Refusals from a harness module's plan
+
+| Key | English | Bahasa Indonesia |
+|---|---|---|
+| `run.plan.needs_model` | `{name} needs a Kenari model. Pass --model <id> (kenari models lists them), or set model under [harness.{id}] or [defaults] in the kenari config` | `{name} membutuhkan model Kenari. Berikan --model <id> (kenari models menampilkan daftarnya), atau atur model di [harness.{id}] atau [defaults] pada config kenari` |
+| `run.plan.launch_unsupported` | `{harness} cannot be launched by kenari: {reason}` | `{harness} tidak dapat dijalankan oleh kenari: {reason}` |
+| `run.plan.install_unsupported` | `{harness} has no persistent setup: {reason}` | `{harness} tidak memiliki setup persisten: {reason}` |
+| `run.plan.version` | `{harness} {found} is not supported (needs {required}). {hint}` | `{harness} {found} tidak didukung (memerlukan {required}). {hint}` |
