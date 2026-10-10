@@ -47,3 +47,19 @@ echo "## remove goose"; k remove goose 2>&1 | tail -3
 echo "## after: byte for byte"; tree "$SM_HOME" >"$SMOKE/run/goose.after"; diff "$SMOKE/run/goose.before" "$SMOKE/run/goose.after" && echo IDENTICAL
 echo "## any kn- key left in HOME outside kenari's own directory"
 grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home --exclude-dir=.local 2>/dev/null | head; echo "(end of list)"
+
+echo; echo "## the paste placement: decline the plain-text copy on a terminal; the key is shown once"
+OUT=$(script -qec "env -i PATH='$SM_PATH' HOME='$SM_HOME' TMPDIR='$SMOKE/tmp' KENARI_HOME='$SM_HOME/.kenari-home' KENARI_CREDENTIAL_STORE=file KENARI_ALLOW_HTTP=1 KENARI_BASE_URL=http://127.0.0.1:$SM_PORT HOSTNAME=smokehost NO_COLOR=1 '$KBIN' setup goose --persist" /dev/null <<<$'n\ny\ny\n' 2>&1)
+echo "$OUT" | sed -E 's/kn-[0-9a-f]{40,}/kn-<THE-NEW-KEY>/' | grep -E "Paste|paste|setup finished" | cut -c1-230 | head -5
+PASTED=$(echo "$OUT" | grep -o -E 'kn-[0-9a-f]{40,}' | head -1)
+grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home --exclude-dir=.local; echo "(no file holds a key)"
+python3 -I -c "import json; v=json.load(open('$SM_HOME/.config/goose/custom_providers/kenari-messages.json')); print({k: v[k] for k in ('api_key_env','requires_auth')}, 'headers' in v)"
+echo "## the secret the person pastes into the desktop app is, for the CLI, the variable (or the keyring); a run with it set"
+(cd "$SM_HOME/work" && env -i PATH="$SM_PATH" HOME="$SM_HOME" TMPDIR="$SMOKE/tmp" KENARI_GOOSE_KEY="$PASTED" GOOSE_PROVIDER=kenari-messages GOOSE_MODEL=claude-fable-5 \
+  timeout 120 goose run -t "say hi" --no-session --no-profile 2>&1 | tail -1)
+last_requests gw 1
+echo "## the same run with no secret set: Goose asks for the keyring"
+(cd "$SM_HOME/work" && env -i PATH="$SM_PATH" HOME="$SM_HOME" TMPDIR="$SMOKE/tmp" GOOSE_PROVIDER=kenari-messages GOOSE_MODEL=claude-fable-5 \
+  timeout 120 goose run -t "say hi" --no-session --no-profile 2>&1 | grep -i -E "keyring|secret|environment" | head -2)
+echo "## remove"; k remove goose 2>&1 | tail -2
+tree "$SM_HOME" >"$SMOKE/run/goose.after2"; diff "$SMOKE/run/goose.before" "$SMOKE/run/goose.after2" && echo IDENTICAL

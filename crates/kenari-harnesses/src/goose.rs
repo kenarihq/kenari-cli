@@ -61,8 +61,10 @@
 //!   the provider file (mode 0600).
 //!
 //! The placements are therefore `Literal` (the file works for the app, the CLI and a plain
-//! `goose` alike), `Paste` (the keyring through the app) and `Env` (a CLI session, for a person
-//! who exports `KENARI_GOOSE_KEY`). Entering the key in the desktop app makes Goose rewrite
+//! `goose` alike) and `Paste` (the keyring through the app). There is no `Env`: the walk takes a
+//! paste before it would reach a variable, and the desktop app does not see a shell's exports
+//! (a CLI session can still export `KENARI_GOOSE_KEY` by hand when the files are written for
+//! `Paste`; Goose resolves it first). Entering the key in the desktop app makes Goose rewrite
 //! the provider file it edits, which kenari then sees as edited; with `Paste` that is
 //! harmless to the key (the secret is stored by name, not in the file) and `kenari sync
 //! --force` writes the file again.
@@ -97,7 +99,7 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
-    Depth, Detection, EnvKey, EnvValue, Guide, Harness, InstallCx, InstallPlan, KeyPlacement, Kind,
+    Depth, Detection, EnvValue, Guide, Harness, InstallCx, InstallPlan, KeyPlacement, Kind,
     LaunchCx, LaunchPlan, Lifecycle, Meta, NoticeLevel, Op, OptionSchema, OptionSpec,
     OptionValueKind, PasteKey, PlanError, Probe, SecretCopy, ShadowContent, ShadowFile, ShadowId,
     ShadowSpec, SharedCx, Strategy, Tier, KEY_PLACEHOLDER,
@@ -129,7 +131,7 @@ const OPENAI_PROVIDER: &str = "kenari";
 const MESSAGES_PROVIDER: &str = "kenari-messages";
 const RESPONSES_PROVIDER: &str = "kenari-responses";
 
-/// The secret the `Paste` and `Env` placements' provider files name (`api_key_env`).
+/// The secret the `Paste` placement's provider files name (`api_key_env`).
 pub const KEY_VARIABLE: &str = "KENARI_GOOSE_KEY";
 
 /// The `base_path` of the Chat provider. Goose's `openai` engine picks Responses for
@@ -297,14 +299,11 @@ impl Harness for Goose {
     }
 
     /// The literal first: it is the only route that works for the app, the CLI and a plain
-    /// `goose` with nothing for the person to do. `Paste` is the keyring through the app, and
-    /// `Env` a CLI session (see the module doc).
+    /// `goose` with nothing for the person to do. `Paste` is the keyring through the app (see
+    /// the module doc). There is no `Env`: the walk takes a paste before it would reach a
+    /// variable, and the desktop app does not see a shell's exports.
     fn key_placements(&self) -> &'static [KeyPlacement] {
-        &[
-            KeyPlacement::Literal,
-            KeyPlacement::Paste,
-            KeyPlacement::Env(KEY_VARIABLE),
-        ]
+        &[KeyPlacement::Literal, KeyPlacement::Paste]
     }
 
     fn options(&self) -> OptionSchema {
@@ -499,23 +498,15 @@ impl Harness for Goose {
                 mode: None,
             });
         }
-        match cx.placement {
-            KeyPlacement::Paste => {
-                let into = "Goose > Settings > Models > Configure providers > Kenari > API key"
-                    .to_string();
-                plan.ops.push(Op::Instruct {
-                    steps: vec![format!(
-                        "Paste the Kenari key into: {into} (the \"Kenari (Responses)\" and \"Kenari (Messages)\" providers name the same secret, {KEY_VARIABLE}, so once is enough)"
-                    )],
-                });
-                plan.paste = Some(PasteKey { into });
-            }
-            KeyPlacement::Env(variable) => {
-                plan.env_key = Some(EnvKey {
-                    variable: variable.to_string(),
-                });
-            }
-            KeyPlacement::Literal => {}
+        if cx.placement == KeyPlacement::Paste {
+            let into =
+                "Goose > Settings > Models > Configure providers > Kenari > API key".to_string();
+            plan.ops.push(Op::Instruct {
+                steps: vec![format!(
+                    "Paste the Kenari key into: {into} (the \"Kenari (Responses)\" and \"Kenari (Messages)\" providers name the same secret, {KEY_VARIABLE}, so once is enough)"
+                )],
+            });
+            plan.paste = Some(PasteKey { into });
         }
         if selection.picked.is_empty() {
             plan.notices.push(empty_list_notice(META.name));

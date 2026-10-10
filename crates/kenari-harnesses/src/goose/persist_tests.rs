@@ -16,7 +16,6 @@ use crate::persist_testkit::{
 };
 use crate::testkit::{catalog, FakeProbe, World};
 
-const ENV: KeyPlacement = KeyPlacement::Env(KEY_VARIABLE);
 const DIR: &str = ".config/goose/custom_providers";
 
 fn provider(c: &Canary, file: &str) -> Value {
@@ -75,7 +74,7 @@ fn goose_runs_through_kenari_and_is_also_installed_in_place() {
     );
     assert_eq!(
         Goose.key_placements(),
-        &[KeyPlacement::Literal, KeyPlacement::Paste, ENV]
+        &[KeyPlacement::Literal, KeyPlacement::Paste]
     );
     let range = Goose.tested().unwrap();
     assert!(
@@ -95,7 +94,6 @@ fn plan_snapshots_over_rich_sparse_and_empty_catalogs() {
         for (label, placement) in [
             ("literal", KeyPlacement::Literal),
             ("paste", KeyPlacement::Paste),
-            ("env", ENV),
         ] {
             let plan = w.install(&Goose, placement).unwrap();
             insta::assert_snapshot!(format!("{label}_{name}"), shown(&plan, &c.home));
@@ -139,14 +137,10 @@ fn each_placement_yields_one_delivery_and_a_literal_declares_exactly_the_files_w
     assert!(paste.ops.iter().any(
         |op| matches!(op, Op::Instruct { steps } if steps[0].contains("Paste the Kenari key"))
     ));
-    let env = w.install(&Goose, ENV).unwrap();
-    assert!(matches!(env.delivery(), KeyDelivery::Env { .. }));
-    for plan in [&paste, &env] {
-        for op in &plan.ops {
-            if let Op::WriteOwnedFile { contents, .. } = op {
-                assert!(!contents.contains(KEY_PLACEHOLDER) && !contents.contains("Authorization"));
-                assert!(contents.contains(KEY_VARIABLE), "{contents}");
-            }
+    for op in &paste.ops {
+        if let Op::WriteOwnedFile { contents, .. } = op {
+            assert!(!contents.contains(KEY_PLACEHOLDER) && !contents.contains("Authorization"));
+            assert!(contents.contains(KEY_VARIABLE), "{contents}");
         }
     }
 }
@@ -154,9 +148,11 @@ fn each_placement_yields_one_delivery_and_a_literal_declares_exactly_the_files_w
 #[test]
 fn a_placement_goose_does_not_offer_is_refused() {
     let c = Canary::empty();
-    assert!(world(&c, "rich")
-        .install(&Goose, KeyPlacement::Env("OTHER"))
-        .is_err());
+    // A variable is not offered: the desktop app cannot see a shell's exports, and the order
+    // of the walk would never reach it after the paste.
+    for placement in [KeyPlacement::Env(KEY_VARIABLE), KeyPlacement::Env("OTHER")] {
+        assert!(world(&c, "rich").install(&Goose, placement).is_err());
+    }
 }
 
 #[test]
@@ -239,7 +235,7 @@ fn catalog_text_reaches_the_provider_files_only_as_data() {
     let c = Canary::empty();
     let plan = World::new(models)
         .at_home(&c.home)
-        .install(&Goose, ENV)
+        .install(&Goose, KeyPlacement::Paste)
         .unwrap();
     for op in &plan.ops {
         if let Op::WriteOwnedFile { contents, .. } = op {
@@ -400,13 +396,13 @@ fn rotating_the_key_rewrites_every_copy_and_the_old_key_stays_only_in_tracked_ba
 // ---- the key rules ----
 
 #[test]
-fn the_key_is_only_where_the_plan_declared_a_copy_and_paste_and_variable_plans_hold_none() {
+fn the_key_is_only_where_the_plan_declared_a_copy_and_a_paste_plan_holds_none() {
     let c = canary("goose", "existing");
     let plan = set_up(&c, "live", KeyPlacement::Literal);
     targetkit::assert_key_only_in_declared_copies(&c, &plan, KEY);
-    for placement in [KeyPlacement::Paste, ENV] {
+    {
         let c = canary("goose", "existing");
-        set_up(&c, "live", placement);
+        set_up(&c, "live", KeyPlacement::Paste);
         assert!(
             c.files_holding(KEY).is_empty(),
             "{:?}",
