@@ -12,6 +12,7 @@ pub mod droid;
 pub mod goose;
 pub mod grok;
 pub mod hermes;
+pub mod junie;
 pub mod kilo;
 pub mod kimi;
 pub mod opencode;
@@ -24,6 +25,9 @@ mod common;
 pub mod fake_target;
 mod gwmodel;
 mod ocfamily;
+mod persist;
+#[cfg(test)]
+mod persist_testkit;
 #[cfg(test)]
 mod registry_tests;
 mod roles;
@@ -56,6 +60,7 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &aider::Aider,
         &hermes::Hermes,
         &cline::Cline,
+        &junie::Junie,
     ]
 }
 

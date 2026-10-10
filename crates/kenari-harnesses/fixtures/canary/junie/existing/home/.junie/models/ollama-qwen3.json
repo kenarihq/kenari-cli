@@ -1,0 +1,9 @@
+{
+  "id": "qwen3-coder:latest",
+  "displayName": "Local Qwen3 Coder",
+  "providerName": "Ollama",
+  "baseUrl": "http://localhost:11434/v1/chat/completions",
+  "apiType": "OpenAICompletion",
+  "apiKey": "sk-not-a-kenari-key-local-ollama",
+  "maxContextLength": 32768
+}
