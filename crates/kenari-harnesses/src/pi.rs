@@ -127,10 +127,11 @@ impl Harness for Pi {
         ]
     }
 
-    /// The release the smoke in `docs/smoke/pi.md` ran against, bounded below the next
-    /// minor: an initial range, widened by the canary (DESIGN.md §10).
+    /// The release the smoke in `docs/smoke/pi.md` ran against. The canary of 2026-10-10
+    /// (`docs/canary/2026-10-10.md`) ran Pi 1.1.0 through every step, so the range reaches
+    /// 1.2.0 (the rule of `docs/release.md`, item 8).
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=1.0.4, <1.1.0").expect("a valid range"))
+        Some(VersionReq::parse(">=1.0.4, <1.2.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {

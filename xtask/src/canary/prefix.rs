@@ -61,8 +61,16 @@ impl Prefix {
                 self.root.display()
             ));
         }
-        std::fs::remove_dir_all(&self.root)
-            .map_err(|e| format!("cannot delete {}: {e}", self.root.display()))
+        // A process that was just stopped may still be writing for a moment.
+        let mut result = std::fs::remove_dir_all(&self.root);
+        for _ in 0..5 {
+            if result.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            result = std::fs::remove_dir_all(&self.root);
+        }
+        result.map_err(|e| format!("cannot delete {}: {e}", self.root.display()))
     }
 
     pub fn join(&self, rel: impl AsRef<Path>) -> PathBuf {

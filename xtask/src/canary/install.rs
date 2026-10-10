@@ -214,6 +214,44 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+/// The only variables of the runner's environment an install step may see, and then only
+/// when they are set: the network settings an install behind a proxy needs (M5-1). Anything
+/// else the runner carries (tokens, cloud credentials, a session's own secrets) stays out of
+/// reach of a package's lifecycle script.
+pub const PASS_THROUGH: &[&str] = &[
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+];
+
+/// The complete environment of an install step: `PATH`, a `HOME` and `TMPDIR` inside the
+/// prefix, `LANG=C.UTF-8`, and whichever of [`PASS_THROUGH`] `lookup` finds.
+pub fn install_env(
+    path: OsString,
+    home: &Path,
+    tmp: &Path,
+    lookup: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(String, OsString)> {
+    let mut vars: Vec<(String, OsString)> = vec![
+        ("PATH".into(), path),
+        ("HOME".into(), home.as_os_str().to_owned()),
+        ("TMPDIR".into(), tmp.as_os_str().to_owned()),
+        ("LANG".into(), "C.UTF-8".into()),
+    ];
+    for name in PASS_THROUGH {
+        if let Some(value) = lookup(name) {
+            vars.push(((*name).to_owned(), value));
+        }
+    }
+    vars
+}
+
 impl InstallCx<'_> {
     fn dir(&self, id: &str) -> PathBuf {
         self.prefix.join("inst").join(id)
@@ -236,6 +274,16 @@ impl InstallCx<'_> {
         std::env::join_paths(dirs).unwrap_or_default()
     }
 
+    /// Replace the whole environment of `cmd` with [`install_env`].
+    fn scrub(&self, cmd: &mut Command, home: &Path, path: OsString) {
+        cmd.env_clear();
+        for (name, value) in install_env(path, home, &self.prefix.join("tmp"), |n| {
+            std::env::var_os(n)
+        }) {
+            cmd.env(name, value);
+        }
+    }
+
     /// Run one install command in the install's own HOME and caches, logging to
     /// `<prefix>/logs/<id>-install.log`.
     fn exec(
@@ -250,16 +298,16 @@ impl InstallCx<'_> {
         std::fs::create_dir_all(&home)
             .map_err(|e| format!("cannot create {}: {e}", home.display()))?;
         let cache = self.prefix.join("cache");
-        cmd.env("HOME", &home)
-            .env("TMPDIR", self.prefix.join("tmp"))
-            .env("npm_config_cache", cache.join("npm"))
+        // Nothing of the runner's environment: see `install_env`. What follows is the
+        // canary's own configuration, all of it inside the prefix.
+        self.scrub(&mut cmd, &home, self.path_with(extra_path));
+        cmd.env("npm_config_cache", cache.join("npm"))
             .env("UV_CACHE_DIR", cache.join("uv"))
             .env("UV_PYTHON_INSTALL_DIR", cache.join("uv-python"))
             .env("UV_TOOL_DIR", dir.join("uv-tools"))
             .env("UV_TOOL_BIN_DIR", dir.join("uv-bin"))
             .env("UV_NO_MODIFY_PATH", "1")
             .env("UV_PYTHON_PREFERENCE", "only-managed")
-            .env("PATH", self.path_with(extra_path))
             .current_dir(&dir);
         let log = self.log(id);
         std::fs::create_dir_all(log.parent().unwrap_or(Path::new(".")))
@@ -546,18 +594,17 @@ impl InstallCx<'_> {
                 let bin = home.join(bin_dir);
                 std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
                 let mut cmd = proc::throttled("bash");
-                cmd.arg(&script).env_clear();
-                cmd.env(
-                    "PATH",
-                    format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()),
-                )
-                .env("TERM", "dumb")
-                .env("SHELL", "/bin/sh");
+                cmd.arg(&script);
+                self.scrub(
+                    &mut cmd,
+                    &home,
+                    format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()).into(),
+                );
+                cmd.env("TERM", "dumb").env("SHELL", "/bin/sh");
                 if let Some(var) = bin_dir_env {
                     cmd.env(var, &bin);
                 }
-                // `exec` sets HOME, TMPDIR and the rest; the script's own HOME is the one
-                // inside the prefix.
+                // The script's own HOME is the one inside the prefix.
                 self.exec_with_home(id, &format!("bash install.sh ({url})"), cmd, &home)?;
                 if !bin.join(program).exists() {
                     return Err(format!(
@@ -582,8 +629,8 @@ impl InstallCx<'_> {
         }
     }
 
-    /// Like `exec`, but HOME is `home` and nothing else of the parent's environment is
-    /// inherited beyond what `cmd` already carries.
+    /// Like `exec`, for a command whose environment the caller has already set (with
+    /// [`InstallCx::scrub`]) and which runs in `home`.
     fn exec_with_home(
         &self,
         id: &str,
@@ -591,9 +638,7 @@ impl InstallCx<'_> {
         mut cmd: Command,
         home: &Path,
     ) -> Result<(), String> {
-        cmd.env("HOME", home)
-            .env("TMPDIR", self.prefix.join("tmp"))
-            .current_dir(home);
+        cmd.current_dir(home);
         let log = self.log(id);
         std::fs::create_dir_all(log.parent().unwrap_or(Path::new(".")))
             .map_err(|e| e.to_string())?;
@@ -783,6 +828,161 @@ chmod +x "$P/node_modules/.bin/tool"
             "{recorded}"
         );
         assert!(prefix.join("logs/tool-install.log").is_file());
+    }
+
+    #[test]
+    fn an_install_environment_is_the_allowlist_and_nothing_else() {
+        let held = |name: &str| -> Option<OsString> {
+            [
+                "HTTPS_PROXY",
+                "no_proxy",
+                "NODE_EXTRA_CA_CERTS",
+                "NPM_TOKEN",
+                "GH_TOKEN",
+            ]
+            .contains(&name)
+            .then(|| OsString::from(format!("v-{name}")))
+        };
+        let vars = install_env(
+            "/bin".into(),
+            Path::new("/p/home"),
+            Path::new("/p/tmp"),
+            held,
+        );
+        let names: Vec<&str> = vars.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "PATH",
+                "HOME",
+                "TMPDIR",
+                "LANG",
+                "HTTPS_PROXY",
+                "no_proxy",
+                "NODE_EXTRA_CA_CERTS"
+            ]
+        );
+        let value = |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(value("HOME"), Some("/p/home".into()));
+        assert_eq!(value("TMPDIR"), Some("/p/tmp".into()));
+        assert_eq!(value("LANG"), Some("C.UTF-8".into()));
+        // Nothing set, nothing passed: the four basics only.
+        let bare = install_env("/bin".into(), Path::new("/h"), Path::new("/t"), |_| None);
+        assert_eq!(bare.len(), 4);
+    }
+
+    /// Stub tools that dump the environment they run in next to themselves, then do just
+    /// enough of the real tool's job for the install to go on.
+    #[cfg(unix)]
+    fn stub_dumping(dir: &Path, names: &[&str]) {
+        use std::os::unix::fs::PermissionsExt;
+        for name in names {
+            let body = format!(
+                r##"#!/bin/sh
+env > "$(dirname "$0")/{name}.env"
+case "{name}" in
+  curl)
+    # the last argument is the url, the one after -o the destination
+    while [ $# -gt 1 ]; do if [ "$1" = "-o" ]; then OUT=$2; fi; shift; done
+    printf '#!/bin/sh\nenv > "$HOME/script.env"\nmkdir -p "$HOME/.local/bin"\nprintf "#!/bin/sh\\n" > "$HOME/.local/bin/prog"\nchmod +x "$HOME/.local/bin/prog"\n' > "$OUT" ;;
+  npm)
+    while [ $# -gt 0 ]; do if [ "$1" = "--prefix" ]; then P=$2; fi; shift; done
+    mkdir -p "$P/node_modules/.bin"
+    printf '#!/bin/sh\n' > "$P/node_modules/.bin/tool"
+    chmod +x "$P/node_modules/.bin/tool" ;;
+  uv)
+    mkdir -p "$UV_TOOL_BIN_DIR"
+    printf '#!/bin/sh\n' > "$UV_TOOL_BIN_DIR/tool"
+    chmod +x "$UV_TOOL_BIN_DIR/tool" ;;
+esac
+"##
+            );
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// The names of the variables a stub recorded.
+    #[cfg(unix)]
+    fn recorded_vars(file: &Path) -> Vec<String> {
+        std::fs::read_to_string(file)
+            .unwrap_or_else(|e| panic!("{} was not recorded: {e}", file.display()))
+            .lines()
+            .filter_map(|l| l.split_once('=').map(|(k, _)| k.to_owned()))
+            .collect()
+    }
+
+    // M5-1: a planted secret in the runner's environment must reach no install step.
+    #[cfg(unix)]
+    #[test]
+    fn no_install_step_sees_a_secret_of_the_runners_environment() {
+        const SECRET: &str = "CANARY_SECRET_M5_1";
+        // The only test that touches this variable, and nothing else reads it.
+        std::env::set_var(SECRET, "hunter2");
+        let t = tempfile::tempdir().unwrap();
+        let prefix = Prefix::create(&t.path().join("p"), t.path(), None).unwrap();
+        let stub = t.path().join("stub");
+        std::fs::create_dir(&stub).unwrap();
+        stub_dumping(&stub, &["npm", "curl", "tar", "uv"]);
+        let cx = InstallCx {
+            prefix: &prefix,
+            path_first: vec![stub.clone()],
+        };
+        // A stub `uv` where the canary would have unpacked the real one.
+        std::fs::create_dir_all(prefix.join("tools/uv")).unwrap();
+        std::fs::copy(stub.join("uv"), prefix.join("tools/uv/uv")).unwrap();
+        // For the stub's dump to land next to it, the copy needs a directory of its own.
+        let uv_dump = prefix.join("tools/uv/uv.env");
+
+        // npm (and with it every lifecycle script it would run)
+        let npm = Install::Npm {
+            package: "@v/tool",
+            entry: Entry::Bin("tool"),
+            ignore_scripts: false,
+            node24: false,
+        };
+        cx.install("npm-tool", &npm).unwrap();
+        // uv
+        let uv = Install::UvTool {
+            package: "tool",
+            bin: "tool",
+            python: None,
+        };
+        cx.install("uv-tool", &uv).unwrap();
+        // curl, then the vendor script it fetched
+        let script = Install::Script {
+            url: "https://example.invalid/install.sh",
+            bin_dir: ".local/bin",
+            bin_dir_env: None,
+            data: None,
+            program: "prog",
+        };
+        cx.install("script-tool", &script).unwrap();
+        // tar
+        let mut tar = proc::throttled("tar");
+        tar.arg("-xf");
+        cx.exec("tar-tool", "tar", tar, &[]).unwrap();
+
+        let dumps = [
+            ("npm", stub.join("npm.env")),
+            ("curl", stub.join("curl.env")),
+            ("tar", stub.join("tar.env")),
+            ("uv", uv_dump),
+            (
+                "the vendor script",
+                prefix.join("inst/script-tool/script-home/script.env"),
+            ),
+        ];
+        for (what, file) in dumps {
+            let vars = recorded_vars(&file);
+            assert!(!vars.is_empty(), "{what} recorded nothing");
+            assert!(
+                !vars.iter().any(|v| v == SECRET),
+                "{what} saw {SECRET}: {vars:?}"
+            );
+        }
+        std::env::remove_var(SECRET);
     }
 
     #[cfg(unix)]

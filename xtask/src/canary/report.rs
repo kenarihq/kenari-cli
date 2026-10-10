@@ -55,6 +55,8 @@ pub struct Report {
     pub commit: Option<String>,
     pub os: String,
     pub arch: String,
+    /// Things about the whole run, such as a check that was off and why.
+    pub notes: Vec<String>,
     pub results: Vec<HarnessReport>,
 }
 
@@ -85,6 +87,11 @@ impl Report {
             self.kenari_version,
             self.commit.as_deref().map(|c| format!(" ({c})")).unwrap_or_default(),
         ));
+        if !self.notes.is_empty() {
+            for note in &self.notes {
+                md.push_str(&format!("{note}\n\n"));
+            }
+        }
         md.push_str("## Summary\n\n");
         md.push_str(&format!(
             "{} harnesses: {passed} passed, {failed} failed; {outside} outside the tested range.\n\n",
@@ -200,6 +207,7 @@ mod tests {
             commit: Some("abc1234".into()),
             os: "linux".into(),
             arch: "x86_64".into(),
+            notes: Vec::new(),
             results,
         }
     }
@@ -256,6 +264,23 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("abc1234"), "{md}");
+    }
+
+    #[test]
+    fn a_note_about_the_whole_run_is_in_the_json_and_the_markdown() {
+        let mut r = report(vec![passing("aider", "0.86.2")]);
+        r.notes
+            .push("Watching the real home is off: HOME is not set.".into());
+        assert!(r.to_json().contains("HOME is not set"));
+        let md = r.to_markdown();
+        assert!(
+            md.contains("Watching the real home is off: HOME is not set.\n\n## Summary"),
+            "{md}"
+        );
+        // And nothing when there is none.
+        assert!(!report(vec![passing("aider", "1")])
+            .to_markdown()
+            .contains("is off"));
     }
 
     #[test]

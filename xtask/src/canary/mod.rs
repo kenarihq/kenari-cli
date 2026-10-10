@@ -7,6 +7,15 @@
 //! `remove`, and reports per harness: version, inside or outside the tested range, pass or
 //! fail with the failing step. The prefix is deleted at the end unless `--keep`.
 //!
+//! Every install command (npm, uv, git, tar, curl and every lifecycle script they run)
+//! starts from an empty environment: `PATH`, a `HOME` and `TMPDIR` in the prefix,
+//! `LANG=C.UTF-8`, and the proxy and certificate variables when the runner sets them.
+//! Nothing else of the runner's environment reaches a package (decision M5-1).
+//!
+//! Ctrl-C ends a run like a normal end (decision M5-2): the process groups are asked to
+//! stop and waited for, the gateways are reaped, the prefix is removed unless `--keep`, and
+//! its path is printed. A second Ctrl-C quits at once and prints the path.
+//!
 //! Nothing here talks to a Kenari endpoint: every request goes to `kenari-fakegw` on
 //! 127.0.0.1. The only network traffic is the downloads of the installs and whatever the
 //! harnesses themselves do to their own vendors.
@@ -124,7 +133,16 @@ pub fn run(argv: impl Iterator<Item = String>) -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let root = std::fs::canonicalize(&root).unwrap_or(root);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let real_home = std::env::var_os("HOME").map(PathBuf::from);
+    // Outside-home watching needs a HOME that is an absolute directory (M5-4).
+    let (real_home, home_note) = match outside::real_home(std::env::var_os("HOME")) {
+        Ok(home) => (Some(home), None),
+        Err(why) => (
+            None,
+            Some(format!(
+                "Watching the real home for files an installer wrote there is off: {why}."
+            )),
+        ),
+    };
     let wanted = args
         .prefix
         .clone()
@@ -134,29 +152,38 @@ pub fn run(argv: impl Iterator<Item = String>) -> ExitCode {
         Err(why) => return usage(&why),
     };
 
-    // An interrupt must not leave gateways or harnesses running.
-    let _ = ctrlc::set_handler(|| {
-        for pid in proc::live_pids() {
-            proc::kill_live(pid);
+    // Ctrl-C ends the run the way a normal run ends (M5-2). The first one asks every process
+    // group to stop and lets the main path wait for them, reap the gateways and remove the
+    // prefix. The second quits at once, killing what is left, and says where the prefix is.
+    let prefix_path = prefix.root.clone();
+    let _ = ctrlc::set_handler(move || {
+        if proc::note_interrupt() == 1 {
+            eprintln!(
+                "canary: interrupted; stopping what runs, then cleaning up (Ctrl-C again to quit at once)"
+            );
+            proc::signal_live(false);
+        } else {
+            proc::signal_live(true);
+            world::reap_all();
+            eprintln!(
+                "canary: interrupted again; quit at once. The prefix {} was not cleaned up",
+                prefix_path.display()
+            );
+            std::process::exit(130);
         }
-        world::reap_all();
-        std::process::exit(130);
     });
 
-    let result = execute(
-        &args,
-        &prefix,
-        &recipes,
-        &root,
-        real_home.unwrap_or_default(),
-    );
+    let result = execute(&args, &prefix, &recipes, &root, real_home, home_note);
+    let interrupted = proc::interrupted();
     let code = match &result {
         Ok(report) => {
             if let Err(why) = write_outputs(report, args.json.as_deref(), args.report.as_deref()) {
                 eprintln!("xtask: {why}");
             }
             eprint!("{}", summary(report));
-            if report.all_passed() {
+            if interrupted {
+                ExitCode::from(130)
+            } else if report.all_passed() {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -164,13 +191,25 @@ pub fn run(argv: impl Iterator<Item = String>) -> ExitCode {
         }
         Err(why) => {
             eprintln!("xtask: {why}");
-            ExitCode::from(2)
+            if interrupted {
+                ExitCode::from(130)
+            } else {
+                ExitCode::from(2)
+            }
         }
     };
+    let lead = if interrupted {
+        "canary: interrupted; "
+    } else {
+        "canary: "
+    };
     if args.keep {
-        eprintln!("canary: kept {}", prefix.root.display());
-    } else if let Err(why) = prefix.remove() {
-        eprintln!("xtask: {why}");
+        eprintln!("{lead}kept {}", prefix.root.display());
+    } else {
+        match prefix.remove() {
+            Ok(()) => eprintln!("{lead}removed {}", prefix.root.display()),
+            Err(why) => eprintln!("xtask: {why}"),
+        }
     }
     code
 }
@@ -180,7 +219,8 @@ fn execute(
     prefix: &Prefix,
     recipes: &[&Recipe],
     root: &Path,
-    real_home: PathBuf,
+    real_home: Option<PathBuf>,
+    home_note: Option<String>,
 ) -> Result<Report, String> {
     let bins = world::ensure_bins(root, args.kenari.as_deref(), args.fakegw.as_deref())?;
     let ctx = run::Ctx {
@@ -196,8 +236,20 @@ fn execute(
     };
     let mut results = Vec::new();
     for recipe in recipes {
+        if proc::interrupted() {
+            eprintln!("canary: not starting {}: interrupted", recipe.id);
+            break;
+        }
         eprintln!("canary: {} ...", recipe.id);
         let result = run::run_harness(&ctx, recipe, None);
+        if proc::interrupted() {
+            // Cut short: what it found so far says nothing about the harness.
+            eprintln!(
+                "canary: {} was interrupted; it is left out of the report",
+                recipe.id
+            );
+            break;
+        }
         eprintln!(
             "canary: {} {} ({}, {} s)",
             recipe.id,
@@ -228,6 +280,7 @@ fn execute(
         commit,
         os: std::env::consts::OS.into(),
         arch: std::env::consts::ARCH.into(),
+        notes: home_note.into_iter().collect(),
         results,
     })
 }
@@ -297,6 +350,7 @@ mod tests {
             commit: None,
             os: "linux".into(),
             arch: "x86_64".into(),
+            notes: Vec::new(),
             results: vec![h],
         }
     }
