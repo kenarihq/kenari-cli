@@ -1,5 +1,7 @@
 # Kilo persistent setup smoke (M4, branch `m4/targets-a`)
 
+> M4-5 (`m4/integrate`): the persistent file no longer carries an `X-Kenari-Client` header, so the `x-kenari-client=` fields in the gateway transcripts below, recorded before that change, would now be empty for these requests; the child key's label (`kenari-cli · <tool> · <host>`) is what names the tool.
+
 Evidence for `crates/kenari-harnesses/src/kilo/persist.rs`: after `kenari setup --persist kilo`, a **plain** `kilo`
 (no kenari process, no kenari variable in its environment) reaches the gateway with the child key.
 

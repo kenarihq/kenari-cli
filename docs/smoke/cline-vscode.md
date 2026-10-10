@@ -1,5 +1,7 @@
 # Cline for VS Code persistent setup smoke (M4, branch `m4/targets-a`)
 
+> M4-5 (`m4/integrate`): the persistent file no longer carries an `X-Kenari-Client` header, so the `x-kenari-client=` fields in the gateway transcripts below, recorded before that change, would now be empty for these requests; the child key's label (`kenari-cli · <tool> · <host>`) is what names the tool.
+
 Evidence for `crates/kenari-harnesses/src/cline_vscode.rs`. The extension itself cannot run on this host (no editor), but it and the Cline CLI read and write
 the same file through the same SDK (`@cline/core` 0.0.92 in `apps/vscode` 4.1.23 and in `apps/cli` 3.0.70), so the real **Cline CLI 3.0.70** is the
 app that reads what the module writes: after `kenari setup cline-vscode --yes`, a plain `cline` reaches the gateway with the child key.

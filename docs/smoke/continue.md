@@ -1,5 +1,7 @@
 # Continue persistent setup smoke (M4, branch `m4/targets-a`)
 
+> M4-5 (`m4/integrate`): the persistent file no longer carries an `X-Kenari-Client` header, so the `x-kenari-client=` fields in the gateway transcripts below, recorded before that change, would now be empty for these requests; the child key's label (`kenari-cli · <tool> · <host>`) is what names the tool.
+
 Continue (frozen: the repository is read-only since 2026-07) is a VS Code and JetBrains extension that cannot run on this headless host. Three checks stand in,
 each against the real code:
 
