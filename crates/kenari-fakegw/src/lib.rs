@@ -197,6 +197,12 @@ impl Handle {
         self.state.revoke_login_key(key);
     }
 
+    /// Revoke one child by id, as the dashboard does. `false`: there is no such active
+    /// child.
+    pub fn revoke_child(&self, id: &str) -> bool {
+        self.state.revoke_child(id)
+    }
+
     pub fn shutdown(mut self) {
         self.stop_and_join();
     }

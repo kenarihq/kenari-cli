@@ -210,6 +210,17 @@ impl Accounts {
         }
     }
 
+    /// Revoke one child by id, as the dashboard does. `false`: no such active child.
+    pub fn revoke_child(&mut self, id: &str) -> bool {
+        match self.children.iter_mut().find(|c| c.id == id && c.active) {
+            Some(child) => {
+                child.active = false;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn all(&self) -> Vec<ChildKey> {
         self.children.clone()
     }

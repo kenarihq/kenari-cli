@@ -74,6 +74,10 @@ impl Shared {
         lock(&self.accounts).revoke_login(key);
     }
 
+    pub fn revoke_child(&self, id: &str) -> bool {
+        lock(&self.accounts).revoke_child(id)
+    }
+
     fn next_id(&self) -> String {
         format!("fakegw{:010}", self.counter.fetch_add(1, Ordering::Relaxed))
     }

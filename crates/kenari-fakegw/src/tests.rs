@@ -1408,6 +1408,36 @@ mod accounts {
     }
 
     #[test]
+    fn the_dashboard_can_revoke_one_child_and_the_others_keep_working() {
+        let gw = gateway(Script::Text("ok".into()));
+        let a = mint(&gw, LOGIN, "a", "h").json();
+        let b = mint(&gw, LOGIN, "b", "h").json();
+        assert!(gw.revoke_child(a["id"].as_str().unwrap()));
+        assert!(
+            !gw.revoke_child(a["id"].as_str().unwrap()),
+            "twice is nothing"
+        );
+        assert!(!gw.revoke_child("nope"));
+        let body = json!({"model": "glm-5", "messages": [{"role": "user", "content": "hi"}]});
+        let r = call(
+            &gw,
+            "POST",
+            "/v1/chat/completions",
+            Some(a["key"].as_str().unwrap()),
+            Some(body.clone()),
+        );
+        assert_eq!(r.status, 401);
+        let r = call(
+            &gw,
+            "POST",
+            "/v1/chat/completions",
+            Some(b["key"].as_str().unwrap()),
+            Some(body),
+        );
+        assert_eq!(r.status, 200);
+    }
+
+    #[test]
     fn account_requests_are_recorded_without_a_key() {
         let gw = gateway(Script::Echo);
         let child = mint(&gw, LOGIN, "zed", "h").json();
