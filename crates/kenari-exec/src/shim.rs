@@ -70,8 +70,8 @@ fn sh_quote(text: &str) -> String {
 }
 
 /// The files of the shim for `binary`, which runs `harness` through `kenari_exe`:
-/// POSIX `sh` (`<binary>`), or on Windows a `.cmd` and a `.ps1`. Each is an owned file of
-/// mode 0755, written into `dir`.
+/// POSIX `sh` (`<binary>`), or on Windows a `.cmd`. Owned files of mode 0755, written into
+/// `dir`.
 pub fn shim_files(
     dir: &Path,
     binary: &str,
@@ -110,29 +110,13 @@ pub fn shim_files(
     ]
     .join("\r\n")
         + "\r\n";
-    let ps_exe = exe.replace('\'', "''");
-    let ps1 = format!(
-        "# {MARKER} for {harness}. Written by `kenari shim install {harness}`; `kenari shim remove {harness}` deletes it.\n\
-         $env:{SHIM_ENV} = '1'\n\
-         try {{\n\
-         \x20 & '{ps_exe}' run {harness} -- @args\n\
-         \x20 exit $LASTEXITCODE\n\
-         }} finally {{\n\
-         \x20 Remove-Item Env:{SHIM_ENV} -ErrorAction SilentlyContinue\n\
-         }}\n"
-    );
-    Ok(vec![
-        ShimFile {
-            path: dir.join(format!("{binary}.cmd")),
-            contents: cmd,
-            mode: 0o755,
-        },
-        ShimFile {
-            path: dir.join(format!("{binary}.ps1")),
-            contents: ps1,
-            mode: 0o755,
-        },
-    ])
+    // A `.cmd` only (M4-29). PowerShell runs it like any other program, and it would find
+    // a `.ps1` in the same directory first, which the Restricted execution policy refuses.
+    Ok(vec![ShimFile {
+        path: dir.join(format!("{binary}.cmd")),
+        contents: cmd,
+        mode: 0o755,
+    }])
 }
 
 /// The plan that writes `files`: owned files, so `remove` deletes them and nothing else.

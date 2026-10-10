@@ -51,14 +51,17 @@ fn a_posix_shim_runs_kenari_with_the_arguments_untouched_and_marks_itself() {
     assert!(!text.contains("kn-"), "{text}");
 }
 
+// M4-29: a `.cmd` only. PowerShell runs it, and it finds a `.ps1` in a PATH directory
+// before the `.cmd` beside it: under the Restricted execution policy that file is refused
+// and the plain program would not start at all.
 #[test]
-fn windows_gets_a_cmd_and_a_ps1_with_the_same_guard() {
+fn windows_gets_a_cmd_and_nothing_else() {
     let shims = files(Os::Windows);
     let names: Vec<String> = shims
         .iter()
         .map(|s| s.path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, ["opencode.cmd", "opencode.ps1"]);
+    assert_eq!(names, ["opencode.cmd"]);
     let cmd = &shims[0].contents;
     assert!(
         cmd.contains("\r\n") && !cmd.replace("\r\n", "").contains('\n'),
@@ -75,31 +78,23 @@ fn windows_gets_a_cmd_and_a_ps1_with_the_same_guard() {
         "{cmd}"
     );
     assert!(cmd.contains("exit /b %ERRORLEVEL%"), "{cmd}");
-    let ps1 = &shims[1].contents;
-    assert!(ps1.contains(MARKER), "{ps1}");
-    assert!(ps1.contains("$env:KENARI_SHIM = '1'"), "{ps1}");
-    assert!(
-        ps1.contains(r"& 'C:\Program Files\kenari\kenari.exe' run opencode -- @args"),
-        "{ps1}"
-    );
-    assert!(ps1.contains("exit $LASTEXITCODE"), "{ps1}");
-    assert!(ps1.contains("Remove-Item Env:KENARI_SHIM"), "{ps1}");
 }
 
 #[test]
-fn a_path_with_a_single_quote_is_doubled_for_powershell() {
+fn a_percent_sign_in_the_path_of_kenari_is_doubled_for_cmd() {
     let shims = shim_files(
         Path::new(r"C:\bin"),
         "tool",
         "tool",
-        Path::new(r"C:\it's\kenari.exe"),
+        Path::new(r"C:\100%\kenari.exe"),
         Os::Windows,
     )
     .unwrap();
+    assert_eq!(shims.len(), 1);
     assert!(
-        shims[1].contents.contains(r"& 'C:\it''s\kenari.exe'"),
+        shims[0].contents.contains(r#""C:\100%%\kenari.exe""#),
         "{}",
-        shims[1].contents
+        shims[0].contents
     );
 }
 
@@ -218,10 +213,6 @@ fn only_a_file_with_the_marker_near_its_top_is_a_shim() {
         "b.cmd",
         files(Os::Windows)[0].contents.as_bytes()
     )));
-    assert!(is_shim_file(&write(
-        "c.ps1",
-        files(Os::Windows)[1].contents.as_bytes()
-    )));
     assert!(!is_shim_file(&write("d", b"#!/bin/sh\necho hi\n")));
     assert!(!is_shim_file(&write(
         "e",
@@ -239,7 +230,7 @@ fn only_a_file_with_the_marker_near_its_top_is_a_shim() {
 fn the_shim_plan_is_owned_files_with_the_executable_bit() {
     let shims = files(Os::Windows);
     let plan = shim_plan(&shims);
-    assert_eq!(plan.ops.len(), 2);
+    assert_eq!(plan.ops.len(), 1);
     for op in &plan.ops {
         assert!(
             matches!(

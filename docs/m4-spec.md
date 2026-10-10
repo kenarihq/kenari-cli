@@ -56,7 +56,7 @@ The tier-2 rows of DESIGN §13, plus the persistent column of tier-1 rows. Each 
 
 ## D5. Shims
 
-`kenari shim install <h...>` writes `~/.kenari/bin/<binary>` (POSIX `sh` script, `.cmd` plus `.ps1` on Windows) that runs `kenari run <h> -- "$@"`, so a plain `opencode` goes through the router. `kenari shim remove` deletes them. Rules:
+`kenari shim install <h...>` writes `~/.kenari/bin/<binary>` (POSIX `sh` script, a `.cmd` on Windows: PowerShell runs it, and a `.ps1` beside it would be found first and refused under the Restricted execution policy) that runs `kenari run <h> -- "$@"`, so a plain `opencode` goes through the router. `kenari shim remove` deletes them. Rules:
 
 - Only for launch-capable harnesses. Recorded in the manifest as owned files.
 - The launcher resolves the real binary with every shim directory removed from PATH, and the shim sets `KENARI_SHIM=1`; a launch that finds `KENARI_SHIM` already set in its own environment while resolving to a shim refuses with a clear loop message.

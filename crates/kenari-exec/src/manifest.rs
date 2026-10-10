@@ -535,7 +535,7 @@ mod tests {
         // saving it back without the children and pending revokes.
         std::fs::write(paths.manifest_file(), r#"{"version":1,"harnesses":{}}"#).unwrap();
         assert_eq!(Manifest::read(&paths).unwrap().version, 1);
-        let mut locked = LockedManifest::open(&paths, Duration::from_secs(1)).unwrap();
+        let locked = LockedManifest::open(&paths, Duration::from_secs(1)).unwrap();
         locked.save(&paths).unwrap();
         drop(locked);
         assert_eq!(
