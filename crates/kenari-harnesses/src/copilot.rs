@@ -14,13 +14,13 @@
 //! `chatLanguageModels.json` in the user-data directory of the build (`Code`,
 //! `Code - Insiders`, `VSCodium`): `~/.config/<build>/User` on Linux (`$XDG_CONFIG_HOME`),
 //! `~/Library/Application Support/<build>/User` on macOS, `%APPDATA%\<build>\User` on Windows.
-//! Every build **that has Copilot Chat** gets the group (M4-16; a build with only a user
-//! directory is skipped, with a note: a copy of the key there would serve no app the person
-//! uses). Copilot Chat is there when the build ships it or has run it, which `detect` sees
-//! four ways: the build already has a `chatLanguageModels.json`; the extension has a directory
-//! `User/globalStorage/github.copilot-chat` (it creates one when it first runs); the build's
-//! `extensions.json` lists `github.copilot-chat`; or the application itself holds it. Since
-//! 1.141 Microsoft's VS Code ships it built in: the 1.141.0 Linux tarball has
+//! Every build **that has Copilot Chat installed** gets the group (M4-16, M4-45; a build with only a
+//! user directory, or only what an uninstalled extension left, is skipped with a note: a copy of the
+//! key there would serve no app the person uses). `detect` sees the extension two ways: the build's
+//! `extensions.json` lists `github.copilot-chat`, or the application itself holds it. A
+//! `chatLanguageModels.json`, a `User/globalStorage/github.copilot-chat` directory or a user
+//! directory alone does **not** count: they stay behind when the extension or the editor is
+//! removed. Since 1.141 Microsoft's VS Code ships it built in: the 1.141.0 Linux tarball has
 //! `resources/app/extensions/copilot/package.json` (its `product.json` names `GitHub.copilot-chat`
 //! among the built-in extensions), so `detect` looks for that file beside the `code` binary
 //! (through its links: `/usr/bin/code` to `<root>/bin/code`, and on macOS `<bundle>/Contents/Resources/app/bin/code`)
@@ -203,15 +203,11 @@ fn has_copilot_chat(
     probe: &dyn Probe,
     get: &dyn Fn(&str) -> Option<String>,
     variant: &str,
-    user: &Path,
     binary: Option<&Path>,
 ) -> bool {
-    if probe.exists(&models_file(user))
-        || probe.exists(&user.join("globalStorage").join(COPILOT_CHAT_ID))
-    {
-        return true;
-    }
-    if crate::vscode::find_extension(probe, "github.copilot-chat")
+    // The extension, not what it leaves behind (M4-45): a `chatLanguageModels.json` and a
+    // `globalStorage/github.copilot-chat` outlive an uninstall, and the user directory too.
+    if crate::vscode::find_extension(probe, COPILOT_CHAT_ID)
         .iter()
         .any(|found| found.editor.product == variant)
     {
@@ -238,7 +234,7 @@ fn has_copilot_chat(
 /// What `detect` leaves in `Detection::extra`: the builds that exist and have no Copilot Chat.
 const SKIPPED: &str = "skipped";
 
-/// The extension's id, and its directory name in `globalStorage`.
+/// The extension's id, as `extensions.json` lists it.
 const COPILOT_CHAT_ID: &str = "github.copilot-chat";
 
 /// `<user data>/<variant>/User`.
@@ -275,7 +271,7 @@ impl Harness for Copilot {
             let user = user_dir(probe.os(), probe.home(), &get, variant);
             let used = probe.exists(&user) || probe.exists(&user.join("settings.json"));
             let binary = binaries.iter().find_map(|name| probe.which(name));
-            if has_copilot_chat(probe, &get, variant, &user, binary.as_deref()) {
+            if has_copilot_chat(probe, &get, variant, binary.as_deref()) {
                 found.push((variant, user, binary));
             } else if used || binary.is_some() {
                 without.push(variant);

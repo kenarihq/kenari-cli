@@ -22,7 +22,7 @@ So there are two ways to give VS Code the key, and they behave differently with 
 
 ## The run through kenari
 
-`docs/smoke/m4b-copilot.sh` (needs `SMOKE`, `KBIN`, `GWBIN`, `FIXTURE`; `VSCODE_SRC` for the schema check). The real `kenari` against the fake gateway on `127.0.0.1`, a stand-in `code` that only answers `--version`, HOME from the `copilot-vscode/existing-both` canary (the stable build with the user's own OpenRouter and Ollama groups, and an Insiders build that has run Copilot Chat: a `settings.json` and `globalStorage/github.copilot-chat/`; M4-16). The pasted output (the first lines of the pasted copy are cut):
+`docs/smoke/m4b-copilot.sh` (needs `SMOKE`, `KBIN`, `GWBIN`, `FIXTURE`; `VSCODE_SRC` for the schema check). The real `kenari` against the fake gateway on `127.0.0.1`, a stand-in `code` that only answers `--version`, HOME from the `copilot-vscode/existing-both` canary (the stable build with the user's own OpenRouter and Ollama groups, and an Insiders build that has Copilot Chat: a `settings.json`, `globalStorage/github.copilot-chat/` and an `extensions.json` entry; M4-16, M4-45). The pasted output (the first lines of the pasted copy are cut):
 
 ```
 ## before
@@ -139,9 +139,9 @@ The group is called `Kenari CLI`, not `Kenari`: Kenari's docs tell a person to c
 
 ## M4-16: only builds that have Copilot Chat (`m4/fix-targ`, 2026-10-10)
 
-The first run created `chatLanguageModels.json` and a key copy for an Insiders build that had only a `settings.json`, a build in which Copilot may never have been used. Now a build counts when Copilot Chat is there: the build has a `chatLanguageModels.json`, or `User/globalStorage/github.copilot-chat/` (the extension creates it when it first runs), or its `extensions.json` lists `github.copilot-chat`, or the application ships it. **VS Code 1.141.0 ships it**: the official Linux tarball (`https://update.code.visualstudio.com/latest/linux-x64/stable`, unpacked on disk, not run) has `resources/app/extensions/copilot/package.json`, and its `product.json` lists `GitHub.copilot-chat` among the built-in extensions. `detect` therefore looks for that file beside the `code` binary (after its links; on macOS `<bundle>/Contents/Resources/app/bin/code` has `extensions` next to `bin`) and in the packages' usual places (`/usr/share/code`, `/opt/visual-studio-code`, the snap, `/Applications/Visual Studio Code.app`, `%LOCALAPPDATA%\Programs\Microsoft VS Code`). VSCodium ships no Copilot Chat.
+The first run created `chatLanguageModels.json` and a key copy for an Insiders build that had only a `settings.json`, a build in which Copilot may never have been used. Now a build counts when Copilot Chat is installed: its `extensions.json` lists `github.copilot-chat`, or the application ships it. (The first version of this fix also took a `chatLanguageModels.json` or `User/globalStorage/github.copilot-chat/` as proof; M4-45 below withdrew that.) **VS Code 1.141.0 ships it**: the official Linux tarball (`https://update.code.visualstudio.com/latest/linux-x64/stable`, unpacked on disk, not run) has `resources/app/extensions/copilot/package.json`, and its `product.json` lists `GitHub.copilot-chat` among the built-in extensions. `detect` therefore looks for that file beside the `code` binary (after its links; on macOS `<bundle>/Contents/Resources/app/bin/code` has `extensions` next to `bin`) and in the packages' usual places (`/usr/share/code`, `/opt/visual-studio-code`, the snap, `/Applications/Visual Studio Code.app`, `%LOCALAPPDATA%\Programs\Microsoft VS Code`). VSCodium ships no Copilot Chat.
 
-`m4b-copilot.sh` with `VSCODE_APP` set (the stand-in `code` in `<root>/bin/code` and the tarball's real `copilot/package.json` beside it; the schema check also used that file) gave the output above unchanged for the two builds that have Copilot Chat. Then the Insiders build lost its `globalStorage` directory:
+`m4b-copilot.sh` with `VSCODE_APP` set (the stand-in `code` in `<root>/bin/code` and the tarball's real `copilot/package.json` beside it; the schema check also used that file) gave the output above unchanged for the two builds that have Copilot Chat. Then the Insiders build lost its `globalStorage` directory (this was the M4-16 version of the check; see M4-45 below for the one that holds today):
 
 ```
 ## M4-16: a build with a user directory and no Copilot Chat is skipped (Insiders loses its globalStorage marker)
@@ -153,3 +153,7 @@ files that hold a key:
 no chatLanguageModels.json was made for Insiders
 ok: removed GitHub Copilot in VS Code
 ```
+
+## M4-45: Copilot means the extension is installed (`m4/fix2`, 2026-10-10)
+
+A `chatLanguageModels.json` and a `User/globalStorage/github.copilot-chat/` directory outlive an uninstalled Copilot Chat (and an uninstalled editor keeps its user data), so a copy of the key written on their strength serves no app the person uses. Detection now needs `extensions.json` of the build to list `github.copilot-chat`, or the application to ship it (the 1.141 tarball's `resources/app/extensions/copilot/package.json`). The canary fixtures got an `extensions.json` (`.vscode/extensions/` and, for `existing-both`, `.vscode-insiders/extensions/`), and `m4b-copilot.sh`'s skipped-build step now removes the Insiders `extensions.json` entry while leaving its `globalStorage` and `chatLanguageModels.json`. The regression test is `copilot::tests::leftovers_of_an_uninstalled_copilot_chat_are_not_an_install_and_get_no_key_copy`.

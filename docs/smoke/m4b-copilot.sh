@@ -104,8 +104,8 @@ echo "## cleanup: remove (--force), as the notice says"
 k remove copilot-vscode --force 2>&1 | tail -2
 tree "$SM_HOME" >"$SMOKE/run/copilot.after2"; diff "$SMOKE/run/copilot.before" "$SMOKE/run/copilot.after2" && echo IDENTICAL
 
-echo; echo "## M4-16: a build with a user directory and no Copilot Chat is skipped (Insiders loses its globalStorage marker)"
-rm -rf "$SM_HOME/.config/Code - Insiders/User/globalStorage"
+echo; echo "## M4-45: a build whose Copilot Chat was uninstalled is skipped (Insiders keeps its globalStorage and chatLanguageModels.json, loses its extensions.json entry)"
+rm -rf "$SM_HOME/.vscode-insiders"
 k setup copilot-vscode --persist --yes 2>&1 | grep -E "Edit|Create|Insiders|stored|key is" | cut -c1-230
 echo "files that hold a key:"; grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home | sed "s#$SM_HOME/##"
 test -e "$SM_HOME/.config/Code - Insiders/User/chatLanguageModels.json" && echo "Insiders file exists (WRONG)" || echo "no chatLanguageModels.json was made for Insiders"

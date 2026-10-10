@@ -100,10 +100,10 @@ fn detect_reads_the_version_from_the_first_line_and_names_the_models_file() {
 #[test]
 fn the_builds_with_copilot_chat_are_all_listed_and_an_empty_machine_has_none() {
     let both = FakeProbe::new()
-        .with_file("/home/u/.config/Code/User/chatLanguageModels.json", "[]")
+        .with_file("/home/u/.vscode/extensions/extensions.json", LISTED)
         .with_file(
-            "/home/u/.config/Code - Insiders/User/globalStorage/github.copilot-chat/state.json",
-            "{}",
+            "/home/u/.vscode-insiders/extensions/extensions.json",
+            LISTED,
         );
     let found = Copilot.detect(&both, Depth::Quick);
     assert!(found.installed && found.binary.is_none());
@@ -129,6 +129,9 @@ fn the_builds_with_copilot_chat_are_all_listed_and_an_empty_machine_has_none() {
 // directory merely exists (settings.json, keybindings) is not a Copilot Chat install, and a copy of the
 // key there would serve no app the person uses.
 
+/// An `extensions.json` that lists Copilot Chat.
+const LISTED: &str = r#"[{"identifier":{"id":"GitHub.copilot-chat"},"version":"0.50.0"}]"#;
+
 fn copilot_found(probe: &FakeProbe) -> bool {
     Copilot.detect(probe, Depth::Quick).installed
 }
@@ -150,16 +153,26 @@ fn a_user_directory_without_copilot_chat_is_not_a_copilot_build() {
 
 #[test]
 fn copilot_chat_is_found_by_what_it_leaves_or_ships() {
-    // 1. The person already has a language-models file (they use bring-your-own-key).
-    assert!(copilot_found(&FakeProbe::new().with_file(
+    // 1 and 2. What an uninstalled Copilot Chat leaves behind is not the extension (M4-45): a
+    //    language-models file, the extension's directory in global storage, a user directory.
+    assert!(!copilot_found(&FakeProbe::new().with_file(
         "/home/u/.config/Code/User/chatLanguageModels.json",
         "[]"
     )));
-    // 2. The extension has run in this build: it keeps a directory in global storage.
-    assert!(copilot_found(&FakeProbe::new().with_file(
+    assert!(!copilot_found(&FakeProbe::new().with_file(
         "/home/u/.config/Code/User/globalStorage/github.copilot-chat/state.json",
         "{}"
     )));
+    // The extension is installed in the build that lists it, and only in that one.
+    let stable = FakeProbe::new().with_file("/home/u/.vscode/extensions/extensions.json", LISTED);
+    let found = Copilot.detect(&stable, Depth::Quick);
+    assert!(found.installed);
+    assert_eq!(
+        found.config_paths,
+        vec![PathBuf::from(
+            "/home/u/.config/Code/User/chatLanguageModels.json"
+        )]
+    );
     // 3. It is listed among the installed extensions of the build (VSCodium installs it by hand).
     let listed = r#"[{"identifier":{"id":"GitHub.copilot-chat"},"version":"0.50.0"}]"#;
     let vscodium =
@@ -798,4 +811,50 @@ fn the_guide_has_steps_and_a_link_and_explains_the_secret_storage() {
         .iter()
         .any(|s| s.contains("chatLanguageModels.json")));
     assert!(guide.steps.iter().any(|s| s.contains("customendpoint")));
+}
+
+// M4-45: "Copilot means the extension is installed". A build whose Copilot Chat was uninstalled
+// keeps its `chatLanguageModels.json` and its global storage; a copy of the key written there
+// would serve no app the person uses.
+#[test]
+fn leftovers_of_an_uninstalled_copilot_chat_are_not_an_install_and_get_no_key_copy() {
+    let c = Canary::empty();
+    c.write(".config/Code/User/chatLanguageModels.json", "[]\n");
+    c.write(
+        ".config/Code/User/globalStorage/github.copilot-chat/state.json",
+        "{}\n",
+    );
+    c.write(
+        ".config/Code - Insiders/User/chatLanguageModels.json",
+        "[]\n",
+    );
+    // The one build that still has the extension.
+    c.write(".config/VSCodium/User/settings.json", "{}\n");
+    c.write(".vscode-oss/extensions/extensions.json", LISTED);
+    let found = detection_of(&c);
+    assert!(found.installed);
+    assert_eq!(
+        found.config_paths,
+        vec![c.at(".config/VSCodium/User/chatLanguageModels.json")]
+    );
+    let plan = plan_for(&c, "rich", KeyPlacement::Literal).unwrap();
+    let copies: Vec<&PathBuf> = plan.secret_copies.iter().map(|s| &s.path).collect();
+    assert_eq!(
+        copies,
+        [&c.at(".config/VSCodium/User/chatLanguageModels.json")]
+    );
+
+    // With no extension anywhere, leftovers alone are not an install.
+    let none = Canary::empty();
+    none.write(".config/Code/User/chatLanguageModels.json", "[]\n");
+    none.write(
+        ".config/Code/User/globalStorage/github.copilot-chat/state.json",
+        "{}\n",
+    );
+    assert!(!detection_of(&none).installed);
+    let err = plan_for(&none, "rich", KeyPlacement::Literal);
+    assert!(
+        err.is_err() || !detection_of(&none).installed,
+        "a plan was made for a build without the extension"
+    );
 }
