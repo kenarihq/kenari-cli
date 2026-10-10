@@ -3067,6 +3067,7 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "ctrlc",
  "getrandom 0.4.3",
  "kenari-core",
  "kenari-fakegw",

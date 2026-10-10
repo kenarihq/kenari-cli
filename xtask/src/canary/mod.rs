@@ -1,23 +1,337 @@
 //! `cargo xtask canary` (DESIGN.md §10, docs/m5-spec.md D5).
-
-#![allow(dead_code)] // until the engine (run.rs) uses every part
+//!
+//! Installs the latest release of each launch-capable harness into a prefix on disk, runs
+//! the R90 smoke against a uniquely named fake gateway (one-line prompt; the gateway sees
+//! the real key, the harness's process tree and kenari's run directory hold none), checks
+//! the persistent targets that run headless with `setup --persist`, a plain run and
+//! `remove`, and reports per harness: version, inside or outside the tested range, pass or
+//! fail with the failing step. The prefix is deleted at the end unless `--keep`.
+//!
+//! Nothing here talks to a Kenari endpoint: every request goes to `kenari-fakegw` on
+//! 127.0.0.1. The only network traffic is the downloads of the installs and whatever the
+//! harnesses themselves do to their own vendors.
 
 mod args;
+mod install;
+mod outside;
 mod prefix;
+mod proc;
 mod recipe;
 mod report;
+mod run;
 mod verdict;
 mod watch;
+mod world;
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
+
+use args::Args;
+use prefix::Prefix;
+use recipe::Recipe;
+use report::Report;
+
+/// The recipes to run: all of them, or the ones named (in the order named, once each).
+pub fn select(ids: &[String]) -> Result<Vec<&'static Recipe>, String> {
+    if ids.is_empty() {
+        return Ok(recipe::all().iter().collect());
+    }
+    let mut chosen: Vec<&'static Recipe> = Vec::new();
+    for id in ids {
+        let Some(found) = recipe::find(id) else {
+            let known: Vec<&str> = recipe::all().iter().map(|r| r.id).collect();
+            return Err(format!(
+                "no canary recipe for `{id}`; recipes exist for: {}",
+                known.join(", ")
+            ));
+        };
+        if !chosen.iter().any(|r| r.id == found.id) {
+            chosen.push(found);
+        }
+    }
+    Ok(chosen)
+}
+
+/// Today's date in UTC, `YYYY-MM-DD`.
+pub fn today() -> String {
+    let d = time::OffsetDateTime::now_utc().date();
+    format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
+}
+
+fn write_file(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create the directory for {}: {e}", path.display()))?;
+    }
+    std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// Write the JSON and markdown reports where asked, creating their directories.
+pub fn write_outputs(
+    report: &Report,
+    json: Option<&Path>,
+    markdown: Option<&Path>,
+) -> Result<(), String> {
+    if let Some(path) = json {
+        write_file(path, &report.to_json())?;
+    }
+    if let Some(path) = markdown {
+        write_file(path, &report.to_markdown())?;
+    }
+    Ok(())
+}
+
+/// The lines printed when the run ends.
+pub fn summary(report: &Report) -> String {
+    let passed = report.results.iter().filter(|r| r.passed).count();
+    let outside = report
+        .results
+        .iter()
+        .filter(|r| r.in_range == Some(false))
+        .count();
+    let mut out = format!(
+        "canary: {passed} of {} harnesses pass ({outside} outside the tested range)\n",
+        report.results.len()
+    );
+    for r in report.results.iter().filter(|r| !r.passed) {
+        let step = r.failing_step.as_deref().unwrap_or("nothing ran");
+        let detail = r
+            .steps
+            .iter()
+            .find(|s| s.name == step)
+            .map(|s| s.detail.as_str())
+            .unwrap_or("");
+        out.push_str(&format!(
+            "  FAIL {}: {step} ({})\n",
+            r.id,
+            detail.chars().take(200).collect::<String>()
+        ));
+    }
+    out
+}
 
 pub fn run(argv: impl Iterator<Item = String>) -> ExitCode {
-    match args::parse(argv) {
-        Ok(_) => ExitCode::SUCCESS,
+    let args = match args::parse(argv) {
+        Ok(a) => a,
+        Err(why) => return usage(&why),
+    };
+    let recipes = match select(&args.harnesses) {
+        Ok(r) => r,
+        Err(why) => return usage(&why),
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let real_home = std::env::var_os("HOME").map(PathBuf::from);
+    let wanted = args
+        .prefix
+        .clone()
+        .unwrap_or_else(|| root.join("target/canary"));
+    let prefix = match Prefix::create(&wanted, &cwd, real_home.as_deref()) {
+        Ok(p) => p,
+        Err(why) => return usage(&why),
+    };
+
+    // An interrupt must not leave gateways or harnesses running.
+    let _ = ctrlc::set_handler(|| {
+        for pid in proc::live_pids() {
+            proc::kill_live(pid);
+        }
+        world::reap_all();
+        std::process::exit(130);
+    });
+
+    let result = execute(
+        &args,
+        &prefix,
+        &recipes,
+        &root,
+        real_home.unwrap_or_default(),
+    );
+    let code = match &result {
+        Ok(report) => {
+            if let Err(why) = write_outputs(report, args.json.as_deref(), args.report.as_deref()) {
+                eprintln!("xtask: {why}");
+            }
+            eprint!("{}", summary(report));
+            if report.all_passed() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         Err(why) => {
             eprintln!("xtask: {why}");
-            eprintln!("{}", args::USAGE);
             ExitCode::from(2)
         }
+    };
+    if args.keep {
+        eprintln!("canary: kept {}", prefix.root.display());
+    } else if let Err(why) = prefix.remove() {
+        eprintln!("xtask: {why}");
+    }
+    code
+}
+
+fn execute(
+    args: &Args,
+    prefix: &Prefix,
+    recipes: &[&Recipe],
+    root: &Path,
+    real_home: PathBuf,
+) -> Result<Report, String> {
+    let bins = world::ensure_bins(root, args.kenari.as_deref(), args.fakegw.as_deref())?;
+    let ctx = run::Ctx {
+        root,
+        prefix,
+        bins: &bins,
+        fixture: root.join("crates/kenari-core/fixtures/catalog/live-2026-10-07.json"),
+        real_home,
+        path_first: Vec::new(),
+        launch_timeout: Duration::from_secs(180),
+        app_timeout: Duration::from_secs(240),
+        kenari_timeout: Duration::from_secs(120),
+    };
+    let mut results = Vec::new();
+    for recipe in recipes {
+        eprintln!("canary: {} ...", recipe.id);
+        let result = run::run_harness(&ctx, recipe, None);
+        eprintln!(
+            "canary: {} {} ({}, {} s)",
+            recipe.id,
+            if result.passed { "pass" } else { "FAIL" },
+            result.version.as_deref().unwrap_or("no version"),
+            result.seconds
+        );
+        results.push(result);
+    }
+    let kenari_version = std::process::Command::new(&bins.kenari)
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|v| v.trim().trim_start_matches("kenari ").to_owned())
+        .unwrap_or_else(|| "unknown".into());
+    let commit = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|c| c.trim().to_owned());
+    Ok(Report {
+        date: today(),
+        kenari_version,
+        commit,
+        os: std::env::consts::OS.into(),
+        arch: std::env::consts::ARCH.into(),
+        results,
+    })
+}
+
+fn usage(why: &str) -> ExitCode {
+    eprintln!("xtask: {why}");
+    eprintln!("{}", args::USAGE);
+    ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use verdict::{Outcome, Step};
+
+    fn names(recipes: &[&Recipe]) -> Vec<&'static str> {
+        recipes.iter().map(|r| r.id).collect()
+    }
+
+    #[test]
+    fn no_ids_selects_every_recipe_in_table_order() {
+        let all = select(&[]).unwrap();
+        assert_eq!(all.len(), recipe::all().len());
+        assert_eq!(names(&all)[0], recipe::all()[0].id);
+    }
+
+    #[test]
+    fn ids_select_in_the_order_given_once_each() {
+        let ids: Vec<String> = ["pi", "aider", "pi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(names(&select(&ids).unwrap()), ["pi", "aider"]);
+    }
+
+    #[test]
+    fn an_unknown_id_is_an_error_that_lists_the_known_ones() {
+        let e = select(&["nope".to_string()]).unwrap_err();
+        assert!(
+            e.contains("`nope`") && e.contains("aider") && e.contains("openclaw"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn today_is_an_iso_date() {
+        let d = today();
+        assert_eq!(d.len(), 10, "{d}");
+        let parts: Vec<&str> = d.split('-').collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[0].parse::<u32>().unwrap() >= 2026);
+        assert!((1..=12).contains(&parts[1].parse::<u32>().unwrap()));
+        assert!((1..=31).contains(&parts[2].parse::<u32>().unwrap()));
+    }
+
+    fn report(passed: bool) -> Report {
+        let mut h = report::HarnessReport::new("aider", "Aider");
+        h.steps = vec![Step {
+            name: "gateway".into(),
+            outcome: if passed { Outcome::Pass } else { Outcome::Fail },
+            detail: "d".into(),
+        }];
+        h.settle();
+        Report {
+            date: "2026-10-10".into(),
+            kenari_version: "0.1.0".into(),
+            commit: None,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            results: vec![h],
+        }
+    }
+
+    #[test]
+    fn outputs_are_written_with_their_directories_created() {
+        let t = tempfile::tempdir().unwrap();
+        let json = t.path().join("a/b/out.json");
+        let md = t.path().join("c/report.md");
+        write_outputs(&report(true), Some(&json), Some(&md)).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+        assert_eq!(v["results"][0]["id"], "aider");
+        assert!(std::fs::read_to_string(&md)
+            .unwrap()
+            .starts_with("# Canary report 2026-10-10"));
+        write_outputs(&report(true), None, None).unwrap();
+    }
+
+    #[test]
+    fn an_output_that_cannot_be_written_is_an_error_that_names_the_path() {
+        let t = tempfile::tempdir().unwrap();
+        let blocker = t.path().join("file");
+        std::fs::write(&blocker, "x").unwrap();
+        let e = write_outputs(&report(true), Some(&blocker.join("out.json")), None).unwrap_err();
+        assert!(e.contains("out.json"), "{e}");
+    }
+
+    #[test]
+    fn the_summary_names_the_failing_harness_and_step() {
+        let ok = summary(&report(true));
+        assert!(ok.contains("1 of 1") && ok.contains("pass"), "{ok}");
+        let bad = summary(&report(false));
+        assert!(
+            bad.contains("aider") && bad.contains("gateway") && bad.contains("FAIL"),
+            "{bad}"
+        );
     }
 }
