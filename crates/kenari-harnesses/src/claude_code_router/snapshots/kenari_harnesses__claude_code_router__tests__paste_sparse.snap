@@ -1,0 +1,33 @@
+---
+source: crates/kenari-harnesses/src/claude_code_router/tests.rs
+expression: "serde_json::to_string_pretty(&plan_for(&w)).unwrap()"
+---
+{
+  "ops": [
+    {
+      "kind": "open-url",
+      "url": "ccr://provider?manifest=https%3A%2F%2Fkenari.id%2F.well-known%2Fccr-provider.json"
+    },
+    {
+      "kind": "instruct",
+      "steps": [
+        "Confirm the Kenari provider in the import dialog of Claude Code Router",
+        "Paste the Kenari key into: Claude Code Router > Providers > Kenari > API key"
+      ]
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "info",
+      "text": "Claude Code Router keeps the provider in its own database, which kenari does not edit: it exists only once you confirm the dialog, and after `kenari remove claude-code-router` (which revokes the key) you delete the provider in Claude Code Router yourself"
+    },
+    {
+      "level": "info",
+      "text": "the model list is the live manifest's, so `kenari sync` has nothing to change here; import the link again to refresh the list"
+    }
+  ],
+  "paste": {
+    "into": "Claude Code Router > Providers > Kenari > API key"
+  }
+}

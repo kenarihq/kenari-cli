@@ -407,3 +407,24 @@ fn continue_is_not_offered_when_only_the_cli_config_exists() {
         .failure();
     contains(&common::stderr(&out), "not installed");
 }
+
+// ---- Claude Code Router ----
+
+#[test]
+fn ccr_through_the_binary_shows_the_link_and_refuses_a_gateway_it_could_not_import_from() {
+    // The rig's gateway is a fake on 127.0.0.1: CCR fetches the manifest itself and never from
+    // a local host, so the setup says so before a key is made.
+    let rig = rig_with("claude-code-router", "existing");
+    let before = rig.snapshot();
+    let out = rig
+        .kenari(&["setup", "claude-code-router", "--yes"])
+        .assert()
+        .failure();
+    let err = common::stderr(&out);
+    contains(
+        &err,
+        "Claude Code Router fetches the provider description itself",
+    );
+    contains(&err, "not https");
+    assert!(rig.gw.children().is_empty() && before.diff(&rig.snapshot()).is_empty());
+}

@@ -24,3 +24,4 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `cline-vscode` | Cline (VS Code) | extension | active | 2 | patched-file | chat | `>=4.1.0, <4.2.0` |
 | `zoo-code` | Zoo Code | extension | active | 2 | owned-file, patched-file | chat | `>=3.88.0, <3.89.0` |
 | `continue` | Continue | extension | archived | 2 | owned-file | chat | `>=2.0.0, <2.1.0` |
+| `claude-code-router` | Claude Code Router | app | active | 3 | deep-link | chat, responses, messages | `>=3.1.0, <3.2.0` |

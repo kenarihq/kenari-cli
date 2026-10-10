@@ -129,3 +129,4 @@ Persistent setups against the real programs, `setup` through `remove`, the fake 
 | Cline (VS Code) | [cline-vscode.md](cline-vscode.md) | [`m4a-cline.sh`](m4a-cline.sh) | npm `cline` 3.0.70 (the extension shares its settings code) |
 | Zoo Code | [zoo-code.md](zoo-code.md) | [`m4a-zoo.sh`](m4a-zoo.sh), [`spy/zoo-import-check.cjs`](spy/zoo-import-check.cjs) | source 3.88.0, the import file run through its own schemas (the extension cannot run here) |
 | Continue | [continue.md](continue.md) | [`m4a-continue.sh`](m4a-continue.sh), [`spy/continue-block-check.cjs`](spy/continue-block-check.cjs) | extension 2.0.0 via its `config-yaml`; CLI `cn` 1.5.47 |
+| Claude Code Router | [claude-code-router.md](claude-code-router.md) | [`m4a-ccr.sh`](m4a-ccr.sh), [`spy/ccr-check.cjs`](spy/ccr-check.cjs) | source 3.1.3: the app's own deep-link parser and manifest fetcher |

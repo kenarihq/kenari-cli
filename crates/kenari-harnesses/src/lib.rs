@@ -5,6 +5,7 @@ use kenari_plan::Harness;
 
 pub mod aider;
 pub mod claude;
+pub mod claude_code_router;
 pub mod cline;
 pub mod cline_vscode;
 pub mod codex;
@@ -63,6 +64,7 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &cline_vscode::ClineVsCode,
         &zoo_code::ZooCode,
         &continue_ide::Continue,
+        &claude_code_router::ClaudeCodeRouter,
     ]
 }
 
