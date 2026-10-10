@@ -524,7 +524,11 @@ fn key_check(
         )
         .advise(format!("run: kenari sync {id} (it replaces the key; the old one can only be revoked in the dashboard)"));
     }
-    if keys.secrets.get(id).ok().flatten().is_none() {
+    let held = keys.secrets.get(id, record.store).ok().flatten();
+    if held
+        .as_ref()
+        .is_none_or(|(key, _)| short_prefix(key.expose()) != record.prefix)
+    {
         return Check::warn(
             name,
             format!("its key {described} is not in kenari's credential store any more"),

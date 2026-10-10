@@ -19,6 +19,7 @@ fn child(id: &str, parent: &str) -> ChildRecord {
         created_at: 1_790_000_000,
         parent: parent.into(),
         orphaned: false,
+        store: None,
     }
 }
 

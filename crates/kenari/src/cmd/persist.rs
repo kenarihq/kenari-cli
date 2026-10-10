@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use kenari_core::catalog::Catalog;
 use kenari_core::childkeys::{
-    self, fingerprint, short_prefix, ChildInfo, ChildKeyError, ChildRecord, Minted, PendingRevoke,
+    self, fingerprint, short_prefix, ChildInfo, ChildKeyError, ChildRecord, ChildStore, Minted,
+    PendingRevoke,
 };
 use kenari_core::config::Config;
 use kenari_core::credentials::ApiKey;
@@ -188,10 +189,12 @@ pub fn why_new_child(
             return Ok(Some(Why::Revoked));
         }
     }
-    if secrets.get(harness)?.is_none() {
-        return Ok(Some(Why::KeyLost));
+    // The one store the record names, and a secret that is this child's: a stand-in left
+    // by another run (a revoked key from a session without a keychain) is not it (M4-12).
+    match secrets.get(harness, record.store)? {
+        Some((key, _)) if short_prefix(key.expose()) == record.prefix => Ok(None),
+        _ => Ok(Some(Why::KeyLost)),
     }
-    Ok(None)
 }
 
 /// The child a target will hold, and what making it replaced.
@@ -246,7 +249,7 @@ impl<'a> Keys<'a> {
             let record = manifest.children[harness].clone();
             let key = self
                 .secrets
-                .get(harness)
+                .get(harness, record.store)
                 .map_err(|e| ChildKeyError::Invalid(e.to_string()))?
                 .map(|(key, _)| key)
                 .ok_or_else(|| {
@@ -261,16 +264,23 @@ impl<'a> Keys<'a> {
                 previous_secret: None,
             });
         };
-        let previous_secret = self.secrets.get(harness).ok().flatten().map(|(k, _)| k);
+        let previous_secret = manifest
+            .children
+            .get(harness)
+            .and_then(|r| self.secrets.get(harness, r.store).ok().flatten())
+            .map(|(k, _)| k);
         let minted = childkeys::mint(client, harness, &self.host)?;
-        let record = record_of(&minted, &self.host, fp);
         // From here a failure takes the new key back: it was never put anywhere.
-        if let Err(e) = self.secrets.set(harness, &minted.key) {
-            let _ = childkeys::revoke(client, &minted.id);
-            return Err(ChildKeyError::Invalid(format!(
-                "a new key was made but could not be stored, so it was revoked again: {e}"
-            )));
-        }
+        let store = match self.secrets.set(harness, &minted.key) {
+            Ok(store) => store,
+            Err(e) => {
+                let _ = childkeys::revoke(client, &minted.id);
+                return Err(ChildKeyError::Invalid(format!(
+                    "a new key was made but could not be stored, so it was revoked again: {e}"
+                )));
+            }
+        };
+        let record = record_of(&minted, &self.host, fp, store);
         let replaced = match children::record(&self.ctx.paths, harness, record.clone()) {
             Ok(replaced) => replaced,
             Err(e) => {
@@ -291,11 +301,15 @@ impl<'a> Keys<'a> {
         })
     }
 
-    fn restore_secret(&self, harness: &str, previous: Option<&ApiKey>) {
-        let _ = match previous {
-            Some(key) => self.secrets.set(harness, key).map(|_| ()),
-            None => self.secrets.delete(harness).map(|_| ()),
-        };
+    /// Put the secret `harness` had back, or none. Returns the store it is in now.
+    fn restore_secret(&self, harness: &str, previous: Option<&ApiKey>) -> Option<ChildStore> {
+        match previous {
+            Some(key) => self.secrets.set(harness, key).ok(),
+            None => {
+                let _ = self.secrets.delete(harness);
+                None
+            }
+        }
     }
 
     /// The setup did not happen: take a key made for it back. The key it had before, if
@@ -307,8 +321,12 @@ impl<'a> Keys<'a> {
         let _ = self.revoke_or_remember(harness, &obtained.record, Some(login), Some(client));
         match &obtained.replaced {
             Some(old) => {
-                let _ = children::record(&self.ctx.paths, harness, old.clone());
-                self.restore_secret(harness, obtained.previous_secret.as_ref());
+                let mut old = old.clone();
+                if let Some(store) = self.restore_secret(harness, obtained.previous_secret.as_ref())
+                {
+                    old.store = Some(store);
+                }
+                let _ = children::record(&self.ctx.paths, harness, old);
             }
             None => {
                 let _ = children::forget(&self.ctx.paths, harness);
@@ -382,7 +400,7 @@ impl<'a> Keys<'a> {
     }
 }
 
-fn record_of(minted: &Minted, host: &str, parent: String) -> ChildRecord {
+fn record_of(minted: &Minted, host: &str, parent: String, store: ChildStore) -> ChildRecord {
     ChildRecord {
         id: minted.id.clone(),
         prefix: short_prefix(&minted.prefix),
@@ -391,6 +409,7 @@ fn record_of(minted: &Minted, host: &str, parent: String) -> ChildRecord {
         created_at: minted.created_at,
         parent,
         orphaned: false,
+        store: Some(store),
     }
 }
 

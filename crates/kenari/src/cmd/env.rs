@@ -64,7 +64,8 @@ fn harness_env(ctx: &Ctx, shell: EnvShell, name: &str) -> Result<i32> {
         )));
     }
     let keys = Keys::new(ctx);
-    let Some((key, _)) = keys.secrets.get(meta.id)? else {
+    let store = manifest.children.get(meta.id).and_then(|r| r.store);
+    let Some((key, _)) = keys.secrets.get(meta.id, store)? else {
         return Err(Error::msg(format!(
             "kenari no longer has the key of {}. Run: kenari sync {}",
             meta.name, meta.id

@@ -36,6 +36,24 @@ pub enum KeyKind {
     Login,
 }
 
+/// Which store holds the secret of one child (M4-12). Exactly one does: a write clears the
+/// other, a read goes only to this one, and `remove` and `logout` purge both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChildStore {
+    Keychain,
+    File,
+}
+
+impl ChildStore {
+    pub fn describe(self) -> &'static str {
+        match self {
+            ChildStore::Keychain => "the OS keychain",
+            ChildStore::File => "the private child-keys file",
+        }
+    }
+}
+
 /// What kenari remembers about the child it minted for one harness. Recorded in the
 /// manifest, which never holds a key: the key itself is in the credential store
 /// (`ChildSecrets`). `prefix` is [`short_prefix`], so nothing here has the shape of a key.
@@ -54,6 +72,10 @@ pub struct ChildRecord {
     /// to a login this machine no longer holds, and `kenari sync` mints a new one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub orphaned: bool,
+    /// The store that holds its secret (M4-12). `None` in a record made before that was
+    /// kept: it is looked for in both, keychain first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<ChildStore>,
 }
 
 /// A child that `remove` could not revoke (offline, a server error). Retried quietly by

@@ -531,6 +531,40 @@ fn sync_moves_a_login_key_target_to_a_child_and_never_carries_a_login_key_forwar
     assert_eq!(rig.stored_children()["fake-literal"], children[0].key);
 }
 
+// M4-12: one store per child secret. The manifest says which store holds it, a read goes
+// only there, and what the store holds must be that child's key.
+#[test]
+fn the_record_names_the_store_and_a_secret_that_is_not_the_childs_is_a_lost_key() {
+    let rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(
+        rig.manifest()["children"]["fake-literal"]["store"],
+        "file",
+        "the record says where the secret is"
+    );
+
+    // Another run left a different (revoked) key in that store.
+    let stale = "kn-stale0stale0stale0stale0stale0stale0stale0stale0st";
+    let file = rig.kenari_home().join("config/child-keys.json");
+    std::fs::write(
+        &file,
+        serde_json::to_string(&json!({"children": {"fake-literal": stale}})).unwrap(),
+    )
+    .unwrap();
+
+    let out = rig.kenari(&["doctor", "--json"]).assert();
+    let doctor = stdout(&out);
+    contains(&doctor, "not in kenari's credential store");
+
+    rig.kenari(&["sync", "fake-literal"]).assert().success();
+    let children = rig.gw.children();
+    assert_eq!(children.len(), 2, "a stale secret is not reused");
+    assert_eq!(rig.literal_key().as_deref(), Some(children[1].key.as_str()));
+    assert_eq!(rig.stored_children()["fake-literal"], children[1].key);
+}
+
 // ---- login rotation and logout ----
 
 #[test]

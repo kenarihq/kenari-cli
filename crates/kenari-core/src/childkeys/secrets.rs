@@ -8,9 +8,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::check_tool;
+use super::{check_tool, ChildStore};
 use crate::credentials::{
-    is_keychain_unavailable, ApiKey, CredentialStore, KeySource, KeychainStore, STORE_ENV,
+    is_keychain_unavailable, ApiKey, CredentialStore, KeychainStore, STORE_ENV,
 };
 use crate::fsx::{self, Mode};
 use crate::paths::{EnvSource, Paths};
@@ -152,12 +152,23 @@ impl ChildVault for FileChildren {
     }
 }
 
-/// The child keys of every harness, wherever they are kept. Reads look in the keychain and
-/// then in the file; a write goes to the keychain when there is one and to the file when
-/// there is not (or when the keychain refuses it); a delete clears both.
+/// The child keys of every harness. A secret is in exactly one store (M4-12): the keychain
+/// when there is one, the file when there is not or when the keychain refuses the write.
+/// `set` says which and clears the other, a read goes only to the store the child's record
+/// names, and a delete clears both, the keychain too when the file store is forced.
 pub struct ChildSecrets {
     keychain: Option<Box<dyn ChildVault>>,
+    /// Never read from or written to; only cleared. Present when the keychain is not used
+    /// (forced file store, none answering) so a purge still reaches an entry an earlier
+    /// run left there.
+    purge_keychain: Option<Box<dyn ChildVault>>,
     file: FileChildren,
+}
+
+fn owned_keychain(env: &dyn EnvSource) -> Box<dyn ChildVault> {
+    Box::new(OwnedKeychain {
+        service_env: env.var(crate::credentials::KEYCHAIN_SERVICE_ENV),
+    })
 }
 
 impl ChildSecrets {
@@ -167,18 +178,10 @@ impl ChildSecrets {
         let forced = env
             .var(STORE_ENV)
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("file"));
-        let keychain: Option<Box<dyn ChildVault>> = if forced {
-            None
-        } else {
-            let probe = KeychainStore::from_env(env);
-            probe.is_available().then(|| {
-                Box::new(OwnedKeychain {
-                    service_env: env.var(crate::credentials::KEYCHAIN_SERVICE_ENV),
-                }) as Box<dyn ChildVault>
-            })
-        };
+        let usable = !forced && KeychainStore::from_env(env).is_available();
         ChildSecrets {
-            keychain,
+            keychain: usable.then(|| owned_keychain(env)),
+            purge_keychain: (!usable).then(|| owned_keychain(env)),
             file: FileChildren::new(paths),
         }
     }
@@ -187,6 +190,16 @@ impl ChildSecrets {
     pub fn file_only(paths: &Paths) -> ChildSecrets {
         ChildSecrets {
             keychain: None,
+            purge_keychain: None,
+            file: FileChildren::new(paths),
+        }
+    }
+
+    /// Only the file for reads and writes, with `keychain` cleared by a delete (tests).
+    pub fn file_only_purging(keychain: Box<dyn ChildVault>, paths: &Paths) -> ChildSecrets {
+        ChildSecrets {
+            keychain: None,
+            purge_keychain: Some(keychain),
             file: FileChildren::new(paths),
         }
     }
@@ -195,35 +208,62 @@ impl ChildSecrets {
     pub fn with_keychain(keychain: Box<dyn ChildVault>, paths: &Paths) -> ChildSecrets {
         ChildSecrets {
             keychain: Some(keychain),
+            purge_keychain: None,
             file: FileChildren::new(paths),
         }
     }
 
-    pub fn get(&self, harness: &str) -> Result<Option<(ApiKey, KeySource)>> {
-        check_tool(harness)?;
-        if let Some(keychain) = &self.keychain {
-            match keychain.get(harness) {
-                Ok(Some(key)) => return Ok(Some((key, KeySource::Keychain))),
-                Ok(None) => {}
-                Err(e) if is_keychain_unavailable(&e) => {}
-                Err(e) => return Err(e),
-            }
+    fn read_keychain(&self, harness: &str) -> Result<Option<ApiKey>> {
+        let Some(keychain) = &self.keychain else {
+            return Ok(None);
+        };
+        match keychain.get(harness) {
+            Ok(found) => Ok(found),
+            Err(e) if is_keychain_unavailable(&e) => Ok(None),
+            Err(e) => Err(e),
         }
-        Ok(self.file.get(harness)?.map(|key| (key, KeySource::File)))
     }
 
-    /// Store `key` for `harness` and say where it went.
-    pub fn set(&self, harness: &str, key: &ApiKey) -> Result<KeySource> {
+    /// The key of `harness` and the store it came from. `from` is the store the child's
+    /// record names and the only one looked in; `None` is a record made before that was
+    /// kept, which looks in the keychain and then the file.
+    pub fn get(
+        &self,
+        harness: &str,
+        from: Option<ChildStore>,
+    ) -> Result<Option<(ApiKey, ChildStore)>> {
+        check_tool(harness)?;
+        if from != Some(ChildStore::File) {
+            if let Some(key) = self.read_keychain(harness)? {
+                return Ok(Some((key, ChildStore::Keychain)));
+            }
+        }
+        if from == Some(ChildStore::Keychain) {
+            return Ok(None);
+        }
+        Ok(self.file.get(harness)?.map(|key| (key, ChildStore::File)))
+    }
+
+    /// Store `key` for `harness`, say where it went, and clear the other store so one
+    /// secret is never in two places. A stale copy that cannot be cleared is not read
+    /// (reads follow the record) and `remove` and `logout` purge it.
+    pub fn set(&self, harness: &str, key: &ApiKey) -> Result<ChildStore> {
         check_tool(harness)?;
         if let Some(keychain) = &self.keychain {
             match keychain.set(harness, key) {
-                Ok(()) => return Ok(KeySource::Keychain),
+                Ok(()) => {
+                    let _ = self.file.delete(harness);
+                    return Ok(ChildStore::Keychain);
+                }
                 Err(e) if is_keychain_unavailable(&e) => {}
                 Err(e) => return Err(e),
             }
         }
         self.file.set(harness, key)?;
-        Ok(KeySource::File)
+        for keychain in self.keychain.iter().chain(self.purge_keychain.iter()) {
+            let _ = keychain.delete(harness);
+        }
+        Ok(ChildStore::File)
     }
 
     /// Forget the key of `harness` everywhere. Both places are always tried; the first
@@ -232,11 +272,11 @@ impl ChildSecrets {
         check_tool(harness)?;
         let mut removed = false;
         let mut failure = None;
-        if let Some(keychain) = &self.keychain {
+        for keychain in self.keychain.iter().chain(self.purge_keychain.iter()) {
             match keychain.delete(harness) {
                 Ok(gone) => removed |= gone,
                 Err(e) if is_keychain_unavailable(&e) => {}
-                Err(e) => failure = Some(e),
+                Err(e) => failure = failure.or(Some(e)),
             }
         }
         match self.file.delete(harness) {

@@ -223,8 +223,9 @@ fn sync_one(
                 let client = client.ok_or(Error::LoginRequired)?;
                 if args.plan {
                     // Nothing to make, and the key it has shows the true diff.
+                    let store = manifest.children.get(id).and_then(|r| r.store);
                     keys.secrets
-                        .get(id)?
+                        .get(id, store)?
                         .map(|(k, _)| k.expose().to_string())
                         .unwrap_or_else(|| DRY_RUN_KEY.to_string())
                 } else {
