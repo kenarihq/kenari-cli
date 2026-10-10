@@ -3071,7 +3071,9 @@ dependencies = [
  "kenari-core",
  "kenari-harnesses",
  "kenari-plan",
+ "semver",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -31,6 +31,34 @@ pub fn write() -> ExitCode {
     }
 }
 
+/// `cargo xtask docs --site <path>`: write the integration pages of the docs repository,
+/// or with `check` only compare them (exit 1 when stale, for a CI job in that repository).
+pub fn site(path: &std::path::Path, check: bool) -> ExitCode {
+    let harnesses = kenari_harnesses::all();
+    let done = if check {
+        crate::site::check_site(path, harnesses).map(|()| "the docs site is current".to_string())
+    } else {
+        crate::site::write_site(path, harnesses).map(|changed| {
+            if changed.is_empty() {
+                "the docs site was already current".to_string()
+            } else {
+                let names: Vec<String> = changed.iter().map(|p| p.display().to_string()).collect();
+                format!("wrote {}", names.join(", "))
+            }
+        })
+    };
+    match done {
+        Ok(what) => {
+            eprintln!("xtask: {what}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("xtask: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub fn check() -> ExitCode {
     match stale() {
         None => ExitCode::SUCCESS,
