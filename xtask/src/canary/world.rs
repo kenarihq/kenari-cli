@@ -52,9 +52,10 @@ pub fn ensure_bins(
             .join("debug")
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
     };
+    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let bins = Bins {
-        kenari: kenari.map_or_else(|| built("kenari"), Path::to_path_buf),
-        fakegw: fakegw.map_or_else(|| built("kenari-fakegw"), Path::to_path_buf),
+        kenari: kenari.map_or_else(|| built("kenari"), absolute),
+        fakegw: fakegw.map_or_else(|| built("kenari-fakegw"), absolute),
     };
     for path in [&bins.kenari, &bins.fakegw] {
         if !path.is_file() {
@@ -191,7 +192,6 @@ impl World {
             .args(["--port", "0", "--record"])
             .arg(root.join("rec.jsonl"))
             .args(["--script", "text:pong"])
-            .env(MARKER, &world.token)
             .stdin(Stdio::null())
             .stdout(Stdio::from(file.try_clone().map_err(|e| e.to_string())?))
             .stderr(Stdio::from(file));
@@ -581,6 +581,36 @@ mod tests {
             );
         }
         assert!(!envs.iter().any(|k| k == "KENARI_API_KEY"));
+    }
+
+    #[test]
+    fn binaries_given_by_a_relative_path_are_made_absolute() {
+        // The commands run in the world's work directory, so a relative path would not resolve.
+        let rel_kenari = Path::new("target/debug").join(format!("kenari{}", std::env::consts::EXE_SUFFIX));
+        let rel_gw = Path::new("target/debug").join(format!("kenari-fakegw{}", std::env::consts::EXE_SUFFIX));
+        let bins = ensure_bins(&root(), Some(&rel_kenari), Some(&rel_gw));
+        // Relative to the working directory of the test (the xtask crate), neither exists;
+        // the error names an absolute path rather than the relative one.
+        let e = bins.unwrap_err();
+        assert!(Path::new(e.trim_end_matches(" does not exist")).is_absolute(), "{e}");
+    }
+
+    #[test]
+    fn reaping_a_world_kills_what_it_left_running_but_not_its_own_gateway() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_p, world) = start(dir.path(), "w6");
+        let mut stray = world.plain("sleep", &["60"]);
+        let mut child = stray.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        if cfg!(target_os = "linux") {
+            assert!(world.reap() >= 1, "the stray process carries the world's marker");
+            let _ = child.wait();
+        } else {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let (status, _) = http(world.port, "GET", "/v1/models", None, None).expect("the gateway was reaped with the strays");
+        assert_eq!(status, 200);
     }
 
     #[test]
