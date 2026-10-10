@@ -15,6 +15,7 @@ use crate::cmd::harnesses::real_probe;
 use crate::cmd::persist::print_report;
 use crate::cmd::run::{refuse_unsupported, unknown_harness};
 use crate::ctx::{say, Ctx};
+use crate::i18n::{t, tn};
 
 pub fn shim(ctx: &Ctx, command: &ShimCommand) -> Result<i32> {
     match command {
@@ -34,10 +35,10 @@ fn install_shims(ctx: &Ctx, names: &[String]) -> Result<i32> {
     for name in names {
         let harness = find(name)?;
         if !harness.can_launch() {
-            return Err(Error::msg(format!(
-                "{} has no launch route, so there is nothing for a shim to run. It is set up with: kenari setup {}",
-                harness.meta().name,
-                harness.meta().id
+            return Err(Error::msg(t!(
+                "shim.no_launch_route",
+                name = harness.meta().name,
+                id = harness.meta().id
             )));
         }
         if !harnesses.iter().any(|h| h.meta().id == harness.meta().id) {
@@ -45,11 +46,7 @@ fn install_shims(ctx: &Ctx, names: &[String]) -> Result<i32> {
         }
     }
     let probe = real_probe(ctx, None);
-    let exe = std::env::current_exe().map_err(|e| {
-        Error::msg(format!(
-            "cannot find the kenari program to point the shim at: {e}"
-        ))
-    })?;
+    let exe = std::env::current_exe().map_err(|e| Error::msg(t!("shim.no_exe", why = e)))?;
     let dir = ctx.paths.shim_dir();
     let os = RealEnv.os();
     let opts = InstallOpts {
@@ -61,19 +58,20 @@ fn install_shims(ctx: &Ctx, names: &[String]) -> Result<i32> {
         let meta = harness.meta();
         let detection = harness.detect(&probe, Depth::Quick);
         let Some(binary) = detection.binary.filter(|_| detection.installed) else {
-            return Err(Error::msg(format!(
-                "{} is not installed (no `{}` found on PATH), so there is nothing to put a shim in front of. Install it, then run: kenari shim install {}",
-                meta.name, meta.id, meta.id
+            return Err(Error::msg(t!(
+                "shim.not_installed",
+                name = meta.name,
+                id = meta.id
             )));
         };
         let program = binary
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .ok_or_else(|| Error::msg(format!("cannot tell the name of {}", binary.display())))?;
+            .ok_or_else(|| Error::msg(t!("shim.no_name", path = binary.display())))?;
         let files = shim::shim_files(&dir, &program, meta.id, &exe, os)?;
         let plan = shim::shim_plan(&files);
         let report = install::install(&shim::record_id(meta.id), &plan, "", &ctx.paths, &opts)?;
-        say!("{}", ctx.out.label(&format!("shim for {}", meta.name)));
+        say!("{}", ctx.out.label(&t!("shim.heading", name = meta.name)));
         print_report(ctx, &report, false);
         written.push((meta.id.to_string(), program));
     }
@@ -87,32 +85,19 @@ fn install_shims(ctx: &Ctx, names: &[String]) -> Result<i32> {
         .iter()
         .all(|(_, program)| shim::path_status(&dir, program, &path_var, os) == PathStatus::Ahead);
     if all_ahead {
-        ctx.out.ok(&format!(
-            "{} shim{} installed, and {} already ahead of the real program on PATH",
-            written.len(),
-            if written.len() == 1 { "" } else { "s" },
-            if written.len() == 1 {
-                "it is"
-            } else {
-                "they are"
-            }
-        ));
+        ctx.out.ok(&tn!("shim.installed_ahead", written.len()));
     } else {
-        ctx.out.ok(&format!(
-            "{} shim{} installed in {}",
-            written.len(),
-            if written.len() == 1 { "" } else { "s" },
-            dir.display()
-        ));
+        ctx.out
+            .ok(&tn!("shim.installed", written.len(), dir = dir.display()));
         say!();
-        say!("Add this line to your shell profile, so the shim is found before the real program:");
+        say!("{}", t!("shim.add_line"));
         say!();
         say!(
             "    {}",
             shim::path_line(shell, &dir, RealEnv.home_dir().as_deref())
         );
         say!();
-        say!("kenari does not edit your profile. `kenari doctor` checks the order.");
+        say!("{}", t!("shim.no_edit"));
     }
     Ok(0)
 }
@@ -136,7 +121,7 @@ fn remove_shims(ctx: &Ctx, names: &[String], all: bool) -> Result<i32> {
         ids
     };
     if ids.is_empty() {
-        ctx.out.ok("no shims to remove");
+        ctx.out.ok(&t!("shim.none_to_remove"));
         return Ok(0);
     }
     let opts = InstallOpts {
@@ -147,19 +132,16 @@ fn remove_shims(ctx: &Ctx, names: &[String], all: bool) -> Result<i32> {
     for id in ids {
         let record = shim::record_id(&id);
         if !manifest.harnesses.contains_key(&record) {
-            ctx.out.warn(&format!(
-                "kenari wrote no shim for {id}, so there is nothing to remove"
-            ));
+            ctx.out.warn(&t!("shim.not_written", id = id));
             continue;
         }
         match install::remove(&record, &ctx.paths, &opts) {
             Ok(report) => {
                 print_report(ctx, &report, false);
-                ctx.out.ok(&format!("removed the shim of {id}"));
+                ctx.out.ok(&t!("shim.removed", id = id));
             }
             Err(e) => {
-                ctx.out
-                    .warn(&format!("the shim of {id} was not removed: {e}"));
+                ctx.out.warn(&t!("shim.remove_failed", id = id, why = e));
                 failed = true;
             }
         }

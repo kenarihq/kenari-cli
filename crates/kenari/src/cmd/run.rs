@@ -21,6 +21,7 @@ use crate::cmd::harnesses::real_probe;
 use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::routing::{self, ModelFlags, NO_SMALL_MODEL};
 use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
+use crate::i18n::t;
 
 pub fn run(ctx: &Ctx, args: &RunArgs) -> Result<i32> {
     run_harness(ctx, &Options::from(args))
@@ -46,7 +47,7 @@ pub fn traced(ctx: &Ctx, harness: &str, args: &[String]) -> Result<i32> {
 pub fn shorthand(ctx: &Ctx, words: &[String]) -> Result<i32> {
     let (id, rest) = words
         .split_first()
-        .ok_or_else(|| Error::msg("no harness given. Run: kenari harnesses"))?;
+        .ok_or_else(|| Error::msg(t!("run.no_harness")))?;
     run_harness(
         ctx,
         &Options {
@@ -88,11 +89,9 @@ impl From<&RunArgs> for Options {
 /// The error for an id that is neither a command nor a harness.
 pub fn unknown_harness(id: &str) -> Error {
     let suggestion = nearest(id, crate::cli::reserved_names().iter().map(String::as_str))
-        .map(|name| format!(" Did you mean `kenari {name}`?"))
+        .map(|name| format!(" {}", t!("run.did_you_mean", name = name)))
         .unwrap_or_default();
-    Error::msg(format!(
-        "unknown command or harness `{id}`.{suggestion} Run `kenari harnesses` to see what is supported, or `kenari --help` for the commands."
-    ))
+    Error::msg(t!("run.unknown", id = id, suggestion = suggestion))
 }
 
 /// The line for a tool kenari knows by name and cannot route (docs/m5-spec.md D1): what it
@@ -101,11 +100,12 @@ pub(crate) fn unsupported_line(meta: &kenari_plan::Meta) -> Option<String> {
     let reason = meta.unsupported_reason?;
     let instead = meta
         .alternative
-        .map(|alternative| format!(" Use {alternative} instead."))
+        .map(|alternative| format!(" {}", t!("run.use_instead", alternative = alternative)))
         .unwrap_or_default();
+    // The reason and the alternative are the module's own words, in English for 1.0.
     Some(format!(
-        "{} cannot be used with kenari: {reason}.{instead}",
-        meta.name
+        "{}{instead}",
+        t!("run.unsupported", name = meta.name, reason = reason)
     ))
 }
 
@@ -125,16 +125,15 @@ fn refuse_unlaunchable(harness: &dyn Harness) -> Result<()> {
         return Ok(());
     }
     let meta = harness.meta();
-    let how = if harness.can_persist() {
-        "configures it in place"
+    Err(Error::msg(if harness.can_persist() {
+        t!(
+            "run.not_launchable.in_place",
+            name = meta.name,
+            id = meta.id
+        )
     } else {
-        "shows how to point it at Kenari"
-    };
-    Err(Error::msg(format!(
-        "{name} is not a program kenari can start with the Kenari settings, so there is nothing to run through kenari. `kenari setup {id}` {how}",
-        name = meta.name,
-        id = meta.id
-    )))
+        t!("run.not_launchable.manual", name = meta.name, id = meta.id)
+    }))
 }
 
 fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
@@ -153,22 +152,24 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     );
     let detection = harness.detect(&probe, Depth::Full);
     if !detection.installed {
-        return Err(Error::msg(format!(
-            "{} is not installed (no `{}` found on PATH). Install it, then run: kenari {}",
-            meta.name, meta.id, meta.id
+        return Err(Error::msg(t!(
+            "run.not_installed",
+            name = meta.name,
+            id = meta.id
         )));
     }
     if let Some(version) = &detection.version {
         match harness.tested() {
-            Some(range) if !range.matches(version) => ctx.out.warn(&format!(
-                "{} {version} is outside the tested range ({range}); continuing",
-                meta.name
+            Some(range) if !range.matches(version) => ctx.out.warn(&t!(
+                "run.outside_range",
+                name = meta.name,
+                version = version,
+                range = range
             )),
             Some(_) => {}
-            None => ctx.out.warn(&format!(
-                "{} {version} is not yet verified by the canary; continuing",
-                meta.name
-            )),
+            None => ctx
+                .out
+                .warn(&t!("run.not_verified", name = meta.name, version = version)),
         }
     }
 
@@ -191,12 +192,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
                 config = ctx.load_config()?;
                 routing::configured(&config, meta.id)?.unwrap_or_default()
             }
-            None => {
-                return Err(Error::msg(format!(
-                    "missing {0} configuration, run: kenari configure {0}",
-                    meta.id
-                )))
-            }
+            None => return Err(Error::msg(t!("run.missing_config", id = meta.id))),
         };
         routed = Some(roles);
     } else {
@@ -220,9 +216,10 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     if let Some(roles) = &routed {
         for (_, id) in routing::fixed(harness, roles) {
             if !models.iter().any(|m| m.id == id) {
-                return Err(Error::msg(format!(
-                    "selected model \"kenari/{id}\" is unavailable. Run: kenari configure {}",
-                    meta.id
+                return Err(Error::msg(t!(
+                    "run.model_unavailable",
+                    id = id,
+                    harness = meta.id
                 )));
             }
         }
@@ -235,9 +232,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     if routed.is_none() {
         for id in [&choices.model, &choices.small_model].into_iter().flatten() {
             if !models.iter().any(|m| &m.id == id) {
-                return Err(Error::msg(format!(
-                    "model `{id}` is not in Kenari's catalog. Run: kenari models"
-                )));
+                return Err(Error::msg(t!("run.model_not_in_catalog", id = id)));
             }
         }
     }
@@ -296,10 +291,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
                 stdin_is_tty() && stdout_is_tty(),
             ) =>
         {
-            ctx.out.note(&format!(
-                "{} needs a Kenari model. Choose one (saved to your kenari config):",
-                meta.name
-            ));
+            ctx.out.note(&t!("run.needs_model", name = meta.name));
             configure_model_harness_and_save(ctx, harness, &models, &config)?;
             config = ctx.load_config()?;
             choices = resolve_choices(&config, harness, opts)?;
@@ -361,9 +353,10 @@ fn reject_model_flags(id: &str, opts: &Options) -> Result<()> {
     if given.is_empty() {
         return Ok(());
     }
-    Err(Error::msg(format!(
-        "{} does not apply to {id}, which has a model per slot. Set the slots with: kenari configure {id}",
-        given.join(" and ")
+    Err(Error::msg(t!(
+        "run.flags_for_routed",
+        flags = crate::i18n::join_and(&given),
+        id = id
     )))
 }
 
@@ -389,15 +382,17 @@ fn reject_undeclared_flags(harness: &dyn Harness, opts: &Options) -> Result<()> 
         return Ok(());
     }
     let takes = routing::declared_flags(harness);
-    Err(Error::msg(format!(
-        "{} does not apply to {id}, which {}",
-        refused.join(" and "),
-        if takes.is_empty() {
-            "takes none of --model, --small-model or --effort".to_string()
-        } else {
-            format!("takes only {}", takes.join(", "))
-        }
-    )))
+    let flags = crate::i18n::join_and(&refused);
+    Err(Error::msg(if takes.is_empty() {
+        t!("run.flags_undeclared.none", flags = flags, id = id)
+    } else {
+        t!(
+            "run.flags_undeclared.some",
+            flags = flags,
+            id = id,
+            takes = takes.join(", ")
+        )
+    }))
 }
 
 /// The choices a persistent install renders with: what `kenari configure` saved, and no

@@ -12,6 +12,7 @@ use crate::cli::EnvShell;
 use crate::cmd::persist::{placement_name, Keys};
 use crate::cmd::run::{refuse_unsupported, unknown_harness};
 use crate::ctx::{say, Ctx};
+use crate::i18n::t;
 
 /// Variables we pass on when they are set: where the gateway is. Never a credential.
 const PASS_THROUGH: [&str; 2] = ["KENARI_BASE_URL", "KENARI_ALLOW_HTTP"];
@@ -37,8 +38,8 @@ fn harness_env(ctx: &Ctx, shell: EnvShell, name: &str) -> Result<i32> {
     refuse_unsupported(harness)?;
     let meta = harness.meta();
     if harness.can_launch() {
-        return Err(Error::msg(format!(
-            "{name} runs through kenari, and a shell export would hand it a real Kenari key, which kenari never does for a tool it starts: `kenari {id}` gives it a stand-in for that run only. To make a plain `{id}` go through kenari, run: kenari shim install {id}",
+        return Err(Error::msg(t!(
+            "env.runs_through_kenari",
             name = meta.name,
             id = meta.id
         )));
@@ -47,9 +48,10 @@ fn harness_env(ctx: &Ctx, shell: EnvShell, name: &str) -> Result<i32> {
         KeyPlacement::Env(variable) => Some(*variable),
         _ => None,
     }) else {
-        return Err(Error::msg(format!(
-            "{} does not read its key from a variable, so there is nothing to export. `kenari setup {}` puts it where {} looks",
-            meta.name, meta.id, meta.name
+        return Err(Error::msg(t!(
+            "env.no_variable",
+            name = meta.name,
+            id = meta.id
         )));
     };
     let manifest = Manifest::read(&ctx.paths)?;
@@ -59,17 +61,20 @@ fn harness_env(ctx: &Ctx, shell: EnvShell, name: &str) -> Result<i32> {
         .and_then(|r| r.placement.as_deref())
         .is_some_and(|p| p == placement_name(KeyPlacement::Env(variable)));
     if !recorded {
-        return Err(Error::msg(format!(
-            "{} is not set up to read its key from {variable}. Run: kenari setup {}",
-            meta.name, meta.id
+        return Err(Error::msg(t!(
+            "env.not_set_up",
+            name = meta.name,
+            variable = variable,
+            id = meta.id
         )));
     }
     let keys = Keys::new(ctx);
     let store = manifest.children.get(meta.id).and_then(|r| r.store);
     let Some((key, _)) = keys.secrets.get(meta.id, store)? else {
-        return Err(Error::msg(format!(
-            "kenari no longer has the key of {}. Run: kenari sync {}",
-            meta.name, meta.id
+        return Err(Error::msg(t!(
+            "env.key_gone",
+            name = meta.name,
+            id = meta.id
         )));
     };
     // Raw on purpose: this is the one command whose output is a key. `say!` would mask it.
@@ -77,8 +82,8 @@ fn harness_env(ctx: &Ctx, shell: EnvShell, name: &str) -> Result<i32> {
     let mut out = std::io::stdout();
     let _ = writeln!(
         out,
-        "# The key of {}, made for it alone: `kenari remove {}` revokes it.",
-        meta.name, meta.id
+        "{}",
+        t!("env.key_comment", name = meta.name, id = meta.id)
     );
     let _ = writeln!(out, "{line}");
     Ok(0)
@@ -105,16 +110,11 @@ pub(crate) fn detect_shell(shell_var: Option<&str>) -> EnvShell {
 
 fn render(shell: EnvShell, vars: &[(&str, String)]) -> String {
     let mut lines = vec![
-        "# kenari env prints no secrets, and never your key. Log in with: kenari login".to_string(),
+        t!("env.comment.no_secrets"),
         // R100. A tool started by `kenari <harness>` is never given the key: it holds a
         // stand-in for that run, and kenari's own router adds the key when it forwards.
-        "# Tools started with `kenari <harness>` are never given your key: each holds a \
-         stand-in credential for that run only and talks to a router that kenari runs on \
-         this machine, which adds the key when it forwards."
-            .to_string(),
-        "# A tool you start by hand needs a key of its own, one per tool; per-harness \
-         exports come with the harness modules."
-            .to_string(),
+        t!("env.comment.stand_in"),
+        t!("env.comment.by_hand"),
     ];
     for (name, value) in vars {
         lines.push(match shell {

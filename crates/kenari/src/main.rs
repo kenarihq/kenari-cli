@@ -6,6 +6,7 @@ mod cli;
 mod cmd;
 mod ctx;
 mod fmt;
+mod i18n;
 mod migrate;
 mod prompt;
 
@@ -22,13 +23,16 @@ fn main() {
         // Help and version exit 0, a usage error exits 2.
         Err(e) => e.exit(),
     };
+    if cli.wants_json() {
+        i18n::force_english();
+    }
     let out = Out::new(cli.quiet, cli.no_color);
     let code = match run(cli, out) {
         Ok(code) => code,
         Err(e) => {
             // `Error`'s Display already redacts; this is the last line of defence for any
             // text that reached it some other way.
-            sayerr!("{} {}", out.error_label(), redact(&e.to_string()));
+            sayerr!("{} {}", out.error_label(), redact(&i18n::error_text(&e)));
             1
         }
     };

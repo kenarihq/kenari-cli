@@ -33,6 +33,7 @@ use kenari_exec::manifest::Manifest;
 use kenari_plan::{Detection, Harness, InstallCx, InstallPlan, KeyPlacement, PlanError, SharedCx};
 
 use crate::ctx::{now, say, stdout_is_tty, Ctx};
+use crate::i18n::t;
 use crate::prompt::{ask_yes_no, Prompt};
 
 /// What a plan is rendered from: the live catalog, this machine, and what `kenari configure`
@@ -163,12 +164,12 @@ pub enum Why {
 }
 
 impl Why {
-    pub fn sentence(self) -> &'static str {
+    pub fn sentence(self) -> String {
         match self {
-            Why::NoChild => "it has no key of its own yet",
-            Why::Orphaned => "its key belongs to an earlier login",
-            Why::Revoked => "its key was revoked",
-            Why::KeyLost => "its key is no longer in kenari's credential store",
+            Why::NoChild => t!("persist.why.no_child"),
+            Why::Orphaned => t!("persist.why.orphaned"),
+            Why::Revoked => t!("persist.why.revoked"),
+            Why::KeyLost => t!("persist.why.key_lost"),
         }
     }
 }
@@ -256,9 +257,7 @@ impl<'a> Keys<'a> {
                 .get(harness, record.store)
                 .map_err(|e| ChildKeyError::Invalid(e.to_string()))?
                 .map(|(key, _)| key)
-                .ok_or_else(|| {
-                    ChildKeyError::Invalid("the key of this target is missing".into())
-                })?;
+                .ok_or_else(|| ChildKeyError::Invalid(t!("persist.key_missing")))?;
             return Ok(Obtained {
                 key,
                 record,
@@ -283,7 +282,7 @@ impl<'a> Keys<'a> {
                     client,
                     harness,
                     &record,
-                    &format!("a new key was made but could not be stored ({e})"),
+                    &t!("persist.what.not_stored", why = e),
                 ));
             }
         };
@@ -295,7 +294,7 @@ impl<'a> Keys<'a> {
                 // back where that record says it is, and a failure to do so is said.
                 let restored =
                     self.put_back(harness, previous_record.as_ref(), previous_secret.as_ref());
-                let mut what = format!("a new key was made but kenari could not record it ({e})");
+                let mut what = t!("persist.what.not_recorded", why = e);
                 if let Err(problem) = restored {
                     what.push_str(&format!("; {problem}"));
                 }
@@ -325,22 +324,25 @@ impl<'a> Keys<'a> {
     ) -> ChildKeyError {
         match childkeys::revoke(client, &record.id) {
             Ok(()) | Err(ChildKeyError::NotFound) => {
-                ChildKeyError::Invalid(format!("{what}, so it was revoked again"))
+                ChildKeyError::Invalid(t!("persist.take_back.revoked", what = what))
             }
             Err(e) => {
                 let advice = match self.remember(harness, record, e.to_string()) {
-                    Revoked::Unnoted(_) => format!(
-                        "kenari could not note it to try again either, so revoke {} in the dashboard: {}",
-                        describe_child(record),
-                        kenari_core::credentials::KEYS_URL
+                    Revoked::Unnoted(_) => t!(
+                        "persist.take_back.unnoted",
+                        described = describe_child(record),
+                        url = kenari_core::credentials::KEYS_URL
                     ),
-                    _ => format!(
-                        "kenari will try again the next time it can reach Kenari, and `kenari doctor` lists it ({})",
-                        describe_child(record)
+                    _ => t!(
+                        "persist.take_back.retry",
+                        described = describe_child(record)
                     ),
                 };
-                ChildKeyError::Invalid(format!(
-                    "{what}, and the new key could not be revoked again ({e}): {advice}"
+                ChildKeyError::Invalid(t!(
+                    "persist.take_back.failed",
+                    what = what,
+                    why = e,
+                    advice = advice
                 ))
             }
         }
@@ -358,9 +360,11 @@ impl<'a> Keys<'a> {
         previous: Option<&ApiKey>,
     ) -> std::result::Result<Option<ChildStore>, String> {
         let Some(key) = previous else {
-            return self.secrets.delete(harness).map(|_| None).map_err(|e| {
-                format!("the new key could not be taken out of the credential store again ({e})")
-            });
+            return self
+                .secrets
+                .delete(harness)
+                .map(|_| None)
+                .map_err(|e| t!("persist.put_back.delete_failed", why = e));
         };
         let put = match named {
             Some(store) => self.secrets.set_in(harness, key, store).map(|()| store),
@@ -368,11 +372,11 @@ impl<'a> Keys<'a> {
         };
         match put {
             Ok(store) => Ok(Some(store)),
-            Err(first) => self.secrets.set(harness, key).map(Some).map_err(|e| {
-                format!(
-                    "the key it had before could not be put back ({first}; {e}), so run: kenari sync"
-                )
-            }),
+            Err(first) => self
+                .secrets
+                .set(harness, key)
+                .map(Some)
+                .map_err(|e| t!("persist.put_back.set_failed", first = first, why = e)),
         }
     }
 
@@ -390,9 +394,10 @@ impl<'a> Keys<'a> {
         match (record, store) {
             (Some(record), Some(store)) if named != Some(store) => {
                 children::set_store_if(&self.ctx.paths, harness, &record.id, store).map_err(|e| {
-                    format!(
-                        "the key it had before is in {} but its record still says otherwise ({e}), so run: kenari sync",
-                        store.describe()
+                    t!(
+                        "persist.put_back.record_differs",
+                        store = store_name(store),
+                        why = e
                     )
                 })
             }
@@ -418,16 +423,20 @@ impl<'a> Keys<'a> {
                     self.ctx.out.warn(&problem);
                 }
                 if let Err(e) = children::record(&self.ctx.paths, harness, old.clone()) {
-                    self.ctx.out.warn(&format!(
-                        "could not put the record of the key {} back ({e}); run: kenari sync {harness}",
-                        describe_child(old)
+                    self.ctx.out.warn(&t!(
+                        "persist.undo.record_failed",
+                        described = describe_child(old),
+                        why = e,
+                        harness = harness
                     ));
                 }
             }
             None => {
                 if let Err(e) = self.forget(harness, &obtained.record.id) {
-                    self.ctx.out.warn(&format!(
-                        "could not forget the key that was just made for {harness}: {e}"
+                    self.ctx.out.warn(&t!(
+                        "persist.undo.forget_failed",
+                        harness = harness,
+                        why = e
                     ));
                 }
             }
@@ -459,7 +468,7 @@ impl<'a> Keys<'a> {
         client: Option<&Client>,
     ) -> Revoked {
         let (Some(login), Some(client)) = (login, client) else {
-            return self.remember(harness, record, "you are not logged in".to_string());
+            return self.remember(harness, record, t!("persist.not_logged_in"));
         };
         if fingerprint(login) != record.parent {
             // Only the login that made a key can revoke it, and that login is not this one.
@@ -503,9 +512,7 @@ impl<'a> Keys<'a> {
     pub fn forget(&self, harness: &str, id: &str) -> Result<()> {
         match children::forget_child(&self.ctx.paths, &self.secrets, harness, id) {
             Ok(_) => Ok(()),
-            Err(e) => Err(Error::msg(format!(
-                "{e}. kenari keeps a note of it and tries again the next time it runs, and `kenari doctor` lists it"
-            ))),
+            Err(e) => Err(Error::msg(t!("persist.forget_failed", why = e))),
         }
     }
 }
@@ -547,22 +554,35 @@ pub enum Revoked {
 /// Say what became of a child, in a line.
 pub fn say_revoked(ctx: &Ctx, harness: &str, record: &ChildRecord, outcome: &Revoked) {
     let name = format!("{} ({})", short_prefix(&record.prefix), record.label);
+    let url = kenari_core::credentials::KEYS_URL;
     match outcome {
-        Revoked::Done => ctx.out.ok(&format!("revoked the key of {harness}: {name}")),
-        Revoked::AlreadyGone => ctx.out.note(&format!(
-            "the key of {harness} ({name}) was already revoked"
+        Revoked::Done => ctx
+            .out
+            .ok(&t!("persist.revoked.done", harness = harness, name = name)),
+        Revoked::AlreadyGone => ctx.out.note(&t!(
+            "persist.revoked.already",
+            harness = harness,
+            name = name
         )),
-        Revoked::Pending(why) => ctx.out.warn(&format!(
-            "could not revoke the key of {harness} ({name}): {why}. kenari will try again the next time it can reach Kenari; `kenari doctor` lists what is pending, and you can revoke it in the dashboard ({})",
-            kenari_core::credentials::KEYS_URL
+        Revoked::Pending(why) => ctx.out.warn(&t!(
+            "persist.revoked.pending",
+            harness = harness,
+            name = name,
+            why = why,
+            url = url
         )),
-        Revoked::Unnoted(why) => ctx.out.warn(&format!(
-            "could not revoke the key of {harness} ({name}): {why}, and kenari could not note it to try again. Revoke it in the dashboard: {}",
-            kenari_core::credentials::KEYS_URL
+        Revoked::Unnoted(why) => ctx.out.warn(&t!(
+            "persist.revoked.unnoted",
+            harness = harness,
+            name = name,
+            why = why,
+            url = url
         )),
-        Revoked::Dashboard => ctx.out.warn(&format!(
-            "the key of {harness} ({name}) was made under an earlier login, which this machine no longer holds, so kenari cannot revoke it. Revoke it in the dashboard: {}",
-            kenari_core::credentials::KEYS_URL
+        Revoked::Dashboard => ctx.out.warn(&t!(
+            "persist.revoked.dashboard",
+            harness = harness,
+            name = name,
+            url = url
         )),
     }
 }
@@ -709,12 +729,16 @@ pub enum Consent {
 pub fn copy_consent_text(target: &str, files: &[String], login_key: bool) -> String {
     let places = files.join(", ");
     if login_key {
-        format!(
-            "This stores your login key (not a separate per-tool key) for {target} in plain text at {places}. Anyone who can read those files can use your whole account, and revoking that key logs kenari out too."
+        t!(
+            "persist.consent.login_key",
+            target = target,
+            places = places
         )
     } else {
-        format!(
-            "This stores a Kenari key for {target} in plain text at {places}; it is a separate key you can revoke at any time."
+        t!(
+            "persist.consent.child_key",
+            target = target,
+            places = places
         )
     }
 }
@@ -734,7 +758,7 @@ pub fn ask_copy_consent(
         return Ok(Consent::NotAsked);
     }
     prompt.say(text);
-    Ok(if ask_yes_no(prompt, "Store it there?", false)? {
+    Ok(if ask_yes_no(prompt, &t!("persist.consent.ask"), false)? {
         Consent::Granted
     } else {
         Consent::Declined
@@ -754,13 +778,11 @@ pub fn show_paste_key(target: &str, into: &str, key: &ApiKey) -> Result<()> {
     let mut out = std::io::stdout();
     write_paste_key(&mut out, target, into, key)
         .and_then(|()| out.flush())
-        .map_err(|e| Error::msg(format!("could not show the key: {e}")))
+        .map_err(|e| Error::msg(t!("persist.show_failed", why = e)))
 }
 
 fn not_a_terminal(target: &str) -> Error {
-    Error::msg(format!(
-        "the key for {target} is a key you paste, which kenari only shows on a terminal, and this output is not one. Run the command on a terminal"
-    ))
+    Error::msg(t!("persist.paste_not_terminal", target = target))
 }
 
 fn write_paste_key(
@@ -770,33 +792,36 @@ fn write_paste_key(
     key: &ApiKey,
 ) -> std::io::Result<()> {
     writeln!(out)?;
-    writeln!(out, "Paste this key for {target} into: {into}")?;
+    writeln!(
+        out,
+        "{}",
+        t!("persist.paste.intro", target = target, into = into)
+    )?;
     writeln!(out)?;
     writeln!(out, "    {}", key.expose())?;
     writeln!(out)?;
-    writeln!(
-        out,
-        "kenari does not write it into any file of {target}, and does not print it again. It is a separate key: `kenari remove` revokes it."
-    )?;
+    writeln!(out, "{}", t!("persist.paste.outro", target = target))?;
     Ok(())
 }
 
 /// A report as lines: what changed, what to do by hand, what kenari warns about. With
 /// `diff`, the unified diff of each file.
 pub fn print_report(ctx: &Ctx, report: &Report, diff: bool) {
-    let verb = |action: Action| match action {
-        Action::Created => "created",
-        Action::Updated => "edited",
-        Action::Unchanged => "already up to date:",
-        Action::Removed => "removed",
-        Action::Ran => "ran",
-        Action::Undone => "undid",
-        Action::Opened => "opened",
-        Action::Printed => "link:",
+    let verb = |action: Action| -> String {
+        match action {
+            Action::Created => t!("persist.verb.created"),
+            Action::Updated => t!("persist.verb.updated"),
+            Action::Unchanged => t!("persist.verb.unchanged"),
+            Action::Removed => t!("persist.verb.removed"),
+            Action::Ran => t!("persist.verb.ran"),
+            Action::Undone => t!("persist.verb.undone"),
+            Action::Opened => t!("persist.verb.opened"),
+            Action::Printed => t!("persist.verb.printed"),
+        }
     };
     // What was done, not a plan to read: many files in one directory are one line (M4-3).
     // A report with diffs (`--plan` of sync and remove) lists every path.
-    let files: Vec<(usize, &str, &std::path::Path)> = if diff {
+    let files: Vec<(usize, String, &std::path::Path)> = if diff {
         Vec::new()
     } else {
         report
@@ -813,9 +838,10 @@ pub fn print_report(ctx: &Ctx, report: &Report, diff: bool) {
             .collect()
     };
     let home = RealEnv.home_dir();
-    let runs = kenari_exec::describe::paths::collapse(
-        files.iter().map(|(_, v, p)| (*v, *p)),
+    let runs = kenari_exec::describe::paths::collapse_with(
+        files.iter().map(|(_, v, p)| (v.as_str(), *p)),
         home.as_deref(),
+        &plan_words().files_under,
     );
     for (i, change) in report.changes.iter().enumerate() {
         let run = files
@@ -837,7 +863,7 @@ pub fn print_report(ctx: &Ctx, report: &Report, diff: bool) {
         }
     }
     for step in &report.steps {
-        say!("  do this yourself: {step}");
+        say!("  {}", t!("persist.do_this_yourself", step = step));
     }
     for notice in &report.notices {
         match notice.level {
@@ -865,9 +891,48 @@ pub fn display_paths(
 ) -> Vec<String> {
     let paths: Vec<std::path::PathBuf> = paths.into_iter().collect();
     if collapse {
-        kenari_exec::describe::paths::summarize(&paths, home)
+        kenari_exec::describe::paths::summarize_with(&paths, home, &plan_words().files_under)
     } else {
         paths.iter().map(|p| p.display().to_string()).collect()
+    }
+}
+
+/// The words around an install plan (`setup --plan`, `sync --plan`, `remove --plan`), in the
+/// language of the process. The executor's view fills the `{...}` of each.
+pub fn plan_words() -> kenari_exec::describe::Words {
+    kenari_exec::describe::Words {
+        create: t!("plan.create"),
+        edit: t!("plan.edit"),
+        unchanged: t!("plan.unchanged"),
+        run: t!("plan.run"),
+        open: t!("plan.open"),
+        remove: t!("plan.remove"),
+        undo: t!("plan.undo"),
+        cannot_preview: t!("plan.cannot_preview", n = "{n}", why = "{why}"),
+        do_this_yourself: t!("plan.do_this_yourself", n = "{n}"),
+        key_in_files: t!("plan.key_in_files", text = "{text}", what = "{what}"),
+        key_at: t!(
+            "plan.key_at",
+            path = "{path}",
+            description = "{description}"
+        ),
+        note: t!("plan.note"),
+        warning: t!("plan.warning"),
+        nothing_to_do: t!("plan.nothing_to_do"),
+        files_under: t!(
+            "plan.files_under",
+            n = "{n}",
+            dir = "{dir}",
+            pattern = "{pattern}"
+        ),
+    }
+}
+
+/// Where a child key's secret is kept, for people.
+fn store_name(store: ChildStore) -> String {
+    match store {
+        ChildStore::Keychain => t!("persist.store.keychain"),
+        ChildStore::File => t!("persist.store.file"),
     }
 }
 

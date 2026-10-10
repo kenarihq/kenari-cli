@@ -1,0 +1,602 @@
+# English catalog. See i18n/parse.rs for the format. Keep in step with id.cat.
+# Labels in front of a line
+label.ok = ok:
+label.warning = warning:
+label.error = error:
+
+# Where a key lives
+key_source.env = KENARI_API_KEY in the environment
+key_source.keychain = the OS keychain
+key_source.file = {path} (mode 0600)
+
+# Where the model list came from
+catalog_source.live = live from {gateway}
+catalog_source.cache = cache, {age} old
+catalog_source.stale = stale cache, {age} old (refresh failed: {error})
+catalog_source.embedded = embedded snapshot from {built_at} (offline, may be out of date)
+
+# Prompts
+prompt.read_failed = cannot read your answer: {why}
+prompt.input_closed = no answer: the input was closed. Run the command again, or pass every choice as a flag with --yes
+prompt.pick = pick [Enter = {default}]:
+prompt.enter_number = enter a number 1-{max}
+prompt.yes_no.default_yes = [Y/n]
+prompt.yes_no.default_no = [y/N]
+
+# Errors every command can meet
+error.login_required = Kenari login required. Run: kenari login
+error.unauthorized = Kenari rejected the credential (HTTP {status}). Run: kenari login
+error.invalid_config = invalid config: {why}
+
+# status
+status.check.line = check {line}
+status.label.kenari = kenari
+status.label.login = login
+status.label.gateway = gateway
+status.label.catalog = catalog
+status.label.config = config
+status.label.harnesses = harnesses
+status.label.effort = effort
+status.label.check = check
+status.login.in = logged in, {key} via {source}
+status.login.out = not logged in. Run: kenari login
+status.login.problem = problem with the stored key: {why}
+status.catalog.models = {count} models, {source}.
+status.catalog.models_refresh = {count} models, {source}. Run: kenari models --refresh
+status.catalog.none = not cached yet. Run: kenari models
+status.config.missing = {path} (not created yet)
+status.config.invalid = invalid: {why}
+status.harnesses.none_installed = {supported} supported, none installed
+status.harnesses.installed = {installed} of {supported} installed: {list}
+status.configured = configured
+status.unreadable = config unreadable (see the config row)
+status.not_configured = not configured. Run: kenari configure {id}
+status.no_model = no model chosen. Run: kenari configure {id}
+status.effort.unset = unset
+status.effort.pinned = {level} (pinned)
+status.effort.unreported = unreported
+status.effort.line = kenari/{model} requested={asked} gated={gated} {status} {age} ago
+status.check.reachable = gateway reachable ({detail})
+status.check.unreachable = gateway not reachable: {detail}
+status.check.skipped = skipped: {why}
+status.check.ok = ok
+status.check.failed = failed: {why}
+status.skip.invalid_url = the URL is not valid
+status.skip.credentials = the URL carries credentials
+status.probe.http = HTTP {code} in {millis} ms
+status.probe.timed_out = timed out after {secs} s
+
+# Harnesses
+harnesses.none = no harness modules yet (M3)
+
+# Config validation
+config.fix_or_remove = {why}. Fix or remove it in config.toml
+config.must_be = harness.{id}.{key} must be {want}. Fix or remove it in config.toml
+config.want.string = a non-empty string
+config.want.bool = true or false
+config.want.one_of = one of {values}
+
+# Model lines (configure, status)
+label.model = model
+label.small_model = small model
+label.effort = effort
+model_line.none_with_default = none (no small model; the [defaults] one, kenari/{default}, is not used)
+model_line.none_harness_decides = none ({harness} decides)
+model_line.from_defaults = kenari/{default} (from [defaults])
+list.or = {a} or {b}
+routing.offers_none = none
+routing.pinned = {target} (effort {level})
+
+# kenari harnesses
+harnesses.header.id = ID
+harnesses.header.name = NAME
+harnesses.header.tier = TIER
+harnesses.header.lifecycle = LIFECYCLE
+harnesses.header.status = STATUS
+harnesses.tier.unsupported = unsupported
+harnesses.lifecycle.active = active
+harnesses.lifecycle.maintenance = maintenance
+harnesses.lifecycle.archived = archived
+harnesses.lifecycle.dead = dead
+harnesses.status.installed_unsupported = installed, unsupported
+harnesses.status.not_installed = not installed
+harnesses.status.version_unknown = version unknown
+harnesses.status.outside_range = installed {version} (outside the tested range)
+harnesses.status.installed = installed {version}
+harnesses.use_instead = {id}: use {alternative} instead
+
+# Words that join a list
+list.and = {a} and {b}
+
+# The sentence for text that stays English
+lang.module_text_english = Notes, guides and reasons written by the harness modules are shown in English in this version.
+
+# kenari run, and the refusals shared by every command that names a harness
+run.no_harness = no harness given. Run: kenari harnesses
+run.did_you_mean = Did you mean `kenari {name}`?
+run.unknown = unknown command or harness `{id}`.{suggestion} Run `kenari harnesses` to see what is supported, or `kenari --help` for the commands.
+run.unsupported = {name} cannot be used with kenari: {reason}.
+run.use_instead = Use {alternative} instead.
+run.not_launchable.in_place = {name} is not a program kenari can start with the Kenari settings, so there is nothing to run through kenari. `kenari setup {id}` configures it in place
+run.not_launchable.manual = {name} is not a program kenari can start with the Kenari settings, so there is nothing to run through kenari. `kenari setup {id}` shows how to point it at Kenari
+run.not_installed = {name} is not installed (no `{id}` found on PATH). Install it, then run: kenari {id}
+run.outside_range = {name} {version} is outside the tested range ({range}); continuing
+run.not_verified = {name} {version} is not yet verified by the canary; continuing
+run.missing_config = missing {id} configuration, run: kenari configure {id}
+run.model_unavailable = selected model "kenari/{id}" is unavailable. Run: kenari configure {harness}
+run.model_not_in_catalog = model `{id}` is not in Kenari's catalog. Run: kenari models
+run.needs_model = {name} needs a Kenari model. Choose one (saved to your kenari config):
+run.flags_for_routed = {flags} does not apply to {id}, which has a model per slot. Set the slots with: kenari configure {id}
+run.flags_undeclared.none = {flags} does not apply to {id}, which takes none of --model, --small-model or --effort
+run.flags_undeclared.some = {flags} does not apply to {id}, which takes only {takes}
+
+# kenari doctor: the totals line and the advice lines
+doctor.totals = {ok} ok, {warn} to look at, {fail} failed
+doctor.advice.login = run: kenari login
+doctor.advice.connection = check your connection, then run: kenari doctor
+doctor.advice.keychain = this is fine on a server or in a container; on a desktop, start your keyring (GNOME Keyring, KWallet) and run: kenari login
+doctor.advice.gateway = check your connection, a proxy (HTTPS_PROXY) and KENARI_BASE_URL
+doctor.advice.rate_limited = the gateway is limiting requests; try again in a minute
+doctor.advice.probe_again = run: kenari doctor --probe again; if it persists, report it with `kenari trace`
+doctor.advice.models_refresh = run: kenari models --refresh
+doctor.advice.router = a firewall or security tool may be blocking local sockets on 127.0.0.1
+doctor.advice.config = fix or delete {path}
+doctor.advice.remove = run: kenari remove {id}
+doctor.advice.setup_or_remove = run: kenari setup {id} (or kenari remove {id} to forget it)
+doctor.advice.fix_file = fix the file's permissions or syntax, then run: kenari doctor
+doctor.advice.drift = kenari sync {id} shows the difference and changes nothing; kenari sync --force {id} puts kenari's values back (a backup is kept); kenari remove {id} undoes the setup
+doctor.advice.held = restore the value by hand from the copy of the file in kenari's backups folder, then run: kenari remove {id} --force
+doctor.advice.key_copy = run: kenari sync {id} (it makes the file private again)
+doctor.advice.login_key = log in with the browser (kenari login), then: kenari remove {id} && kenari setup {id}
+doctor.advice.login_then_sync = run: kenari login, then: kenari sync {id}
+doctor.advice.sync_replaces = run: kenari sync {id} (it replaces the key; the old one can only be revoked in the dashboard)
+doctor.advice.sync = run: kenari sync {id}
+doctor.advice.pending = any kenari command with a connection, logged in with the login that made them, retries; or revoke them in the dashboard ({url}), where revoking the login key revokes them too
+doctor.advice.unrecorded = if you do not use them, run: kenari doctor --revoke-unrecorded (or revoke them in the dashboard, {url})
+doctor.advice.forget = the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory) and run: kenari doctor
+doctor.advice.held_release = the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory)
+doctor.advice.shim_reinstall = run: kenari shim remove {harness}; kenari shim install {harness}
+doctor.advice.path = add this to your shell profile: {line}
+doctor.advice.update = run: kenari update; if something breaks, report it with `kenari trace`
+
+# kenari doctor: account and gateway
+doctor.login.unreadable = the stored key cannot be read: {why}
+doctor.login.none = not logged in
+doctor.login.ok = logged in with {key} ({source}), and the gateway accepts it
+doctor.login.rejected = the gateway rejected the key {key} (HTTP {status}): it was revoked or is wrong
+doctor.login.unchecked = logged in with {key} ({source}); could not check that the gateway accepts it: {why}
+doctor.keychain.file_forced = not used: KENARI_CREDENTIAL_STORE=file keeps keys in {path}
+doctor.keychain.ok = the OS keychain answers; keys are kept there
+doctor.keychain.unavailable = no OS keychain is available, so keys are kept in a private file ({path})
+doctor.gateway.line = GET {origin}/v1/models: {detail}
+doctor.probe.needs_login = not tried: it needs a login key
+doctor.probe.no_catalog = not tried: no model list ({why})
+doctor.probe.no_free_model = not tried: no free model speaks it, and a probe never spends credit
+doctor.probe.result = POST {url} with {model}: HTTP {status} in {ms} ms
+doctor.probe.failed = POST {url}: {why}
+doctor.probe.timed_out = timed out
+doctor.catalog.fresh = the cached model list is fresh ({count} models, {age} old)
+doctor.catalog.stale = the cached model list is {age} old
+doctor.catalog.embedded = no cached model list; kenari would use the one built into it ({built_at})
+doctor.catalog.count = {count} models
+doctor.catalog.none = no model list is cached ({why})
+doctor.router.ok = the local router starts and answers its self-test
+doctor.router.failed = the local router failed its self-test: {why}
+doctor.config.ok = the configuration reads cleanly
+doctor.config.failed = the configuration cannot be read: {why}
+
+# kenari doctor: persistent setups
+doctor.target.no_record = kenari has no record of it
+doctor.target.unreadable_record = cannot read what kenari recorded: {why}
+doctor.target.removing = a remove started and did not finish
+doctor.target.missing = missing: {list}
+doctor.target.unreadable = cannot read: {list}
+doctor.target.drifted = you changed what kenari wrote at {drifted}
+doctor.target.edited = you changed {edited} after kenari wrote it
+doctor.target.drifted_and_edited = you changed what kenari wrote at {drifted}; you changed {edited} after kenari wrote it
+doctor.target.manual_few = ; still yours to do: {steps}
+doctor.target.manual_many = ; {n} steps are still yours to do (`kenari setup {id} --plan` lists them)
+doctor.target.outside =  ({n} changed outside kenari's keys, which is yours)
+doctor.target.ok = unchanged since kenari wrote it{outside}{manual}
+doctor.held.ok = holds the key of yours that was in {list}: it is yours, kept so `kenari remove {id}` puts it back
+doctor.held.missing = the key of yours that was in {list} is not in the credential store any more, so `kenari remove {id}` cannot put it back
+doctor.key_copy.item = {path} (mode {mode})
+doctor.key_copy.open = a file that holds the key can be read by other users: {list}
+doctor.key.login = it holds your login key itself, not a key of its own
+doctor.key.login_copies = it holds your login key itself in plain text at {copies}, not a key of its own
+doctor.key.lost = kenari no longer has the key it made for this setup
+doctor.key.orphaned = its key {described} was made under an earlier login
+doctor.key.not_stored = its key {described} is not in kenari's credential store any more
+doctor.key.needs_login = its key {described} cannot be checked without a login
+doctor.key.never_used = never used
+doctor.key.last_used = last used {date}
+doctor.key.active = its key {described} is active on the server ({used})
+doctor.key.revoked = its key {described} was revoked
+doctor.key.check_failed = its key {described} could not be checked on the server: {why}
+doctor.key.unchecked = its key {described} could not be checked
+doctor.pending.none = no key is waiting to be revoked
+doctor.pending.retry = will be tried again
+doctor.pending.dashboard = only the dashboard can revoke it
+doctor.pending.item = {harness} ({prefix} {label}, since {since}; {state})
+doctor.pending.some.one = {n} key could not be revoked: {list}
+doctor.pending.some.other = {n} keys could not be revoked: {list}
+doctor.unrecorded.none = every key the server lists for this machine is one kenari knows
+doctor.unrecorded.some.one = {n} key made for this machine has no record here: {list}
+doctor.unrecorded.some.other = {n} keys made for this machine have no record here: {list}
+doctor.revoke.cannot_list = could not list the keys on the server, so there is nothing to revoke. Check your connection and run this again
+doctor.revoke.none = no unrecorded key to revoke
+doctor.revoke.needs_terminal = --revoke-unrecorded asks for a confirmation, which needs a terminal. Run it on one, or revoke the keys listed above in the dashboard
+doctor.revoke.intro = These keys were made for this machine and kenari has no record of them. Another kenari install here, with its own KENARI_HOME, may still use them:
+doctor.revoke.ask.one = Revoke {n} key?
+doctor.revoke.ask.other = Revoke {n} keys?
+doctor.revoke.declined = nothing was revoked
+doctor.revoke.done = revoked {prefix} {label}
+doctor.revoke.failed = could not revoke {prefix} {label}: {why}
+doctor.forget.none = no key is waiting to be deleted
+doctor.forget.some.one = the stored secret of a key could not be deleted yet: {list}
+doctor.forget.some.other = the stored secret of some keys could not be deleted yet: {list}
+doctor.held_release.none = no kept key is waiting to be deleted
+doctor.held_release.some.one = kenari still keeps a copy of {n} key you had before it set up your tools, and could not delete it: {list}
+doctor.held_release.some.other = kenari still keeps a copy of {n} keys you had before it set up your tools, and could not delete them: {list}
+doctor.shim.changed = the shim file is not as kenari wrote it: {list}
+doctor.shim.installed = installed
+doctor.shim.ahead = a plain `{program}` finds the shim in {dir} first
+doctor.shim.behind = {first} comes before the shim directory on PATH, so a plain `{program}` skips the shim
+doctor.shim.not_on_path = {dir} is not on PATH, so a plain `{program}` skips the shim
+doctor.health.missing = missing
+doctor.health.changed = changed
+doctor.health.unreadable = unreadable
+doctor.health.intact = intact
+doctor.manual = {name} is installed. kenari cannot see inside it, so it cannot check whether Kenari is set up there; `kenari setup {id} --plan` shows the steps to check by hand
+doctor.version.unreadable = {name}: kenari could not read the version ({raw})
+doctor.version.no_output = no output
+doctor.version.no_range = {name} {v}: no tested range recorded yet
+doctor.version.inside = {name} {v} is inside the tested range ({range})
+doctor.version.outside = {name} {v} is outside the range kenari tested ({range}); it may still work
+
+# Words that more than one command says
+common.nothing_changed_plan = nothing was changed (--plan)
+
+# Child keys, consent and what was done (setup, sync, remove, logout)
+persist.why.no_child = it has no key of its own yet
+persist.why.orphaned = its key belongs to an earlier login
+persist.why.revoked = its key was revoked
+persist.why.key_lost = its key is no longer in kenari's credential store
+persist.key_missing = the key of this target is missing
+persist.what.not_stored = a new key was made but could not be stored ({why})
+persist.what.not_recorded = a new key was made but kenari could not record it ({why})
+persist.take_back.revoked = {what}, so it was revoked again
+persist.take_back.unnoted = kenari could not note it to try again either, so revoke {described} in the dashboard: {url}
+persist.take_back.retry = kenari will try again the next time it can reach Kenari, and `kenari doctor` lists it ({described})
+persist.take_back.failed = {what}, and the new key could not be revoked again ({why}): {advice}
+persist.put_back.delete_failed = the new key could not be taken out of the credential store again ({why})
+persist.put_back.set_failed = the key it had before could not be put back ({first}; {why}), so run: kenari sync
+persist.put_back.record_differs = the key it had before is in {store} but its record still says otherwise ({why}), so run: kenari sync
+persist.store.keychain = the OS keychain
+persist.store.file = the private child-keys file
+persist.undo.record_failed = could not put the record of the key {described} back ({why}); run: kenari sync {harness}
+persist.undo.forget_failed = could not forget the key that was just made for {harness}: {why}
+persist.not_logged_in = you are not logged in
+persist.forget_failed = {why}. kenari keeps a note of it and tries again the next time it runs, and `kenari doctor` lists it
+persist.revoked.done = revoked the key of {harness}: {name}
+persist.revoked.already = the key of {harness} ({name}) was already revoked
+persist.revoked.pending = could not revoke the key of {harness} ({name}): {why}. kenari will try again the next time it can reach Kenari; `kenari doctor` lists what is pending, and you can revoke it in the dashboard ({url})
+persist.revoked.unnoted = could not revoke the key of {harness} ({name}): {why}, and kenari could not note it to try again. Revoke it in the dashboard: {url}
+persist.revoked.dashboard = the key of {harness} ({name}) was made under an earlier login, which this machine no longer holds, so kenari cannot revoke it. Revoke it in the dashboard: {url}
+persist.consent.login_key = This stores your login key (not a separate per-tool key) for {target} in plain text at {places}. Anyone who can read those files can use your whole account, and revoking that key logs kenari out too.
+persist.consent.child_key = This stores a Kenari key for {target} in plain text at {places}; it is a separate key you can revoke at any time.
+persist.consent.ask = Store it there?
+persist.show_failed = could not show the key: {why}
+persist.paste_not_terminal = the key for {target} is a key you paste, which kenari only shows on a terminal, and this output is not one. Run the command on a terminal
+persist.paste.intro = Paste this key for {target} into: {into}
+persist.paste.outro = kenari does not write it into any file of {target}, and does not print it again. It is a separate key: `kenari remove` revokes it.
+persist.verb.created = created
+persist.verb.updated = edited
+persist.verb.unchanged = already up to date:
+persist.verb.removed = removed
+persist.verb.ran = ran
+persist.verb.undone = undid
+persist.verb.opened = opened
+persist.verb.printed = link:
+persist.do_this_yourself = do this yourself: {step}
+
+# The plan view (setup --plan, sync --plan, remove --plan)
+plan.create = Create
+plan.edit = Edit
+plan.unchanged = Already up to date:
+plan.run = Run:
+plan.open = Open:
+plan.remove = Remove
+plan.undo = Undo:
+plan.cannot_preview = {n}. Cannot preview: {why}
+plan.do_this_yourself = {n}. Do this yourself:
+plan.key_in_files = Your key is stored in plain text in {text}{what}
+plan.key_at = Your key is stored in plain text at {path}: {description}
+plan.note = note
+plan.warning = warning
+plan.nothing_to_do = Nothing to do.
+plan.files_under = {n} files under {dir}, {pattern}
+
+# kenari setup
+setup.group.run = will run through kenari
+setup.group.in_place = will be configured in place
+setup.group.manual = needs a manual step
+setup.group.skipped = skipped
+setup.note.no_persistent = {name} has no persistent setup yet, so it runs through kenari (kenari {id})
+setup.note.no_program = {name} was found without a program to start (no `{id}` on the PATH) and has no persistent setup, so there is nothing to run through kenari
+setup.note.not_found = {name} was not found on this machine; these steps are for when it is installed
+setup.not_installed = {name} is not installed (kenari did not find it), so there is nothing to set up. Install it, then run: kenari setup {id}
+setup.found = Found {n} harnesses:
+setup.which = Set up which? [Enter = all, or numbers like 1,3]:
+setup.enter_numbers = enter numbers from 1 to {max}
+setup.key.paste = kenari will show a new Kenari key for {name} once on this terminal, for you to paste into: {into}. It writes no key into any file of {name}.
+setup.key.env = {name} reads its key from the variable {variable}. `kenari env --harness {id}` prints the export of a key made for it alone.
+setup.not_logged_in = You are not logged in to Kenari yet.
+setup.none_found = no harness found: install one, then run `kenari setup` again (`kenari harnesses` lists what is supported)
+setup.no_key_made = no key was made for {name}: {why}
+setup.cannot_set_up = {name} cannot be set up: {reasons}. Nothing was changed
+setup.needs_agreement = setup would change files or make keys for the targets above. Nothing was changed. Run it on a terminal to be asked, or pass --yes to agree, or --plan to only look
+setup.apply = Apply this?
+setup.nothing_changed = nothing was changed
+setup.not_set_up = {name} was not set up: {why}
+setup.finished = setup finished
+setup.skipped = skipped {name}: {why}
+setup.skipped_total.one = {n} target(s) were skipped; the rest were set up
+setup.skipped_total.other = {n} target(s) were skipped; the rest were set up
+setup.run_through_line = {name}: nothing is written; start it with `kenari {id}`
+setup.make_key_hint = To have kenari make a key for {name} alone and show it once, run on a terminal: kenari setup {id}
+setup.reason.login_key_no_file = --use-login-key stores your login key in a file, and {name} does not keep its key in one. Use the per-tool key instead (run `kenari login` with the browser if this one is a dashboard key)
+setup.another_way = {label} with another way to hold the key:
+setup.reason.declined = you declined a plain-text copy of the key at {files}
+setup.reason.not_asked = it stores a key in plain text at {files} (pass --yes to agree, or run it on a terminal to be asked)
+setup.reason.login_key_paste = --use-login-key cannot be used with a key you paste
+setup.reason.paste_needs_terminal = it takes a key you paste, which kenari only shows on a terminal
+setup.reason.login_key_env = --use-login-key cannot be used with a key read from a variable
+setup.no_models_yet = {name} has no models chosen yet. Run: kenari configure {id}
+setup.shim_question = Make a plain `{program}` go through kenari too (a shim in {dir})?
+setup.shim_hint = to make a plain `{program}` go through kenari too, run: kenari shim install {id}
+setup.key_made = made a key for {name}: {described}
+setup.key_kept = {name} keeps the key it has: {described}
+setup.holds_login_key = {name} now holds your login key itself. `kenari doctor` keeps flagging it; log in with the browser (`kenari login`) and run `kenari sync {id}`: sync gives it a key of its own and takes your login key out of it
+setup.reads_from_variable = {name} reads its key from {variable}. To export it: eval "$(kenari env --harness {id})"
+setup.key_in_plain_text = the key is stored in plain text at {files}
+
+# kenari sync
+sync.not_recorded = {id} has no persistent setup recorded, so there is nothing to sync. Run: kenari setup --persist {id}
+sync.nothing = nothing to sync: kenari has no persistent setup recorded
+sync.no_module = this build of kenari has no module for {id}, so it was not synced
+sync.failed = {label} was not synced: {why}
+sync.copies.would_write.one = {name}: would write {n} new plain-text copy of the key in a directory your consent at setup named: {list}
+sync.copies.would_write.other = {name}: would write {n} new plain-text copies of the key in a directory your consent at setup named: {list}
+sync.copies.wrote.one = {name}: wrote {n} new plain-text copy of the key in a directory your consent at setup named: {list}
+sync.copies.wrote.other = {name}: wrote {n} new plain-text copies of the key in a directory your consent at setup named: {list}
+sync.copies.refused = {name}: did not write the key into {list}, because your consent at setup did not name that place (a new install of the app, for example). Run `kenari setup {id}` to see it and agree to it
+sync.moved = {name} now keeps its files in {places}, which your consent at setup did not name, and sync would leave the old ones behind. Nothing was changed. Run `kenari setup {id}` to agree to the new place, or `kenari remove {id}`
+sync.no_recorded_answer = its setup recorded no answer about how it holds its key, and {reasons}. Run `kenari sync {id} --yes` to agree to what is described above, or `kenari remove {id}` and `kenari setup {id}`
+sync.record_gone = {id} has no setup recorded any more, so there is nothing to sync
+sync.placement_gone = it was set up to hold its key as `{placement}`, which this build of kenari no longer offers for it. Run: kenari remove {id}, then kenari setup {id}
+sync.paste_replace_needs_terminal = its key has to be replaced and it takes a key you paste, which kenari only shows on a terminal. Run `kenari sync` there
+sync.login_key_child_failed = it holds your login key itself, and sync gives it a key of its own, which could not be made: {why}. Log in with the browser (kenari login), then run: kenari remove {id} && kenari setup {id}
+sync.would_make_key = {label}: would make a new key ({why})
+sync.synced = {label}: synced
+sync.would_change = {label}: would change
+sync.up_to_date = {label}: up to date
+sync.new_key_why = made a new key for {name} ({why}): {described}
+sync.new_key = made a new key for {name}: {described}
+sync.env_reexport = {name} reads its key from {variable}, which still holds the old one wherever you exported it. Export the new one: eval "$(kenari env --harness {id})"
+
+# kenari remove
+remove.shim_of = the shim of {harness}
+remove.nothing = nothing to remove: kenari has no setup recorded
+remove.not_recorded = kenari has no setup recorded for {id}, so there is nothing to remove
+remove.failed = {id} was not removed: {why}
+remove.would_revoke = would revoke the key of {id}: {described}
+remove.forget_failed = could not forget the key of {id} in the credential store: {why}
+remove.removed = removed {name}
+
+# kenari configure and kenari reset
+configure.unknown_tool = unknown tool "{name}". Known tools: {list}
+configure.yes_needs_tool = --yes requires an explicit tool: kenari configure {tools}
+configure.noninteractive_needs_tool = non-interactive configuration requires an explicit tool
+configure.none_detected = no supported harness was detected; listing every one that can be configured
+configure.flag_routed = {given} does not apply to {id}, which has a model per slot. Use the slot flags: kenari configure {id} --yes --main kenari/<model-id> ...
+configure.no_slots = {id} has no model slots to set. It takes --model, --small-model and --effort
+configure.role_flags_need_yes = role flags need --yes (and every role): kenari configure <tool> --yes --main native ...
+configure.noninteractive.routed = non-interactive configuration requires --yes and every role
+configure.noninteractive.models = non-interactive configuration requires --model (or --yes with a model already saved)
+configure.saved.routing = routing configuration saved
+configure.saved = configuration saved
+configure.flag_undeclared = {flag} does not apply to {id}, which has no {key} option. It takes: {takes}
+configure.not_a_model_id = {flag} "{value}" is not a model id (<model-id> or kenari/<model-id>, no spaces or further /)
+configure.effort_needs_level = --effort needs a level, for example high
+configure.no_model_saved = {id} has no model saved yet: pass --model <model-id> (kenari models lists them)
+configure.nothing_to_reset = nothing to reset
+configure.reset.all = reset configuration
+configure.reset.some = reset {list}
+configure.not_in_catalog = model "kenari/{id}" is not in the Kenari catalog. Run: kenari models
+configure.cannot_use = model "kenari/{id}" cannot be used with {name}: it offers {offers} and {name} speaks {speaks}. Run: kenari models
+configure.role.needs_value = --{slot} needs native, inherit, picker, or kenari/<model-id>
+configure.role.not_a_model_id = --{slot} "{value}" is not a model id (kenari/<model-id>, no spaces or further /)
+configure.role.fixed_needs_model = --{slot} fixed needs a model: write kenari/<model-id>
+configure.role.unsupported = unsupported {id}.{slot} value "{value}"
+configure.no_such_role = {id} has no {name} role. Its roles: {roles}
+configure.missing_roles = --yes requires every {id} role; missing {missing}
+configure.slot_effort_needs_model = --{slot}-effort needs --{slot} set to a kenari/<model-id>
+configure.slot_effort_needs_level = --{slot}-effort needs a level, for example max
+configure.must_match_main = {id}.{slot} must match {id}.main; {name} {slot} inherit the parent model
+configure.effort_conflict = --{slot}-effort {level} conflicts with --main-effort {current}: {name} {slot} inherit the parent model and its level, so {id} has one level. Use --main-effort only
+configure.follower_needs_main = --{slot}-effort needs --main set to a kenari/<model-id>: {name} {slot} inherit main's model and level
+configure.advanced = Use advanced {id} role configuration?
+configure.both = Both
+configure.all = All
+configure.which_tool = Configure which tool?
+configure.claude_roles = Claude roles to use Kenari ({names}) [Enter = {prior}]:
+configure.unknown_claude_role = unknown Claude role "{role}"
+configure.mode.native_only = native only
+configure.mode.picker = native and Kenari picker
+configure.mode.fixed = fixed Kenari model
+configure.codex_question = Codex: add Kenari models to the active model selection?
+configure.independent_roles = Configure review and subagent roles independently?
+configure.grok_question = Grok: route the session through Kenari?
+configure.catalog_empty = the Kenari catalog returned no models
+configure.no_models_in_preset = no models match preset {label}
+configure.preset_protocol = no model in preset {label} speaks {speaks}, which {name} needs
+configure.show_all = Show all chat models instead?
+configure.choose_another_preset = {message}. Choose another preset (`preset` under [defaults] or [harness.{id}]), or answer y to see every chat model
+configure.no_chat_models = the Kenari catalog has no chat models
+configure.no_usable_chat_models = the Kenari catalog has no chat models {name} can use (it speaks {speaks})
+configure.small.inherit = inherit kenari/{default} ([defaults] small_model)
+configure.small.none_strict = none (no small model, not even the [defaults] one; {name} decides)
+configure.small.none = none (let {name} decide)
+configure.effort.no_capability = gateway reports no capability
+configure.effort.ask = {id}: {what} effort [Enter = {prior}; {known}]:
+configure.effort.session_decides = let the session decide
+configure.effort.name = the effort
+configure.model_line = kenari/{id}  {input} in  {output} out  {context} context
+
+# kenari models
+models.fallback.stale = using a stale model list (refresh failed: {error})
+models.fallback.embedded = using the model list built into kenari ({built_at}); it may be out of date. Check your connection, then run: kenari models --refresh
+models.catalog_line = catalog: {source} ({chosen} of {total} models, preset {preset})
+models.header.id = ID
+models.header.context = CONTEXT
+models.header.max_out = MAX OUT
+models.header.input = INPUT
+models.header.tools = TOOLS
+models.header.reasoning = REASONING
+models.header.in_price = IN RP/1M
+models.header.out_price = OUT RP/1M
+models.header.sunset = SUNSET
+models.preset_ids.one = {n} chosen model
+models.preset_ids.other = {n} chosen models
+models.tools.yes = yes
+models.tools.no = no
+models.reasoning.unsupported = unsupported
+models.reasoning.unknown = unknown
+
+# kenari env
+env.runs_through_kenari = {name} runs through kenari, and a shell export would hand it a real Kenari key, which kenari never does for a tool it starts: `kenari {id}` gives it a stand-in for that run only. To make a plain `{id}` go through kenari, run: kenari shim install {id}
+env.no_variable = {name} does not read its key from a variable, so there is nothing to export. `kenari setup {id}` puts it where {name} looks
+env.not_set_up = {name} is not set up to read its key from {variable}. Run: kenari setup {id}
+env.key_gone = kenari no longer has the key of {name}. Run: kenari sync {id}
+env.key_comment = # The key of {name}, made for it alone: `kenari remove {id}` revokes it.
+env.comment.no_secrets = # kenari env prints no secrets, and never your key. Log in with: kenari login
+env.comment.stand_in = # Tools started with `kenari <harness>` are never given your key: each holds a stand-in credential for that run only and talks to a router that kenari runs on this machine, which adds the key when it forwards.
+env.comment.by_hand = # A tool you start by hand needs a key of its own, one per tool; per-harness exports come with the harness modules.
+
+# kenari shim
+shim.no_launch_route = {name} has no launch route, so there is nothing for a shim to run. It is set up with: kenari setup {id}
+shim.no_exe = cannot find the kenari program to point the shim at: {why}
+shim.not_installed = {name} is not installed (no `{id}` found on PATH), so there is nothing to put a shim in front of. Install it, then run: kenari shim install {id}
+shim.no_name = cannot tell the name of {path}
+shim.heading = shim for {name}
+shim.installed_ahead.one = {n} shim installed, and it is already ahead of the real program on PATH
+shim.installed_ahead.other = {n} shims installed, and they are already ahead of the real program on PATH
+shim.installed.one = {n} shim installed in {dir}
+shim.installed.other = {n} shims installed in {dir}
+shim.add_line = Add this line to your shell profile, so the shim is found before the real program:
+shim.no_edit = kenari does not edit your profile. `kenari doctor` checks the order.
+shim.none_to_remove = no shims to remove
+shim.not_written = kenari wrote no shim for {id}, so there is nothing to remove
+shim.removed = removed the shim of {id}
+shim.remove_failed = the shim of {id} was not removed: {why}
+
+# kenari trace
+trace.nothing_given = give a harness to trace (kenari trace <harness>) or --bundle
+trace.cannot_name = cannot name the bundle: {why}
+trace.cannot_read = cannot read {path}: {why}. The bundle has no trace
+trace.wrote = wrote {path} (mode 0600)
+trace.contains = It contains:
+trace.bytes = {n} bytes
+trace.newest = The trace is the newest one, {name}.
+trace.none_yet = There is no trace yet, so the bundle has none. Make one with: kenari trace <harness>
+trace.masked = Keys and session credentials are masked in every file. Look through it, then send it to support yourself. Nothing was uploaded.
+
+# Moving from the Node CLI
+migrate.done = migrated from the previous kenari: {steps}. The originals were moved to {dir}
+migrate.step.config = config.json to {path}
+migrate.step.no_key = credentials.json held no key
+migrate.step.kept = credentials.json (a key was already stored, so it was kept)
+migrate.step.credentials = credentials.json to {place}
+migrate.config_failed = could not migrate config.json (left in place): {why}
+migrate.credentials_failed = could not migrate credentials.json (left in place): {why}
+migrate.archive_failed = migrated, but could not archive the originals: {why}
+
+# kenari login
+login.text.open_url = Open this URL to approve:
+login.text.create_key = Create a key at {url}
+login.text.paste_prompt = Paste your kenari API key:
+login.text.no_key = no API key entered. Create one at {url}
+login.text.timed_out = login timed out, run `kenari login` again
+login.text.cancelled = login cancelled
+login.text.cancelled_key_made = login cancelled. The key that was just created was not stored; delete it at {url} if you do not want it
+login.flag_removed = --{flag} was removed. On a machine with no browser, run `kenari login --api-key` and paste a key from https://kenari.id/keys.\nusage: kenari login [--api-key]
+login.argv_key_rejected = --api-key takes no value: a key passed on the command line is recorded in your shell history and visible in `ps`. Run `kenari login --api-key` and paste at the prompt, or pipe it: echo "$KENARI_KEY" | kenari login --api-key
+login.done = logged in ({key})
+login.stored_in = stored in {place}
+login.no_keychain = note: no OS keychain is available here, so the key is in a private file instead
+login.env_wins = KENARI_API_KEY is set in your environment and takes precedence over the stored key
+login.orphaned = the per-tool keys of {list} were made under a different login. Run `kenari sync` to give each a new key under this one (the old ones can only be revoked in the dashboard: {url})
+login.stale_copies = plain-text copies of your login key recorded in the manifest still hold the previous key: {copies}. Run `kenari sync` to give each target a key of its own (kenari never writes the new login key into a target)
+
+# kenari logout
+logout.remove_failed = could not remove every stored key: {failed}. Fix that, then run: kenari logout
+logout.remove_failed_partly = could not remove every stored key (the key was removed from {places}): {failed}. Fix that, then run: kenari logout
+logout.done_nothing = logged out (no stored key was found)
+logout.done = logged out (removed the key from {places})
+logout.env_still_set = KENARI_API_KEY is still set in your environment, so kenari still has a key. Unset it to finish logging out
+logout.login_key_copies = these files still hold your login key, which is still valid after logout and opens your whole account: {copies}. Run `kenari remove --all` before the next logout to take it out, or revoke it in the dashboard ({url}), where revoking it also revokes the per-tool keys it made
+logout.copies_left = plain-text copies of your key recorded in the manifest were left in place: {copies}. `kenari remove --all` puts those files back as they were; or delete the copies by hand
+logout.copies_left_revoked = plain-text copies of your key recorded in the manifest were left in place: {copies}. The keys in them for {revoked} are revoked or no longer kept by kenari. `kenari remove --all` puts those files back as they were; or delete the copies by hand
+logout.held_key = kenari keeps a key you already had in {files} (it is yours, and `kenari remove {id}` puts it back there), in {place} next to kenari's other private files. Logging out does not delete it
+logout.held_place = the OS keychain, or the private child-keys file
+logout.forget_now.one = dropped your login key without revoking {n} per-tool key it made: {labels}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too
+logout.forget_now.other = dropped your login key without revoking {n} per-tool keys it made: {labels}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too
+logout.keeping.one = kenari keeps your login key in a separate slot of its own, only to finish revoking {n} key it could not reach Kenari to revoke: {list}. Nothing else uses it. The next kenari command that can reach Kenari revokes them and deletes it; `kenari logout --forget-now` deletes it at once
+logout.keeping.other = kenari keeps your login key in a separate slot of its own, only to finish revoking {n} keys it could not reach Kenari to revoke: {list}. Nothing else uses it. The next kenari command that can reach Kenari revokes them and deletes it; `kenari logout --forget-now` deletes it at once
+logout.keep_failed.one = could not keep your login key to finish revoking {n} key ({why}): {list}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too
+logout.keep_failed.other = could not keep your login key to finish revoking {n} keys ({why}): {list}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too
+logout.key_changed = the key of {harness} changed while you were logging out, so logout left the new one alone: it was made under the login you are logging out of, so revoke it in the dashboard ({url}) if you do not use it
+logout.cannot_take = could not take the key of {harness} to revoke it ({why}). Run: kenari logout
+logout.backups_removed.one = removed {n} backup of config files that held your key
+logout.backups_removed.other = removed {n} backups of config files that held your key
+logout.backup_failed = could not delete a backup that holds your key ({why}). Delete it by hand: {path}
+logout.backups_unknown = could not look for backups that hold your key ({why}). Run: kenari logout
+
+# kenari whoami
+whoami.label.gateway = gateway
+whoami.label.key = key
+whoami.label.balance = balance
+whoami.label.plan = plan
+whoami.label.coupon = coupon
+whoami.balance = {available} available ({balance} balance, {reserved} reserved)
+whoami.window.five_hour = 5 hours
+whoami.window.week = week
+whoami.window.month = month
+whoami.window = {left} left, {used} used, resets {resets}
+whoami.plan_none = none (pay as you go)
+whoami.coupon.unlimited = no spending limit
+whoami.coupon.left = {amount} left
+whoami.coupon = {name} ({left}, expires {expires})
+
+# kenari update
+update.method.installer = the kenari installer
+update.method.unmanaged = a source build or cargo install
+update.cannot_reach = cannot reach the release list at {url}: {why}
+update.no_release = no release has been published yet (HTTP 404 from {url})
+update.bad_status = cannot read the release list (HTTP {status} from {url})
+update.cannot_read = cannot read the release list: {why}
+update.not_json = the release list is not valid JSON
+update.no_version = the release list names no version
+update.bad_tag = the latest release tag `{tag}` is not a version
+update.cannot_locate = cannot locate the running kenari: {why}
+update.label.current = current
+update.label.latest = latest
+update.label.install = install
+update.up_to_date = ok: already up to date
+update.available = update available
+update.updated = ok: updated to {latest}
+update.unmanaged_help = this kenari ({exe}) was not installed by an installer kenari can update, so it will not replace it. To update, rebuild from source (git pull, then cargo install --path crates/kenari --locked --force), or install a release:\n  {installer}
+update.cannot_run = cannot run `{program}`: {why}
+update.failed = `{command}` failed ({status})
+update.updater_missing = the installer's updater ({name}) is missing next to kenari. Reinstall with:\n  {installer}

@@ -12,6 +12,8 @@ use kenari_core::paths::{EnvSource, Paths, RealEnv};
 use kenari_core::redact::redact;
 use kenari_core::Result;
 
+use crate::i18n::t;
+
 /// The one redaction boundary of everything the CLI prints (R36): the line, formatted,
 /// with every key-shaped run replaced. `say!` and `sayerr!` both go through it, so a
 /// command cannot print a key by forgetting to redact.
@@ -69,7 +71,7 @@ impl Out {
         if !self.quiet {
             say!(
                 "{} {}",
-                paint(self.color_out, GREEN, "ok:"),
+                paint(self.color_out, GREEN, &t!("label.ok")),
                 redact(message)
             );
         }
@@ -86,14 +88,14 @@ impl Out {
     pub fn warn(&self, message: &str) {
         sayerr!(
             "{} {}",
-            paint(self.color_err, YELLOW, "warning:"),
+            paint(self.color_err, YELLOW, &t!("label.warning")),
             redact(message)
         );
     }
 
     /// The `error:` prefix for stderr.
     pub fn error_label(&self) -> String {
-        paint(self.color_err, RED, "error:")
+        paint(self.color_err, RED, &t!("label.error"))
     }
 
     /// A section label for human output on stdout.
@@ -211,9 +213,9 @@ impl Ctx {
 /// Where a key from `source` lives, for people.
 pub fn describe_key_source(paths: &Paths, source: KeySource) -> String {
     match source {
-        KeySource::Env => "KENARI_API_KEY in the environment".to_string(),
-        KeySource::Keychain => "the OS keychain".to_string(),
-        KeySource::File => format!("{} (mode 0600)", paths.credentials_file().display()),
+        KeySource::Env => t!("key_source.env"),
+        KeySource::Keychain => t!("key_source.keychain"),
+        KeySource::File => t!("key_source.file", path = paths.credentials_file().display()),
     }
 }
 

@@ -9,8 +9,7 @@ use serde::Serialize;
 
 use crate::ctx::{say, Ctx};
 use crate::fmt;
-
-pub const NO_MODULES: &str = "no harness modules yet (M3)";
+use crate::i18n::t;
 
 /// One registry entry with what detection found.
 #[derive(Serialize)]
@@ -64,49 +63,49 @@ pub fn detect_all(ctx: &Ctx) -> Vec<Row> {
         .collect()
 }
 
-pub fn tier_label(tier: Tier) -> &'static str {
+pub fn tier_label(tier: Tier) -> String {
     match tier {
-        Tier::One => "1",
-        Tier::Two => "2",
-        Tier::Three => "3",
-        Tier::Unsupported => "unsupported",
+        Tier::One => "1".to_string(),
+        Tier::Two => "2".to_string(),
+        Tier::Three => "3".to_string(),
+        Tier::Unsupported => t!("harnesses.tier.unsupported"),
     }
 }
 
-pub fn lifecycle_label(lifecycle: Lifecycle) -> &'static str {
+pub fn lifecycle_label(lifecycle: Lifecycle) -> String {
     match lifecycle {
-        Lifecycle::Active => "active",
-        Lifecycle::Maintenance => "maintenance",
-        Lifecycle::Archived => "archived",
-        Lifecycle::Dead => "dead",
+        Lifecycle::Active => t!("harnesses.lifecycle.active"),
+        Lifecycle::Maintenance => t!("harnesses.lifecycle.maintenance"),
+        Lifecycle::Archived => t!("harnesses.lifecycle.archived"),
+        Lifecycle::Dead => t!("harnesses.lifecycle.dead"),
     }
 }
 
 fn status_label(row: &Row) -> String {
     if row.meta.tier == Tier::Unsupported {
         return if row.detection.installed {
-            "installed, unsupported".to_string()
+            t!("harnesses.status.installed_unsupported")
         } else {
-            "unsupported".to_string()
+            t!("harnesses.tier.unsupported")
         };
     }
     if !row.detection.installed {
-        return "not installed".to_string();
+        return t!("harnesses.status.not_installed");
     }
     let version = match (&row.detection.version, &row.detection.version_raw) {
         (Some(v), _) => v.to_string(),
         (None, Some(raw)) => raw.clone(),
-        (None, None) => "version unknown".to_string(),
+        (None, None) => t!("harnesses.status.version_unknown"),
     };
     match row.tested {
-        Some(false) => format!("installed {version} (outside the tested range)"),
-        _ => format!("installed {version}"),
+        Some(false) => t!("harnesses.status.outside_range", version = version),
+        _ => t!("harnesses.status.installed", version = version),
     }
 }
 
 /// `kenari harnesses --json` as text, for the support bundle of `kenari trace --bundle`.
 pub(crate) fn json_text(ctx: &Ctx) -> String {
-    fmt::json(&detect_all(ctx))
+    crate::i18n::english(|| fmt::json(&detect_all(ctx)))
 }
 
 pub fn harnesses(ctx: &Ctx, json: bool) -> Result<i32> {
@@ -116,22 +115,22 @@ pub fn harnesses(ctx: &Ctx, json: bool) -> Result<i32> {
         return Ok(0);
     }
     if rows.is_empty() {
-        say!("{NO_MODULES}");
+        say!("{}", t!("harnesses.none"));
         return Ok(0);
     }
     let mut table = vec![vec![
-        "ID".to_string(),
-        "NAME".to_string(),
-        "TIER".to_string(),
-        "LIFECYCLE".to_string(),
-        "STATUS".to_string(),
+        t!("harnesses.header.id"),
+        t!("harnesses.header.name"),
+        t!("harnesses.header.tier"),
+        t!("harnesses.header.lifecycle"),
+        t!("harnesses.header.status"),
     ]];
     for row in &rows {
         table.push(vec![
             row.meta.id.to_string(),
             row.meta.name.to_string(),
-            tier_label(row.meta.tier).to_string(),
-            lifecycle_label(row.meta.lifecycle).to_string(),
+            tier_label(row.meta.tier),
+            lifecycle_label(row.meta.lifecycle),
             status_label(row),
         ]);
     }
@@ -142,8 +141,21 @@ pub fn harnesses(ctx: &Ctx, json: bool) -> Result<i32> {
         if let Some(line) = crate::cmd::run::unsupported_line(row.meta) {
             say!("{}: {line}", row.meta.id);
         } else if let Some(alternative) = row.meta.alternative {
-            say!("{}: use {alternative} instead", row.meta.id);
+            say!(
+                "{}",
+                t!(
+                    "harnesses.use_instead",
+                    id = row.meta.id,
+                    alternative = alternative
+                )
+            );
         }
+    }
+    if rows
+        .iter()
+        .any(|row| row.meta.unsupported_reason.is_some() || row.meta.alternative.is_some())
+    {
+        crate::i18n::note_module_text(ctx);
     }
     Ok(0)
 }

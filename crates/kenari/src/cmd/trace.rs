@@ -24,6 +24,7 @@ use time::OffsetDateTime;
 use crate::cli::TraceArgs;
 use crate::cmd::{doctor, harnesses, run};
 use crate::ctx::{say, Ctx};
+use crate::i18n::t;
 
 /// The folder every file of the bundle unpacks into.
 const FOLDER: &str = "kenari-support";
@@ -39,9 +40,7 @@ pub fn trace(ctx: &Ctx, args: &TraceArgs) -> Result<i32> {
         (Some(file), _) => bundle(ctx, file),
         (None, Some(harness)) => run::traced(ctx, harness, &args.args),
         // clap requires one of the two.
-        (None, None) => Err(Error::msg(
-            "give a harness to trace (kenari trace <harness>) or --bundle",
-        )),
+        (None, None) => Err(Error::msg(t!("trace.nothing_given"))),
     }
 }
 
@@ -69,7 +68,7 @@ fn bundle(ctx: &Ctx, file: &str) -> Result<i32> {
     let now = OffsetDateTime::now_utc();
     let stamp = now
         .format(STAMP)
-        .map_err(|e| Error::msg(format!("cannot name the bundle: {e}")))?;
+        .map_err(|e| Error::msg(t!("trace.cannot_name", why = e)))?;
     let path = if file.is_empty() {
         PathBuf::from(format!("kenari-support-{stamp}.tar.gz"))
     } else {
@@ -95,10 +94,9 @@ fn bundle(ctx: &Ctx, file: &str) -> Result<i32> {
                 add(&format!("trace-{name}"), &trace_text(&bytes));
                 trace_name = Some(name);
             }
-            Err(e) => ctx.out.warn(&format!(
-                "cannot read {}: {e}. The bundle has no trace",
-                file.display()
-            )),
+            Err(e) => ctx
+                .out
+                .warn(&t!("trace.cannot_read", path = file.display(), why = e)),
         }
     }
     add("doctor.json", &doctor::json_text(ctx)?);
@@ -119,23 +117,19 @@ fn bundle(ctx: &Ctx, file: &str) -> Result<i32> {
     let bytes = archive::tar_gz(&entries, now.unix_timestamp().max(0) as u64)?;
     archive::write_new(&path, &bytes)?;
 
-    ctx.out.ok(&format!("wrote {} (mode 0600)", path.display()));
-    say!("It contains:");
+    ctx.out.ok(&t!("trace.wrote", path = path.display()));
+    say!("{}", t!("trace.contains"));
     for entry in &entries {
         say!(
-            "  {:<48} {} bytes",
+            "  {:<48} {}",
             entry.name.trim_start_matches(&format!("{FOLDER}/")),
-            entry.data.len()
+            t!("trace.bytes", n = entry.data.len())
         );
     }
     match trace_name {
-        Some(name) => say!("The trace is the newest one, {name}."),
-        None => say!(
-            "There is no trace yet, so the bundle has none. Make one with: kenari trace <harness>"
-        ),
+        Some(name) => say!("{}", t!("trace.newest", name = name)),
+        None => say!("{}", t!("trace.none_yet")),
     }
-    say!(
-        "Keys and session credentials are masked in every file. Look through it, then send it to support yourself. Nothing was uploaded."
-    );
+    say!("{}", t!("trace.masked"));
     Ok(0)
 }

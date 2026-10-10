@@ -1,0 +1,16 @@
+ok    login                 sudah login dengan kn-<P>…0911 (<TMP>/kenari/config/credentials (mode 0600)), dan gateway menerimanya
+ok    keychain              tidak dipakai: KENARI_CREDENTIAL_STORE=file menyimpan API key di <TMP>/kenari/config/credentials
+ok    gateway               GET <GATEWAY>/v1/models: HTTP 200 dalam <N> ms
+ok    catalog               daftar model di cache masih baru (3 model, berumur 0s)
+ok    router                router lokal berjalan dan lolos uji mandirinya
+ok    config                konfigurasi terbaca dengan baik
+ok    target:fake-literal   tidak berubah sejak kenari menuliskannya
+ok    key:fake-literal      key-nya kn-<P>… (kenari-cli · fake-literal · testhost) aktif di server (belum pernah dipakai)
+ok    pending-revoke        tidak ada key yang menunggu untuk dicabut
+ok    forget-pending        tidak ada key yang menunggu untuk dihapus
+ok    held-pending-release  tidak ada key simpanan yang menunggu untuk dihapus
+ok    unrecorded-keys       setiap key yang didaftarkan server untuk mesin ini dikenal oleh kenari
+ok    version:fake-literal  Fake Literal 1.2.3 berada di dalam rentang yang diuji (>=1.2.0, <1.3.0)
+
+13 ok, 0 perlu diperiksa, 0 gagal
+--- stderr ---

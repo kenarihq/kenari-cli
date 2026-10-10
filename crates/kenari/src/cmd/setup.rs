@@ -27,12 +27,13 @@ use crate::cmd::configure::{configure_interactively_and_save, configure_model_ha
 use crate::cmd::harnesses::{detect_all, Row};
 use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::persist::{
-    ask_copy_consent, copy_consent_text, describe_child, display_paths, placement_name,
+    ask_copy_consent, copy_consent_text, describe_child, display_paths, placement_name, plan_words,
     print_report, say_revoked, show_paste_key, Consent, Keys, Render, DRY_RUN_KEY, HELD_KEYS,
 };
 use crate::cmd::routing;
 use crate::cmd::run::{refuse_unsupported, unknown_harness};
 use crate::ctx::{say, stdin_is_tty, stdout_is_tty, Ctx};
+use crate::i18n::{t, tn};
 use crate::prompt::{ask_yes_no, Prompt, Stdio};
 
 pub fn setup(ctx: &Ctx, args: &SetupArgs) -> Result<i32> {
@@ -108,19 +109,19 @@ fn group_of(
         (Group::InPlace, None)
     } else if can_run {
         let note = (persist && !harness.can_persist()).then(|| {
-            format!(
-                "{} has no persistent setup yet, so it runs through kenari (kenari {})",
-                harness.meta().name,
-                harness.meta().id
+            t!(
+                "setup.note.no_persistent",
+                name = harness.meta().name,
+                id = harness.meta().id
             )
         });
         (Group::RunThrough, note)
     } else {
         let note = (harness.can_launch() && found_without_program).then(|| {
-            format!(
-                "{} was found without a program to start (no `{}` on the PATH) and has no persistent setup, so there is nothing to run through kenari",
-                harness.meta().name,
-                harness.meta().id
+            t!(
+                "setup.note.no_program",
+                name = harness.meta().name,
+                id = harness.meta().id
             )
         });
         (Group::Manual, note)
@@ -138,10 +139,7 @@ fn candidates(rows: Vec<Row>, names: &[String], persist: bool) -> Result<Vec<Can
         }
         let (group, mut note) = group_of(harness, &row.detection, persist);
         if group == Group::Manual && !row.detection.installed && note.is_none() {
-            note = Some(format!(
-                "{} was not found on this machine; these steps are for when it is installed",
-                harness.meta().name
-            ));
+            note = Some(t!("setup.note.not_found", name = harness.meta().name));
         }
         chosen.push(Candidate {
             harness,
@@ -171,9 +169,10 @@ fn candidates(rows: Vec<Row>, names: &[String], persist: bool) -> Result<Vec<Can
                 .expect("every harness has a row");
             let manual_only = !harness.can_launch() && !harness.can_persist();
             if !rows[at].detection.installed && !manual_only {
-                return Err(Error::msg(format!(
-                    "{} is not installed (kenari did not find it), so there is nothing to set up. Install it, then run: kenari setup {id}",
-                    harness.meta().name
+                return Err(Error::msg(t!(
+                    "setup.not_installed",
+                    name = harness.meta().name,
+                    id = id
                 )));
             }
             let row = Row {
@@ -188,22 +187,31 @@ fn candidates(rows: Vec<Row>, names: &[String], persist: bool) -> Result<Vec<Can
 }
 
 /// With nothing named, on a terminal: show what was found and ask which. Enter takes all.
+/// What will happen to a harness, in the words the groups of the plan and the picker share.
+fn group_words(group: Group) -> String {
+    match group {
+        Group::RunThrough => t!("setup.group.run"),
+        Group::InPlace => t!("setup.group.in_place"),
+        Group::Manual => t!("setup.group.manual"),
+        Group::Skipped => t!("setup.group.skipped"),
+    }
+}
+
 fn pick(candidates: Vec<Candidate>, prompt: &mut dyn Prompt) -> Result<Vec<Candidate>> {
     if candidates.len() < 2 {
         return Ok(candidates);
     }
-    prompt.say(&format!("Found {} harnesses:", candidates.len()));
+    prompt.say(&t!("setup.found", n = candidates.len()));
     for (i, c) in candidates.iter().enumerate() {
-        let what = match c.group {
-            Group::RunThrough => "will run through kenari",
-            Group::InPlace => "will be configured in place",
-            Group::Manual => "needs a manual step",
-            Group::Skipped => "skipped",
-        };
-        prompt.say(&format!("  {:>2}) {} ({what})", i + 1, c.label()));
+        prompt.say(&format!(
+            "  {:>2}) {} ({})",
+            i + 1,
+            c.label(),
+            group_words(c.group)
+        ));
     }
     loop {
-        let answer = prompt.ask("Set up which? [Enter = all, or numbers like 1,3]: ")?;
+        let answer = prompt.ask(&format!("{} ", t!("setup.which")))?;
         if answer.is_empty() {
             return Ok(candidates);
         }
@@ -225,7 +233,7 @@ fn pick(candidates: Vec<Candidate>, prompt: &mut dyn Prompt) -> Result<Vec<Candi
                     .map(|(_, c)| c)
                     .collect());
             }
-            _ => prompt.say(&format!("enter numbers from 1 to {}", candidates.len())),
+            _ => prompt.say(&t!("setup.enter_numbers", max = candidates.len())),
         }
     }
 }
@@ -258,11 +266,14 @@ fn key_lines(
             );
             vec![copy_consent_text(name, &files, login_key)]
         }
-        KeyDelivery::Paste { into } => vec![format!(
-            "kenari will show a new Kenari key for {name} once on this terminal, for you to paste into: {into}. It writes no key into any file of {name}."
-        )],
-        KeyDelivery::Env { variable } => vec![format!(
-            "{name} reads its key from the variable {variable}. `kenari env --harness {id}` prints the export of a key made for it alone."
+        KeyDelivery::Paste { into } => {
+            vec![t!("setup.key.paste", name = name, into = into)]
+        }
+        KeyDelivery::Env { variable } => vec![t!(
+            "setup.key.env",
+            name = name,
+            variable = variable,
+            id = id
         )],
     }
 }
@@ -279,7 +290,7 @@ pub(crate) fn run(
         if !interactive {
             return Err(kenari_core::Error::LoginRequired);
         }
-        say!("You are not logged in to Kenari yet.");
+        say!("{}", t!("setup.not_logged_in"));
         account::login(
             ctx,
             &LoginArgs {
@@ -298,7 +309,7 @@ pub(crate) fn run(
     let render = Render::new(ctx, catalog)?;
     let mut found = candidates(detect_all(ctx), &args.harnesses, args.persist)?;
     if found.is_empty() {
-        ctx.out.ok("no harness found: install one, then run `kenari setup` again (`kenari harnesses` lists what is supported)");
+        ctx.out.ok(&t!("setup.none_found"));
         return Ok(0);
     }
     if interactive && args.harnesses.is_empty() {
@@ -322,22 +333,24 @@ pub(crate) fn run(
         match render.plan(ctx, c.harness, &c.detection, placement) {
             Ok(plan) => previews.push((i, placement, plan)),
             // Only a tool the person did not name: its steps are printed and no key is made.
-            Err(e) if !named && keyed_manual => ctx.out.note(&format!(
-                "no key was made for {}: {}",
-                c.name(),
-                e.to_string().trim()
+            Err(e) if !named && keyed_manual => ctx.out.note(&t!(
+                "setup.no_key_made",
+                name = c.name(),
+                why = e.to_string().trim()
             )),
             Err(e) if !named => skips.error(ctx, c, &e.to_string()),
             Err(e) => return Err(e),
         }
     }
+    let words = plan_words();
     let view = DescribeOpts {
         collapse: !args.plan,
         home: Some(render.home()),
+        words: Some(&words),
     };
     print_plan(ctx, &render, &found, &previews, args, &view)?;
     if args.plan {
-        ctx.out.note("nothing was changed (--plan)");
+        ctx.out.note(&t!("common.nothing_changed_plan"));
         return Ok(skips.exit_code(ctx));
     }
 
@@ -368,9 +381,10 @@ pub(crate) fn run(
             Placed::Unplaced { reasons, declined } => {
                 let c = &found[i];
                 if named {
-                    return Err(Error::msg(format!(
-                        "{} cannot be set up: {reasons}. Nothing was changed",
-                        c.name()
+                    return Err(Error::msg(t!(
+                        "setup.cannot_set_up",
+                        name = c.name(),
+                        reasons = reasons
                     )));
                 }
                 if declined {
@@ -382,12 +396,10 @@ pub(crate) fn run(
         }
     }
     if persistent && !interactive && !args.yes {
-        return Err(Error::msg(
-            "setup would change files or make keys for the targets above. Nothing was changed. Run it on a terminal to be asked, or pass --yes to agree, or --plan to only look".to_string(),
-        ));
+        return Err(Error::msg(t!("setup.needs_agreement")));
     }
-    if persistent && interactive && !ask_yes_no(prompt, "Apply this?", true)? {
-        ctx.out.ok("nothing was changed");
+    if persistent && interactive && !ask_yes_no(prompt, &t!("setup.apply"), true)? {
+        ctx.out.ok(&t!("setup.nothing_changed"));
         return Ok(0);
     }
 
@@ -424,7 +436,8 @@ pub(crate) fn run(
                 &view,
             );
             if let Err(e) = outcome {
-                ctx.out.warn(&format!("{} was not set up: {e}", c.name()));
+                ctx.out
+                    .warn(&t!("setup.not_set_up", name = c.name(), why = e));
                 failed = true;
             }
         }
@@ -435,7 +448,7 @@ pub(crate) fn run(
     }
     let code = skips.exit_code(ctx);
     if code == 0 {
-        ctx.out.ok("setup finished");
+        ctx.out.ok(&t!("setup.finished"));
     }
     Ok(code)
 }
@@ -452,21 +465,18 @@ impl Skips {
         self.errors += 1;
         c.group = Group::Skipped;
         ctx.out
-            .warn(&format!("skipped {}: {}", c.name(), why.trim()));
+            .warn(&t!("setup.skipped", name = c.name(), why = why.trim()));
     }
 
     fn declined(&mut self, ctx: &Ctx, c: &mut Candidate, why: &str) {
         c.group = Group::Skipped;
         ctx.out
-            .note(&format!("skipped {}: {}", c.name(), why.trim()));
+            .note(&t!("setup.skipped", name = c.name(), why = why.trim()));
     }
 
     fn summarize(&self, ctx: &Ctx) {
         if self.errors > 0 {
-            ctx.out.warn(&format!(
-                "{} target(s) were skipped; the rest were set up",
-                self.errors
-            ));
+            ctx.out.warn(&tn!("setup.skipped_total", self.errors));
         }
     }
 
@@ -497,15 +507,15 @@ fn print_plan(
         say!(
             "{}",
             ctx.out.label(&format!(
-                "will run through kenari: {}",
+                "{}: {}",
+                group_words(Group::RunThrough),
                 run_through.join(", ")
             ))
         );
         for c in found.iter().filter(|c| c.group == Group::RunThrough) {
             say!(
-                "  {}: nothing is written; start it with `kenari {}`",
-                c.name(),
-                c.id()
+                "  {}",
+                t!("setup.run_through_line", name = c.name(), id = c.id())
             );
             if let Some(note) = &c.note {
                 say!("  {note}");
@@ -518,7 +528,8 @@ fn print_plan(
         say!(
             "{}",
             ctx.out.label(&format!(
-                "will be configured in place: {}",
+                "{}: {}",
+                group_words(Group::InPlace),
                 in_place.join(", ")
             ))
         );
@@ -541,8 +552,11 @@ fn print_plan(
     if !manual.is_empty() {
         say!(
             "{}",
-            ctx.out
-                .label(&format!("needs a manual step: {}", manual.join(", ")))
+            ctx.out.label(&format!(
+                "{}: {}",
+                group_words(Group::Manual),
+                manual.join(", ")
+            ))
         );
         for (i, c) in found
             .iter()
@@ -571,15 +585,18 @@ fn print_plan(
                     }
                     if c.keyed_manual() {
                         say!(
-                            "    To have kenari make a key for {} alone and show it once, run on a terminal: kenari setup {}",
-                            c.name(),
-                            c.id()
+                            "    {}",
+                            t!("setup.make_key_hint", name = c.name(), id = c.id())
                         );
                     }
                 }
             }
         }
         say!();
+    }
+    // The notices, steps and guides above are the modules' own words.
+    if !in_place.is_empty() || !manual.is_empty() {
+        crate::i18n::note_module_text(ctx);
     }
     Ok(())
 }
@@ -628,10 +645,7 @@ pub(crate) fn resolve_placement(
     }
     if args.use_login_key && !placements.contains(&KeyPlacement::Literal) {
         return Ok(Placed::Unplaced {
-            reasons: format!(
-                "--use-login-key stores your login key in a file, and {} does not keep its key in one. Use the per-tool key instead (run `kenari login` with the browser if this one is a dashboard key)",
-                c.name()
-            ),
+            reasons: t!("setup.reason.login_key_no_file", name = c.name()),
             declined: false,
         });
     }
@@ -650,7 +664,7 @@ pub(crate) fn resolve_placement(
                     })
                 }
             };
-            say!("  {} with another way to hold the key:", c.label());
+            say!("  {}", t!("setup.another_way", label = c.label()));
             for line in describe_install_opts(&plan, view).lines() {
                 say!("    {line}");
             }
@@ -677,25 +691,22 @@ pub(crate) fn resolve_placement(
                     }
                     Consent::Declined => {
                         declined += 1;
-                        reasons.push(format!(
-                            "you declined a plain-text copy of the key at {}",
-                            files.join(", ")
-                        ))
+                        reasons.push(t!("setup.reason.declined", files = files.join(", ")))
                     }
-                    Consent::NotAsked => reasons.push(format!(
-                        "it stores a key in plain text at {} (pass --yes to agree, or run it on a terminal to be asked)",
-                        files.join(", ")
-                    )),
+                    Consent::NotAsked => {
+                        reasons.push(t!("setup.reason.not_asked", files = files.join(", ")))
+                    }
                 }
             }
             KeyPlacement::Paste if args.use_login_key => {
-                reasons.push("--use-login-key cannot be used with a key you paste".to_string())
+                reasons.push(t!("setup.reason.login_key_paste"))
             }
-            KeyPlacement::Paste if !stdout_is_tty() => reasons.push(
-                "it takes a key you paste, which kenari only shows on a terminal".to_string(),
-            ),
-            KeyPlacement::Env(_) if args.use_login_key => reasons
-                .push("--use-login-key cannot be used with a key read from a variable".to_string()),
+            KeyPlacement::Paste if !stdout_is_tty() => {
+                reasons.push(t!("setup.reason.paste_needs_terminal"))
+            }
+            KeyPlacement::Env(_) if args.use_login_key => {
+                reasons.push(t!("setup.reason.login_key_env"))
+            }
             KeyPlacement::Paste | KeyPlacement::Env(_) => {
                 return Ok(Placed::Picked(Picked {
                     placement: *placement,
@@ -747,11 +758,8 @@ fn finish_run_through(
                 )?;
             }
         } else {
-            ctx.out.note(&format!(
-                "{} has no models chosen yet. Run: kenari configure {}",
-                c.name(),
-                c.id()
-            ));
+            ctx.out
+                .note(&t!("setup.no_models_yet", name = c.name(), id = c.id()));
         }
     }
     let program = c
@@ -768,9 +776,10 @@ fn finish_run_through(
     }
     let program = program.unwrap_or_default();
     if interactive {
-        let question = format!(
-            "Make a plain `{program}` go through kenari too (a shim in {})?",
-            ctx.paths.shim_dir().display()
+        let question = t!(
+            "setup.shim_question",
+            program = program,
+            dir = ctx.paths.shim_dir().display()
         );
         if ask_yes_no(prompt, &question, false)? {
             crate::cmd::shim::shim(
@@ -781,10 +790,8 @@ fn finish_run_through(
             )?;
         }
     } else {
-        ctx.out.note(&format!(
-            "to make a plain `{program}` go through kenari too, run: kenari shim install {}",
-            c.id()
-        ));
+        ctx.out
+            .note(&t!("setup.shim_hint", program = program, id = c.id()));
     }
     Ok(())
 }
@@ -879,25 +886,26 @@ fn apply(
 
     if let Some(o) = &obtained {
         if o.minted {
-            ctx.out.ok(&format!(
-                "made a key for {name}: {}",
-                describe_child(&o.record)
+            ctx.out.ok(&t!(
+                "setup.key_made",
+                name = name,
+                described = describe_child(&o.record)
             ));
             if let Some(old) = &o.replaced {
                 let outcome = keys.revoke_or_remember(id, old, Some(login), Some(client));
                 say_revoked(ctx, id, old, &outcome);
             }
         } else {
-            ctx.out.note(&format!(
-                "{name} keeps the key it has: {}",
-                describe_child(&o.record)
+            ctx.out.note(&t!(
+                "setup.key_kept",
+                name = name,
+                described = describe_child(&o.record)
             ));
         }
     }
     if args.use_login_key && needs_key {
-        ctx.out.warn(&format!(
-            "{name} now holds your login key itself. `kenari doctor` keeps flagging it; log in with the browser (`kenari login`) and run `kenari sync {id}`: sync gives it a key of its own and takes your login key out of it"
-        ));
+        ctx.out
+            .warn(&t!("setup.holds_login_key", name = name, id = id));
         // A key of its own from an earlier setup is not needed any more.
         if let Some(old) = keys.manifest()?.children.get(id).cloned() {
             let outcome = keys.revoke_or_remember(id, &old, Some(login), Some(client));
@@ -911,8 +919,11 @@ fn apply(
             None => show_paste_key(name, &into, &key)?,
         },
         KeyDelivery::Env { variable } => {
-            ctx.out.ok(&format!(
-                "{name} reads its key from {variable}. To export it: eval \"$(kenari env --harness {id})\""
+            ctx.out.ok(&t!(
+                "setup.reads_from_variable",
+                name = name,
+                variable = variable,
+                id = id
             ));
         }
         KeyDelivery::Literal => {
@@ -921,10 +932,8 @@ fn apply(
                 view.collapse,
                 view.home,
             );
-            ctx.out.note(&format!(
-                "the key is stored in plain text at {}",
-                files.join(", ")
-            ));
+            ctx.out
+                .note(&t!("setup.key_in_plain_text", files = files.join(", ")));
         }
         KeyDelivery::None => {}
     }

@@ -29,6 +29,7 @@ use crate::cmd::run::unknown_harness;
 use crate::cmd::status::probe_gateway;
 use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 use crate::fmt;
+use crate::i18n::{t, tn};
 use crate::prompt::{ask_yes_no, Prompt, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +116,7 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
             }
         }
         say!();
-        say!("{ok} ok, {warn} to look at, {fail} failed");
+        say!("{}", t!("doctor.totals", ok = ok, warn = warn, fail = fail));
     }
     if args.revoke_unrecorded {
         let failed = revoke_unrecorded(ctx, login.as_ref(), unrecorded.as_deref())?;
@@ -145,16 +146,19 @@ fn report(checks: &[Check]) -> serde_json::Value {
 /// (docs/m5-spec.md D2). The same checks, the same redaction; never `--probe` and never a
 /// revoke.
 pub(crate) fn json_text(ctx: &Ctx) -> Result<String> {
-    let gathered = gather(
-        ctx,
-        &DoctorArgs {
-            harness: None,
-            json: true,
-            probe: false,
-            revoke_unrecorded: false,
-        },
-    )?;
-    Ok(fmt::json(&report(&gathered.checks)))
+    // A support bundle is read by support: its JSON is English whatever the person's language.
+    crate::i18n::english(|| {
+        let gathered = gather(
+            ctx,
+            &DoctorArgs {
+                harness: None,
+                json: true,
+                probe: false,
+                revoke_unrecorded: false,
+            },
+        )?;
+        Ok(fmt::json(&report(&gathered.checks)))
+    })
 }
 
 fn gather(ctx: &Ctx, args: &DoctorArgs) -> Result<Gathered> {
@@ -259,14 +263,13 @@ fn gather(ctx: &Ctx, args: &DoctorArgs) -> Result<Gathered> {
 fn login_checks(ctx: &Ctx, checks: &mut Vec<Check>) -> Option<ApiKey> {
     let (key, source) = match ctx.key() {
         Err(e) => {
-            checks.push(Check::fail(
-                "login",
-                format!("the stored key cannot be read: {e}"),
-            ));
+            checks.push(Check::fail("login", t!("doctor.login.unreadable", why = e)));
             return None;
         }
         Ok(None) => {
-            checks.push(Check::fail("login", "not logged in").advise("run: kenari login"));
+            checks.push(
+                Check::fail("login", t!("doctor.login.none")).advise(t!("doctor.advice.login")),
+            );
             return None;
         }
         Ok(Some(found)) => found,
@@ -275,24 +278,29 @@ fn login_checks(ctx: &Ctx, checks: &mut Vec<Check>) -> Option<ApiKey> {
     match ctx.client(Some(key.clone())).whoami() {
         Ok(_) => checks.push(Check::ok(
             "login",
-            format!("logged in with {} ({where_}), and the gateway accepts it", key.masked()),
+            t!("doctor.login.ok", key = key.masked(), source = where_),
         )),
         Err(Error::Unauthorized { status }) => {
             checks.push(
                 Check::fail(
                     "login",
-                    format!("the gateway rejected the key {} (HTTP {status}): it was revoked or is wrong", key.masked()),
+                    t!("doctor.login.rejected", key = key.masked(), status = status),
                 )
-                .advise("run: kenari login"),
+                .advise(t!("doctor.advice.login")),
             );
             return None;
         }
         Err(e) => checks.push(
             Check::warn(
                 "login",
-                format!("logged in with {} ({where_}); could not check that the gateway accepts it: {e}", key.masked()),
+                t!(
+                    "doctor.login.unchecked",
+                    key = key.masked(),
+                    source = where_,
+                    why = e
+                ),
             )
-            .advise("check your connection, then run: kenari doctor"),
+            .advise(t!("doctor.advice.connection")),
         ),
     }
     Some(key)
@@ -302,40 +310,38 @@ fn keychain_check(ctx: &Ctx) -> Check {
     if ctx.file_store_forced() {
         return Check::ok(
             "keychain",
-            format!(
-                "not used: KENARI_CREDENTIAL_STORE=file keeps keys in {}",
-                ctx.paths.credentials_file().display()
+            t!(
+                "doctor.keychain.file_forced",
+                path = ctx.paths.credentials_file().display()
             ),
         );
     }
     if KeychainStore::from_env(&RealEnv).is_available() {
-        Check::ok("keychain", "the OS keychain answers; keys are kept there")
+        Check::ok("keychain", t!("doctor.keychain.ok"))
     } else {
         Check::warn(
             "keychain",
-            format!(
-                "no OS keychain is available, so keys are kept in a private file ({})",
-                ctx.paths.credentials_file().display()
+            t!(
+                "doctor.keychain.unavailable",
+                path = ctx.paths.credentials_file().display()
             ),
         )
-        .advise("this is fine on a server or in a container; on a desktop, start your keyring (GNOME Keyring, KWallet) and run: kenari login")
+        .advise(t!("doctor.advice.keychain"))
     }
 }
 
 fn gateway_check(ctx: &Ctx) -> Check {
     let probe = probe_gateway(ctx);
     let origin = ctx.gateway.origin();
+    let line = t!(
+        "doctor.gateway.line",
+        origin = origin,
+        detail = probe.detail
+    );
     if probe.ok {
-        Check::ok(
-            "gateway",
-            format!("GET {origin}/v1/models: {}", probe.detail),
-        )
+        Check::ok("gateway", line)
     } else {
-        Check::fail(
-            "gateway",
-            format!("GET {origin}/v1/models: {}", probe.detail),
-        )
-        .advise("check your connection, a proxy (HTTPS_PROXY) and KENARI_BASE_URL")
+        Check::fail("gateway", line).advise(t!("doctor.advice.gateway"))
     }
 }
 
@@ -346,7 +352,7 @@ fn probe_checks(ctx: &Ctx, login: Option<&ApiKey>) -> Vec<Check> {
         return Protocol::ALL
             .into_iter()
             .map(|p| {
-                Check::warn(id(p), "not tried: it needs a login key").advise("run: kenari login")
+                Check::warn(id(p), t!("doctor.probe.needs_login")).advise(t!("doctor.advice.login"))
             })
             .collect();
     };
@@ -355,7 +361,7 @@ fn probe_checks(ctx: &Ctx, login: Option<&ApiKey>) -> Vec<Check> {
         Err(e) => {
             return Protocol::ALL
                 .into_iter()
-                .map(|p| Check::warn(id(p), format!("not tried: no model list ({e})")))
+                .map(|p| Check::warn(id(p), t!("doctor.probe.no_catalog", why = e)))
                 .collect()
         }
     };
@@ -366,10 +372,7 @@ fn probe_checks(ctx: &Ctx, login: Option<&ApiKey>) -> Vec<Check> {
                 .iter()
                 .find(|m| m.is_chat() && m.is_free() && m.protocols.contains(&protocol));
             match model {
-                None => Check::warn(
-                    id(protocol),
-                    "not tried: no free model speaks it, and a probe never spends credit",
-                ),
+                None => Check::warn(id(protocol), t!("doctor.probe.no_free_model")),
                 Some(model) => probe_protocol(ctx, key, protocol, &model.id),
             }
         })
@@ -411,20 +414,27 @@ fn probe_protocol(ctx: &Ctx, key: &ApiKey, protocol: Protocol, model: &str) -> C
         Ok(response) => {
             let status = response.status().as_u16();
             let ms = started.elapsed().as_millis();
-            let line = format!("POST {url} with {model}: HTTP {status} in {ms} ms");
+            let line = t!(
+                "doctor.probe.result",
+                url = url,
+                model = model,
+                status = status,
+                ms = ms
+            );
             match status {
                 200..=299 => Check::ok(id, line),
-                429 => Check::warn(id, line).advise("the gateway is limiting requests; try again in a minute"),
-                401 | 403 => Check::fail(id, line).advise("run: kenari login"),
-                _ => Check::fail(id, line).advise("run: kenari doctor --probe again; if it persists, report it with `kenari trace`"),
+                429 => Check::warn(id, line).advise(t!("doctor.advice.rate_limited")),
+                401 | 403 => Check::fail(id, line).advise(t!("doctor.advice.login")),
+                _ => Check::fail(id, line).advise(t!("doctor.advice.probe_again")),
             }
         }
         Err(e) => Check::fail(
             id,
-            format!(
-                "POST {url}: {}",
-                match e {
-                    ureq::Error::Timeout(_) => "timed out".to_string(),
+            t!(
+                "doctor.probe.failed",
+                url = url,
+                why = match e {
+                    ureq::Error::Timeout(_) => t!("doctor.probe.timed_out"),
                     other => other.to_string(),
                 }
             ),
@@ -438,51 +448,47 @@ fn catalog_check(ctx: &Ctx) -> Check {
         Ok(c) => match c.source {
             Some(CatalogSource::Cache { age_secs }) => Check::ok(
                 "catalog",
-                format!(
-                    "the cached model list is fresh ({} models, {} old)",
-                    c.models.len(),
-                    fmt::age(age_secs)
+                t!(
+                    "doctor.catalog.fresh",
+                    count = c.models.len(),
+                    age = fmt::age(age_secs)
                 ),
             ),
             Some(CatalogSource::StaleCache { age_secs, .. }) => Check::warn(
                 "catalog",
-                format!("the cached model list is {} old", fmt::age(age_secs)),
+                t!("doctor.catalog.stale", age = fmt::age(age_secs)),
             )
-            .advise("run: kenari models --refresh"),
+            .advise(t!("doctor.advice.models_refresh")),
             Some(CatalogSource::Embedded { built_at }) => Check::warn(
                 "catalog",
-                format!(
-                    "no cached model list; kenari would use the one built into it ({built_at})"
-                ),
+                t!("doctor.catalog.embedded", built_at = built_at),
             )
-            .advise("run: kenari models --refresh"),
-            _ => Check::ok("catalog", format!("{} models", c.models.len())),
+            .advise(t!("doctor.advice.models_refresh")),
+            _ => Check::ok(
+                "catalog",
+                t!("doctor.catalog.count", count = c.models.len()),
+            ),
         },
-        Err(e) => Check::warn("catalog", format!("no model list is cached ({e})"))
-            .advise("run: kenari models --refresh"),
+        Err(e) => Check::warn("catalog", t!("doctor.catalog.none", why = e))
+            .advise(t!("doctor.advice.models_refresh")),
     }
 }
 
 fn router_check() -> Check {
     match kenari_exec::launch::router_self_test() {
-        Ok(()) => Check::ok(
-            "router",
-            "the local router starts and answers its self-test",
-        ),
-        Err(e) => Check::fail(
-            "router",
-            format!("the local router failed its self-test: {e}"),
-        )
-        .advise("a firewall or security tool may be blocking local sockets on 127.0.0.1"),
+        Ok(()) => Check::ok("router", t!("doctor.router.ok")),
+        Err(e) => Check::fail("router", t!("doctor.router.failed", why = e))
+            .advise(t!("doctor.advice.router")),
     }
 }
 
 fn config_check(ctx: &Ctx) -> Check {
     match ctx.load_config() {
-        Ok(_) => Check::ok("config", "the configuration reads cleanly"),
-        Err(e) => Check::fail("config", format!("the configuration cannot be read: {e}")).advise(
-            format!("fix or delete {}", ctx.paths.config_file().display()),
-        ),
+        Ok(_) => Check::ok("config", t!("doctor.config.ok")),
+        Err(e) => Check::fail("config", t!("doctor.config.failed", why = e)).advise(t!(
+            "doctor.advice.config",
+            path = ctx.paths.config_file().display()
+        )),
     }
 }
 
@@ -492,12 +498,12 @@ fn target_check(ctx: &Ctx, id: &str) -> Check {
     let name = format!("target:{id}");
     let check = match check_target(&ctx.paths, id) {
         Ok(Some(check)) => check,
-        Ok(None) => return Check::warn(name, "kenari has no record of it"),
-        Err(e) => return Check::fail(name, format!("cannot read what kenari recorded: {e}")),
+        Ok(None) => return Check::warn(name, t!("doctor.target.no_record")),
+        Err(e) => return Check::fail(name, t!("doctor.target.unreadable_record", why = e)),
     };
     if check.removing {
-        return Check::fail(name, "a remove started and did not finish")
-            .advise(format!("run: kenari remove {id}"));
+        return Check::fail(name, t!("doctor.target.removing"))
+            .advise(t!("doctor.advice.remove", id = id));
     }
     let mut missing = Vec::new();
     let mut unreadable = Vec::new();
@@ -518,47 +524,46 @@ fn target_check(ctx: &Ctx, id: &str) -> Check {
         }
     }
     if !missing.is_empty() {
-        return Check::fail(name, format!("missing: {}", missing.join(", "))).advise(format!(
-            "run: kenari setup {id} (or kenari remove {id} to forget it)"
-        ));
+        return Check::fail(name, t!("doctor.target.missing", list = missing.join(", ")))
+            .advise(t!("doctor.advice.setup_or_remove", id = id));
     }
     if !unreadable.is_empty() {
-        return Check::fail(name, format!("cannot read: {}", unreadable.join("; ")))
-            .advise("fix the file's permissions or syntax, then run: kenari doctor");
+        return Check::fail(
+            name,
+            t!("doctor.target.unreadable", list = unreadable.join("; ")),
+        )
+        .advise(t!("doctor.advice.fix_file"));
     }
     if !drifted.is_empty() || !edited.is_empty() {
-        let mut parts = Vec::new();
-        if !drifted.is_empty() {
-            parts.push(format!(
-                "you changed what kenari wrote at {}",
-                drifted.join("; ")
-            ));
-        }
-        if !edited.is_empty() {
-            parts.push(format!(
-                "you changed {} after kenari wrote it",
-                edited.join(", ")
-            ));
-        }
-        return Check::warn(name, parts.join("; ")).advise(format!(
-            "kenari sync {id} shows the difference and changes nothing; kenari sync --force {id} puts kenari's values back (a backup is kept); kenari remove {id} undoes the setup"
-        ));
+        let summary = match (drifted.is_empty(), edited.is_empty()) {
+            (false, true) => t!("doctor.target.drifted", drifted = drifted.join("; ")),
+            (true, false) => t!("doctor.target.edited", edited = edited.join(", ")),
+            _ => t!(
+                "doctor.target.drifted_and_edited",
+                drifted = drifted.join("; "),
+                edited = edited.join(", ")
+            ),
+        };
+        return Check::warn(name, summary).advise(t!("doctor.advice.drift", id = id));
     }
     // One or two steps are said in full; a guide of several (a tool kenari only explains)
     // is not repeated here, only counted, with where to read it.
     let manual = match check.manual_steps.len() {
         0 => String::new(),
-        1 | 2 => format!("; still yours to do: {}", check.manual_steps.join("; ")),
-        n => format!("; {n} steps are still yours to do (`kenari setup {id} --plan` lists them)"),
+        1 | 2 => t!(
+            "doctor.target.manual_few",
+            steps = check.manual_steps.join("; ")
+        ),
+        n => t!("doctor.target.manual_many", n = n, id = id),
     };
     let outside = if outside == 0 {
         String::new()
     } else {
-        format!(" ({outside} changed outside kenari's keys, which is yours)")
+        t!("doctor.target.outside", n = outside)
     };
     Check::ok(
         name,
-        format!("unchanged since kenari wrote it{outside}{manual}"),
+        t!("doctor.target.ok", outside = outside, manual = manual),
     )
 }
 
@@ -592,27 +597,23 @@ fn held_key_check(
     if missing.is_empty() {
         return Some(Check::ok(
             name,
-            format!(
-                "holds the key of yours that was in {}: it is yours, kept so `kenari remove {id}` puts it back",
-                list.join(", ")
-            ),
+            t!("doctor.held.ok", list = list.join(", "), id = id),
         ));
     }
     Some(
         Check::warn(
             name,
-            format!(
-                "the key of yours that was in {} is not in the credential store any more, so `kenari remove {id}` cannot put it back",
-                missing
+            t!(
+                "doctor.held.missing",
+                list = missing
                     .iter()
                     .map(|h| format!("{} ({})", h.path.display(), h.prefix))
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                id = id
             ),
         )
-        .advise(format!(
-            "restore the value by hand from the copy of the file in kenari's backups folder, then run: kenari remove {id} --force"
-        )),
+        .advise(t!("doctor.advice.held", id = id)),
     )
 }
 
@@ -625,19 +626,20 @@ fn key_copy_check(ctx: &Ctx, id: &str) -> Option<Check> {
     let list: Vec<String> = check
         .open_copies
         .iter()
-        .map(|(path, mode)| format!("{} (mode {mode:o})", path.display()))
+        .map(|(path, mode)| {
+            t!(
+                "doctor.key_copy.item",
+                path = path.display(),
+                mode = format!("{mode:o}")
+            )
+        })
         .collect();
     Some(
         Check::warn(
             format!("key-copy:{id}"),
-            format!(
-                "a file that holds the key can be read by other users: {}",
-                list.join(", ")
-            ),
+            t!("doctor.key_copy.open", list = list.join(", ")),
         )
-        .advise(format!(
-            "run: kenari sync {id} (it makes the file private again)"
-        )),
+        .advise(t!("doctor.advice.key_copy", id = id)),
     )
 }
 
@@ -658,75 +660,61 @@ fn key_check(
         .map(|c| c.path.display().to_string())
         .collect();
     if kind == KeyKind::Login {
-        let where_ = if copies.is_empty() {
-            String::new()
+        let summary = if copies.is_empty() {
+            t!("doctor.key.login")
         } else {
-            format!(" in plain text at {}", copies.join(", "))
+            t!("doctor.key.login_copies", copies = copies.join(", "))
         };
-        return Check::warn(
-            name,
-            format!("it holds your login key itself{where_}, not a key of its own"),
-        )
-        .advise(format!(
-            "log in with the browser (kenari login), then: kenari remove {id} && kenari setup {id}"
-        ));
+        return Check::warn(name, summary).advise(t!("doctor.advice.login_key", id = id));
     }
     let Some(record) = manifest.children.get(id) else {
-        return Check::fail(name, "kenari no longer has the key it made for this setup")
-            .advise(format!("run: kenari login, then: kenari sync {id}"));
+        return Check::fail(name, t!("doctor.key.lost"))
+            .advise(t!("doctor.advice.login_then_sync", id = id));
     };
     let described = describe_child(record);
     if record.orphaned || login.is_some_and(|l| fingerprint(l) != record.parent) {
-        return Check::warn(
-            name,
-            format!("its key {described} was made under an earlier login"),
-        )
-        .advise(format!("run: kenari sync {id} (it replaces the key; the old one can only be revoked in the dashboard)"));
+        return Check::warn(name, t!("doctor.key.orphaned", described = described))
+            .advise(t!("doctor.advice.sync_replaces", id = id));
     }
     let held = keys.secrets.get(id, record.store).ok().flatten();
     if held
         .as_ref()
         .is_none_or(|(key, _)| short_prefix(key.expose()) != record.prefix)
     {
-        return Check::warn(
-            name,
-            format!("its key {described} is not in kenari's credential store any more"),
-        )
-        .advise(format!("run: kenari sync {id}"));
+        return Check::warn(name, t!("doctor.key.not_stored", described = described))
+            .advise(t!("doctor.advice.sync", id = id));
     }
     match (login, listed) {
-        (None, _) => Check::warn(
-            name,
-            format!("its key {described} cannot be checked without a login"),
-        )
-        .advise("run: kenari login"),
+        (None, _) => Check::warn(name, t!("doctor.key.needs_login", described = described))
+            .advise(t!("doctor.advice.login")),
         (Some(_), Some(Ok(list))) => match list.iter().find(|c| c.id == record.id) {
             Some(info) => {
-                let used = info.last_used_at.map_or("never used".to_string(), |t| {
-                    format!("last used {}", fmt::date(t))
-                });
+                let used = info.last_used_at.map_or_else(
+                    || t!("doctor.key.never_used"),
+                    |t| t!("doctor.key.last_used", date = fmt::date(t)),
+                );
                 Check::ok(
                     name,
-                    format!("its key {described} is active on the server ({used})"),
+                    t!("doctor.key.active", described = described, used = used),
                 )
             }
-            None => Check::fail(name, format!("its key {described} was revoked"))
-                .advise(format!("run: kenari sync {id}")),
+            None => Check::fail(name, t!("doctor.key.revoked", described = described))
+                .advise(t!("doctor.advice.sync", id = id)),
         },
         (Some(_), Some(Err(e))) => {
             let _ = ctx;
             Check::warn(
                 name,
-                format!("its key {described} could not be checked on the server: {e}"),
+                t!("doctor.key.check_failed", described = described, why = e),
             )
         }
-        (Some(_), None) => Check::warn(name, format!("its key {described} could not be checked")),
+        (Some(_), None) => Check::warn(name, t!("doctor.key.unchecked", described = described)),
     }
 }
 
 fn pending_check(ctx: &Ctx, manifest: &Manifest, login: Option<&ApiKey>) -> Check {
     if manifest.pending_revoke.is_empty() {
-        return Check::ok("pending-revoke", "no key is waiting to be revoked");
+        return Check::ok("pending-revoke", t!("doctor.pending.none"));
     }
     // A pending revoke can be finished only with the login that made the key: the one this
     // machine holds, or the one a logout kept apart for that.
@@ -741,31 +729,27 @@ fn pending_check(ctx: &Ctx, manifest: &Manifest, login: Option<&ApiKey>) -> Chec
     }
     let describe = |p: &childkeys::PendingRevoke| {
         let state = if reachable.contains(&p.parent) {
-            "will be tried again"
+            t!("doctor.pending.retry")
         } else {
-            "only the dashboard can revoke it"
+            t!("doctor.pending.dashboard")
         };
-        format!(
-            "{} ({} {}, since {}; {state})",
-            p.harness,
-            short_prefix(&p.prefix),
-            p.label,
-            fmt::date(p.since)
+        t!(
+            "doctor.pending.item",
+            harness = p.harness,
+            prefix = short_prefix(&p.prefix),
+            label = p.label,
+            since = fmt::date(p.since),
+            state = state
         )
     };
     let list: Vec<String> = manifest.pending_revoke.iter().map(describe).collect();
     Check::warn(
         "pending-revoke",
-        format!(
-            "{} key{} could not be revoked: {}",
-            list.len(),
-            if list.len() == 1 { "" } else { "s" },
-            list.join("; ")
-        ),
+        tn!("doctor.pending.some", list.len(), list = list.join("; ")),
     )
-    .advise(format!(
-        "any kenari command with a connection, logged in with the login that made them, retries; or revoke them in the dashboard ({}), where revoking the login key revokes them too",
-        kenari_core::credentials::KEYS_URL
+    .advise(t!(
+        "doctor.advice.pending",
+        url = kenari_core::credentials::KEYS_URL
     ))
 }
 
@@ -794,10 +778,7 @@ fn unrecorded_children(
 
 fn unrecorded_check(unrecorded: &[childkeys::ChildInfo]) -> Check {
     if unrecorded.is_empty() {
-        return Check::ok(
-            "unrecorded-keys",
-            "every key the server lists for this machine is one kenari knows",
-        );
+        return Check::ok("unrecorded-keys", t!("doctor.unrecorded.none"));
     }
     let labels: Vec<String> = unrecorded
         .iter()
@@ -805,17 +786,15 @@ fn unrecorded_check(unrecorded: &[childkeys::ChildInfo]) -> Check {
         .collect();
     Check::warn(
         "unrecorded-keys",
-        format!(
-            "{} key{} made for this machine {} no record here: {}",
+        tn!(
+            "doctor.unrecorded.some",
             labels.len(),
-            if labels.len() == 1 { "" } else { "s" },
-            if labels.len() == 1 { "has" } else { "have" },
-            labels.join("; ")
+            list = labels.join("; ")
         ),
     )
-    .advise(format!(
-        "if you do not use them, run: kenari doctor --revoke-unrecorded (or revoke them in the dashboard, {})",
-        kenari_core::credentials::KEYS_URL
+    .advise(t!(
+        "doctor.advice.unrecorded",
+        url = kenari_core::credentials::KEYS_URL
     ))
 }
 
@@ -827,50 +806,44 @@ fn revoke_unrecorded(
 ) -> Result<bool> {
     let login = login.ok_or(Error::LoginRequired)?;
     let Some(unrecorded) = unrecorded else {
-        return Err(Error::msg(
-            "could not list the keys on the server, so there is nothing to revoke. Check your connection and run this again",
-        ));
+        return Err(Error::msg(t!("doctor.revoke.cannot_list")));
     };
     if unrecorded.is_empty() {
-        ctx.out.ok("no unrecorded key to revoke");
+        ctx.out.ok(&t!("doctor.revoke.none"));
         return Ok(false);
     }
     if !(stdin_is_tty() && stdout_is_tty()) {
-        return Err(Error::msg(
-            "--revoke-unrecorded asks for a confirmation, which needs a terminal. Run it on one, or revoke the keys listed above in the dashboard",
-        ));
+        return Err(Error::msg(t!("doctor.revoke.needs_terminal")));
     }
     let mut prompt = Stdio;
-    prompt.say("These keys were made for this machine and kenari has no record of them. Another kenari install here, with its own KENARI_HOME, may still use them:");
+    prompt.say(&t!("doctor.revoke.intro"));
     for c in unrecorded {
         prompt.say(&format!("  {} {}", short_prefix(&c.prefix), c.label));
     }
     if !ask_yes_no(
         &mut prompt,
-        &format!(
-            "Revoke {} key{}?",
-            unrecorded.len(),
-            if unrecorded.len() == 1 { "" } else { "s" }
-        ),
+        &tn!("doctor.revoke.ask", unrecorded.len()),
         false,
     )? {
-        ctx.out.ok("nothing was revoked");
+        ctx.out.ok(&t!("doctor.revoke.declined"));
         return Ok(false);
     }
     let client = ctx.client(Some(login.clone()));
     let mut failed = false;
     for c in unrecorded {
         match childkeys::revoke(&client, &c.id) {
-            Ok(()) | Err(ChildKeyError::NotFound) => {
-                ctx.out
-                    .ok(&format!("revoked {} {}", short_prefix(&c.prefix), c.label))
-            }
+            Ok(()) | Err(ChildKeyError::NotFound) => ctx.out.ok(&t!(
+                "doctor.revoke.done",
+                prefix = short_prefix(&c.prefix),
+                label = c.label
+            )),
             Err(e) => {
                 failed = true;
-                ctx.out.warn(&format!(
-                    "could not revoke {} {}: {e}",
-                    short_prefix(&c.prefix),
-                    c.label
+                ctx.out.warn(&t!(
+                    "doctor.revoke.failed",
+                    prefix = short_prefix(&c.prefix),
+                    label = c.label,
+                    why = e
                 ));
             }
         }
@@ -887,27 +860,24 @@ fn forget_check(manifest: &Manifest) -> Check {
         .map(|(h, c)| format!("{h} ({})", describe_child(c)))
         .collect();
     if waiting.is_empty() {
-        return Check::ok("forget-pending", "no key is waiting to be deleted");
+        return Check::ok("forget-pending", t!("doctor.forget.none"));
     }
     Check::warn(
         "forget-pending",
-        format!(
-            "the stored secret of {} could not be deleted yet: {}",
-            if waiting.len() == 1 { "a key" } else { "some keys" },
-            waiting.join("; ")
+        tn!(
+            "doctor.forget.some",
+            waiting.len(),
+            list = waiting.join("; ")
         ),
     )
-    .advise("the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory) and run: kenari doctor")
+    .advise(t!("doctor.advice.forget"))
 }
 
 /// Copies of a key the person had, kept to put back, that nothing refers to any more and that
 /// could not be deleted from the credential store (M4-36).
 fn held_release_check(manifest: &Manifest) -> Check {
     if manifest.held_pending_release.is_empty() {
-        return Check::ok(
-            "held-pending-release",
-            "no kept key is waiting to be deleted",
-        );
+        return Check::ok("held-pending-release", t!("doctor.held_release.none"));
     }
     let list: Vec<String> = manifest
         .held_pending_release
@@ -916,15 +886,13 @@ fn held_release_check(manifest: &Manifest) -> Check {
         .collect();
     Check::warn(
         "held-pending-release",
-        format!(
-            "kenari still keeps a copy of {} key{} you had before it set up your tools, and could not delete {}: {}",
+        tn!(
+            "doctor.held_release.some",
             list.len(),
-            if list.len() == 1 { "" } else { "s" },
-            if list.len() == 1 { "it" } else { "them" },
-            list.join("; ")
+            list = list.join("; ")
         ),
     )
-    .advise("the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory)")
+    .advise(t!("doctor.advice.held_release"))
 }
 
 // ---- shims ----
@@ -934,7 +902,7 @@ fn shim_check(ctx: &Ctx, harness: &str) -> Check {
     let record = shim::record_id(harness);
     let check = match check_target(&ctx.paths, &record) {
         Ok(Some(check)) => check,
-        _ => return Check::warn(name, "kenari has no record of it"),
+        _ => return Check::warn(name, t!("doctor.target.no_record")),
     };
     let bad: Vec<String> = check
         .files
@@ -943,16 +911,8 @@ fn shim_check(ctx: &Ctx, harness: &str) -> Check {
         .map(|f| format!("{} ({})", f.path.display(), health_word(&f.health)))
         .collect();
     if !bad.is_empty() {
-        return Check::fail(
-            name,
-            format!(
-                "the shim file is not as kenari wrote it: {}",
-                bad.join(", ")
-            ),
-        )
-        .advise(format!(
-            "run: kenari shim remove {harness}; kenari shim install {harness}"
-        ));
+        return Check::fail(name, t!("doctor.shim.changed", list = bad.join(", ")))
+            .advise(t!("doctor.advice.shim_reinstall", harness = harness));
     }
     let dir = ctx.paths.shim_dir();
     let Some(program) = check
@@ -960,43 +920,42 @@ fn shim_check(ctx: &Ctx, harness: &str) -> Check {
         .first()
         .and_then(|f| f.path.file_stem().map(|s| s.to_string_lossy().into_owned()))
     else {
-        return Check::ok(name, "installed");
+        return Check::ok(name, t!("doctor.shim.installed"));
     };
     let os = RealEnv.os();
     let path_var = std::env::var_os("PATH").unwrap_or_default();
     match shim::path_status(&dir, &program, &path_var, os) {
         PathStatus::Ahead => Check::ok(
             name,
-            format!(
-                "a plain `{program}` finds the shim in {} first",
-                dir.display()
-            ),
+            t!("doctor.shim.ahead", program = program, dir = dir.display()),
         ),
         PathStatus::Behind { first } => Check::warn(
             name,
-            format!(
-                "{} comes before the shim directory on PATH, so a plain `{program}` skips the shim",
-                first.display()
+            t!(
+                "doctor.shim.behind",
+                first = first.display(),
+                program = program
             ),
         )
         .advise(path_advice(ctx)),
         PathStatus::NotOnPath => Check::warn(
             name,
-            format!(
-                "{} is not on PATH, so a plain `{program}` skips the shim",
-                dir.display()
+            t!(
+                "doctor.shim.not_on_path",
+                dir = dir.display(),
+                program = program
             ),
         )
         .advise(path_advice(ctx)),
     }
 }
 
-fn health_word(health: &FileHealth) -> &'static str {
+fn health_word(health: &FileHealth) -> String {
     match health {
-        FileHealth::Missing => "missing",
-        FileHealth::Edited | FileHealth::Drifted(_) => "changed",
-        FileHealth::Unreadable(_) => "unreadable",
-        FileHealth::Intact | FileHealth::EditedOutside => "intact",
+        FileHealth::Missing => t!("doctor.health.missing"),
+        FileHealth::Edited | FileHealth::Drifted(_) => t!("doctor.health.changed"),
+        FileHealth::Unreadable(_) => t!("doctor.health.unreadable"),
+        FileHealth::Intact | FileHealth::EditedOutside => t!("doctor.health.intact"),
     }
 }
 
@@ -1006,9 +965,9 @@ fn path_advice(ctx: &Ctx) -> String {
         EnvShell::Fish => ShimShell::Fish,
         EnvShell::Pwsh => ShimShell::Pwsh,
     };
-    format!(
-        "add this to your shell profile: {}",
-        shim::path_line(shell, &ctx.paths.shim_dir(), RealEnv.home_dir().as_deref())
+    t!(
+        "doctor.advice.path",
+        line = shim::path_line(shell, &ctx.paths.shim_dir(), RealEnv.home_dir().as_deref())
     )
 }
 
@@ -1022,9 +981,7 @@ fn manual_check(row: &crate::cmd::harnesses::Row) -> Check {
     let (id, name) = (row.meta.id, row.meta.name);
     Check::ok(
         format!("manual:{id}"),
-        format!(
-            "{name} is installed. kenari cannot see inside it, so it cannot check whether Kenari is set up there; `kenari setup {id} --plan` shows the steps to check by hand"
-        ),
+        t!("doctor.manual", name = name, id = id),
     )
 }
 
@@ -1038,20 +995,25 @@ fn version_check(row: &crate::cmd::harnesses::Row) -> Check {
     match (&row.detection.version, range) {
         (None, _) => Check::warn(
             id,
-            format!(
-                "{name}: kenari could not read the version ({})",
-                row.detection.version_raw.as_deref().unwrap_or("no output")
+            t!(
+                "doctor.version.unreadable",
+                name = name,
+                raw = row
+                    .detection
+                    .version_raw
+                    .clone()
+                    .unwrap_or_else(|| t!("doctor.version.no_output"))
             ),
         ),
-        (Some(v), None) => Check::ok(id, format!("{name} {v}: no tested range recorded yet")),
+        (Some(v), None) => Check::ok(id, t!("doctor.version.no_range", name = name, v = v)),
         (Some(v), Some(range)) if range.matches(v) => Check::ok(
             id,
-            format!("{name} {v} is inside the tested range ({range})"),
+            t!("doctor.version.inside", name = name, v = v, range = range),
         ),
         (Some(v), Some(range)) => Check::warn(
             id,
-            format!("{name} {v} is outside the range kenari tested ({range}); it may still work"),
+            t!("doctor.version.outside", name = name, v = v, range = range),
         )
-        .advise("run: kenari update; if something breaks, report it with `kenari trace`"),
+        .advise(t!("doctor.advice.update")),
     }
 }

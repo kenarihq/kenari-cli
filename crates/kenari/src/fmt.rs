@@ -2,6 +2,8 @@
 
 use kenari_core::catalog::CatalogSource;
 
+use crate::i18n::t;
+
 /// Pretty JSON for `--json` output. The values we print are plain data, so encoding
 /// cannot fail.
 ///
@@ -96,16 +98,15 @@ pub fn date(epoch: i64) -> String {
 /// One line for where a catalog came from.
 pub fn catalog_source(source: &CatalogSource, gateway: &str) -> String {
     match source {
-        CatalogSource::Live => format!("live from {gateway}"),
-        CatalogSource::Cache { age_secs } => format!("cache, {} old", age(*age_secs)),
+        CatalogSource::Live => t!("catalog_source.live", gateway = gateway),
+        CatalogSource::Cache { age_secs } => {
+            t!("catalog_source.cache", age = age(*age_secs))
+        }
         CatalogSource::StaleCache { age_secs, error } => {
-            format!(
-                "stale cache, {} old (refresh failed: {error})",
-                age(*age_secs)
-            )
+            t!("catalog_source.stale", age = age(*age_secs), error = error)
         }
         CatalogSource::Embedded { built_at } => {
-            format!("embedded snapshot from {built_at} (offline, may be out of date)")
+            t!("catalog_source.embedded", built_at = built_at)
         }
     }
 }

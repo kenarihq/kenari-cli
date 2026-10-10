@@ -231,6 +231,21 @@ pub struct LoginArgs {
     pub stdin: bool,
 }
 
+impl Cli {
+    /// Whether the command prints a JSON document. Those are for programs: every word in them,
+    /// and in the error of a command that fails, is English whatever the language (D3).
+    pub fn wants_json(&self) -> bool {
+        match &self.command {
+            Some(Command::Whoami { json })
+            | Some(Command::Status { json, .. })
+            | Some(Command::Models { json, .. })
+            | Some(Command::Harnesses { json }) => *json,
+            Some(Command::Doctor(args)) => args.json,
+            _ => false,
+        }
+    }
+}
+
 impl LoginArgs {
     /// The removed flag that was given, if any.
     pub fn removed_flag(&self) -> Option<&'static str> {
