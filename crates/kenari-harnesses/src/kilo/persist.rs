@@ -63,6 +63,7 @@
 use std::path::PathBuf;
 
 use kenari_core::endpoint::Gateway;
+use kenari_core::paths::Os;
 use kenari_core::{Protocol, UrlStyle};
 use kenari_plan::{
     Detection, Edit, Format, InstallCx, InstallPlan, KeyPlacement, NoticeLevel, Op, PasteKey,
@@ -73,6 +74,7 @@ use serde_json::{json, Map, Value};
 use super::FLAVOR;
 use crate::common::notice;
 use crate::ocfamily::{self, Wire, PROVIDER};
+use crate::persist::is_absolute_for;
 use crate::vscode;
 
 /// The extension's id in the VS Code marketplace and Open VSX.
@@ -93,20 +95,27 @@ fn set_extra(detection: &mut Detection, key: &str, value: Value) {
     detection.extra[key] = value;
 }
 
-fn data_dir(home: &std::path::Path, xdg_data_home: Option<String>) -> PathBuf {
-    match xdg_data_home.filter(|v| !v.trim().is_empty()) {
-        Some(dir) => PathBuf::from(dir).join("kilo"),
+/// `<XDG data>/kilo`. A relative `XDG_DATA_HOME` is ignored, as the XDG spec says (M4-22): it
+/// would be resolved against whatever directory the editor or the CLI was started from.
+fn data_dir(os: Os, home: &std::path::Path, xdg_data_home: Option<String>) -> PathBuf {
+    match xdg_data_home.filter(|v| is_absolute_for(os, v.trim())) {
+        Some(dir) => PathBuf::from(dir.trim()).join("kilo"),
         None => home.join(".local/share/kilo"),
     }
 }
 
 /// `<XDG data>/kilo/auth.json` as detection sees the machine.
 pub(crate) fn auth_file_of(probe: &dyn Probe) -> PathBuf {
-    data_dir(probe.home(), probe.env("XDG_DATA_HOME")).join("auth.json")
+    data_dir(probe.os(), probe.home(), probe.env("XDG_DATA_HOME")).join("auth.json")
 }
 
 fn auth_file(shared: &SharedCx<'_>) -> PathBuf {
-    data_dir(shared.home, shared.env("XDG_DATA_HOME").map(str::to_string)).join("auth.json")
+    data_dir(
+        shared.os,
+        shared.home,
+        shared.env("XDG_DATA_HOME").map(str::to_string),
+    )
+    .join("auth.json")
 }
 
 /// The config file the plan patches: the first path detection listed (the one Kilo itself would
@@ -115,9 +124,13 @@ fn config_file(cx: &InstallCx<'_>) -> PathBuf {
     if let Some(first) = cx.detection.config_paths.first() {
         return first.clone();
     }
-    let dir = match cx.shared.env("XDG_CONFIG_HOME") {
-        Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir).join("kilo"),
-        _ => cx.shared.home.join(".config/kilo"),
+    let dir = match cx
+        .shared
+        .env("XDG_CONFIG_HOME")
+        .filter(|v| is_absolute_for(cx.shared.os, v.trim()))
+    {
+        Some(dir) => PathBuf::from(dir.trim()).join("kilo"),
+        None => cx.shared.home.join(".config/kilo"),
     };
     dir.join("kilo.jsonc")
 }
@@ -125,6 +138,19 @@ fn config_file(cx: &InstallCx<'_>) -> PathBuf {
 /// What `detect` adds to the CLI's detection: the extensions, the shared files, and which
 /// config file is the one to patch.
 pub(crate) fn extend_detection(detection: &mut Detection, probe: &dyn Probe) {
+    // A relative XDG_CONFIG_HOME gave relative config paths (M4-22): ignored, as the spec says.
+    if detection
+        .config_paths
+        .iter()
+        .any(|path| !is_absolute_for(probe.os(), &path.to_string_lossy()))
+    {
+        let dir = probe.home().join(".config/kilo");
+        for path in &mut detection.config_paths {
+            if !is_absolute_for(probe.os(), &path.to_string_lossy()) {
+                *path = dir.join(path.file_name().unwrap_or_default());
+            }
+        }
+    }
     // The file Kilo itself would write goes first (`config_paths` is in Kilo's own order, and
     // its `globalConfigFile` takes the first that exists).
     if let Some(at) = detection

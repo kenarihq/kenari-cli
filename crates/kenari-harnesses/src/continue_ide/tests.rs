@@ -502,3 +502,59 @@ fn the_guide_gives_the_by_hand_config_and_says_what_the_cli_needs() {
         .iter()
         .all(|(_, url)| url.starts_with("https://")));
 }
+
+// ---- M4-22: CONTINUE_GLOBAL_DIR ----
+//
+// Continue's `core/util/paths.ts` reads it from the editor's environment and resolves a relative
+// value against the extension host's working directory, which kenari does not know.
+
+#[test]
+fn a_relative_global_directory_is_ignored_with_a_warning_and_never_resolved_against_kenaris_cwd() {
+    let probe = FakeProbe::new()
+        .with_file("/home/u/.vscode/extensions/extensions.json", LIST)
+        .with_env("CONTINUE_GLOBAL_DIR", "rel/continue");
+    let found = Continue.detect(&probe, Depth::Quick);
+    assert_eq!(
+        found.config_paths[0],
+        PathBuf::from("/home/u/.continue/config.yaml")
+    );
+    let w = World::new(catalog("rich"))
+        .env("CONTINUE_GLOBAL_DIR", "rel/continue")
+        .detection(found);
+    let plan = plan_for(&w);
+    assert!(
+        matches!(&plan.ops[0], Op::WriteOwnedFile { path, .. } if path == Path::new("/home/u/.continue/models/kenari-cli.yaml"))
+    );
+    let text: Vec<String> = plan
+        .notices
+        .iter()
+        .map(|n| format!("{:?}: {}", n.level, n.text))
+        .collect();
+    let text = text.join("\n");
+    assert!(
+        text.contains("Warning")
+            && text.contains("CONTINUE_GLOBAL_DIR")
+            && text.contains("relative"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_absolute_global_directory_moves_the_files_and_the_plan_says_the_editor_needs_it() {
+    let probe = FakeProbe::new()
+        .with_file("/home/u/.vscode/extensions/extensions.json", LIST)
+        .with_env("CONTINUE_GLOBAL_DIR", "/cn");
+    let w = World::new(catalog("rich"))
+        .env("CONTINUE_GLOBAL_DIR", "/cn")
+        .detection(Continue.detect(&probe, Depth::Quick));
+    let text: Vec<String> = plan_for(&w)
+        .notices
+        .iter()
+        .map(|n| n.text.clone())
+        .collect();
+    let text = text.join("\n");
+    assert!(
+        text.contains("CONTINUE_GLOBAL_DIR") && text.contains("editor"),
+        "{text}"
+    );
+}

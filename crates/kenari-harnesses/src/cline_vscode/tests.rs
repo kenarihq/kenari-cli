@@ -102,13 +102,20 @@ fn clines_own_variables_move_the_settings_file_in_its_order() {
         at(&[("CLINE_DIR", "/c"), ("CLINE_DATA_DIR", "/d")]),
         PathBuf::from("/d/settings/providers.json")
     );
+    // M4-22: CLINE_PROVIDER_SETTINGS_PATH names the file for the CLI. The extension builds its
+    // settings manager with an explicit `<data dir>/settings/providers.json` (provider-migration.ts),
+    // so it does not read that variable and kenari does not follow it.
     assert_eq!(
         at(&[
             ("CLINE_DIR", "/c"),
             ("CLINE_DATA_DIR", "/d"),
             ("CLINE_PROVIDER_SETTINGS_PATH", "/p/my.json")
         ]),
-        PathBuf::from("/p/my.json")
+        PathBuf::from("/d/settings/providers.json")
+    );
+    assert_eq!(
+        at(&[("CLINE_PROVIDER_SETTINGS_PATH", "/p/my.json")]),
+        PathBuf::from("/home/u/.cline/data/settings/providers.json")
     );
     // The plan patches the file detection named.
     let probe = FakeProbe::new()
@@ -763,4 +770,79 @@ fn limits_and_reasoning_of_the_persons_earlier_kenari_model_do_not_outlive_the_s
         "remove gives the person's own earlier values back: {s}"
     );
     assert_eq!(s["reasoning"]["effort"], "high");
+}
+
+// ---- M4-22: the path of a GUI target does not depend on the shell ----
+
+fn notes(w: &World) -> Vec<String> {
+    plan_for(w)
+        .notices
+        .iter()
+        .map(|n| format!("{:?}: {}", n.level, n.text))
+        .collect()
+}
+
+#[test]
+fn a_relative_override_is_ignored_with_a_warning_and_is_never_a_bug_of_the_module() {
+    // A relative CLINE_DIR would be relative to the editor's working directory, which kenari does not
+    // know, and the executor refuses a relative path as "a bug in the harness module".
+    let c = canary("existing");
+    for var in ["CLINE_DIR", "CLINE_DATA_DIR"] {
+        let probe = FakeProbe::over_home(&c.home)
+            .with_file(".vscode/extensions/extensions.json", LIST)
+            .with_env(var, "relative/dir");
+        let mut probe = probe;
+        probe.files.insert(
+            c.home.join(".vscode/extensions/extensions.json"),
+            LIST.to_string(),
+        );
+        let found = ClineVsCode.detect(&probe, Depth::Quick);
+        assert_eq!(found.config_paths[0], c.at(SETTINGS), "{var}");
+        let w = World::new(catalog("rich"))
+            .at_home(&c.home)
+            .env(var, "relative/dir")
+            .detection(found);
+        let text = notes(&w).join("\n");
+        assert!(
+            text.contains("Warning") && text.contains(var) && text.contains("relative"),
+            "{var}: {text}"
+        );
+        targetkit::assert_roundtrip(&c, ID, &plan_for(&w), KEY);
+    }
+}
+
+#[test]
+fn an_override_the_extension_reads_moves_the_file_and_the_plan_says_the_editor_needs_it() {
+    // storage-context.ts: CLINE_DATA_DIR, else CLINE_DIR + /data, read from the editor's environment.
+    let probe = FakeProbe::new()
+        .with_file("/home/u/.vscode/extensions/extensions.json", LIST)
+        .with_env("CLINE_DIR", "/c");
+    let found = ClineVsCode.detect(&probe, Depth::Quick);
+    assert_eq!(
+        found.config_paths[0],
+        PathBuf::from("/c/data/settings/providers.json")
+    );
+    let w = World::new(catalog("rich"))
+        .env("CLINE_DIR", "/c")
+        .detection(found);
+    let text = notes(&w).join("\n");
+    assert!(
+        text.contains("CLINE_DIR") && text.contains("editor") && text.contains("~/.cline"),
+        "{text}"
+    );
+    // The CLI's own variable is not the extension's: warned about, and not followed.
+    let probe = FakeProbe::new()
+        .with_file("/home/u/.vscode/extensions/extensions.json", LIST)
+        .with_env("CLINE_PROVIDER_SETTINGS_PATH", "/p/my.json");
+    let found = ClineVsCode.detect(&probe, Depth::Quick);
+    let w = World::new(catalog("rich"))
+        .env("CLINE_PROVIDER_SETTINGS_PATH", "/p/my.json")
+        .detection(found);
+    let text = notes(&w).join("\n");
+    assert!(
+        text.contains("Warning")
+            && text.contains("CLINE_PROVIDER_SETTINGS_PATH")
+            && text.contains("CLI"),
+        "{text}"
+    );
 }

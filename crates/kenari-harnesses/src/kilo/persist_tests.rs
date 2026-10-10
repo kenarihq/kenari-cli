@@ -841,3 +841,28 @@ fn no_options_api_key_means_the_key_goes_to_auth_json_as_before() {
         "sk-not-a-kenari-key"
     );
 }
+
+// ---- M4-22: a relative XDG directory is ignored ----
+
+#[test]
+fn a_relative_xdg_home_is_ignored_and_never_reaches_the_executor_as_a_relative_path() {
+    let probe = FakeProbe::new()
+        .with_env("XDG_CONFIG_HOME", "cfg")
+        .with_env("XDG_DATA_HOME", "data");
+    let found = Kilo.detect(&probe, Depth::Quick);
+    assert_eq!(
+        found.config_paths[0],
+        PathBuf::from("/home/u/.config/kilo/kilo.jsonc")
+    );
+    assert!(found
+        .config_paths
+        .contains(&PathBuf::from("/home/u/.local/share/kilo/auth.json")));
+    let w = World::new(catalog("rich"))
+        .env("XDG_CONFIG_HOME", "cfg")
+        .env("XDG_DATA_HOME", "data")
+        .detection(found);
+    let plan = install_plan(&w, KeyPlacement::Literal);
+    for path in touched(&plan) {
+        assert!(path.is_absolute(), "{path:?}");
+    }
+}

@@ -110,7 +110,7 @@ use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_level, effort_use, left_out_notice, pretty,
     published, reasons, router_url_in, select, EffortUse, CHAT_FIRST,
 };
-use crate::persist::{empty_list_notice, refuse_placement};
+use crate::persist::{empty_list_notice, is_absolute_for as is_absolute, refuse_placement};
 
 pub struct Goose;
 
@@ -182,24 +182,6 @@ enum Mode {
     PathRoot { real: PathBuf },
     /// `XDG_CONFIG_HOME=<shadow of real>`: config is `<xdg config home>/goose`.
     XdgConfig { real: PathBuf },
-}
-
-/// Whether Goose, running on `os`, reads `path` as an absolute directory. It is decided by
-/// the text and the OS the plan is for, not by the host that builds it: `Path::is_absolute`
-/// follows the host, so a plan built for Windows on Linux rejected `C:\data` and a native
-/// Windows run rejected a `/data/goose` meant for another OS. On Windows that is a drive
-/// letter with a separator, or a UNC path; elsewhere a leading slash.
-fn is_absolute(os: Os, path: &str) -> bool {
-    match os {
-        Os::Windows => {
-            let b = path.as_bytes();
-            let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':';
-            (drive && matches!(b[2], b'\\' | b'/'))
-                || path.starts_with("\\\\")
-                || path.starts_with("//")
-        }
-        Os::Linux | Os::MacOs => path.starts_with('/'),
-    }
 }
 
 impl Mode {
