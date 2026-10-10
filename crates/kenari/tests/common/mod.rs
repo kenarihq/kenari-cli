@@ -3,11 +3,14 @@
 
 #![allow(dead_code)]
 
+pub mod persist;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
+
 use kenari_fakegw::{FakeGateway, Handle, Options, Script};
 use tempfile::TempDir;
 

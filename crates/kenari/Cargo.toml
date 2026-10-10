@@ -30,6 +30,10 @@ clap_complete = "4"
 assert_cmd = "2"
 tempfile.workspace = true
 kenari-fakegw.workspace = true
+# The fake persistent targets (docs/m4-platform.md): registered by the binary these tests
+# run only when KENARI_FAKE_TARGETS=1 is in its environment.
+kenari-harnesses = { workspace = true, features = ["fake-target"] }
+kenari-exec = { workspace = true, features = ["targetkit"] }
 
 [lints]
 workspace = true

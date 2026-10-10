@@ -1436,6 +1436,7 @@ dependencies = [
  "insta",
  "kenari-core",
  "kenari-edit",
+ "kenari-exec",
  "kenari-plan",
  "semver",
  "serde_json",

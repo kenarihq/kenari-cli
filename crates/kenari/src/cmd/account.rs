@@ -1,9 +1,10 @@
 //! `login`, `logout` and `whoami`.
 
+use kenari_core::childkeys::{self, KeyKind};
 use kenari_core::credentials::{
     self, is_keychain_unavailable, ApiKey, Cleared, CredentialStore, FileStore, KeySource,
 };
-use kenari_core::gateway::{micro_idr_to_rp, Whoami};
+use kenari_core::gateway::{micro_idr_to_rp, Client, Whoami};
 use kenari_core::login::{login_loopback, read_api_key};
 use kenari_core::paths::{Paths, RealEnv};
 use kenari_core::{Error, Result};
@@ -12,6 +13,7 @@ use kenari_exec::manifest::{Manifest, SecretKind};
 use serde_json::json;
 
 use crate::cli::LoginArgs;
+use crate::cmd::persist::{say_revoked, Keys, Revoked, QUIET_CONNECT, QUIET_TOTAL};
 use crate::ctx::{say, stdin_is_tty, Ctx};
 use crate::fmt;
 
@@ -47,13 +49,29 @@ and paste a key from https://kenari.id/keys.\nusage: kenari login [--api-key]"
             "KENARI_API_KEY is set in your environment and takes precedence over the stored key",
         );
     }
-    if let Some(copies) = secret_copy_paths(ctx) {
+    note_login_rotation(ctx, &key);
+    Ok(0)
+}
+
+/// A login with another key than the one that made the per-tool keys: they belong to a
+/// login this machine no longer holds, and `kenari sync` replaces them (docs/m4-spec.md D1).
+/// A copy of the login key itself (`--use-login-key`) still holds the previous one.
+fn note_login_rotation(ctx: &Ctx, key: &ApiKey) {
+    let orphaned = kenari_exec::children::mark_orphans(&ctx.paths, &childkeys::fingerprint(key))
+        .unwrap_or_default();
+    if !orphaned.is_empty() {
         ctx.out.warn(&format!(
-            "plain-text key copies recorded in the manifest still hold the previous key and were \
-             not updated: {copies}"
+            "the per-tool keys of {} were made under a different login. Run `kenari sync` to give each a new key under this one (the old ones can only be revoked in the dashboard: {})",
+            orphaned.join(", "),
+            credentials::KEYS_URL
         ));
     }
-    Ok(0)
+    if let Some(copies) = secret_copy_paths(ctx, true) {
+        ctx.out.warn(&format!(
+            "plain-text copies of your login key recorded in the manifest still hold the previous \
+             key and were not updated: {copies}. Run `kenari sync` to write the new one"
+        ));
+    }
 }
 
 fn browser_login(ctx: &Ctx) -> Result<ApiKey> {
@@ -113,12 +131,14 @@ pub fn store_key_in(store: &dyn CredentialStore, paths: &Paths, key: &ApiKey) ->
     }
 }
 
-/// Paths of plain-text key copies the manifest knows about, comma separated.
-fn secret_copy_paths(ctx: &Ctx) -> Option<String> {
+/// Paths of plain-text key copies the manifest knows about, comma separated. With `kind`,
+/// only those of setups that hold the login key itself (a per-tool key is not the login's).
+fn secret_copy_paths(ctx: &Ctx, only_login_key: bool) -> Option<String> {
     let manifest = Manifest::read(&ctx.paths).ok()?;
     let paths: Vec<String> = manifest
         .harnesses
         .values()
+        .filter(|record| !only_login_key || record.key_kind != Some(KeyKind::Child))
         .flat_map(|record| record.secret_copies.iter())
         // Backups are kenari's own copies, deleted by logout and remove, not places a
         // harness reads the key from.
@@ -129,6 +149,9 @@ fn secret_copy_paths(ctx: &Ctx) -> Option<String> {
 }
 
 pub fn logout(ctx: &Ctx) -> Result<i32> {
+    // While the login key is still here: the per-tool keys it made are revoked with it
+    // (docs/m4-spec.md D1). Best effort; what cannot be revoked is remembered and named.
+    let revoked = revoke_children(ctx);
     // Every store, not just the one login writes to: resolution reads the keychain and
     // then the file, so clearing one could let the other's key become the active one.
     // That includes the keychain when the file store is forced (R16): the variable picks
@@ -174,13 +197,68 @@ pub fn logout(ctx: &Ctx) -> Result<i32> {
         );
     }
     purge_backups(ctx);
-    if let Some(copies) = secret_copy_paths(ctx) {
+    if let Some(copies) = secret_copy_paths(ctx, false) {
+        let hint = if revoked.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " The keys in them for {} are revoked or no longer kept by kenari.",
+                revoked.join(", ")
+            )
+        };
         ctx.out.warn(&format!(
-            "plain-text copies of your key recorded in the manifest were left in place. Delete \
-             them by hand: {copies}"
+            "plain-text copies of your key recorded in the manifest were left in place: {copies}.{hint} \
+             `kenari remove --all` puts those files back as they were; or delete the copies by hand"
         ));
     }
     Ok(0)
+}
+
+/// Revoke every per-tool key kenari recorded, then forget them locally. Returns the
+/// harnesses whose key was dealt with. A revoke that cannot be made (offline, an earlier
+/// login) is said so and remembered (`pending_revoke`); the key is forgotten either way.
+fn revoke_children(ctx: &Ctx) -> Vec<String> {
+    let Ok(manifest) = Manifest::read(&ctx.paths) else {
+        return Vec::new();
+    };
+    if manifest.children.is_empty() {
+        return Vec::new();
+    }
+    let keys = Keys::new(ctx);
+    let login = ctx.key().ok().flatten().map(|(key, _)| key);
+    let client = login.as_ref().map(|key| {
+        Client::with_timeouts(
+            ctx.gateway.clone(),
+            Some(key.clone()),
+            QUIET_CONNECT,
+            QUIET_TOTAL,
+        )
+    });
+    let mut unreachable: Option<String> = None;
+    let mut done = Vec::new();
+    for (harness, record) in &manifest.children {
+        let outcome = match &unreachable {
+            // One connection failure is enough: the rest would fail the same way, and each
+            // costs a timeout.
+            Some(why) => keys.remember(harness, record, why.clone()),
+            None => {
+                let outcome =
+                    keys.revoke_or_remember(harness, record, login.as_ref(), client.as_ref());
+                if let Revoked::Pending(why) = &outcome {
+                    unreachable = Some(why.clone());
+                }
+                outcome
+            }
+        };
+        say_revoked(ctx, harness, record, &outcome);
+        if let Err(e) = keys.forget(harness) {
+            ctx.out.warn(&format!(
+                "could not forget the key of {harness} in the credential store: {e}"
+            ));
+        }
+        done.push(harness.clone());
+    }
+    done
 }
 
 /// Delete the backups kenari took of files that held the key (R2). The files a harness

@@ -1,0 +1,558 @@
+//! What `setup`, `sync`, `remove`, `doctor`, `logout` and `env` share about persistent
+//! targets (docs/m4-spec.md D1 and D2): the life of a per-tool child key, the consent a
+//! plain-text copy needs, and how an executor report is shown.
+//!
+//! The rules, in one place:
+//!
+//! - One child per (harness id, host). It is minted the first time a setup needs a key,
+//!   reused by every later `setup` and `sync`, and revoked by `remove`.
+//! - The key is in the credential store (`ChildSecrets`); the manifest records the server's
+//!   id and a short prefix, and the fingerprint of the login that minted it.
+//! - A child is replaced, not reused, when it belongs to an earlier login (orphaned), when
+//!   the server no longer lists it (revoked in the dashboard) or when its key is gone from
+//!   the credential store. The old one is revoked after the new one is in place.
+//! - A revoke that cannot be made is remembered (`pending_revoke`) and retried quietly by
+//!   every later command that has a connection.
+
+use std::io::Write;
+use std::time::Duration;
+
+use kenari_core::catalog::Catalog;
+use kenari_core::childkeys::{
+    self, fingerprint, short_prefix, ChildInfo, ChildKeyError, ChildRecord, KeyKind, Minted,
+    PendingRevoke,
+};
+use kenari_core::config::Config;
+use kenari_core::credentials::{ApiKey, KeySource};
+use kenari_core::gateway::Client;
+use kenari_core::paths::{EnvSource, RealEnv};
+use kenari_core::{Error, ModelSpec, Result};
+use kenari_exec::children;
+use kenari_exec::install::{Action, Report};
+use kenari_exec::manifest::Manifest;
+use kenari_plan::{Detection, Harness, InstallCx, InstallPlan, KeyPlacement, PlanError, SharedCx};
+
+use crate::ctx::{now, say, Ctx};
+use crate::prompt::{ask_yes_no, Prompt};
+
+/// What a plan is rendered from: the live catalog, this machine, and what `kenari configure`
+/// saved. Owned in one place so every plan of a command sees the same.
+pub struct Render {
+    pub models: Vec<ModelSpec>,
+    pub config: Config,
+    home: std::path::PathBuf,
+    cwd: std::path::PathBuf,
+    env: std::collections::BTreeMap<String, String>,
+    client: String,
+    key_env: String,
+}
+
+impl Render {
+    pub fn new(ctx: &Ctx, catalog: Catalog) -> Result<Render> {
+        let home = RealEnv
+            .home_dir()
+            .unwrap_or_else(|| ctx.paths.legacy_home.clone());
+        Ok(Render {
+            models: catalog.models,
+            config: ctx.load_config()?,
+            home,
+            cwd: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+            env: crate::cmd::run::text_env(std::env::vars_os()),
+            client: format!("kenari/{}", env!("CARGO_PKG_VERSION")),
+            key_env: kenari_core::endpoint::new_key_env()?,
+        })
+    }
+
+    fn with_shared<T>(
+        &self,
+        ctx: &Ctx,
+        harness: &dyn Harness,
+        f: impl FnOnce(SharedCx<'_>) -> T,
+    ) -> Result<T> {
+        crate::cmd::routing::validate_harness_table(&self.config, harness)?;
+        let choices = crate::cmd::run::saved_choices(&self.config, harness)?;
+        Ok(f(SharedCx {
+            gateway: &ctx.gateway,
+            catalog: &self.models,
+            now: now(),
+            os: RealEnv.os(),
+            home: &self.home,
+            cwd: &self.cwd,
+            env: &self.env,
+            choices: &choices,
+            client: &self.client,
+            attribution: self.config.defaults.attribution.unwrap_or(true),
+            key_env: &self.key_env,
+        }))
+    }
+
+    /// The install plan of `harness` holding the key the way `placement` says.
+    pub fn plan(
+        &self,
+        ctx: &Ctx,
+        harness: &dyn Harness,
+        detection: &Detection,
+        placement: KeyPlacement,
+    ) -> Result<InstallPlan> {
+        self.with_shared(ctx, harness, |shared| {
+            harness.install(&InstallCx {
+                shared,
+                detection,
+                placement,
+            })
+        })?
+        .map_err(plan_error)
+    }
+
+    /// The manual steps of `harness`.
+    pub fn guide(&self, ctx: &Ctx, harness: &dyn Harness) -> Result<kenari_plan::Guide> {
+        self.with_shared(ctx, harness, |shared| harness.guide(&shared))
+    }
+}
+
+fn plan_error(error: PlanError) -> Error {
+    Error::msg(error.to_string())
+}
+
+/// A key-shaped string that goes to a dry run and is never written anywhere: a plan with a
+/// copy of the key needs one to be checked.
+pub const DRY_RUN_KEY: &str = "kn-dryrun0dryrun0dryrun0";
+
+/// How long a quiet retry of a pending revoke may take.
+pub const QUIET_CONNECT: Duration = Duration::from_secs(2);
+pub const QUIET_TOTAL: Duration = Duration::from_secs(4);
+
+/// `literal`, `paste` or `env:<VARIABLE>`: how a record says a target holds its key.
+pub fn placement_name(placement: KeyPlacement) -> String {
+    match placement {
+        KeyPlacement::Literal => "literal".to_string(),
+        KeyPlacement::Paste => "paste".to_string(),
+        KeyPlacement::Env(variable) => format!("env:{variable}"),
+    }
+}
+
+/// The placement a record names, if the module still offers it.
+pub fn placement_from(harness: &dyn Harness, name: &str) -> Option<KeyPlacement> {
+    harness
+        .key_placements()
+        .iter()
+        .copied()
+        .find(|p| placement_name(*p) == name)
+}
+
+/// The login key and where it is kept, or the usual "log in" error.
+pub fn login_key(ctx: &Ctx) -> Result<(ApiKey, KeySource)> {
+    ctx.key()?.ok_or(Error::LoginRequired)
+}
+
+/// Why a target needs a new child instead of the one it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// It has none yet.
+    NoChild,
+    /// It was minted under a login this machine no longer holds.
+    Orphaned,
+    /// The server does not list it: it was revoked.
+    Revoked,
+    /// Its key is gone from the credential store (a cleared keychain, a deleted file).
+    KeyLost,
+}
+
+impl Why {
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Why::NoChild => "it has no key of its own yet",
+            Why::Orphaned => "its key belongs to an earlier login",
+            Why::Revoked => "its key was revoked",
+            Why::KeyLost => "its key is no longer in kenari's credential store",
+        }
+    }
+}
+
+/// Decide whether `harness` needs a new child. `listed` is the server's list of the login's
+/// active children when it was asked; without it a revoked child cannot be noticed.
+pub fn why_new_child(
+    manifest: &Manifest,
+    secrets: &childkeys::ChildSecrets,
+    harness: &str,
+    login_fp: &str,
+    listed: Option<&[ChildInfo]>,
+) -> Result<Option<Why>> {
+    let Some(record) = manifest.children.get(harness) else {
+        return Ok(Some(Why::NoChild));
+    };
+    if record.orphaned || record.parent != login_fp {
+        return Ok(Some(Why::Orphaned));
+    }
+    if let Some(listed) = listed {
+        if !listed.iter().any(|c| c.id == record.id) {
+            return Ok(Some(Why::Revoked));
+        }
+    }
+    if secrets.get(harness)?.is_none() {
+        return Ok(Some(Why::KeyLost));
+    }
+    Ok(None)
+}
+
+/// The child a target will hold, and what making it replaced.
+pub struct Obtained {
+    pub key: ApiKey,
+    pub record: ChildRecord,
+    /// A new key was minted for this call.
+    pub minted: bool,
+    /// Why it was minted, when it was.
+    pub why: Option<Why>,
+    /// The record this one replaced; to be revoked once the new key is in place.
+    pub replaced: Option<ChildRecord>,
+    previous_secret: Option<ApiKey>,
+}
+
+/// The state of the child keys on this machine for one command.
+pub struct Keys<'a> {
+    pub ctx: &'a Ctx,
+    pub secrets: childkeys::ChildSecrets,
+    pub host: String,
+}
+
+impl<'a> Keys<'a> {
+    pub fn new(ctx: &'a Ctx) -> Keys<'a> {
+        Keys {
+            ctx,
+            secrets: ctx.child_secrets(),
+            host: childkeys::host_name(),
+        }
+    }
+
+    pub fn manifest(&self) -> Result<Manifest> {
+        Manifest::read(&self.ctx.paths)
+    }
+
+    /// The child of `harness`: the one it has, or a new one minted now. `Err` is the
+    /// reason none could be made, in the words the person should read.
+    pub fn child(
+        &self,
+        harness: &str,
+        login: &ApiKey,
+        client: &Client,
+        listed: Option<&[ChildInfo]>,
+    ) -> std::result::Result<Obtained, ChildKeyError> {
+        let fp = fingerprint(login);
+        let manifest = self
+            .manifest()
+            .map_err(|e| ChildKeyError::Invalid(e.to_string()))?;
+        let why = why_new_child(&manifest, &self.secrets, harness, &fp, listed)
+            .map_err(|e| ChildKeyError::Invalid(e.to_string()))?;
+        let Some(why) = why else {
+            let record = manifest.children[harness].clone();
+            let key = self
+                .secrets
+                .get(harness)
+                .map_err(|e| ChildKeyError::Invalid(e.to_string()))?
+                .map(|(key, _)| key)
+                .ok_or_else(|| {
+                    ChildKeyError::Invalid("the key of this target is missing".into())
+                })?;
+            return Ok(Obtained {
+                key,
+                record,
+                minted: false,
+                why: None,
+                replaced: None,
+                previous_secret: None,
+            });
+        };
+        let previous_secret = self.secrets.get(harness).ok().flatten().map(|(k, _)| k);
+        let minted = childkeys::mint(client, harness, &self.host)?;
+        let record = record_of(&minted, &self.host, fp);
+        // From here a failure takes the new key back: it was never put anywhere.
+        if let Err(e) = self.secrets.set(harness, &minted.key) {
+            let _ = childkeys::revoke(client, &minted.id);
+            return Err(ChildKeyError::Invalid(format!(
+                "a new key was made but could not be stored, so it was revoked again: {e}"
+            )));
+        }
+        let replaced = match children::record(&self.ctx.paths, harness, record.clone()) {
+            Ok(replaced) => replaced,
+            Err(e) => {
+                let _ = childkeys::revoke(client, &minted.id);
+                self.restore_secret(harness, previous_secret.as_ref());
+                return Err(ChildKeyError::Invalid(format!(
+                    "a new key was made but kenari could not record it, so it was revoked again: {e}"
+                )));
+            }
+        };
+        Ok(Obtained {
+            key: minted.key,
+            record,
+            minted: true,
+            why: Some(why),
+            replaced,
+            previous_secret,
+        })
+    }
+
+    fn restore_secret(&self, harness: &str, previous: Option<&ApiKey>) {
+        let _ = match previous {
+            Some(key) => self.secrets.set(harness, key).map(|_| ()),
+            None => self.secrets.delete(harness).map(|_| ()),
+        };
+    }
+
+    /// The setup did not happen: take a key made for it back. The key it had before, if
+    /// any, is the one the target still holds.
+    pub fn undo(&self, harness: &str, obtained: &Obtained, login: &ApiKey, client: &Client) {
+        if !obtained.minted {
+            return;
+        }
+        let _ = self.revoke_or_remember(harness, &obtained.record, Some(login), Some(client));
+        match &obtained.replaced {
+            Some(old) => {
+                let _ = children::record(&self.ctx.paths, harness, old.clone());
+                self.restore_secret(harness, obtained.previous_secret.as_ref());
+            }
+            None => {
+                let _ = children::forget(&self.ctx.paths, harness);
+                let _ = self.secrets.delete(harness);
+            }
+        }
+    }
+
+    /// Remember that the revoke of `record` is still to be made.
+    pub fn remember(&self, harness: &str, record: &ChildRecord, why: String) -> Revoked {
+        let pending = PendingRevoke {
+            harness: harness.to_string(),
+            id: record.id.clone(),
+            prefix: record.prefix.clone(),
+            label: record.label.clone(),
+            parent: record.parent.clone(),
+            since: now(),
+        };
+        let _ = children::push_pending(&self.ctx.paths, pending);
+        Revoked::Pending(why)
+    }
+
+    /// Revoke `record` with `login`, or remember to. Returns what happened.
+    pub fn revoke_or_remember(
+        &self,
+        harness: &str,
+        record: &ChildRecord,
+        login: Option<&ApiKey>,
+        client: Option<&Client>,
+    ) -> Revoked {
+        let (Some(login), Some(client)) = (login, client) else {
+            return self.remember(harness, record, "you are not logged in".to_string());
+        };
+        if fingerprint(login) != record.parent {
+            // Only the login that made a key can revoke it, and that login is not this one.
+            return Revoked::Dashboard;
+        }
+        match childkeys::revoke(client, &record.id) {
+            Ok(()) => Revoked::Done,
+            Err(ChildKeyError::NotFound) => Revoked::AlreadyGone,
+            Err(e) => self.remember(harness, record, e.to_string()),
+        }
+    }
+
+    /// Forget the child of `harness`: its record and its key.
+    pub fn forget(&self, harness: &str) -> Result<()> {
+        children::forget(&self.ctx.paths, harness)?;
+        self.secrets.delete(harness)?;
+        Ok(())
+    }
+}
+
+fn record_of(minted: &Minted, host: &str, parent: String) -> ChildRecord {
+    ChildRecord {
+        id: minted.id.clone(),
+        prefix: short_prefix(&minted.prefix),
+        label: minted.label.clone(),
+        host: host.to_string(),
+        created_at: minted.created_at,
+        parent,
+        orphaned: false,
+    }
+}
+
+/// The outcome of revoking a child.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Revoked {
+    Done,
+    /// The server did not know the key (revoked already, or the login was).
+    AlreadyGone,
+    /// It could not be done now; remembered, and retried by later commands.
+    Pending(String),
+    /// It belongs to another login than the one this machine holds. Only the dashboard can
+    /// revoke it from here.
+    Dashboard,
+}
+
+/// Say what became of a child, in a line.
+pub fn say_revoked(ctx: &Ctx, harness: &str, record: &ChildRecord, outcome: &Revoked) {
+    let name = format!("{} ({})", short_prefix(&record.prefix), record.label);
+    match outcome {
+        Revoked::Done => ctx.out.ok(&format!("revoked the key of {harness}: {name}")),
+        Revoked::AlreadyGone => ctx.out.note(&format!(
+            "the key of {harness} ({name}) was already revoked"
+        )),
+        Revoked::Pending(why) => ctx.out.warn(&format!(
+            "could not revoke the key of {harness} ({name}): {why}. kenari will try again the next time it can reach Kenari; `kenari doctor` lists what is pending, and you can revoke it in the dashboard ({})",
+            kenari_core::credentials::KEYS_URL
+        )),
+        Revoked::Dashboard => ctx.out.warn(&format!(
+            "the key of {harness} ({name}) was made under an earlier login, which this machine no longer holds, so kenari cannot revoke it. Revoke it in the dashboard: {}",
+            kenari_core::credentials::KEYS_URL
+        )),
+    }
+}
+
+/// Retry, quietly, every revoke an earlier command could not make. A command that cannot
+/// reach Kenari, or has no login, or holds another login than the one that made the key,
+/// leaves them where they are.
+pub fn retry_pending_revokes(ctx: &Ctx) {
+    let Ok(manifest) = Manifest::read(&ctx.paths) else {
+        return;
+    };
+    if manifest.pending_revoke.is_empty() {
+        return;
+    }
+    let Ok(Some((login, _))) = ctx.key() else {
+        return;
+    };
+    let fp = fingerprint(&login);
+    let client =
+        Client::with_timeouts(ctx.gateway.clone(), Some(login), QUIET_CONNECT, QUIET_TOTAL);
+    for pending in manifest.pending_revoke.iter().filter(|p| p.parent == fp) {
+        match childkeys::revoke(&client, &pending.id) {
+            Ok(()) | Err(ChildKeyError::NotFound) => {
+                let _ = children::clear_pending(&ctx.paths, &pending.id);
+            }
+            // No connection: the rest would fail the same way, and each costs a timeout.
+            Err(ChildKeyError::Network(_)) => return,
+            Err(_) => {}
+        }
+    }
+}
+
+/// Consent to a plain-text copy of a key, for one target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consent {
+    Granted,
+    Declined,
+    /// Not asked: no terminal and no `--yes`.
+    NotAsked,
+}
+
+/// The sentence that asks, naming every file the key will be written to.
+pub fn copy_consent_text(target: &str, files: &[String], login_key: bool) -> String {
+    let places = files.join(", ");
+    if login_key {
+        format!(
+            "This stores your login key (not a separate per-tool key) for {target} in plain text at {places}. Anyone who can read those files can use your whole account, and revoking that key logs kenari out too."
+        )
+    } else {
+        format!(
+            "This stores a Kenari key for {target} in plain text at {places}; it is a separate key you can revoke at any time."
+        )
+    }
+}
+
+/// Ask, or take `--yes` for the answer. Without a terminal and without `--yes` nothing is
+/// asked and nothing is assumed.
+pub fn ask_copy_consent(
+    prompt: &mut dyn Prompt,
+    yes: bool,
+    interactive: bool,
+    text: &str,
+) -> Result<Consent> {
+    if yes {
+        return Ok(Consent::Granted);
+    }
+    if !interactive {
+        return Ok(Consent::NotAsked);
+    }
+    prompt.say(text);
+    Ok(if ask_yes_no(prompt, "Store it there?", false)? {
+        Consent::Granted
+    } else {
+        Consent::Declined
+    })
+}
+
+/// Print the key once, for a person to paste. Raw on purpose: every other line kenari
+/// prints has key-shaped text masked, and this is the one place a key is meant to be read.
+pub fn show_paste_key(
+    out: &mut dyn Write,
+    target: &str,
+    into: &str,
+    key: &ApiKey,
+) -> std::io::Result<()> {
+    writeln!(out)?;
+    writeln!(out, "Paste this key for {target} into: {into}")?;
+    writeln!(out)?;
+    writeln!(out, "    {}", key.expose())?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "kenari does not write it into any file of {target}, and does not print it again. It is a separate key: `kenari remove` revokes it."
+    )?;
+    Ok(())
+}
+
+/// A report as lines: what changed, what to do by hand, what kenari warns about. With
+/// `diff`, the unified diff of each file.
+pub fn print_report(ctx: &Ctx, report: &Report, diff: bool) {
+    for change in &report.changes {
+        let verb = match change.action {
+            Action::Created => "created",
+            Action::Updated => "edited",
+            Action::Unchanged => "already up to date:",
+            Action::Removed => "removed",
+            Action::Ran => "ran",
+            Action::Undone => "undid",
+            Action::Opened => "opened",
+            Action::Printed => "link:",
+        };
+        say!("  {verb} {}", change.target);
+        if diff {
+            for line in change.detail.iter().flat_map(|d| d.lines()) {
+                say!("      {line}");
+            }
+        }
+    }
+    for step in &report.steps {
+        say!("  do this yourself: {step}");
+    }
+    for notice in &report.notices {
+        match notice.level {
+            kenari_plan::NoticeLevel::Info => ctx.out.note(&notice.text),
+            kenari_plan::NoticeLevel::Warning => ctx.out.warn(&notice.text),
+        }
+    }
+    for warning in &report.warnings {
+        ctx.out.warn(warning);
+    }
+}
+
+/// `kn-abcd…` for a record, or its label when it has none.
+pub fn describe_child(record: &ChildRecord) -> String {
+    format!("{} ({})", short_prefix(&record.prefix), record.label)
+}
+
+/// Whether the login key kept on this machine is the one `record` was minted under.
+pub fn child_matches_login(record: &ChildRecord, login: &ApiKey) -> bool {
+    !record.orphaned && record.parent == fingerprint(login)
+}
+
+/// The key kind a record is stored as in a harness record.
+pub fn kind_name(kind: KeyKind) -> &'static str {
+    match kind {
+        KeyKind::Child => "its own per-tool key",
+        KeyKind::Login => "your login key",
+    }
+}
+
+/// The path of a plain-text copy for people.
+pub fn display_paths(paths: impl IntoIterator<Item = std::path::PathBuf>) -> Vec<String> {
+    paths.into_iter().map(|p| p.display().to_string()).collect()
+}

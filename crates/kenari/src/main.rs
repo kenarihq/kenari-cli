@@ -46,6 +46,15 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
 
     let ctx = Ctx::load(out)?;
     migrate::run(&ctx);
+    // A revoke an earlier `remove` could not make is tried again by every command that can
+    // reach the gateway (docs/m4-spec.md D1). Not by `logout`, which settles them itself,
+    // and not by `env`, which is eval'ed by shells and must stay instant.
+    if !matches!(
+        cli.command,
+        Some(Command::Logout) | Some(Command::Env { .. }) | Some(Command::Login(_))
+    ) {
+        cmd::persist::retry_pending_revokes(&ctx);
+    }
 
     match cli.command {
         None => cmd::status::bare(&ctx),
@@ -58,7 +67,12 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
             preset,
             refresh,
         }) => cmd::models::models(&ctx, json, preset, refresh),
-        Some(Command::Env { shell }) => cmd::env::env(&ctx, shell),
+        Some(Command::Env { shell, harness }) => cmd::env::env(&ctx, shell, harness.as_deref()),
+        Some(Command::Setup(args)) => cmd::setup::setup(&ctx, &args),
+        Some(Command::Sync(args)) => cmd::sync::sync(&ctx, &args),
+        Some(Command::Remove(args)) => cmd::remove::remove(&ctx, &args),
+        Some(Command::Doctor(args)) => cmd::doctor::doctor(&ctx, &args),
+        Some(Command::Shim(command)) => cmd::shim::shim(&ctx, &command),
         Some(Command::Harnesses { json }) => cmd::harnesses::harnesses(&ctx, json),
         Some(Command::Run(args)) => cmd::run::run(&ctx, &args),
         Some(Command::Configure(args)) => cmd::configure::configure(&ctx, &args),
