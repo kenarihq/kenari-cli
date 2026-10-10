@@ -127,6 +127,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/aaif-goose/goose",
     provider_docs: "https://goose-docs.ai/docs/getting-started/providers/",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// The provider ids, which are also the file names under `custom_providers/`.

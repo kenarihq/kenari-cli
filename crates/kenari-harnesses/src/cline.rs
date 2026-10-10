@@ -66,6 +66,7 @@ static META: Meta = Meta {
     homepage: "https://cline.bot",
     provider_docs: "https://github.com/cline/cline/blob/main/docs/cli/cli-reference.mdx",
     alternative: None,
+    unsupported_reason: None,
 };
 
 const SETTINGS: TempId = TempId("cline-providers");

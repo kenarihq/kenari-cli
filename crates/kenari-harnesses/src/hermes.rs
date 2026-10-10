@@ -89,6 +89,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/NousResearch/hermes-agent",
     provider_docs: "https://hermes-agent.nousresearch.com/docs/integrations/providers",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// R61. Hermes 2026.9.24 (`hermes_cli/_parser.py`, `main.py`; argparse, abbreviations on):

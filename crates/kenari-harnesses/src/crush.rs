@@ -104,6 +104,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/charmbracelet/crush",
     provider_docs: "https://github.com/charmbracelet/crush/blob/main/docs/config/README.md",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// Provider ids as they appear in `crush models` and the model picker.

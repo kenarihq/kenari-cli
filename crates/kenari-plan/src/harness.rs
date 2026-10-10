@@ -93,8 +93,14 @@ pub struct Meta {
     pub homepage: &'static str,
     /// The upstream page that documents custom providers, for `doctor` and the guide.
     pub provider_docs: &'static str,
-    /// For `Dead` and `Unsupported`: what to use instead.
+    /// For `Dead`, `Archived` and `Unsupported`: what to use instead, as a noun phrase that
+    /// reads after "use" (`kenari harnesses` prints "use <alternative> instead").
     pub alternative: Option<&'static str>,
+    /// For `Tier::Unsupported` only: why kenari cannot route this tool, in one clause that
+    /// reads after "cannot be used with kenari:". `Some` exactly for the unsupported entries
+    /// (a registry test holds it), which have no strategy and are never launched, installed
+    /// or given a key (docs/m5-spec.md D1).
+    pub unsupported_reason: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

@@ -92,6 +92,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/openai/codex",
     provider_docs: "https://kenari.id/en/docs/codex",
     alternative: None,
+    unsupported_reason: None,
 };
 
 pub const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";

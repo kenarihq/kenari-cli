@@ -41,6 +41,7 @@ static META: Meta = Meta {
     homepage: "https://opencode.ai",
     provider_docs: "https://opencode.ai/docs/providers/#custom-provider",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// R61. OpenCode 1.18.35 (`packages/opencode/src/cli/cmd/run.ts`, yargs): `--attach <url>`

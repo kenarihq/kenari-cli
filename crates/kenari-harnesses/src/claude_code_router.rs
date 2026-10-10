@@ -84,6 +84,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/musistudio/claude-code-router",
     provider_docs: "https://github.com/musistudio/claude-code-router/blob/main/docs/src/content/docs/en/configuration/provider-deeplink.md",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// CCR's database: `~/.claude-code-router/config.sqlite`, `%APPDATA%\claude-code-router\` on

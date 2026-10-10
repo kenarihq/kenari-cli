@@ -54,6 +54,7 @@ static META: Meta = Meta {
     homepage: "https://factory.ai",
     provider_docs: "https://docs.factory.com/cli/configuration/byok",
     alternative: None,
+    unsupported_reason: None,
 };
 
 const SETTINGS: TempId = TempId("droid-settings");

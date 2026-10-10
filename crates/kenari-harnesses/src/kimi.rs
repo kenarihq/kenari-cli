@@ -78,6 +78,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/MoonshotAI/kimi-code",
     provider_docs: "https://moonshotai.github.io/kimi-code/en/configuration/providers.html",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// R61. Kimi Code 2.1.1 (`apps/kimi-code/src/cli/commands.ts`, commander): no option of the

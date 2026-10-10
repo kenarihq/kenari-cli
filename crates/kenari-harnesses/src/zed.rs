@@ -97,6 +97,7 @@ static META: Meta = Meta {
     homepage: "https://zed.dev/",
     provider_docs: "https://zed.dev/docs/ai/use-api-access",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// The settings file, as Zed resolves it.

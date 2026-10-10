@@ -81,6 +81,7 @@ static META: Meta = Meta {
     homepage: "https://aider.chat",
     provider_docs: "https://aider.chat/docs/llms/openai-compat.html",
     alternative: None,
+    unsupported_reason: None,
 };
 
 const METADATA: TempId = TempId("aider-metadata");

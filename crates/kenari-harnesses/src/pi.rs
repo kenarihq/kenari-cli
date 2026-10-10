@@ -81,6 +81,7 @@ static META: Meta = Meta {
     provider_docs:
         "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// R61. Pi 1.0.4 (`pi --help`): `--provider` picks the provider `--model` is looked up in
