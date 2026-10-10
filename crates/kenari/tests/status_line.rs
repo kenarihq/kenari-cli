@@ -81,8 +81,10 @@ fn age_cache(home: &Home, secs: i64) {
     let path = home.path().join("cache").join("status-line.json");
     let mut file: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let at = file["fetched_at"].as_i64().unwrap();
-    file["fetched_at"] = (at - secs).into();
+    for field in ["fetched_at", "last_attempt"] {
+        let at = file[field].as_i64().unwrap();
+        file[field] = (at - secs).into();
+    }
     std::fs::write(&path, file.to_string()).unwrap();
 }
 
@@ -165,6 +167,26 @@ fn a_gateway_that_is_down_or_a_bad_base_url_is_an_empty_line_with_exit_0() {
 }
 
 #[test]
+fn a_gateway_that_goes_down_leaves_the_last_reading_for_a_day_and_then_an_empty_line() {
+    let (gateway, home) = with_windows();
+    let reading = line(&home, "en");
+    assert_eq!(reading, "quota wk 81% · mo 40% · balance Rp 50,000\n");
+    drop(gateway);
+
+    // Two minutes old: the first call shows it, the second is the refresh that fails and
+    // shows it too, and the ones after it keep showing it.
+    age_cache(&home, 120);
+    for _ in 0..4 {
+        assert_eq!(line(&home, "en"), reading);
+    }
+
+    // More than a day old, it is no reading.
+    age_cache(&home, 24 * 60 * 60);
+    assert_eq!(line(&home, "en"), "\n");
+    assert_eq!(line(&home, "en"), "\n");
+}
+
+#[test]
 fn a_rejected_key_is_an_empty_line_too() {
     let gateway = fake_gateway();
     let home = Home::with_gateway(&gateway.url());
@@ -202,31 +224,68 @@ mod launch {
             .success()
     }
 
+    fn warnings(out: &assert_cmd::assert::Assert) -> Vec<String> {
+        stderr(out)
+            .lines()
+            .filter(|l| l.starts_with("Warning: ") || l.starts_with("Peringatan: "))
+            .map(str::to_string)
+            .collect()
+    }
+
+    const EN: &str = "Warning: weekly quota 81% used, resets 14 Oct 09:00 WIB.";
+    const ID: &str = "Peringatan: kuota mingguan 81% terpakai, berputar 14 Okt 09:00 WIB.";
+
     #[test]
-    fn a_launch_over_the_threshold_warns_once_on_stderr_before_the_harness_starts() {
+    fn a_launch_warns_from_a_fresh_or_a_stale_cache_and_asks_the_gateway_for_nothing() {
+        let (gateway, home) = with_windows();
+        line(&home, "en");
+        let taken = gateway.requests().len();
+
+        let out = launch(&home, "en", &[]);
+        assert_eq!(warnings(&out), [EN]);
+        assert_eq!(stdout(&out), "");
+        // Indonesian from the same numbers.
+        assert_eq!(warnings(&launch(&home, "id", &[])), [ID]);
+
+        // Two minutes old and marked for a refresh: still shown, still no request.
+        age_cache(&home, 120);
+        assert_eq!(warnings(&launch(&home, "en", &[])), [EN]);
+        assert_eq!(
+            gateway
+                .requests()
+                .iter()
+                .filter(|r| r.path != "/v1/models")
+                .count(),
+            taken
+        );
+        assert_eq!(
+            gateway
+                .requests()
+                .iter()
+                .filter(|r| r.path.starts_with("/v1/account/"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_launch_with_no_cache_makes_no_account_request_and_prints_nothing() {
         let (gateway, home) = with_windows();
         let out = launch(&home, "en", &[]);
-        assert_eq!(
-            stderr(&out)
-                .lines()
-                .filter(|l| l.starts_with("Warning: weekly quota"))
-                .collect::<Vec<_>>(),
-            ["Warning: weekly quota 81% used, resets 14 Oct 09:00 WIB."]
+        assert_eq!(warnings(&out), Vec::<String>::new());
+        assert_eq!(account_requests(&gateway), 0);
+        assert!(
+            !home.path().join("cache").join("status-line.json").exists(),
+            "a launch writes no cache"
         );
-        assert_eq!(stdout(&out), "");
+    }
 
-        // The second launch reads the cache the first one wrote, and speaks Indonesian.
-        let before = gateway
-            .requests()
-            .iter()
-            .filter(|r| r.path.starts_with("/v1/account/"))
-            .count();
-        let out = launch(&home, "id", &[]);
-        contains(
-            &stderr(&out),
-            "Peringatan: kuota mingguan 81% terpakai, berputar 14 Okt 09:00 WIB.",
-        );
-        assert_eq!(account_requests(&gateway), before);
+    #[test]
+    fn a_launch_does_not_warn_from_a_reading_over_a_day_old() {
+        let (_gateway, home) = with_windows();
+        line(&home, "en");
+        age_cache(&home, 24 * 60 * 60);
+        assert_eq!(warnings(&launch(&home, "en", &[])), Vec::<String>::new());
     }
 
     #[test]
@@ -235,13 +294,14 @@ mod launch {
         let mut ninety = quota_with_windows();
         ninety["alert_pct"] = 90.into();
         gateway.set_quota(ninety);
-        let out = launch(&home, "en", &[]);
-        lacks(&stderr(&out), "quota");
+        line(&home, "en");
+        assert_eq!(warnings(&launch(&home, "en", &[])), Vec::<String>::new());
     }
 
     #[test]
     fn a_launch_that_never_reaches_kenari_prints_no_warning() {
         let (_gateway, home) = with_windows();
+        line(&home, "en");
         // Every Claude Code slot on the native provider: nothing is spent on Kenari.
         let mut args = vec!["configure".to_string(), "claude".into(), "--yes".into()];
         for slot in ["main", "opus", "sonnet", "haiku", "fable", "subagents"] {
@@ -257,27 +317,18 @@ mod launch {
             .env("KENARI_LANG", "en")
             .assert()
             .success();
-        lacks(&stderr(&out), "quota");
-        assert!(
-            !home.path().join("cache").join("status-line.json").exists(),
-            "a native-only launch must not even ask for the quota"
-        );
+        assert_eq!(warnings_of(&stderr(&out)), Vec::<String>::new());
+    }
+
+    fn warnings_of(text: &str) -> Vec<&str> {
+        text.lines().filter(|l| l.contains("quota")).collect()
     }
 
     #[test]
     fn a_preview_prints_no_warning() {
         let (_gateway, home) = with_windows();
+        line(&home, "en");
         let out = launch(&home, "en", &["--dry-run"]);
-        lacks(&stderr(&out), "quota");
-    }
-
-    #[test]
-    fn a_failed_fetch_prints_no_warning_and_the_launch_goes_on() {
-        let (gateway, home) = with_windows();
-        // The catalog must be cached before the gateway goes away.
-        home.kenari(&["models"]).assert().success();
-        drop(gateway);
-        let out = launch(&home, "en", &[]);
-        lacks(&stderr(&out), "Warning: weekly");
+        assert_eq!(warnings(&out), Vec::<String>::new());
     }
 }

@@ -139,7 +139,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `status.probe.timed_out` | `timed out after {secs} s` | `melewati batas waktu setelah {secs} dtk` |
 | `status.line.quota` | `quota {windows}` | `kuota {windows}` |
 | `status.line.balance` | `balance {amount}` | `saldo {amount}` |
-| `status.window.short.five_hour` | `5h` | `5j` |
+| `status.window.short.five_hour` | `5h` | `5 jam` |
 | `status.window.short.week` | `wk` | `mgg` |
 | `status.window.short.month` | `mo` | `bln` |
 | `status.window.long.five_hour` | `5-hour` | `5 jam` |

@@ -1,8 +1,8 @@
 //! `kenari status --line`, and the quota warning before a launch.
 //!
-//! Both read the account's balance and quota through one cache, `<cache>/status-line.json`,
-//! so a prompt that redraws every second and a launch a moment later cost one pair of
-//! requests, not two. The line is for a shell prompt or the Claude Code `statusLine`
+//! Both read the account's balance and quota through one cache, `<cache>/status-line.json`.
+//! Only the line fetches; the launch warning reads what the line last cached and never waits
+//! on the network. The line is for a shell prompt or the Claude Code `statusLine`
 //! command: it must never fail and never hold the prompt up, so every failure here is an
 //! empty line, and the only network call is bounded by [`FETCH_LIMIT`].
 
@@ -32,7 +32,11 @@ const TTL_SECS: i64 = 60;
 /// number, and a gateway that is down must cost one bounded wait, not ten seconds.
 const FETCH_LIMIT: Duration = Duration::from_secs(3);
 
-const CACHE_VERSION: u32 = 1;
+/// How old a reading can be and still be shown when the gateway cannot be asked. Past a day
+/// the numbers say more about yesterday than about now, so an empty line is the honest answer.
+const MAX_STALE_SECS: i64 = 24 * 60 * 60;
+
+const CACHE_VERSION: u32 = 2;
 
 /// Quota resets are shown in Jakarta time, the zone the plans are sold in.
 const WIB_HOURS: i8 = 7;
@@ -58,11 +62,15 @@ struct CacheFile {
     gateway: String,
     /// The fingerprint of the key, never the key.
     key: String,
-    /// Epoch seconds.
+    /// When the reading was taken, epoch seconds. 0 when there is no reading.
     fetched_at: i64,
+    /// When a fetch was last tried and failed. A gateway that is down is not asked again
+    /// for a minute, with or without a reading to show meanwhile.
+    last_attempt: i64,
     /// Set by the call that served this reading after it went stale. The next call fetches.
     refresh_due: bool,
-    snapshot: Snapshot,
+    /// `None` after a failed first fetch: the file then only records the attempt.
+    snapshot: Option<Snapshot>,
 }
 
 impl CacheFile {
@@ -72,9 +80,18 @@ impl CacheFile {
             gateway: who.gateway.clone(),
             key: who.key.clone(),
             fetched_at,
+            last_attempt: fetched_at,
             refresh_due,
-            snapshot,
+            snapshot: Some(snapshot),
         }
+    }
+
+    /// The reading, when it is under [`MAX_STALE_SECS`] old. A reading dated in the future (a
+    /// clock that was set back) counts as old enough to show, and as stale.
+    fn usable(&self, now: i64) -> Option<&Snapshot> {
+        self.snapshot
+            .as_ref()
+            .filter(|_| now - self.fetched_at < MAX_STALE_SECS)
     }
 }
 
@@ -98,12 +115,15 @@ fn write_cache(path: &Path, file: &CacheFile) {
 
 /// The reading to show, from the cache or from `fetch`.
 ///
-/// - Fresh (under a minute old): the cache, no request.
+/// A reading older than [`MAX_STALE_SECS`] is no reading at all.
+///
+/// - Fresh (taken, or a fetch tried, under a minute ago): the cache, no request.
 /// - Stale: the cache at once, and no request. The call that serves a stale reading marks it
 ///   `refresh_due`, because a status bar must not wait on the network for its own number.
-/// - Stale and marked, missing or corrupt: one `fetch`. A failure is `None` (an empty line),
-///   and a marked cache is unmarked, so a gateway that is down costs one bounded wait every
-///   second call and not every call.
+/// - Stale and marked, missing, corrupt or too old: one `fetch`. When it fails the attempt is
+///   recorded and the reading under a day old, if there is one, is shown. The gateway is not
+///   asked again for a minute, so one that is down costs one bounded wait a minute and not
+///   one per prompt.
 pub fn resolve(
     path: &Path,
     who: &Identity,
@@ -112,15 +132,15 @@ pub fn resolve(
 ) -> Option<Snapshot> {
     let cached = read_cache(path, who);
     if let Some(file) = &cached {
-        let age = now - file.fetched_at;
-        // A reading from the future (a clock that was set back) is stale, not fresh forever.
-        if (0..TTL_SECS).contains(&age) {
-            return Some(file.snapshot.clone());
+        let since_check = now - file.fetched_at.max(file.last_attempt);
+        if (0..TTL_SECS).contains(&since_check) {
+            return file.usable(now).cloned();
         }
-        if !file.refresh_due {
-            let marked = CacheFile::new(who, file.fetched_at, true, file.snapshot.clone());
+        if let (false, Some(shown)) = (file.refresh_due, file.usable(now)) {
+            let mut marked = CacheFile::new(who, file.fetched_at, true, shown.clone());
+            marked.last_attempt = file.last_attempt;
             write_cache(path, &marked);
-            return Some(file.snapshot.clone());
+            return Some(shown.clone());
         }
     }
     match fetch() {
@@ -129,15 +149,26 @@ pub fn resolve(
             Some(snapshot)
         }
         Err(_) => {
-            if let Some(file) = cached {
-                write_cache(
-                    path,
-                    &CacheFile::new(who, file.fetched_at, false, file.snapshot),
-                );
-            }
-            None
+            let shown = cached.as_ref().and_then(|file| file.usable(now)).cloned();
+            let failed = CacheFile {
+                version: CACHE_VERSION,
+                gateway: who.gateway.clone(),
+                key: who.key.clone(),
+                fetched_at: cached.as_ref().map_or(0, |file| file.fetched_at),
+                last_attempt: now,
+                refresh_due: false,
+                snapshot: cached.and_then(|file| file.snapshot),
+            };
+            write_cache(path, &failed);
+            shown
         }
     }
+}
+
+/// The reading in the cache, with no request and no write: for a launch, which must not
+/// wait on the network (M4-30). `None` when there is none under [`MAX_STALE_SECS`] old.
+pub fn peek(path: &Path, who: &Identity, now: i64) -> Option<Snapshot> {
+    read_cache(path, who)?.usable(now).cloned()
 }
 
 /// Balance and quota, fetched together inside [`FETCH_LIMIT`].
@@ -168,13 +199,19 @@ fn fetch_snapshot(ctx: &Ctx, key: &ApiKey) -> Result<Snapshot> {
 
 /// The reading for `key` through the cache.
 fn load(ctx: &Ctx, key: &ApiKey) -> Option<Snapshot> {
-    let who = Identity {
+    resolve(
+        &ctx.paths.status_line_cache(),
+        &identity(ctx, key),
+        now(),
+        &|| fetch_snapshot(ctx, key),
+    )
+}
+
+fn identity(ctx: &Ctx, key: &ApiKey) -> Identity {
+    Identity {
         gateway: ctx.gateway.origin(),
         key: childkeys::fingerprint(key),
-    };
-    resolve(&ctx.paths.status_line_cache(), &who, now(), &|| {
-        fetch_snapshot(ctx, key)
-    })
+    }
 }
 
 /// The line `kenari status --line` prints, or `None` for an empty one: no key, an
@@ -184,10 +221,14 @@ pub fn line(ctx: &Ctx) -> Option<String> {
     load(ctx, &key).map(|snapshot| format_line(&snapshot))
 }
 
-/// Print the quota warning, when there is one, before a harness starts. Nothing is printed
-/// when the reading cannot be had: a launch is not held back by it.
+/// Print the quota warning, when there is one, before a harness starts. It reads the cache
+/// and nothing else: a launch never waits on the network (M4-30), so it warns from the last
+/// reading that `status --line` or a status bar took, if that is under a day old, and says
+/// nothing when there is none.
 pub fn warn_before_launch(ctx: &Ctx, key: &ApiKey) {
-    if let Some(text) = load(ctx, key).and_then(|snapshot| warning(&snapshot)) {
+    let who = identity(ctx, key);
+    let snapshot = peek(&ctx.paths.status_line_cache(), &who, now());
+    if let Some(text) = snapshot.and_then(|snapshot| warning(&snapshot)) {
         sayerr!("{text}");
     }
 }
@@ -391,6 +432,10 @@ mod tests {
             line_in(Lang::En, &s),
             "quota 5h 5% · wk 99% · mo 29% · balance Rp 12,400"
         );
+        assert_eq!(
+            line_in(Lang::Id, &s),
+            "kuota 5 jam 5% · mgg 99% · bln 29% · saldo Rp 12.400"
+        );
     }
 
     #[test]
@@ -531,27 +576,98 @@ mod tests {
         assert!(read_cache(&path, &who()).unwrap().refresh_due);
     }
 
+    /// A fetch that fails and counts its calls.
+    fn down(calls: &Cell<u32>) -> impl Fn() -> Result<Snapshot> + '_ {
+        move || {
+            calls.set(calls.get() + 1);
+            Err(Error::msg("cannot reach the gateway"))
+        }
+    }
+
+    const DAY: i64 = 24 * 60 * 60;
+
     #[test]
-    fn a_failed_fetch_is_an_empty_line_and_is_not_retried_on_every_call() {
+    fn a_failed_refresh_shows_the_stale_reading_and_waits_a_minute_to_try_again() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("status-line.json");
         let calls = Cell::new(0);
-        let down = || {
-            calls.set(calls.get() + 1);
-            Err(Error::msg("cannot reach the gateway"))
-        };
-        // Nothing cached: empty, and nothing written.
-        assert_eq!(resolve(&path, &who(), NOW, &down), None);
-        assert!(!path.exists());
+        let fetch = down(&calls);
+        // Two minutes old and already marked: this call is the refresh, and it fails.
+        put_cache(&path, &old(), 120, true);
+        assert_eq!(resolve(&path, &who(), NOW, &fetch), Some(old()));
+        assert_eq!(calls.get(), 1);
+        // The calls right after it show the same reading and do not wait again.
+        for later in [NOW + 1, NOW + 30, NOW + 59] {
+            assert_eq!(resolve(&path, &who(), later, &fetch), Some(old()));
+        }
+        assert_eq!(calls.get(), 1);
+        // A minute on it is stale again: shown once, then the next call tries.
+        assert_eq!(resolve(&path, &who(), NOW + 60, &fetch), Some(old()));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(resolve(&path, &who(), NOW + 61, &fetch), Some(old()));
+        assert_eq!(calls.get(), 2);
+        assert_eq!(resolve(&path, &who(), NOW + 62, &fetch), Some(old()));
+        assert_eq!(calls.get(), 2);
+    }
 
-        // A stale reading is shown once, the refresh fails, and then it is shown again
-        // before the next refresh is tried.
-        put_cache(&path, &old(), 120, false);
-        assert_eq!(resolve(&path, &who(), NOW, &down), Some(old()));
-        assert_eq!(resolve(&path, &who(), NOW + 1, &down), None);
+    #[test]
+    fn a_failed_fetch_with_no_reading_under_a_day_is_an_empty_line_and_is_not_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status-line.json");
+        let calls = Cell::new(0);
+        let fetch = down(&calls);
+        // Nothing cached.
+        assert_eq!(resolve(&path, &who(), NOW, &fetch), None);
+        assert_eq!(resolve(&path, &who(), NOW + 1, &fetch), None);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(resolve(&path, &who(), NOW + 60, &fetch), None);
         assert_eq!(calls.get(), 2);
-        assert_eq!(resolve(&path, &who(), NOW + 2, &down), Some(old()));
-        assert_eq!(calls.get(), 2);
+
+        // A reading a day old is no reading, in the stale path and in the refresh.
+        for due in [false, true] {
+            std::fs::remove_file(&path).unwrap();
+            calls.set(0);
+            put_cache(&path, &old(), DAY, due);
+            assert_eq!(resolve(&path, &who(), NOW, &fetch), None, "due={due}");
+            assert_eq!(resolve(&path, &who(), NOW + 1, &fetch), None, "due={due}");
+            assert_eq!(calls.get(), 1, "due={due}");
+        }
+    }
+
+    #[test]
+    fn a_reading_just_under_a_day_old_is_still_shown_when_the_gateway_is_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status-line.json");
+        let calls = Cell::new(0);
+        put_cache(&path, &old(), DAY - 1, true);
+        assert_eq!(resolve(&path, &who(), NOW, &down(&calls)), Some(old()));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_launch_reads_the_cache_and_never_fetches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status-line.json");
+        // No cache.
+        assert_eq!(peek(&path, &who(), NOW), None);
+        assert!(!path.exists(), "peeking writes nothing");
+        // Fresh, stale and marked for refresh, all shown as they are.
+        for (age, due) in [(5, false), (300, false), (300, true), (DAY - 1, true)] {
+            put_cache(&path, &old(), age, due);
+            assert_eq!(peek(&path, &who(), NOW), Some(old()), "age={age}");
+        }
+        // A day old, another key, and an attempt that found nothing: nothing.
+        put_cache(&path, &old(), DAY, false);
+        assert_eq!(peek(&path, &who(), NOW), None);
+        put_cache(&path, &old(), 5, false);
+        let other = Identity {
+            key: "000000000000".to_string(),
+            ..who()
+        };
+        assert_eq!(peek(&path, &other, NOW), None);
+        std::fs::remove_file(&path).unwrap();
+        resolve(&path, &who(), NOW, &down(&Cell::new(0)));
+        assert_eq!(peek(&path, &who(), NOW), None);
     }
 
     #[cfg(unix)]
