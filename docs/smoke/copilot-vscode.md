@@ -157,3 +157,15 @@ ok: removed GitHub Copilot in VS Code
 ## M4-45: Copilot means the extension is installed (`m4/fix2`, 2026-10-10)
 
 A `chatLanguageModels.json` and a `User/globalStorage/github.copilot-chat/` directory outlive an uninstalled Copilot Chat (and an uninstalled editor keeps its user data), so a copy of the key written on their strength serves no app the person uses. Detection now needs `extensions.json` of the build to list `github.copilot-chat`, or the application to ship it (the 1.141 tarball's `resources/app/extensions/copilot/package.json`). The canary fixtures got an `extensions.json` (`.vscode/extensions/` and, for `existing-both`, `.vscode-insiders/extensions/`), and `m4b-copilot.sh`'s skipped-build step now removes the Insiders `extensions.json` entry while leaving its `globalStorage` and `chatLanguageModels.json`. The regression test is `copilot::tests::leftovers_of_an_uninstalled_copilot_chat_are_not_an_install_and_get_no_key_copy`.
+
+`m4b-copilot.sh` after the change (stand-in `code`, no real VS Code; the existing-both canary, Insiders' `extensions.json` entry removed while its `globalStorage` and `chatLanguageModels.json` stay):
+
+```
+## M4-45: a build whose Copilot Chat was uninstalled is skipped (Insiders keeps its globalStorage and chatLanguageModels.json, loses its extensions.json entry)
+    1. Edit .../.config/Code/User/chatLanguageModels.json
+    note: Code - Insiders has no GitHub Copilot Chat, so nothing was written there. To use Kenari there, install the extension and run kenari setup copilot-vscode again
+files that hold a key:
+.config/Code/User/chatLanguageModels.json
+no chatLanguageModels.json was made for Insiders
+ok: removed GitHub Copilot in VS Code
+```
