@@ -44,3 +44,20 @@ Lenses on `m4/integrate` (ad2a4ff): Fable (`.review4/fable.md`, F1 to F9), Opus 
 | M4-33 | **Volatile pointers are leaves** (F5): a registry test requires every volatile pointer to address a scalar in the value kenari writes. |
 | M4-34 | **Messages** (F7, F8): after sync re-mints an `Env`-placed child it prints the re-export command; the logout warning lists login-key copies separately as still-valid whole-account keys. |
 | M4-35 | **Docs and hardening** (F6, F9, P12, P13). `docs/m4-spec.md` D3 and D4 match the code; DESIGN §8 matches the child-key design; the Junie smoke note is updated; a registry test: a launch-capable harness never offers an `Env` placement. The fake login key in the smoke drivers stays (it is the fake gateway's) with a comment saying so. |
+
+## Verification round (Astra on m4/fix-merged)
+
+Reports: `/root/wt/m4v2/.rv/astra-v-plat.md` (findings 1 to 6 and notes), `/root/wt/m4v2/.rv/astra-v-targ.md` (findings 1 to 4).
+
+| # | Decision (source) |
+|---|---|
+| M4-36 | **A held key stays tracked until it is deleted** (plat 1). Releasing a held key that fails (in `remove` or in a rollback) records it as `held_pending_release`, retried like a pending forget and listed by `doctor`; nothing discards the error. |
+| M4-37 | **Every child-lifecycle change is identity-safe and serialised per target** (plat 2 and the notes on remove and logout). Pending-forget retries, `remove`, `logout` and `sync` take the target lock, re-read the record under it, and act only on the child id they meant to act on: a record whose child id changed is left alone. Test: a forget retry interleaved with a setup that installs a new child keeps the new child recorded. |
+| M4-38 | **Retiring login keys are kept per parent** (plat 3). Each retiring key is stored under its fingerprint, each pending revoke records its parent's fingerprint, and a retiring key is deleted when its own last revoke succeeds. Test: two offline logouts of different parents, then both sets of revokes complete. |
+| M4-39 | **A newer manifest stops cleanup before any side effect** (plat 4). The version check runs before any retry, revoke or delete; with a newer manifest no command mutates credentials, the server or the manifest. |
+| M4-40 | **An unavailable keychain is not a successful delete** (plat 5) when the record says the secret is in the keychain: the delete fails, the record is marked `forget_pending`, and the retry happens when the keychain is back. |
+| M4-41 | **A restored secret keeps its record consistent** (plat 6): restoration after a failed recording writes the old key back to the store its record names (or updates the record), and a restoration failure is reported, never discarded. |
+| M4-42 | **A volatile pointer must exist and be a scalar kenari writes** (plat note on M4-33); an absent pointer is refused like an object. |
+| M4-43 | **Kilo looks at every global config file it merges** (targ 1, 3). Detection reads every file in Kilo's global config directory that Kilo loads; one that sets `provider.kenari.options.apiKey`, a string or an explicit `null`, other than the file kenari writes, refuses the setup naming that file (kenari does not edit a second file of the person's); an explicit `null` in the written file is replaced like a string. Project-level config is the person's repository and out of scope for a persistent target, which is not a kenari launch; the module doc says so. |
+| M4-44 | **Approved deviation:** Kilo refuses the paste placement when the person's own `options.apiKey` would beat a pasted key (targ 4); the plan says how to go on. M4-15's "both placements" is amended to this. |
+| M4-45 | **Copilot means the extension is installed** (targ 2): an `extensions.json` entry or a bundled Copilot package in the build; leftover `globalStorage` or `chatLanguageModels.json` alone does not count. |
