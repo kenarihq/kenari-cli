@@ -934,3 +934,56 @@ fn r99_a_placeholder_the_plan_made_is_still_a_bug() {
     );
     assert!(err.contains("bug in kenari"), "{err}");
 }
+
+#[test]
+fn the_notes_of_a_launch_use_the_callers_words() {
+    let _guard = serial();
+    let mut sb = Sandbox::new();
+    sb.env
+        .insert("LEAKY".into(), format!("Bearer {KEY}").into());
+    let out = sb.path("out");
+    let mut plan = dump(&out, &["KEEP"]);
+    plan.notices.push(kenari_plan::Notice {
+        level: NoticeLevel::Info,
+        text: "from the module".into(),
+    });
+    plan.notices.push(kenari_plan::Notice {
+        level: NoticeLevel::Warning,
+        text: "also from the module".into(),
+    });
+    let words = LaunchWords {
+        note: "catatan".into(),
+        warning: "peringatan".into(),
+        dropped_env: "catatan: {name} tidak diteruskan ke {who}".into(),
+        trace_at: "catatan: trace sesi ini: {path}".into(),
+    };
+    let router = RouterInputs {
+        harness: "opencode",
+        words: Some(&words),
+        ..RouterInputs::default()
+    };
+    let (result, diag) = sb.run_routed(plan.clone(), Some(KEY), router);
+    assert_eq!(result.unwrap(), 0, "{diag}");
+    assert!(
+        diag.contains("catatan: LEAKY tidak diteruskan ke opencode\n"),
+        "{diag}"
+    );
+    assert!(diag.contains("catatan: from the module\n"), "{diag}");
+    assert!(
+        diag.contains("peringatan: also from the module\n"),
+        "{diag}"
+    );
+    assert!(
+        !diag.contains("warning:") && !diag.contains("note:"),
+        "{diag}"
+    );
+    // The same launch with no words says it in English, as it always did.
+    let (result, diag) = sb.run_routed(plan, Some(KEY), inputs("opencode"));
+    assert_eq!(result.unwrap(), 0, "{diag}");
+    assert!(
+        diag.contains("note: not passing LEAKY to opencode:"),
+        "{diag}"
+    );
+    assert!(diag.contains("note: from the module\n"), "{diag}");
+    assert!(diag.contains("warning: also from the module\n"), "{diag}");
+}

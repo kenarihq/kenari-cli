@@ -47,6 +47,8 @@ pub struct RouterInputs<'a> {
     /// through untouched (R99). A kenari placeholder in one is the person's mistake, not a
     /// bug in a plan, and is refused with a message that says so.
     pub user_args: &'a [String],
+    /// The words of the notes a launch prints; English when `None`.
+    pub words: Option<&'a super::LaunchWords>,
 }
 
 impl RouterInputs<'_> {
