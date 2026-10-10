@@ -503,6 +503,7 @@ shim.remove_failed = the shim of {id} was not removed: {why}
 
 # kenari trace
 trace.nothing_given = give a harness to trace (kenari trace <harness>) or --bundle
+trace.bundle_form = `{word}` cannot follow --bundle. To name the bundle's file use: kenari trace --bundle --out <file>. To trace a harness use: kenari trace <harness>
 trace.cannot_name = cannot name the bundle: {why}
 trace.cannot_read = cannot read {path}: {why}. The bundle has no trace
 trace.wrote = wrote {path} (mode 0600)
@@ -662,7 +663,8 @@ help.arg.kenari_run.trace = Log requests locally (redacted) for support
 help.arg.kenari_run.dry_run = Show what would run, without running anything
 help.arg.kenari_run.args = Arguments passed to the harness untouched (after `--`)
 help.cmd.kenari_trace = Run a harness with request logging (redacted) for support, or write a support bundle
-help.arg.kenari_trace.bundle = Write a support bundle instead of running a harness: the newest trace, `kenari doctor --json`, `kenari harnesses --json`, kenari's version and this OS, redacted again, as one private tar.gz. FILE defaults to kenari-support-<UTC time>.tar.gz here. Nothing is uploaded
+help.arg.kenari_trace.bundle = Write a support bundle instead of running a harness: the newest trace, `kenari doctor --json`, `kenari harnesses --json`, kenari's version and this OS, redacted again, as one private tar.gz. Name the file with `--out`. Nothing is uploaded
+help.arg.kenari_trace.out = The file of the bundle. Defaults to kenari-support-<UTC time>.tar.gz here. It is never replaced
 help.arg.kenari_trace.harness = The harness to run, e.g. one listed by `kenari harnesses`
 help.arg.kenari_trace.args = Arguments passed to the harness untouched
 help.cmd.kenari_configure = Choose which models a harness uses: slots for Claude Code, Codex and Grok Build, a default model for the rest

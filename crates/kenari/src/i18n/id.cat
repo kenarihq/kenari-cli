@@ -503,6 +503,7 @@ shim.remove_failed = shim untuk {id} tidak berhasil dihapus: {why}
 
 # kenari trace
 trace.nothing_given = sebutkan harness yang akan di-trace (kenari trace <harness>) atau --bundle
+trace.bundle_form = `{word}` tidak bisa mengikuti --bundle. Untuk menamai file bundle, pakai: kenari trace --bundle --out <file>. Untuk men-trace harness, pakai: kenari trace <harness>
 trace.cannot_name = tidak dapat menentukan nama bundle: {why}
 trace.cannot_read = tidak dapat membaca {path}: {why}. Bundle ini tidak berisi trace
 trace.wrote = menulis {path} (mode 0600)
@@ -662,7 +663,8 @@ help.arg.kenari_run.trace = Catat permintaan secara lokal (disamarkan) untuk sup
 help.arg.kenari_run.dry_run = Tampilkan yang akan dijalankan, tanpa menjalankan apa pun
 help.arg.kenari_run.args = Argumen yang diteruskan ke harness apa adanya (setelah `--`)
 help.cmd.kenari_trace = Jalankan harness dengan pencatatan permintaan (disamarkan) untuk support, atau tulis bundle support
-help.arg.kenari_trace.bundle = Tulis bundle support alih-alih menjalankan harness: trace terbaru, `kenari doctor --json`, `kenari harnesses --json`, versi kenari dan OS ini, disamarkan sekali lagi, sebagai satu tar.gz privat. FILE secara default kenari-support-<waktu UTC>.tar.gz di sini. Tidak ada yang diunggah
+help.arg.kenari_trace.bundle = Tulis bundle support alih-alih menjalankan harness: trace terbaru, `kenari doctor --json`, `kenari harnesses --json`, versi kenari dan OS ini, disamarkan sekali lagi, sebagai satu tar.gz privat. Beri nama file dengan `--out`. Tidak ada yang diunggah
+help.arg.kenari_trace.out = File bundle. Secara default kenari-support-<waktu UTC>.tar.gz di sini. File yang sudah ada tidak pernah diganti
 help.arg.kenari_trace.harness = Harness yang akan dijalankan, misalnya salah satu dari `kenari harnesses`
 help.arg.kenari_trace.args = Argumen yang diteruskan ke harness apa adanya
 help.cmd.kenari_configure = Pilih model yang dipakai sebuah harness: slot untuk Claude Code, Codex, dan Grok Build, satu model default untuk yang lain

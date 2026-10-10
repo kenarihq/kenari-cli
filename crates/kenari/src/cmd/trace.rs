@@ -1,4 +1,5 @@
-//! `kenari trace <harness> [args...]` and `kenari trace --bundle [file]` (docs/m5-spec.md D2).
+//! `kenari trace <harness> [args...]` and `kenari trace --bundle [--out <file>]` (docs/m5-spec.md
+//! D2, M5-9: the file is `--out`, never a word after `--bundle`).
 //!
 //! `trace <harness>` is `kenari run <harness> --trace -- args...`: the router's redacted trace
 //! (no header, no body, no key, no stand-in; R90) goes to `<state>/traces/<utc timestamp>-<h>.jsonl`,
@@ -36,11 +37,14 @@ const STAMP: &[FormatItem<'static>] =
     format_description!("[year]-[month]-[day]T[hour]-[minute]-[second]Z");
 
 pub fn trace(ctx: &Ctx, args: &TraceArgs) -> Result<i32> {
-    match (&args.bundle, &args.harness) {
-        (Some(file), _) => bundle(ctx, file),
-        (None, Some(harness)) => run::traced(ctx, harness, &args.args),
+    match (args.bundle, &args.harness) {
+        // `--bundle pi` would have been a file named `pi`, and a harness id is the likeliest
+        // word to follow it: refuse with the right form (M5-9) before anything is written.
+        (true, Some(word)) => Err(Error::msg(t!("trace.bundle_form", word = word))),
+        (true, None) => bundle(ctx, args.out.as_deref().unwrap_or("")),
+        (false, Some(harness)) => run::traced(ctx, harness, &args.args),
         // clap requires one of the two.
-        (None, None) => Err(Error::msg(t!("trace.nothing_given"))),
+        (false, None) => Err(Error::msg(t!("trace.nothing_given"))),
     }
 }
 

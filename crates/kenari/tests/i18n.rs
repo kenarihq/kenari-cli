@@ -351,7 +351,7 @@ fn a_support_bundle_made_in_indonesian_holds_english_json_and_says_so_in_indones
     let rig = rig_with_setup(Some("id"));
     let bundle = rig.dir.path().join("support.tar.gz");
     let out = rig
-        .kenari(&["trace", "--bundle", bundle.to_str().unwrap()])
+        .kenari(&["trace", "--bundle", "--out", bundle.to_str().unwrap()])
         .assert()
         .success();
     contains(&stdout(&out), "ok: menulis ");
@@ -517,4 +517,13 @@ fn the_two_snapshots_of_one_command_have_the_same_lines_in_the_same_order() {
     };
     assert_eq!(ids(&en), ids(&id));
     let _ = UNCHANGED;
+}
+
+#[test]
+fn a_word_after_bundle_is_refused_in_indonesian_with_the_form() {
+    let rig = rig_with_setup(Some("id"));
+    let out = rig.kenari(&["trace", "--bundle", "pi"]).assert().failure();
+    contains(&stderr(&out), "tidak bisa mengikuti --bundle");
+    contains(&stderr(&out), "kenari trace --bundle --out <file>");
+    assert!(!rig.dir.path().join("pi").exists());
 }

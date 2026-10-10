@@ -290,16 +290,13 @@ pub struct RunArgs {
 pub struct TraceArgs {
     /// Write a support bundle instead of running a harness: the newest trace, `kenari doctor
     /// --json`, `kenari harnesses --json`, kenari's version and this OS, redacted again, as one
-    /// private tar.gz. FILE defaults to kenari-support-<UTC time>.tar.gz here. Nothing is
-    /// uploaded.
-    #[arg(
-        long,
-        value_name = "FILE",
-        num_args = 0..=1,
-        default_missing_value = "",
-        conflicts_with_all = ["harness", "args"]
-    )]
-    pub bundle: Option<String>,
+    /// private tar.gz. Name the file with `--out`. Nothing is uploaded.
+    #[arg(long)]
+    pub bundle: bool,
+    /// The file of the bundle. Defaults to kenari-support-<UTC time>.tar.gz here. It is never
+    /// replaced.
+    #[arg(long, value_name = "FILE", requires = "bundle")]
+    pub out: Option<String>,
     /// The harness to run, e.g. one listed by `kenari harnesses`.
     #[arg(required_unless_present = "bundle")]
     pub harness: Option<String>,

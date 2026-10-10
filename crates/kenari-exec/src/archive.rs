@@ -97,7 +97,7 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             return Err(Error::msg(format!(
-                "{} already exists, and kenari does not replace a file. Choose another name: kenari trace --bundle <file>",
+                "{} already exists, and kenari does not replace a file. Choose another name: kenari trace --bundle --out <file>",
                 path.display()
             )))
         }

@@ -259,7 +259,7 @@ fn trace_needs_a_harness_or_a_bundle_and_not_both() {
     let out = rig.home.kenari(&["trace"]).assert().failure();
     contains(&stderr(&out), "kenari trace");
     rig.home
-        .kenari(&["trace", "--bundle", "out.tar.gz", "pi"])
+        .kenari(&["trace", "--bundle", "--out", "out.tar.gz", "pi"])
         .assert()
         .failure();
     let out = rig.home.kenari(&["trace", "nope"]).assert().failure();
@@ -316,7 +316,7 @@ fn the_bundle_holds_the_newest_trace_doctor_harnesses_and_the_version_at_mode_06
     let bundle = rig.home.path().join("support.tar.gz");
     let assert = rig
         .home
-        .kenari(&["trace", "--bundle", bundle.to_str().unwrap()])
+        .kenari(&["trace", "--bundle", "--out", bundle.to_str().unwrap()])
         .assert()
         .success();
     let said = stdout(&assert);
@@ -393,7 +393,7 @@ fn the_bundle_redacts_again_what_a_trace_file_holds() {
     .unwrap();
     let bundle = rig.home.path().join("b.tar.gz");
     rig.home
-        .kenari(&["trace", "--bundle", bundle.to_str().unwrap()])
+        .kenari(&["trace", "--bundle", "--out", bundle.to_str().unwrap()])
         .assert()
         .success();
     for name in tar_names(&bundle) {
@@ -413,12 +413,66 @@ fn a_bundle_without_any_trace_still_works_and_says_how_to_make_one() {
     let bundle = rig.home.path().join("b.tar.gz");
     let assert = rig
         .home
-        .kenari(&["trace", "--bundle", bundle.to_str().unwrap()])
+        .kenari(&["trace", "--bundle", "--out", bundle.to_str().unwrap()])
         .assert()
         .success();
     assert_eq!(tar_names(&bundle).len(), 3);
     contains(&stdout(&assert), "no trace yet");
     contains(&stdout(&assert), "kenari trace <harness>");
+}
+
+/// M5-9: `--bundle` takes no positional. The file is `--out`, and a harness id after `--bundle`
+/// is refused with the right form instead of becoming a file name.
+#[test]
+fn a_word_after_bundle_is_refused_with_the_form_and_no_file_is_written() {
+    let rig = Rig::new();
+    let out = rig
+        .home
+        .kenari(&["trace", "--bundle", "pi"])
+        .assert()
+        .failure();
+    let said = stderr(&out);
+    contains(&said, "kenari trace --bundle --out <file>");
+    contains(&said, "`pi`");
+    assert!(!rig.home.path().join("pi").exists());
+    let made: Vec<String> = fs::read_dir(rig.home.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tar.gz") || n == "pi")
+        .collect();
+    assert!(made.is_empty(), "{made:?}");
+    // The file name, with or without a second word, gets the same answer.
+    let out = rig
+        .home
+        .kenari(&["trace", "--bundle", "support.tar.gz"])
+        .assert()
+        .failure();
+    contains(&stderr(&out), "kenari trace --bundle --out <file>");
+    assert!(!rig.home.path().join("support.tar.gz").exists());
+}
+
+#[test]
+fn out_names_the_bundle_and_means_nothing_without_bundle() {
+    let rig = Rig::new();
+    let path = rig.home.path().join("named.tar.gz");
+    rig.home
+        .kenari(&["trace", "--bundle", "--out", path.to_str().unwrap()])
+        .assert()
+        .success();
+    assert_eq!(tar_names(&path).len(), 3);
+    // `--out=<file>` and `--out` before `--bundle` are the same thing.
+    let second = rig.home.path().join("second.tar.gz");
+    rig.home
+        .kenari(&["trace", "--out", second.to_str().unwrap(), "--bundle"])
+        .assert()
+        .success();
+    assert!(second.exists());
+    rig.home
+        .kenari(&["trace", "--out", "x.tar.gz", "pi"])
+        .assert()
+        .failure();
+    assert!(!rig.home.path().join("x.tar.gz").exists());
 }
 
 #[test]
@@ -428,7 +482,7 @@ fn the_bundle_never_replaces_a_file_and_defaults_to_a_name_in_the_working_direct
     fs::write(&existing, "precious").unwrap();
     let out = rig
         .home
-        .kenari(&["trace", "--bundle", existing.to_str().unwrap()])
+        .kenari(&["trace", "--bundle", "--out", existing.to_str().unwrap()])
         .assert()
         .failure();
     contains(&stderr(&out), "already exists");
