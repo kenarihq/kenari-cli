@@ -51,7 +51,7 @@ pub(crate) fn model_ids(shared: &SharedCx<'_>, protocol: Protocol) -> Vec<String
 /// `a, b and c`, or a sentence saying the catalog has none.
 pub(crate) fn models_phrase(ids: &[String]) -> String {
     match ids {
-        [] => "a Kenari model id (the catalog lists none right now; `kenari models` shows what Kenari serves)".to_string(),
+        [] => "a Kenari model id (`kenari models` shows what Kenari serves)".to_string(),
         _ => format!(
             "the id of a Kenari model, for example {} (`kenari models` lists them all)",
             crate::common::join_english(ids)

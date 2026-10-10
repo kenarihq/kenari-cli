@@ -498,7 +498,7 @@ impl Words {
                 manual_h: "Langkah manual",
                 manual_lead: "kenari tidak bisa mengubah tool ini untukmu. `kenari setup <tool>` mencetak langkah di bawah dan membuat key khusus untuk tool itu, yang ditampilkan sekali di terminal. `kenari doctor` tidak bisa melihat ke dalam tool ini dan menyatakannya. Teks langkah ditulis dalam bahasa Inggris, sama seperti output CLI.",
                 unsupported_h: "Tidak didukung",
-                unsupported_lead: "kenari tidak bisa bekerja dengan tool ini. `kenari <tool>` dan `kenari setup <tool>` menjelaskan alasannya dalam satu baris, dan tidak ada key yang dibuat untuknya. Alasan ditulis dalam bahasa Inggris, sama seperti output CLI.",
+                unsupported_lead: "kenari tidak bisa bekerja dengan tool ini. `kenari <tool>` dan `kenari setup <tool>` menjelaskan alasannya dalam satu baris, dan tidak ada key yang dibuat untuknya. Alasan dan tool pengganti ditulis dalam bahasa Inggris, sama seperti output CLI.",
                 th_tool: "Tool",
                 th_command: "Perintah",
                 th_formats: "Format API",
@@ -1095,6 +1095,18 @@ mod tests {
         }
     }
 
+    // The pages are written with no catalog at hand, so a step must not say "the catalog
+    // lists none right now": on the site that reads as a fault in Kenari.
+    #[test]
+    fn a_step_never_claims_the_catalog_is_empty() {
+        for lang in [Lang::En, Lang::Id] {
+            let text = render_block(kenari_harnesses::all(), lang);
+            for claim in ["right now", "lists none"] {
+                assert!(!text.contains(claim), "{claim:?} in the {lang:?} block");
+            }
+        }
+    }
+
     // The registry has one row per tool in the group tables, in both languages, and the
     // rows carry the same commands in both: only the words differ.
     #[test]
@@ -1150,7 +1162,20 @@ mod tests {
         refs.extend(kenari_harnesses::all());
         let text = render_block(&refs, Lang::Id);
         let mut checked = 0;
-        for row in rows(&text) {
+        // The "Not supported" table quotes the English reason and alternative of each module,
+        // and its lead sentence says so. Only the tool's own cell is held to Indonesian.
+        let (checked_part, english_part) = text
+            .split_once("### Tidak didukung")
+            .unwrap_or((text.as_str(), ""));
+        let mut to_check: Vec<String> = rows(checked_part).iter().map(|r| r.to_string()).collect();
+        to_check.extend(rows(english_part).iter().map(|r| {
+            r.trim_start_matches('|')
+                .split(" | ")
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        }));
+        for row in &to_check {
             // Drop what is in backticks, then look at what is left.
             let words: String = row
                 .split('`')
