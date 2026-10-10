@@ -45,6 +45,9 @@ pub enum Command {
         /// Machine-readable output.
         #[arg(long)]
         json: bool,
+        /// Print one line of quota and balance for a prompt or status bar. Empty on any error.
+        #[arg(long, conflicts_with_all = ["check", "json"])]
+        line: bool,
     },
     /// List the models Kenari serves, with context, capabilities and prices.
     Models {

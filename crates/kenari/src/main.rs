@@ -47,6 +47,18 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
         return Ok(0);
     }
 
+    // A prompt or status bar runs this on every redraw, so it comes before everything that can
+    // fail or wait: no migration, no pending revoke, and an unreadable home or a bad
+    // KENARI_BASE_URL is an empty line like any other trouble.
+    if let Some(Command::Status { line: true, .. }) = &cli.command {
+        let text = Ctx::load(out)
+            .ok()
+            .and_then(|ctx| cmd::statusline::line(&ctx))
+            .unwrap_or_default();
+        ctx::say!("{text}");
+        return Ok(0);
+    }
+
     let ctx = Ctx::load(out)?;
     migrate::run(&ctx);
     // What an earlier command could not finish (a revoke it could not make, a key it could
@@ -69,7 +81,7 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
         Some(Command::Login(args)) => cmd::account::login(&ctx, &args),
         Some(Command::Logout(args)) => cmd::account::logout(&ctx, &args),
         Some(Command::Whoami { json }) => cmd::account::whoami(&ctx, json),
-        Some(Command::Status { check, json }) => cmd::status::status(&ctx, check, json),
+        Some(Command::Status { check, json, .. }) => cmd::status::status(&ctx, check, json),
         Some(Command::Models {
             json,
             preset,
