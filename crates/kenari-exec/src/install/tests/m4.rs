@@ -209,10 +209,20 @@ fn a_login_with_another_key_orphans_every_child_of_the_old_one_and_only_those() 
     assert!(!m.children["cline-vscode"].orphaned);
     // Saying it again changes nothing and names nobody twice.
     assert!(children::mark_orphans(&f.paths, "new").unwrap().is_empty());
-    // The same login coming back un-orphans nothing by itself: sync decides.
     assert!(children::mark_orphans(&f.paths, "old")
         .unwrap()
         .contains(&"cline-vscode".to_string()));
+}
+
+#[test]
+fn the_login_that_made_a_child_coming_back_makes_it_current_again() {
+    let f = fx();
+    children::record(&f.paths, "zed", child("a", "old")).unwrap();
+    children::mark_orphans(&f.paths, "new").unwrap();
+    assert!(f.manifest().children["zed"].orphaned);
+    // Back to the first login: its children are valid again and nobody is newly orphaned.
+    assert!(children::mark_orphans(&f.paths, "old").unwrap().is_empty());
+    assert!(!f.manifest().children["zed"].orphaned);
 }
 
 #[test]
@@ -376,7 +386,11 @@ fn remove_gives_back_the_mode_a_private_key_copy_took_away() {
     p.secret_copies = vec![secret(&target)];
     install::install("app", &p, KEY, &f.paths, &key_opts()).unwrap();
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&target), 0o600, "a key copy is private while it is there");
+    assert_eq!(
+        mode(&target),
+        0o600,
+        "a key copy is private while it is there"
+    );
     install::remove("app", &f.paths, &opts()).unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"a\":1}\n");
     assert_eq!(mode(&target), 0o644, "and the file is as open as it was");
@@ -402,7 +416,10 @@ fn a_mode_the_person_changed_after_kenari_wrote_the_file_is_theirs_and_stays() {
     install::install("app", &p, KEY, &f.paths, &key_opts()).unwrap();
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
     install::remove("app", &f.paths, &opts()).unwrap();
-    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
 }
 
 #[test]
@@ -411,7 +428,14 @@ fn remove_deletes_the_directories_kenari_made_and_keeps_every_other() {
     let existing = f.file("app");
     std::fs::create_dir_all(&existing).unwrap();
     let target = existing.join("b/c/models.json");
-    install::install("app", &plan(vec![owned(&target, "{}\n")]), "", &f.paths, &opts()).unwrap();
+    install::install(
+        "app",
+        &plan(vec![owned(&target, "{}\n")]),
+        "",
+        &f.paths,
+        &opts(),
+    )
+    .unwrap();
     assert!(target.exists());
     install::remove("app", &f.paths, &opts()).unwrap();
     assert!(existing.is_dir(), "the directory the person had stays");
@@ -423,7 +447,14 @@ fn a_directory_that_is_not_empty_any_more_is_not_removed() {
     let f = fx();
     let target = f.file("app/b/models.json");
     std::fs::create_dir_all(f.file("app")).unwrap();
-    install::install("app", &plan(vec![owned(&target, "{}\n")]), "", &f.paths, &opts()).unwrap();
+    install::install(
+        "app",
+        &plan(vec![owned(&target, "{}\n")]),
+        "",
+        &f.paths,
+        &opts(),
+    )
+    .unwrap();
     std::fs::write(f.file("app/b/theirs.txt"), "mine").unwrap();
     install::remove("app", &f.paths, &opts()).unwrap();
     assert!(f.file("app/b/theirs.txt").exists());

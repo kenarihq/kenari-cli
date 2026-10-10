@@ -53,26 +53,27 @@ pub fn forget(paths: &Paths, harness: &str) -> Result<Option<ChildRecord>> {
 }
 
 /// A login with the key whose fingerprint is `current_parent` was stored: every child
-/// minted under another login key is orphaned. Returns the harnesses newly orphaned,
-/// sorted.
+/// minted under another login key is orphaned, and a child minted under this one is current
+/// again (the person went back to the login that made it). Returns the harnesses newly
+/// orphaned, sorted.
 pub fn mark_orphans(paths: &Paths, current_parent: &str) -> Result<Vec<String>> {
     Ok(update(
         paths,
         |m| {
             !m.children
                 .values()
-                .any(|c| c.parent != current_parent && !c.orphaned)
+                .any(|c| (c.parent != current_parent) != c.orphaned)
         },
         |m| {
             let mut named = Vec::new();
             for (harness, child) in &mut m.children {
-                if child.parent != current_parent && !child.orphaned {
-                    child.orphaned = true;
+                let foreign = child.parent != current_parent;
+                if foreign && !child.orphaned {
                     named.push(harness.clone());
                 }
+                child.orphaned = foreign;
             }
-            let changed = !named.is_empty();
-            (named, changed)
+            (named, true)
         },
     )?
     .unwrap_or_default())
