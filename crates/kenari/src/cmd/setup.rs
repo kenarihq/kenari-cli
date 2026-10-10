@@ -764,6 +764,17 @@ fn apply(
     let id = c.id();
     let name = c.name();
     let plan = &picked.plan;
+    // One kenari at a time per target (M4-32): the look at the manifest, the mint, the
+    // install and the record are one step. What the server listed before the wait may be
+    // stale by now (the other kenari made the key), so it is asked again.
+    let _target = kenari_exec::children::lock_target(&ctx.paths, id)?;
+    let fresh;
+    let listed = if keys.manifest()?.children.contains_key(id) {
+        fresh = childkeys::list(client).ok();
+        fresh.as_deref().or(listed)
+    } else {
+        listed
+    };
     // Everything that can be refused is refused before a key is made.
     dry_run(ctx, c, &picked)?;
 

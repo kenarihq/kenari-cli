@@ -75,6 +75,8 @@ pub fn remove(ctx: &Ctx, args: &RemoveArgs) -> Result<i32> {
             continue;
         }
         say!("{}", ctx.out.label(&name_of(id)));
+        // One kenari at a time per target (M4-32).
+        let _target = kenari_exec::children::lock_target(&ctx.paths, id)?;
         if record.is_some() {
             match install::remove(id, &ctx.paths, &opts) {
                 Ok(report) => print_report(ctx, &report, args.plan),

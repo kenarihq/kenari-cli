@@ -9,7 +9,7 @@ use kenari_core::credentials::ApiKey;
 use kenari_core::gateway::Client;
 use kenari_core::{Error, Result};
 use kenari_exec::install::{self, InstallOpts};
-use kenari_exec::manifest::{HarnessRecord, Manifest};
+use kenari_exec::manifest::Manifest;
 use kenari_exec::shim;
 use kenari_plan::{Depth, KeyDelivery, KeyPlacement};
 
@@ -66,7 +66,6 @@ pub fn sync(ctx: &Ctx, args: &SyncArgs) -> Result<i32> {
 
     let mut failed = false;
     for id in &ids {
-        let record = &manifest.harnesses[id];
         let Some(harness) = kenari_harnesses::find(id) else {
             ctx.out.warn(&format!(
                 "this build of kenari has no module for {id}, so it was not synced"
@@ -81,7 +80,6 @@ pub fn sync(ctx: &Ctx, args: &SyncArgs) -> Result<i32> {
             &render,
             harness,
             &detection,
-            record,
             login.as_ref(),
             client.as_ref(),
             listed.as_deref(),
@@ -156,7 +154,6 @@ fn sync_one(
     render: &Render,
     harness: &'static dyn kenari_plan::Harness,
     detection: &kenari_plan::Detection,
-    record: &HarnessRecord,
     login: Option<&ApiKey>,
     client: Option<&Client>,
     listed: Option<&[ChildInfo]>,
@@ -165,6 +162,23 @@ fn sync_one(
 ) -> Result<()> {
     let id = harness.meta().id;
     let name = harness.meta().name;
+    // One kenari at a time per target (M4-32). What was read before the wait (the record,
+    // the server's list) may be stale by now, so it is read again.
+    let _target = kenari_exec::children::lock_target(&ctx.paths, id)?;
+    let manifest = Manifest::read(&ctx.paths)?;
+    let Some(record) = manifest.harnesses.get(id) else {
+        return Err(Error::msg(format!(
+            "{id} has no setup recorded any more, so there is nothing to sync"
+        )));
+    };
+    let fresh;
+    let listed = match (client, manifest.children.contains_key(id)) {
+        (Some(client), true) => {
+            fresh = childkeys::list(client).ok();
+            fresh.as_deref().or(listed)
+        }
+        _ => listed,
+    };
     let (placement, plan) = match record.placement.as_deref() {
         Some(p) => {
             let placement = placement_from(harness, p).ok_or_else(|| {

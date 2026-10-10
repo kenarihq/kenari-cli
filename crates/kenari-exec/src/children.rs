@@ -15,6 +15,18 @@ use crate::manifest::{LockedManifest, Manifest};
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a command waits for another kenari working on the same target.
+const TARGET_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// One kenari at a time per target (M4-32): mint, install and record for `harness` run under
+/// this, so two processes cannot each make a key and leave the file holding the one the other
+/// revoked. Taken before the manifest lock and the file locks, never after them. Held until
+/// dropped. Takes the R75 advisory lock machinery of `store`, so a process that dies lets go.
+pub fn lock_target(paths: &Paths, harness: &str) -> Result<crate::store::FileLock> {
+    let name = paths.state.join("targets").join(harness);
+    crate::store::lock(paths, &name, TARGET_LOCK_TIMEOUT)
+}
+
 /// Run `change` on the manifest under its lock and save it when `change` says it changed
 /// something (`Some`). `read_first`: look without the lock for a reason to do nothing.
 fn update<T>(

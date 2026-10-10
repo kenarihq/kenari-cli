@@ -611,6 +611,35 @@ fn a_key_made_and_not_stored_whose_revoke_fails_is_remembered_and_the_message_sa
     assert!(!rig.gw.children()[0].active);
 }
 
+// M4-32: one kenari at a time per target. Two setups of one target that both look before
+// either has minted must end with one live child, recorded, and in the file.
+#[test]
+fn two_concurrent_setups_of_one_target_end_with_one_live_child_recorded_and_in_the_file() {
+    let rig = rig_with_literal("existing");
+    // Both get past their look at the manifest before the first mint comes back.
+    rig.gw.delay_mints(600);
+    let mut first = rig
+        .std_command(&["setup", "fake-literal", "--yes"])
+        .spawn()
+        .unwrap();
+    let mut second = rig
+        .std_command(&["setup", "fake-literal", "--yes"])
+        .spawn()
+        .unwrap();
+    assert!(first.wait().unwrap().success());
+    assert!(second.wait().unwrap().success());
+
+    let children = rig.gw.children();
+    assert_eq!(children.len(), 1, "one key was made, not two: {children:?}");
+    assert!(children[0].active);
+    assert_eq!(
+        rig.manifest()["children"]["fake-literal"]["id"],
+        children[0].id
+    );
+    assert_eq!(rig.stored_children()["fake-literal"], children[0].key);
+    assert_eq!(rig.literal_key().as_deref(), Some(children[0].key.as_str()));
+}
+
 // ---- login rotation and logout ----
 
 #[test]
