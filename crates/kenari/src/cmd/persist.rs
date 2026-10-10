@@ -274,21 +274,26 @@ impl<'a> Keys<'a> {
         let store = match self.secrets.set(harness, &minted.key) {
             Ok(store) => store,
             Err(e) => {
-                let _ = childkeys::revoke(client, &minted.id);
-                return Err(ChildKeyError::Invalid(format!(
-                    "a new key was made but could not be stored, so it was revoked again: {e}"
-                )));
+                let record = record_of(&minted, &self.host, fp, None);
+                return Err(self.take_back(
+                    client,
+                    harness,
+                    &record,
+                    &format!("a new key was made but could not be stored ({e})"),
+                ));
             }
         };
-        let record = record_of(&minted, &self.host, fp, store);
+        let record = record_of(&minted, &self.host, fp, Some(store));
         let replaced = match children::record(&self.ctx.paths, harness, record.clone()) {
             Ok(replaced) => replaced,
             Err(e) => {
-                let _ = childkeys::revoke(client, &minted.id);
                 self.restore_secret(harness, previous_secret.as_ref());
-                return Err(ChildKeyError::Invalid(format!(
-                    "a new key was made but kenari could not record it, so it was revoked again: {e}"
-                )));
+                return Err(self.take_back(
+                    client,
+                    harness,
+                    &record,
+                    &format!("a new key was made but kenari could not record it ({e})"),
+                ));
             }
         };
         Ok(Obtained {
@@ -299,6 +304,40 @@ impl<'a> Keys<'a> {
             replaced,
             previous_secret,
         })
+    }
+
+    /// A key was made and could not be put anywhere (M4-11 a): revoke it. A revoke that fails
+    /// goes to `pending_revoke` with the child's id, so it is retried, listed by `doctor` and
+    /// counted; the error says which of the two happened, and never claims a revoke that was
+    /// not made.
+    fn take_back(
+        &self,
+        client: &Client,
+        harness: &str,
+        record: &ChildRecord,
+        what: &str,
+    ) -> ChildKeyError {
+        match childkeys::revoke(client, &record.id) {
+            Ok(()) | Err(ChildKeyError::NotFound) => {
+                ChildKeyError::Invalid(format!("{what}, so it was revoked again"))
+            }
+            Err(e) => {
+                let advice = match self.remember(harness, record, e.to_string()) {
+                    Revoked::Unnoted(_) => format!(
+                        "kenari could not note it to try again either, so revoke {} in the dashboard: {}",
+                        describe_child(record),
+                        kenari_core::credentials::KEYS_URL
+                    ),
+                    _ => format!(
+                        "kenari will try again the next time it can reach Kenari, and `kenari doctor` lists it ({})",
+                        describe_child(record)
+                    ),
+                };
+                ChildKeyError::Invalid(format!(
+                    "{what}, and the new key could not be revoked again ({e}): {advice}"
+                ))
+            }
+        }
     }
 
     /// Put the secret `harness` had back, or none. Returns the store it is in now.
@@ -345,8 +384,10 @@ impl<'a> Keys<'a> {
             parent: record.parent.clone(),
             since: now(),
         };
-        let _ = children::push_pending(&self.ctx.paths, pending);
-        Revoked::Pending(why)
+        match children::push_pending(&self.ctx.paths, pending) {
+            Ok(()) => Revoked::Pending(why),
+            Err(_) => Revoked::Unnoted(why),
+        }
     }
 
     /// Revoke `record` with `login`, or remember to. Returns what happened.
@@ -400,7 +441,12 @@ impl<'a> Keys<'a> {
     }
 }
 
-fn record_of(minted: &Minted, host: &str, parent: String, store: ChildStore) -> ChildRecord {
+fn record_of(
+    minted: &Minted,
+    host: &str,
+    parent: String,
+    store: Option<ChildStore>,
+) -> ChildRecord {
     ChildRecord {
         id: minted.id.clone(),
         prefix: short_prefix(&minted.prefix),
@@ -409,7 +455,7 @@ fn record_of(minted: &Minted, host: &str, parent: String, store: ChildStore) -> 
         created_at: minted.created_at,
         parent,
         orphaned: false,
-        store: Some(store),
+        store,
     }
 }
 
@@ -421,6 +467,8 @@ pub enum Revoked {
     AlreadyGone,
     /// It could not be done now; remembered, and retried by later commands.
     Pending(String),
+    /// It could not be done now, and the note to try again could not be saved either.
+    Unnoted(String),
     /// It belongs to another login than the one this machine holds. Only the dashboard can
     /// revoke it from here.
     Dashboard,
@@ -436,6 +484,10 @@ pub fn say_revoked(ctx: &Ctx, harness: &str, record: &ChildRecord, outcome: &Rev
         )),
         Revoked::Pending(why) => ctx.out.warn(&format!(
             "could not revoke the key of {harness} ({name}): {why}. kenari will try again the next time it can reach Kenari; `kenari doctor` lists what is pending, and you can revoke it in the dashboard ({})",
+            kenari_core::credentials::KEYS_URL
+        )),
+        Revoked::Unnoted(why) => ctx.out.warn(&format!(
+            "could not revoke the key of {harness} ({name}): {why}, and kenari could not note it to try again. Revoke it in the dashboard: {}",
             kenari_core::credentials::KEYS_URL
         )),
         Revoked::Dashboard => ctx.out.warn(&format!(

@@ -1481,6 +1481,29 @@ mod accounts {
     }
 
     #[test]
+    fn a_failed_revoke_can_be_injected_and_revokes_nothing() {
+        let gw = gateway(Script::Text("ok".into()));
+        let child = mint(&gw, LOGIN, "zed", "h").json();
+        let path = format!("/v1/account/keys/{}", child["id"].as_str().unwrap());
+        gw.fail_revokes_with(Some(503));
+        assert_eq!(call(&gw, "DELETE", &path, Some(LOGIN), None).status, 503);
+        assert!(gw.children()[0].active);
+        gw.fail_revokes_with(None);
+        assert_eq!(call(&gw, "DELETE", &path, Some(LOGIN), None).status, 200);
+        assert!(!gw.children()[0].active);
+    }
+
+    #[test]
+    fn a_mint_can_be_held_back() {
+        let gw = gateway(Script::Text("ok".into()));
+        gw.delay_mints(150);
+        let started = std::time::Instant::now();
+        let r = mint(&gw, LOGIN, "zed", "h");
+        assert_eq!(r.status, 201);
+        assert!(started.elapsed() >= std::time::Duration::from_millis(150));
+    }
+
+    #[test]
     fn account_requests_are_recorded_without_a_key() {
         let gw = gateway(Script::Echo);
         let child = mint(&gw, LOGIN, "zed", "h").json();

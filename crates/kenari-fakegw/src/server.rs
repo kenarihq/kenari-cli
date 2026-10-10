@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,6 +32,10 @@ pub struct Shared {
     counter: AtomicU64,
     log: Mutex<Vec<Recorded>>,
     sink: Mutex<Option<Sink>>,
+    /// Test levers for the account endpoints: a status every `DELETE /v1/account/keys/:id`
+    /// answers with instead of revoking (0: none), and a pause before a mint is handled.
+    revoke_failure: AtomicU16,
+    mint_delay_ms: AtomicU64,
 }
 
 impl Shared {
@@ -59,7 +63,18 @@ impl Shared {
             counter: AtomicU64::new(1),
             log: Mutex::new(Vec::new()),
             sink: Mutex::new(sink),
+            revoke_failure: AtomicU16::new(0),
+            mint_delay_ms: AtomicU64::new(0),
         })
+    }
+
+    pub fn fail_revokes_with(&self, status: Option<u16>) {
+        self.revoke_failure
+            .store(status.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    pub fn delay_mints(&self, millis: u64) {
+        self.mint_delay_ms.store(millis, Ordering::Relaxed);
     }
 
     pub fn requests(&self) -> Vec<Recorded> {
@@ -119,6 +134,10 @@ async fn handler(State(shared): State<Arc<Shared>>, req: Request) -> Response {
     let (status, response, body_json) = match axum::body::to_bytes(body, MAX_BODY).await {
         Ok(bytes) => {
             let json = serde_json::from_slice::<Value>(&bytes).ok();
+            let pause = shared.mint_delay_ms.load(Ordering::Relaxed);
+            if pause > 0 && parts.method == Method::POST && parts.uri.path() == "/v1/account/keys" {
+                tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+            }
             let (status, response) = route(
                 &shared,
                 &parts.method,
@@ -454,6 +473,15 @@ fn account_keys(
             ok_json(&json!({"object": "list", "data": data}))
         }
         (&Method::DELETE, Some(id)) => {
+            let injected = shared.revoke_failure.load(Ordering::Relaxed);
+            if injected != 0 {
+                return error(
+                    Wire::Chat,
+                    StatusCode::from_u16(injected).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    "server_error",
+                    "injected failure",
+                );
+            }
             if accounts.revoke(&key, id) {
                 ok_json(&json!({"id": id, "revoked": true}))
             } else {

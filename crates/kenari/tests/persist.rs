@@ -565,6 +565,52 @@ fn the_record_names_the_store_and_a_secret_that_is_not_the_childs_is_a_lost_key(
     assert_eq!(rig.stored_children()["fake-literal"], children[1].key);
 }
 
+// M4-11 (a): a key that was made and could not be put anywhere is never left live and
+// unrecorded. It is revoked; when that fails too, it goes to `pending_revoke` with its id
+// and the message says which of the two happened.
+#[test]
+fn a_key_made_and_not_stored_is_revoked_and_the_message_says_so() {
+    let rig = rig_with_literal("existing");
+    // The store cannot be written: its file is a directory.
+    std::fs::create_dir_all(rig.kenari_home().join("config/child-keys.json")).unwrap();
+    let out = rig
+        .kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .code(1);
+    contains(&stderr(&out), "so it was revoked again");
+    assert!(!rig.gw.children()[0].active);
+    assert!(rig
+        .manifest()
+        .get("pending_revoke")
+        .is_none_or(|v| v.as_array().is_none_or(Vec::is_empty)));
+}
+
+#[test]
+fn a_key_made_and_not_stored_whose_revoke_fails_is_remembered_and_the_message_says_so() {
+    let rig = rig_with_literal("existing");
+    std::fs::create_dir_all(rig.kenari_home().join("config/child-keys.json")).unwrap();
+    rig.gw.fail_revokes_with(Some(503));
+    let out = rig
+        .kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .code(1);
+    let err = stderr(&out);
+    lacks(&err, "so it was revoked again");
+    contains(&err, "could not be revoked");
+    contains(&err, "kenari doctor");
+    let child = rig.gw.children().remove(0);
+    assert!(child.active, "the server is the one that failed");
+    let pending = &rig.manifest()["pending_revoke"][0];
+    assert_eq!(pending["id"], child.id);
+    assert_eq!(pending["harness"], "fake-literal");
+
+    // The next command with a working server finishes it.
+    rig.gw.fail_revokes_with(None);
+    std::fs::remove_dir(rig.kenari_home().join("config/child-keys.json")).unwrap();
+    rig.kenari(&["status"]).assert().success();
+    assert!(!rig.gw.children()[0].active);
+}
+
 // ---- login rotation and logout ----
 
 #[test]

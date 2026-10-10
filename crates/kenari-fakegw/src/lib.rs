@@ -203,6 +203,18 @@ impl Handle {
         self.state.revoke_child(id)
     }
 
+    /// Make every revoke answer `status` (and revoke nothing) until called with `None`: the
+    /// server being down for the one call a cleanup depends on.
+    pub fn fail_revokes_with(&self, status: Option<u16>) {
+        self.state.fail_revokes_with(status);
+    }
+
+    /// Hold every mint for `millis` before it is handled, so two kenari processes can both
+    /// be past their look at the manifest when either mints.
+    pub fn delay_mints(&self, millis: u64) {
+        self.state.delay_mints(millis);
+    }
+
     pub fn shutdown(mut self) {
         self.stop_and_join();
     }

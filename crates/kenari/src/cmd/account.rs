@@ -245,7 +245,7 @@ fn revoke_children(ctx: &Ctx) -> Vec<String> {
             None => {
                 let outcome =
                     keys.revoke_or_remember(harness, record, login.as_ref(), client.as_ref());
-                if let Revoked::Pending(why) = &outcome {
+                if let Revoked::Pending(why) | Revoked::Unnoted(why) = &outcome {
                     unreachable = Some(why.clone());
                 }
                 outcome
