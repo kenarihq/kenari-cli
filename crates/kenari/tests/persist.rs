@@ -547,3 +547,321 @@ fn a_logout_on_a_machine_that_never_set_anything_up_creates_no_state() {
     rig.kenari(&["logout"]).assert().success();
     assert!(!rig.kenari_home().join("state").exists());
 }
+
+// ---- env --harness ----
+
+#[test]
+fn env_without_a_harness_never_prints_a_key_even_when_targets_hold_keys() {
+    let rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let child = rig.gw.children().remove(0);
+    let out = rig.kenari(&["env"]).assert().success();
+    lacks(&stdout(&out), &child.key);
+    lacks(&stdout(&out), LOGIN);
+    lacks(&stdout(&out), "kn-");
+}
+
+#[test]
+fn env_for_a_launch_capable_harness_refuses_and_recommends_a_shim() {
+    let rig = Rig::new();
+    rig.login();
+    let out = rig
+        .kenari(&["env", "--harness", "opencode"])
+        .assert()
+        .code(1);
+    let err = stderr(&out);
+    contains(&err, "kenari shim install opencode");
+    contains(&err, "real Kenari key");
+    assert_eq!(stdout(&out), "");
+}
+
+#[test]
+fn env_for_a_target_that_reads_a_variable_prints_the_export_of_its_own_key() {
+    let rig = Rig::new();
+    rig.use_fixture("fake-env", "existing");
+    rig.login();
+    // Before setup there is no key to export.
+    let out = rig
+        .kenari(&["env", "--harness", "fake-env"])
+        .assert()
+        .code(1);
+    contains(
+        &stderr(&out),
+        "is not set up to read its key from FAKE_ENV_KENARI_KEY",
+    );
+
+    rig.kenari(&["setup", "fake-env", "--yes"])
+        .assert()
+        .success();
+    let child = rig.gw.children().remove(0);
+    let out = rig
+        .kenari(&["env", "--harness", "fake-env", "--shell", "sh"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    contains(
+        &text,
+        &format!("export FAKE_ENV_KENARI_KEY='{}'", child.key),
+    );
+    lacks(&text, LOGIN);
+    let out = rig
+        .kenari(&["env", "--harness", "fake-env", "--shell", "fish"])
+        .assert()
+        .success();
+    contains(
+        &stdout(&out),
+        &format!("set -gx FAKE_ENV_KENARI_KEY '{}'", child.key),
+    );
+    let out = rig
+        .kenari(&["env", "--harness", "fake-env", "--shell", "pwsh"])
+        .assert()
+        .success();
+    contains(
+        &stdout(&out),
+        &format!("$env:FAKE_ENV_KENARI_KEY = '{}'", child.key),
+    );
+    // The setup wrote no key anywhere in the app's files: the variable is the only holder.
+    assert!(rig
+        .files_holding(&child.key)
+        .iter()
+        .all(|p| !p.starts_with(rig.home())));
+
+    rig.kenari(&["remove", "fake-env"]).assert().success();
+    rig.kenari(&["env", "--harness", "fake-env"])
+        .assert()
+        .code(1);
+}
+
+#[test]
+fn env_for_a_target_with_no_variable_and_for_an_unknown_name_says_what_is_true() {
+    let rig = rig_with_literal("existing");
+    let out = rig
+        .kenari(&["env", "--harness", "fake-literal"])
+        .assert()
+        .code(1);
+    contains(&stderr(&out), "does not read its key from a variable");
+    let out = rig
+        .kenari(&["env", "--harness", "nonsense"])
+        .assert()
+        .code(1);
+    contains(&stderr(&out), "unknown command or harness `nonsense`");
+}
+
+// ---- the secret-copy rules ----
+
+#[test]
+fn the_child_key_is_only_in_its_declared_copy_the_store_and_nowhere_else() {
+    let rig = rig_with_literal("existing");
+    rig.use_fixture("fake-env", "existing");
+    rig.use_fixture("fake-paste", "fresh");
+    rig.kenari(&["setup", "fake-literal", "fake-env", "--yes"])
+        .assert()
+        .success();
+    let literal = rig
+        .gw
+        .children()
+        .into_iter()
+        .find(|c| c.label.contains("fake-literal"))
+        .unwrap();
+    let env = rig
+        .gw
+        .children()
+        .into_iter()
+        .find(|c| c.label.contains("fake-env"))
+        .unwrap();
+    let holding: Vec<_> = rig
+        .files_holding(&literal.key)
+        .into_iter()
+        .map(|p| p.strip_prefix(rig.dir.path()).unwrap().to_path_buf())
+        .collect();
+    let expected = [
+        std::path::PathBuf::from("home").join(SETTINGS),
+        std::path::PathBuf::from("kenari/config/child-keys.json"),
+    ];
+    for path in &holding {
+        assert!(
+            expected.contains(path),
+            "the key is in an undeclared place: {path:?}"
+        );
+    }
+    assert_eq!(holding.len(), 2, "{holding:?}");
+    // The variable-based target holds its key only in kenari's store.
+    let holding: Vec<_> = rig.files_holding(&env.key);
+    assert_eq!(holding.len(), 1, "{holding:?}");
+    // No key is on the manifest, in the config, or in the state directory.
+    for key in [&literal.key, &env.key] {
+        for dir in ["state", "cache", "run"] {
+            let found = common_files_under(&rig.kenari_home().join(dir), key);
+            assert!(found.is_empty(), "{dir}: {found:?}");
+        }
+    }
+}
+
+fn common_files_under(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for item in read.flatten() {
+        let path = item.path();
+        if path.is_dir() {
+            found.extend(common_files_under(&path, needle));
+        } else if std::fs::read_to_string(&path).is_ok_and(|t| t.contains(needle)) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_backup_of_a_file_that_held_the_key_is_deleted_by_remove_and_by_logout() {
+    let rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let child = rig.gw.children().remove(0);
+    // Sync after the person edited outside kenari's keys replaces the file and backs up
+    // the old one, which holds the key.
+    let path = rig.at(SETTINGS);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("solarized", "gruvbox")).unwrap();
+    rig.gw.revoke_child(&child.id);
+    rig.kenari(&["sync"]).assert().success();
+    let old_key_places = rig.files_holding(&child.key);
+    // Whatever backups exist, remove leaves the old key nowhere.
+    rig.kenari(&["remove", "fake-literal"]).assert().success();
+    assert!(
+        rig.files_holding(&child.key).is_empty(),
+        "{old_key_places:?} -> {:?}",
+        rig.files_holding(&child.key)
+    );
+    assert!(rig.files_holding(&rig.gw.children()[1].key).is_empty());
+}
+
+#[test]
+fn logout_purges_the_backups_that_hold_a_key_and_names_the_live_copies() {
+    let rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let child = rig.gw.children().remove(0);
+    let out = rig.kenari(&["logout"]).assert().success();
+    // The only place the dead key can still be is the app's own file, and logout names it.
+    let left = rig.files_holding(&child.key);
+    assert_eq!(left, vec![rig.at(SETTINGS)], "{left:?}");
+    contains(&stderr(&out), &rig.at(SETTINGS).display().to_string());
+}
+
+// ---- the third group of the plan, and what stops a setup before a key is made ----
+
+#[test]
+fn a_target_with_no_automatic_setup_is_in_the_manual_group_with_its_steps_and_nothing_is_done() {
+    let rig = Rig::new();
+    rig.login();
+    let out = rig
+        .kenari(&["setup", "fake-manual", "--yes"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    contains(&text, "needs a manual step: Fake Manual");
+    contains(&text, "has no real application");
+    assert!(!text.contains("will be configured in place"), "{text}");
+    assert!(rig.gw.children().is_empty());
+    assert_eq!(rig.manifest(), json!({}));
+}
+
+#[test]
+fn the_three_groups_are_printed_together_in_the_order_of_the_design() {
+    let rig = rig_with_literal("existing");
+    rig.fake_binary("opencode", "1.18.35", "true");
+    let out = rig
+        .kenari(&["setup", "opencode", "fake-literal", "fake-manual", "--plan"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {text}"))
+    };
+    assert!(at("will run through kenari") < at("will be configured in place"));
+    assert!(at("will be configured in place") < at("needs a manual step"));
+}
+
+#[test]
+fn a_file_the_setup_cannot_edit_stops_it_before_any_key_is_made() {
+    let rig = rig_with_literal("existing");
+    std::fs::write(rig.at(SETTINGS), "{ this is not json").unwrap();
+    let before = rig.snapshot();
+    let out = rig
+        .kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .code(1);
+    contains(&stderr(&out), "was not set up");
+    assert!(
+        rig.gw.children().is_empty(),
+        "no key was minted for a setup that could not happen"
+    );
+    assert!(before.diff(&rig.snapshot()).is_empty());
+    assert_eq!(rig.stored_children(), json!({}));
+}
+
+#[test]
+fn a_key_cap_a_rate_limit_and_a_gateway_that_is_down_each_stop_setup_with_their_own_words() {
+    use kenari_fakegw::{FakeGateway, Options, Script};
+    let options = || Options {
+        models_fixture: common::live_fixture(),
+        script: Script::Text("ok".into()),
+    };
+    // The cap: one child allowed, the second target is refused and the first is untouched.
+    let rig = Rig::with_gateway(
+        FakeGateway::builder(options())
+            .child_key_cap(1)
+            .spawn()
+            .unwrap(),
+    );
+    rig.use_fixture("fake-literal", "existing");
+    rig.use_fixture("fake-env", "existing");
+    rig.login();
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let out = rig.kenari(&["setup", "fake-env", "--yes"]).assert().code(1);
+    contains(&stderr(&out), "kenari remove");
+    contains(&stderr(&out), "per-tool keys");
+    assert_eq!(rig.gw.children().len(), 1);
+    assert!(rig.manifest()["harnesses"].get("fake-env").is_none());
+
+    // The rate limit.
+    let rig = Rig::with_gateway(
+        FakeGateway::builder(options())
+            .mint_limit_per_minute(0)
+            .spawn()
+            .unwrap(),
+    );
+    rig.use_fixture("fake-literal", "existing");
+    rig.login();
+    let out = rig
+        .kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .code(1);
+    contains(&stderr(&out), "limiting how fast");
+
+    // No connection to the account endpoints (the model list is cached, then the
+    // gateway goes away): the words name the explicit fallback.
+    let mut rig = rig_with_literal("existing");
+    rig.kenari(&["models", "--refresh"]).assert().success();
+    let stand_in = FakeGateway::start(options());
+    std::mem::replace(&mut rig.gw, stand_in).shutdown();
+    let out = rig
+        .kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .code(1);
+    contains(&stderr(&out), "cannot reach");
+    contains(&stderr(&out), "--use-login-key");
+    assert!(rig
+        .stored_children()
+        .as_object()
+        .is_none_or(|m| m.is_empty()));
+}

@@ -7,6 +7,7 @@
 //! | `fake-literal` | a literal copy (or a paste, when the person declines the copy) | a JSONC settings file patched in place, an owned model list |
 //! | `fake-paste` | by paste only | an owned file and one manual step |
 //! | `fake-env` | in the variable `FAKE_ENV_KENARI_KEY` | an owned TOML file that names the variable |
+//! | `fake-manual` | nothing: only manual steps | nothing |
 //!
 //! Each lives in `$HOME/.config/<id>/` and is "installed" when that directory exists; its
 //! version is the first line of `VERSION` there. Compiled only with the `fake-target`
@@ -45,6 +46,7 @@ pub fn registry() -> &'static [&'static dyn Harness] {
         all.push(&LITERAL);
         all.push(&PASTE);
         all.push(&ENV);
+        all.push(&MANUAL);
         all
     })
 }
@@ -71,6 +73,7 @@ const fn meta(id: &'static str, name: &'static str, kind: Kind) -> Meta {
 static LITERAL_META: Meta = meta("fake-literal", "Fake Literal", Kind::Extension);
 static PASTE_META: Meta = meta("fake-paste", "Fake Paste", Kind::Extension);
 static ENV_META: Meta = meta("fake-env", "Fake Env", Kind::App);
+static MANUAL_META: Meta = meta("fake-manual", "Fake Manual", Kind::App);
 
 pub static LITERAL: Fake = Fake {
     meta: &LITERAL_META,
@@ -79,6 +82,10 @@ pub static LITERAL: Fake = Fake {
 pub static PASTE: Fake = Fake {
     meta: &PASTE_META,
     placements: &[KeyPlacement::Paste],
+};
+pub static MANUAL: Fake = Fake {
+    meta: &MANUAL_META,
+    placements: &[],
 };
 pub static ENV: Fake = Fake {
     meta: &ENV_META,
@@ -159,6 +166,7 @@ impl Harness for Fake {
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
         match self.id() {
             "fake-literal" => &[Strategy::PatchedFile, Strategy::OwnedFile],
+            "fake-manual" => &[Strategy::Manual],
             _ => &[Strategy::OwnedFile],
         }
     }
@@ -168,6 +176,12 @@ impl Harness for Fake {
     }
 
     fn install(&self, cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
+        if self.id() == "fake-manual" {
+            return Err(PlanError::Invalid(format!(
+                "{} has nothing kenari can set up",
+                self.meta.name
+            )));
+        }
         if !self.placements.contains(&cx.placement) {
             return Err(PlanError::Invalid(format!(
                 "{} cannot hold the key that way",

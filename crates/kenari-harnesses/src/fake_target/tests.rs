@@ -78,6 +78,16 @@ impl LaunchUnsupported for Fake {
 }
 
 #[test]
+fn the_manual_fake_has_neither_a_launch_nor_a_persistent_route_and_only_steps() {
+    assert!(!MANUAL.can_launch() && !MANUAL.can_persist());
+    assert!(MANUAL.key_placements().is_empty());
+    let c = Canary::empty();
+    let w = world(&c, "rich");
+    assert!(w.install(&MANUAL, KeyPlacement::Paste).is_err());
+    assert!(!MANUAL.guide(&w.shared()).steps.is_empty());
+}
+
+#[test]
 fn a_placement_the_target_does_not_offer_is_refused() {
     let c = Canary::empty();
     let w = world(&c, "rich");
