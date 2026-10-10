@@ -231,3 +231,109 @@ fn cline_vscode_is_not_offered_for_a_machine_with_only_the_cli_data_directory() 
         .failure();
     contains(&common::stderr(&out), "not installed");
 }
+
+// ---- Zoo Code ----
+
+const ZOO_IMPORT: &str = ".config/zoo-code/kenari-import.json";
+const ZOO_SETTINGS: &str = ".config/Code/User/settings.json";
+
+#[test]
+fn zoo_code_setup_sync_remove_through_the_binary_restores_home_and_revokes_the_child() {
+    let rig = rig_with("zoo-code", "existing");
+    let before = rig.snapshot();
+    // The rig's gateway is a fake on 127.0.0.1, not the address Zoo's Kenari provider has
+    // built in, so the profile is the generic OpenAI-compatible one and needs a model.
+    let out = rig
+        .kenari(&["setup", "zoo-code", "--yes"])
+        .assert()
+        .failure();
+    contains(&common::stderr(&out), "needs a Kenari model");
+    assert!(before.diff(&rig.snapshot()).is_empty() && rig.gw.children().is_empty());
+
+    rig.kenari(&["configure", "zoo-code", "--model", "glm-5-2"])
+        .assert()
+        .success();
+    let out = rig
+        .kenari(&["setup", "zoo-code", "--yes"])
+        .assert()
+        .success();
+    contains(&stdout(&out), "will be configured in place: Zoo Code");
+    let child = rig.gw.children().remove(0);
+    assert_eq!(child.label, "kenari-cli \u{b7} zoo-code \u{b7} testhost");
+    let profile = read_json(&rig, ZOO_IMPORT)["providerProfiles"]["apiConfigs"]["Kenari"].clone();
+    assert_eq!(profile["openAiApiKey"], child.key.as_str());
+    assert_eq!(profile["openAiModelId"], "glm-5-2");
+    let settings = std::fs::read_to_string(rig.at(ZOO_SETTINGS)).unwrap();
+    contains(
+        &settings,
+        "\"zoo-code.autoImportSettingsPath\": \"~/.config/zoo-code/kenari-import.json\"",
+    );
+    contains(&settings, "// My editor settings.");
+    let in_home: Vec<_> = rig
+        .files_holding(&child.key)
+        .into_iter()
+        .filter(|p| p.starts_with(rig.home()))
+        .collect();
+    assert_eq!(in_home, vec![rig.at(ZOO_IMPORT)]);
+
+    let after_setup = rig.snapshot();
+    rig.kenari(&["sync", "zoo-code"]).assert().success();
+    assert!(after_setup.diff(&rig.snapshot()).is_empty());
+    rig.gw.revoke_child(&child.id);
+    rig.kenari(&["sync", "zoo-code"]).assert().success();
+    let fresh = rig.gw.children().into_iter().find(|c| c.active).unwrap();
+    assert_eq!(
+        read_json(&rig, ZOO_IMPORT)["providerProfiles"]["apiConfigs"]["Kenari"]["openAiApiKey"],
+        fresh.key.as_str()
+    );
+
+    rig.kenari(&["remove", "zoo-code"]).assert().success();
+    assert!(
+        before.diff(&rig.snapshot()).is_empty(),
+        "{:?}",
+        before.diff(&rig.snapshot())
+    );
+    assert!(rig.gw.children().iter().all(|c| !c.active));
+    assert!(rig.files_holding(&fresh.key).is_empty() && rig.files_holding(&child.key).is_empty());
+}
+
+#[test]
+fn zoo_code_setup_stops_before_a_key_is_made_when_the_users_own_import_file_is_set() {
+    let rig = rig_with("zoo-code", "own-import");
+    rig.kenari(&["configure", "zoo-code", "--model", "glm-5-2"])
+        .assert()
+        .success();
+    let before = rig.snapshot();
+    let out = rig
+        .kenari(&["setup", "zoo-code", "--yes"])
+        .assert()
+        .failure();
+    let err = common::stderr(&out);
+    contains(&err, "will not replace it");
+    contains(&err, "~/Documents/zoo/team-profiles.json");
+    assert!(before.diff(&rig.snapshot()).is_empty());
+    assert!(rig.gw.children().is_empty(), "no key is minted");
+}
+
+#[test]
+fn zoo_code_in_two_editors_points_both_at_the_one_file_and_gives_both_back() {
+    let rig = rig_with("zoo-code", "two-editors");
+    let before = rig.snapshot();
+    rig.kenari(&["configure", "zoo-code", "--model", "glm-5-2"])
+        .assert()
+        .success();
+    rig.kenari(&["setup", "zoo-code", "--yes"])
+        .assert()
+        .success();
+    for editor in ["Code", "Cursor"] {
+        let text = std::fs::read_to_string(rig.at(&format!(".config/{editor}/User/settings.json")))
+            .unwrap();
+        contains(&text, "zoo-code.autoImportSettingsPath");
+    }
+    rig.kenari(&["remove", "zoo-code"]).assert().success();
+    assert!(
+        before.diff(&rig.snapshot()).is_empty(),
+        "{:?}",
+        before.diff(&rig.snapshot())
+    );
+}

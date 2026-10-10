@@ -1,0 +1,10 @@
+{
+    // My editor settings.
+    "editor.fontSize": 14,
+    "workbench.colorTheme": "Default Dark Modern", // keep this one
+    "files.autoSave": "afterDelay",
+    "[python]": {
+        "editor.defaultFormatter": "ms-python.black-formatter",
+    },
+    "zoo-code.allowedCommands": ["npm test", "git log"],
+}

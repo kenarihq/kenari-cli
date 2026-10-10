@@ -127,3 +127,4 @@ Persistent setups against the real programs, `setup` through `remove`, the fake 
 |---|---|---|---|
 | Kilo (CLI and extensions) | [kilo-persistent.md](kilo-persistent.md) | [`m4a-kilo.sh`](m4a-kilo.sh), [`m4a-kilo-paste.py`](m4a-kilo-paste.py) | npm `@kilocode/cli` 7.8.8 |
 | Cline (VS Code) | [cline-vscode.md](cline-vscode.md) | [`m4a-cline.sh`](m4a-cline.sh) | npm `cline` 3.0.70 (the extension shares its settings code) |
+| Zoo Code | [zoo-code.md](zoo-code.md) | [`m4a-zoo.sh`](m4a-zoo.sh), [`spy/zoo-import-check.cjs`](spy/zoo-import-check.cjs) | source 3.88.0, the import file run through its own schemas (the extension cannot run here) |

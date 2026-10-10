@@ -19,6 +19,7 @@ pub mod opencode;
 pub mod pi;
 pub mod qwen;
 pub mod vibe;
+pub mod zoo_code;
 
 mod common;
 #[cfg(feature = "fake-target")]
@@ -59,6 +60,7 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &hermes::Hermes,
         &cline::Cline,
         &cline_vscode::ClineVsCode,
+        &zoo_code::ZooCode,
     ]
 }
 

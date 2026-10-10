@@ -1,0 +1,47 @@
+---
+source: crates/kenari-harnesses/src/zoo_code/tests.rs
+expression: "serde_json::to_string_pretty(&plan).unwrap().replace(&home, \"<home>\")"
+---
+{
+  "ops": [
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.config/zoo-code/kenari-import.json",
+      "contents": "{\n  \"providerProfiles\": {\n    \"currentApiConfigName\": \"Kenari\",\n    \"apiConfigs\": {\n      \"Kenari\": {\n        \"id\": \"kenari0001\",\n        \"apiProvider\": \"openai\",\n        \"openAiBaseUrl\": \"http://127.0.0.1:4455/v1\",\n        \"openAiApiKey\": \"{{kenari:api-key}}\",\n        \"openAiModelId\": \"claude-fable-5\",\n        \"openAiCustomModelInfo\": {\n          \"maxTokens\": 128000,\n          \"contextWindow\": 1000000,\n          \"supportsImages\": true,\n          \"supportsPromptCache\": false\n        },\n        \"openAiHeaders\": {\n          \"X-Kenari-Client\": \"kenari/0.1.0 zoo-code/3.88.0\"\n        }\n      }\n    }\n  },\n  \"globalSettings\": {}\n}\n",
+      "mode": null
+    },
+    {
+      "kind": "patch",
+      "path": "<home>/.config/Code/User/settings.json",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "set",
+          "pointer": "/zoo-code.autoImportSettingsPath",
+          "value": "~/.config/zoo-code/kenari-import.json"
+        }
+      ],
+      "create_if_missing": true
+    }
+  ],
+  "secret_copies": [
+    {
+      "path": "<home>/.config/zoo-code/kenari-import.json",
+      "description": "the Kenari key for Zoo Code, in the file it imports its Kenari profile from"
+    }
+  ],
+  "notices": [
+    {
+      "level": "info",
+      "text": "Reload the editor window (Developer: Reload Window) so Zoo Code imports the Kenari profile"
+    },
+    {
+      "level": "info",
+      "text": "Zoo Code imports the file every time the editor starts and makes the Kenari profile its current one; clear the setting zoo-code.autoImportSettingsPath, or run: kenari remove zoo-code, to stop that"
+    },
+    {
+      "level": "info",
+      "text": "Zoo Code keeps the imported profile in the editor's secret storage, which kenari cannot clean: after `kenari remove zoo-code` the profile Kenari stays in Zoo Code with a revoked key, delete it in Zoo Code > Settings > Providers"
+    }
+  ]
+}
