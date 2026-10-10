@@ -71,18 +71,21 @@ impl Candidate {
     }
 }
 
+/// Where a harness lands (M4-4, one rule for every case): a harness found without its
+/// program (an editor extension that shares a CLI's files, Goose's desktop app) has nothing to
+/// run through kenari. Of what is left, a persistent target is configured in place when asked
+/// for or when there is nothing to launch, a program runs through kenari, and a harness with
+/// neither a program to start nor a target to configure needs a manual step.
 fn group_of(
     harness: &dyn Harness,
     detection: &Detection,
     persist: bool,
 ) -> (Group, Option<String>) {
-    // A harness that can launch but was found without a program (an editor extension that
-    // shares the CLI's files) has nothing to run through kenari, only files to configure.
-    let no_program = detection.installed && detection.binary.is_none();
-    let in_place = harness.can_persist() && (persist || !harness.can_launch() || no_program);
-    if in_place {
+    let found_without_program = detection.installed && detection.binary.is_none();
+    let can_run = harness.can_launch() && !found_without_program;
+    if harness.can_persist() && (persist || !can_run) {
         (Group::InPlace, None)
-    } else if harness.can_launch() {
+    } else if can_run {
         let note = (persist && !harness.can_persist()).then(|| {
             format!(
                 "{} has no persistent setup yet, so it runs through kenari (kenari {})",
@@ -92,7 +95,14 @@ fn group_of(
         });
         (Group::RunThrough, note)
     } else {
-        (Group::Manual, None)
+        let note = (harness.can_launch() && found_without_program).then(|| {
+            format!(
+                "{} was found without a program to start (no `{}` on the PATH) and has no persistent setup, so there is nothing to run through kenari",
+                harness.meta().name,
+                harness.meta().id
+            )
+        });
+        (Group::Manual, note)
     }
 }
 
@@ -408,6 +418,9 @@ fn print_plan(
         );
         for c in found.iter().filter(|c| c.group == Group::Manual) {
             say!("  {}", c.name());
+            if let Some(note) = &c.note {
+                say!("    {note}");
+            }
             for step in render.guide(ctx, c.harness)?.steps {
                 say!("    - {step}");
             }
@@ -705,4 +718,97 @@ fn apply(
     }
     let _ = fingerprint(login);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn found(binary: Option<&str>) -> Detection {
+        Detection {
+            installed: true,
+            binary: binary.map(PathBuf::from),
+            ..Detection::default()
+        }
+    }
+
+    fn group(id: &str, detection: &Detection, persist: bool) -> (Group, Option<String>) {
+        let harness = kenari_harnesses::find(id).expect("a registered harness");
+        group_of(harness, detection, persist)
+    }
+
+    // M4-4: one rule. A harness found without its program is configured in place when it
+    // has a persistent target, and needs a manual step when it has neither a program to run
+    // nor a target. It is never "run through kenari": there is no program to start.
+    #[test]
+    fn a_harness_found_without_its_program_is_configured_in_place_when_it_has_a_target() {
+        for id in ["kilo", "goose"] {
+            let harness = kenari_harnesses::find(id).unwrap();
+            assert!(harness.can_launch() && harness.can_persist(), "{id}");
+            for persist in [false, true] {
+                let (g, note) = group(id, &found(None), persist);
+                assert_eq!(g, Group::InPlace, "{id} persist={persist}");
+                assert!(note.is_none(), "{id}: {note:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_harness_found_without_its_program_and_without_a_target_needs_a_manual_step() {
+        // Aider launches only: no persistent target to configure.
+        let aider = kenari_harnesses::find("aider").unwrap();
+        assert!(aider.can_launch() && !aider.can_persist());
+        for persist in [false, true] {
+            let (g, note) = group("aider", &found(None), persist);
+            assert_eq!(g, Group::Manual, "persist={persist}");
+            assert!(
+                note.as_deref()
+                    .is_some_and(|n| n.contains("without a program")),
+                "{note:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_harness_with_its_program_still_runs_through_kenari_and_says_when_it_has_no_target() {
+        let (g, note) = group("aider", &found(Some("/usr/bin/aider")), false);
+        assert_eq!(g, Group::RunThrough);
+        assert!(note.is_none());
+        let (g, note) = group("aider", &found(Some("/usr/bin/aider")), true);
+        assert_eq!(g, Group::RunThrough);
+        assert!(
+            note.is_some_and(|n| n.contains("no persistent setup yet")),
+            "persistent was asked for"
+        );
+        // And a CLI with a target is in place only when asked.
+        assert_eq!(
+            group("kilo", &found(Some("/usr/bin/kilo")), false).0,
+            Group::RunThrough
+        );
+        assert_eq!(
+            group("kilo", &found(Some("/usr/bin/kilo")), true).0,
+            Group::InPlace
+        );
+    }
+
+    #[test]
+    fn a_target_with_no_program_to_launch_is_in_place_or_manual_by_the_same_rule() {
+        // Zed: persistent only, found as an editor with no CLI.
+        assert_eq!(group("zed", &found(None), false).0, Group::InPlace);
+        // Aider is the other case, above. Nothing launchable and nothing persistent
+        // (Cursor and friends) is manual whether or not a program was found.
+        let guide_only = kenari_harnesses::all()
+            .iter()
+            .find(|h| !h.can_launch() && !h.can_persist());
+        if let Some(h) = guide_only {
+            assert_eq!(
+                group_of(*h, &found(None), false).0,
+                Group::Manual,
+                "{}",
+                h.meta().id
+            );
+        }
+    }
 }
