@@ -55,7 +55,7 @@ Rules the executor enforces and you must not fight:
 - A file with a copy of the key is written with mode 0600 and gets its old mode back on `remove`.
 - Directories kenari created are removed again, directories that were there stay.
 - Do not edit shell profiles, and do not write outside the target's own files.
-- A key the app itself rewrites in normal use (Cline's `providers.kenari.updatedAt`, re-stamped on every run) is listed in the `Patch`'s `volatile` pointers (M4-1): a change to it is not drift, `sync` writes it again and `remove` takes it away with the rest of kenari's keys. List only what the app was seen to rewrite; say in the module doc what is marked, or that nothing is.
+- A key the app itself rewrites in normal use (Cline's `providers.kenari.updatedAt`, re-stamped on every run) is listed in the `Patch`'s `volatile` pointers (M4-1): a change to it is not drift, `sync` writes it again and `remove` takes it away with the rest of kenari's keys. List only what the app was seen to rewrite; say in the module doc what is marked, or that nothing is. Each pointer must exist in what your own edits write (applied to an empty file) and be a scalar there: a pointer to an object, to a list, to nothing, or to a value the person had and you did not write is refused as a bug in the module (M4-33, M4-42).
 
 ## 2. The install plan
 
@@ -230,8 +230,10 @@ For reviewers of the target branches (nothing here needs to change in a target):
   `targetkit`, `InstallOpts::{key_kind, placement}`, `HarnessRecord::{key_kind, placement}`,
   `Manifest::{children, pending_revoke}` (version 2, read-only when newer), `HarnessRecord::{key_fp,
   held}` and `install::{Held, HeldStore}` (the user's own keys kept in the credential store),
-  `children::lock_target` (one kenari at a time per target), the launcher's shim guard and PATH
-  exclusion.
+  `children::lock_target` (one kenari at a time per target; `children::{with_current, forget_child,
+  retry_forgets}` act on a child only if the record read under that lock still names its id, M4-37),
+  `Manifest::held_pending_release` and `install::retry_held_releases` (a held key that could not be
+  deleted stays tracked, M4-36), the launcher's shim guard and PATH exclusion.
 - `kenari-harnesses`: `fake_target` (feature `fake-target`, enabled at run time by
   `KENARI_FAKE_TARGETS=1`): `fake-literal`, `fake-paste`, `fake-env`, `fake-manual`.
 - `kenari`: `setup`, `sync` (`--yes`), `remove`, `doctor` (`--revoke-unrecorded`), `logout`
