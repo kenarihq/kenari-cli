@@ -365,16 +365,16 @@ The renderer maps `context` → `limit.context`, `max_output` → `limit.output`
 
 ```
 kenari                         status at a glance; first run → setup
-kenari setup [h…] [--persist] [--yes] [--plan]
+kenari setup [h…] [--persist] [--yes] [--plan] [--use-login-key]
                                login if needed → detect → choose harnesses and models → apply
 kenari <harness> [args…]       launch (shorthand for: kenari run <harness> -- args…)
 kenari run <harness> [--model m] [--small-model m] [--effort e] [--trace] [--dry-run] [-- args…]
 kenari harnesses [--json]      supported / detected / version vs tested / strategy / tier
 kenari configure <harness>     claude/codex/grok: roles per slot. Every other harness that declares `model`: --model, --small-model, --effort (or asked on a terminal), saved under [harness.<id>]
 kenari reset [harness]         clear what configure saved: roles for claude/codex/grok, model/small_model/effort for the rest (every harness when none is named)
-kenari sync [h…|--all]         re-render persistent configs from the live catalog; rotate key copies
-kenari remove <h…|--all>       undo persistent changes (manifest-driven, drift-aware)
-kenari doctor [h]              versions, drift, endpoint probes per protocol, key validity, PATH shims
+kenari sync [h…|--all] [--plan] [--force]   re-render persistent configs from the live catalog; replace revoked or orphaned keys
+kenari remove <h…|--all> [--plan] [--force]   undo persistent changes (manifest-driven, drift-aware), then revoke the target's key
+kenari doctor [h] [--json] [--probe]   versions, drift, endpoint probes per protocol (--probe), key validity, PATH shims; exit 1 on any fail
 kenari models [--harness h] [--json]   models as that harness will see them (after rendering)
 kenari env [--harness h] [--shell sh|fish|pwsh]   exports for manual or direnv use
 kenari shim install|remove <h>
