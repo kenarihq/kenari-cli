@@ -851,6 +851,31 @@ fn an_override_the_extension_reads_moves_the_file_and_the_plan_says_the_editor_n
 }
 
 #[test]
+fn a_structured_setting_the_person_had_is_carried_over_and_the_install_is_not_refused() {
+    // Merge of M4-19 (Cline) and M4-33 (volatile pointers address scalars): a setting the person
+    // has next to kenari's keys can be an object (headers). It is carried over, and it is not
+    // marked volatile as an object (the executor refuses that); its scalar leaves are.
+    let c = canary("earlier-kenari-model");
+    let file = c.at(SETTINGS);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replace(
+            "\"timeout\": 60000",
+            "\"timeout\": 60000,\n        \"headers\": {\"X-Org\": \"acme\", \"X-Team\": {\"id\": 7}}",
+        ),
+    )
+    .unwrap();
+    let w = plain_model_world(&c);
+    let plan = plan_for(&w);
+    targetkit::assert_roundtrip(&c, ID, &plan, KEY);
+    targetkit::install(&c, ID, &plan, KEY);
+    let s = providers(&c)["providers"]["kenari"]["settings"].clone();
+    assert_eq!(s["headers"]["X-Org"], "acme", "{s}");
+    assert_eq!(s["headers"]["X-Team"]["id"], 7, "{s}");
+}
+
+#[test]
 fn with_no_model_chosen_the_persons_model_stays_theirs_and_cline_changing_it_is_not_drift() {
     // The real Cline CLI writes `model` into the entry when it runs (docs/smoke/m4a-cline.sh); with
     // no model chosen kenari writes none, so the person's (and Cline's) `model` is not kenari's.
@@ -873,7 +898,8 @@ fn with_no_model_chosen_the_persons_model_stays_theirs_and_cline_changing_it_is_
     let _ = plan;
     targetkit::remove(&c, ID);
     assert!(
-        providers(&c)["providers"]["kenari"]["settings"]["apiKey"] == "kn-mine",
+        providers(&c)["providers"]["kenari"]["settings"]["apiKey"]
+            == "kn-0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0",
         "the person's own entry comes back"
     );
 }

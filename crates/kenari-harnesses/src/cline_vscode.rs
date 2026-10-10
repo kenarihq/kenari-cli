@@ -84,6 +84,30 @@ const PROVIDER_ID: &str = "kenari";
 /// What `detect` leaves in `Detection::extra`: the person's `providers.kenari.settings`.
 const EARLIER: &str = "earlier_settings";
 
+/// A JSON Pointer reference token (RFC 6901).
+fn escape_token(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+/// The pointer of every scalar inside `value` (M4-33: a volatile pointer addresses a scalar, never
+/// an object or a list, which would hide each edit inside it). An empty object or list has no
+/// scalar and adds none.
+fn scalar_leaves(pointer: &str, value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, inner) in map {
+                scalar_leaves(&format!("{pointer}/{}", escape_token(key)), inner, out);
+            }
+        }
+        Value::Array(items) => {
+            for (i, inner) in items.iter().enumerate() {
+                scalar_leaves(&format!("{pointer}/{i}"), inner, out);
+            }
+        }
+        _ => out.push(pointer.to_string()),
+    }
+}
+
 /// The settings keys that describe the model: whatever of these kenari does not write for the model
 /// it chooses is not that model's, so an earlier value is dropped, not carried over.
 const MODEL_FIELDS: [&str; 4] = ["maxTokens", "contextWindow", "capabilities", "reasoning"];
@@ -324,7 +348,11 @@ impl Harness for ClineVsCode {
                     if kenaris.contains(key) || MODEL_FIELDS.contains(&key.as_str()) {
                         continue;
                     }
-                    volatile.push(format!("/providers/{PROVIDER_ID}/settings/{key}"));
+                    scalar_leaves(
+                        &format!("/providers/{PROVIDER_ID}/settings/{}", escape_token(key)),
+                        value,
+                        &mut volatile,
+                    );
                     whole.insert(key.clone(), value.clone());
                 }
             }
