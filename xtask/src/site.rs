@@ -923,7 +923,10 @@ mod tests {
             steps_part.contains("4. `ccr://provider?manifest="),
             "{text}"
         );
-        assert!(steps_part.contains("5. ```\n     key = \"value\"\n     other = 1\n   ```\n"), "{text}");
+        assert!(
+            steps_part.contains("5. ```\n     key = \"value\"\n     other = 1\n   ```\n"),
+            "{text}"
+        );
         assert!(!steps_part.contains("Code:"), "{text}");
         assert!(!steps_part.contains('\u{2014}'), "{text}");
         // Links to kenari.id are left out: the site links its own pages.
