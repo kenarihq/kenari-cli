@@ -824,7 +824,7 @@ fn apply(
     }
     if args.use_login_key && needs_key {
         ctx.out.warn(&format!(
-            "{name} now holds your login key itself. `kenari doctor` keeps flagging it; run `kenari login` with the browser and `kenari sync {id}` to give it a key of its own"
+            "{name} now holds your login key itself. `kenari doctor` keeps flagging it; log in with the browser (`kenari login`) and run `kenari sync {id}`: sync gives it a key of its own and takes your login key out of it"
         ));
         // A key of its own from an earlier setup is not needed any more.
         if let Some(old) = keys.manifest()?.children.get(id).cloned() {

@@ -69,7 +69,8 @@ fn note_login_rotation(ctx: &Ctx, key: &ApiKey) {
     if let Some(copies) = secret_copy_paths(ctx, true) {
         ctx.out.warn(&format!(
             "plain-text copies of your login key recorded in the manifest still hold the previous \
-             key and were not updated: {copies}. Run `kenari sync` to write the new one"
+             key: {copies}. Run `kenari sync` to give each target a key of its own (kenari never \
+             writes the new login key into a target)"
         ));
     }
 }

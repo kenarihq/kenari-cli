@@ -177,7 +177,10 @@ fn sync_one(
         None => unrecorded_placement(ctx, render, harness, detection, args)?,
     };
     let needs_key = plan.delivery() != KeyDelivery::None;
-    let kind = record.key_kind.unwrap_or(KeyKind::Child);
+    // M4-10: the login key is written by `setup --use-login-key` and by nothing else. A
+    // target that holds it is given a key of its own here; what it ends up holding is a child.
+    let held_login_key = record.key_kind == Some(KeyKind::Login);
+    let kind = KeyKind::Child;
     let literal = placement == KeyPlacement::Literal;
     let base = InstallOpts {
         dry_run: args.plan,
@@ -196,8 +199,6 @@ fn sync_one(
     let mut would_mint: Option<Why> = None;
     let key: String = if !needs_key {
         String::new()
-    } else if kind == KeyKind::Login {
-        login.ok_or(Error::LoginRequired)?.expose().to_string()
     } else {
         let login = login.ok_or(Error::LoginRequired)?;
         let manifest = keys.manifest()?;
@@ -238,9 +239,15 @@ fn sync_one(
                             ..base.clone()
                         },
                     )?;
-                    let o = keys
-                        .child(id, login, client, listed)
-                        .map_err(|e| Error::msg(e.to_string()))?;
+                    let o = keys.child(id, login, client, listed).map_err(|e| {
+                        if held_login_key {
+                            Error::msg(format!(
+                                "it holds your login key itself, and sync gives it a key of its own, which could not be made: {e}. Log in with the browser (kenari login), then run: kenari remove {id} && kenari setup {id}"
+                            ))
+                        } else {
+                            Error::msg(e.to_string())
+                        }
+                    })?;
                     let text = o.key.expose().to_string();
                     obtained = Some(o);
                     text

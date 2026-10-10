@@ -485,6 +485,52 @@ fn use_login_key_plan_names_every_file_it_would_write_the_login_key_to() {
     contains(&text, "whole account");
 }
 
+// M4-10: the login key is written by `--use-login-key` at setup and by nothing else. A
+// target that holds it gets a child of its own when sync can mint one, and sync stops with
+// doctor's advice when it cannot. It never copies a newer login key into the file.
+#[test]
+fn sync_moves_a_login_key_target_to_a_child_and_never_carries_a_login_key_forward() {
+    let mut rig = Rig::with_dashboard_key();
+    rig.use_fixture("fake-literal", "existing");
+    rig.login();
+    rig.kenari(&["setup", "fake-literal", "--use-login-key", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(rig.literal_key().as_deref(), Some(LOGIN));
+
+    // Still a dashboard key: sync cannot give it a key of its own, so it stops, says what
+    // doctor says, and leaves the file as it is.
+    let before = rig.snapshot();
+    let out = rig.kenari(&["sync", "fake-literal"]).assert().code(1);
+    contains(&stderr(&out), "kenari remove fake-literal");
+    assert!(before.diff(&rig.snapshot()).is_empty());
+    assert_eq!(rig.literal_key().as_deref(), Some(LOGIN));
+
+    // The person logs in with the browser (a gateway that makes cli-login keys).
+    let cli = common::fake_gateway();
+    rig.extra_env.push(("KENARI_BASE_URL".into(), cli.url()));
+    rig.login_with(OTHER_LOGIN);
+    rig.kenari(&["sync", "fake-literal"]).assert().success();
+
+    let children = cli.children();
+    assert_eq!(children.len(), 1, "a child was made for the target");
+    assert_eq!(children[0].parent, OTHER_LOGIN);
+    assert_eq!(rig.literal_key().as_deref(), Some(children[0].key.as_str()));
+    assert!(rig
+        .files_holding(OTHER_LOGIN)
+        .iter()
+        .all(|p| !p.starts_with(rig.home())));
+    assert!(rig
+        .files_holding(LOGIN)
+        .iter()
+        .all(|p| !p.starts_with(rig.home())));
+    assert_eq!(
+        rig.manifest()["harnesses"]["fake-literal"]["key_kind"],
+        "child"
+    );
+    assert_eq!(rig.stored_children()["fake-literal"], children[0].key);
+}
+
 // ---- login rotation and logout ----
 
 #[test]
