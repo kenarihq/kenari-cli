@@ -7,6 +7,11 @@
 //! `remove`, and reports per harness: version, inside or outside the tested range, pass or
 //! fail with the failing step. The prefix is deleted at the end unless `--keep`.
 //!
+//! Every install command (npm, uv, git, tar, curl and every lifecycle script they run)
+//! starts from an empty environment: `PATH`, a `HOME` and `TMPDIR` in the prefix,
+//! `LANG=C.UTF-8`, and the proxy and certificate variables when the runner sets them.
+//! Nothing else of the runner's environment reaches a package (decision M5-1).
+//!
 //! Nothing here talks to a Kenari endpoint: every request goes to `kenari-fakegw` on
 //! 127.0.0.1. The only network traffic is the downloads of the installs and whatever the
 //! harnesses themselves do to their own vendors.
