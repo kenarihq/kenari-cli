@@ -30,8 +30,9 @@ use kenari_core::{Error, ModelSpec, Result};
 use kenari_exec::children;
 use kenari_exec::install::{Action, Report};
 use kenari_exec::manifest::Manifest;
-use kenari_plan::{Detection, Harness, InstallCx, InstallPlan, KeyPlacement, PlanError, SharedCx};
+use kenari_plan::{Detection, Harness, InstallCx, InstallPlan, KeyPlacement, SharedCx};
 
+use crate::cmd::run::plan_error;
 use crate::ctx::{now, say, stdout_is_tty, Ctx};
 use crate::i18n::t;
 use crate::prompt::{ask_yes_no, Prompt};
@@ -114,10 +115,6 @@ impl Render {
     pub fn guide(&self, ctx: &Ctx, harness: &dyn Harness) -> Result<kenari_plan::Guide> {
         self.with_shared(ctx, harness, |shared| harness.guide(&shared))
     }
-}
-
-fn plan_error(error: PlanError) -> Error {
-    Error::msg(error.to_string())
 }
 
 /// A key-shaped string that goes to a dry run and is never written anywhere: a plan with a

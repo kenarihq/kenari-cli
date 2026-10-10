@@ -304,7 +304,9 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         say!("{}", describe_launch(&plan).trim_end());
         return Ok(0);
     }
+    let words = launch_words();
     let router = RouterInputs {
+        words: Some(&words),
         catalog: &models,
         attribution: &attribution,
         harness: meta.id,
@@ -326,8 +328,40 @@ fn asks_for_a_model(
     matches!(error, PlanError::NeedsModel { .. }) && !dry_run && have_models && interactive
 }
 
-fn plan_error(error: PlanError) -> Error {
-    Error::msg(error.to_string())
+/// A harness module's refusal as the person reads it. The sentence around the module's own
+/// words is the catalog's; the reason, the hint and a plain `Invalid` are the module's, in
+/// English for 1.0.
+pub(crate) fn plan_error(error: PlanError) -> Error {
+    Error::msg(match &error {
+        PlanError::NeedsModel { id, name } => t!("run.plan.needs_model", name = name, id = id),
+        PlanError::LaunchUnsupported { harness, reason } => {
+            t!(
+                "run.plan.launch_unsupported",
+                harness = harness,
+                reason = reason
+            )
+        }
+        PlanError::InstallUnsupported { harness, reason } => {
+            t!(
+                "run.plan.install_unsupported",
+                harness = harness,
+                reason = reason
+            )
+        }
+        PlanError::Version {
+            harness,
+            found,
+            required,
+            hint,
+        } => t!(
+            "run.plan.version",
+            harness = harness,
+            found = found,
+            required = required,
+            hint = hint
+        ),
+        PlanError::Invalid(text) => text.clone(),
+    })
 }
 
 impl Options {
@@ -497,6 +531,16 @@ fn edit_distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// The notes a launch prints, in the language of the process.
+fn launch_words() -> kenari_exec::launch::LaunchWords {
+    kenari_exec::launch::LaunchWords {
+        note: t!("plan.note"),
+        warning: t!("plan.warning"),
+        dropped_env: t!("launch.dropped_env", name = "{name}", who = "{who}"),
+        trace_at: t!("launch.trace_at", path = "{path}"),
+    }
 }
 
 #[cfg(test)]

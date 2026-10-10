@@ -348,9 +348,11 @@ fn every_key_is_used_by_some_call() {
             used.insert(u.key);
         }
     }
+    // The help of a command or flag is looked up by the walk over clap's definition, which a
+    // test of `cli.rs` holds to the catalog in both directions.
     let unused: Vec<String> = en_catalog()
         .into_keys()
-        .filter(|k| !used.contains(k))
+        .filter(|k| !k.starts_with("help.") && !used.contains(k))
         .collect();
     assert!(unused.is_empty(), "keys no call uses: {unused:?}");
 }
@@ -516,12 +518,12 @@ const JUSTIFIED: &[(&str, &str, &str)] = &[
     (
         "cli.rs",
         "Run and configure every coding agent",
-        "the help text of clap, localised by cli_help (see below)",
+        "the English help of clap; the help.* entries translate it and a test in cli.rs holds the two equal",
     ),
     (
         "cli.rs",
         "Run `kenari <harness>",
-        "the help text of clap, localised by cli_help (see below)",
+        "the English help of clap; the help.* entries translate it and a test in cli.rs holds the two equal",
     ),
 ];
 
@@ -570,7 +572,9 @@ fn the_words_a_label_or_a_status_can_be_are_not_repeated_outside_the_catalog() {
     let mut left_behind = Vec::new();
     for path in scan::rust_files(&scan::src_dir()) {
         let file = scan::short(&path);
-        if file.starts_with("i18n/") || file.ends_with("/tests.rs") {
+        // The English help of clap is written in `cli.rs` and held equal to the `help.*`
+        // entries by a test there.
+        if file.starts_with("i18n/") || file.ends_with("/tests.rs") || file == "cli.rs" {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();

@@ -1,7 +1,7 @@
 ok    login                 sudah login dengan kn-<P>…0911 (<TMP>/kenari/config/credentials (mode 0600)), dan gateway menerimanya
 ok    keychain              tidak dipakai: KENARI_CREDENTIAL_STORE=file menyimpan API key di <TMP>/kenari/config/credentials
 ok    gateway               GET <GATEWAY>/v1/models: HTTP 200 dalam <N> ms
-ok    catalog               daftar model di cache masih baru (3 model, berumur 0s)
+ok    catalog               daftar model di cache masih baru (3 model, berumur <AGE>)
 ok    router                router lokal berjalan dan lolos uji mandirinya
 ok    config                konfigurasi terbaca dengan baik
 ok    target:fake-literal   tidak berubah sejak kenari menuliskannya

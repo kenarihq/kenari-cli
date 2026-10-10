@@ -183,6 +183,12 @@ fn find<'a>(first: &'a Entries, second: &'a Entries, key: &str) -> Option<&'a St
     first.get(key).or_else(|| second.get(key))
 }
 
+/// Every entry of a language, for tests outside this module.
+#[cfg(test)]
+pub fn catalog_for_tests(lang: Lang) -> HashMap<String, String> {
+    entries(lang).clone()
+}
+
 /// The text under `key` in the current language, with `{name}` replaced by the matching value
 /// of `args`. A key the Indonesian catalog lacks prints in English; one neither has prints as
 /// itself (a test fails on both, so a release never shows either).

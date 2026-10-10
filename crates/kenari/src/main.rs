@@ -10,7 +10,6 @@ mod i18n;
 mod migrate;
 mod prompt;
 
-use clap::{CommandFactory, Parser};
 use kenari_core::redact::redact;
 use kenari_core::Result;
 
@@ -18,7 +17,7 @@ use crate::cli::{Cli, Command};
 use crate::ctx::{sayerr, Ctx, Out};
 
 fn main() {
-    let cli = match Cli::try_parse() {
+    let cli = match cli::parse() {
         Ok(cli) => cli,
         // Help and version exit 0, a usage error exits 2.
         Err(e) => e.exit(),
@@ -43,7 +42,7 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
     // Completions need nothing from the machine, so they work with no HOME and never
     // trigger a migration.
     if let Some(Command::Completions { shell }) = &cli.command {
-        let mut command = Cli::command();
+        let mut command = cli::command();
         clap_complete::generate(*shell, &mut command, "kenari", &mut std::io::stdout());
         return Ok(0);
     }

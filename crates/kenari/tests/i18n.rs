@@ -5,6 +5,8 @@
 //! Snapshots live in `tests/snapshots/`. `KENARI_UPDATE_SNAPSHOTS=1 cargo test -p kenari --test
 //! i18n` rewrites them; read the diff before committing it.
 
+#![cfg(unix)]
+
 mod common;
 
 use std::path::Path;
@@ -80,10 +82,27 @@ fn scrub(rig: &Rig, text: &str) -> String {
             while j < chars.len() && chars[j].is_ascii_digit() {
                 j += 1;
             }
-            let rest: String = chars[j..].iter().take(3).collect();
-            if rest == " ms" {
+            let after: String = chars[j..].iter().take(7).collect();
+            let before: String = chars[..i]
+                .iter()
+                .rev()
+                .take(8)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            // Milliseconds, and the age of the cached model list ("1s old", "berumur 1s").
+            if after.starts_with(" ms") {
                 out.push_str("<N>");
                 i = j;
+                continue;
+            }
+            let unit = chars.get(j).copied().unwrap_or(' ');
+            if "smhd".contains(unit)
+                && (after[1..].starts_with(" old") || before.ends_with("berumur "))
+            {
+                out.push_str("<AGE>");
+                i = j + 1;
                 continue;
             }
         }
@@ -180,6 +199,26 @@ fn the_common_errors_and_refusals_are_indonesian() {
 
     let out = rig.kenari(&["setup", "--yes"]).assert().code(1);
     contains(&stderr(&out), "Perlu login ke Kenari");
+}
+
+#[test]
+fn a_harness_that_cannot_start_without_a_model_refuses_in_indonesian() {
+    for (lang, want) in [
+        (
+            Some("id"),
+            "error: Zoo Code membutuhkan model Kenari. Berikan --model <id> (kenari models menampilkan daftarnya), atau atur model di [harness.zoo-code] atau [defaults] pada config kenari",
+        ),
+        (
+            None,
+            "error: Zoo Code needs a Kenari model. Pass --model <id> (kenari models lists them), or set model under [harness.zoo-code] or [defaults] in the kenari config",
+        ),
+    ] {
+        let rig = rig_in(lang);
+        rig.login();
+        rig.use_fixture("zoo-code", "existing");
+        let out = rig.kenari(&["setup", "zoo-code", "--yes"]).assert().code(1);
+        assert_eq!(stderr(&out).lines().last().unwrap_or(""), want, "{}", stderr(&out));
+    }
 }
 
 #[test]
@@ -318,6 +357,58 @@ fn a_support_bundle_made_in_indonesian_holds_english_json_and_says_so_in_indones
     contains(&text, "\"summary\"");
     contains(&text, "logged in with");
     lacks(&text, "sudah login");
+}
+
+#[test]
+fn the_line_a_trace_ends_with_is_in_the_language_too() {
+    for (lang, want) in [
+        (Some("id"), "catatan: trace sesi ini (disamarkan, privat): "),
+        (None, "note: trace of this session (redacted, private): "),
+    ] {
+        let rig = rig_in(lang);
+        rig.login();
+        rig.fake_binary("opencode", "1.2.3", "exit 0");
+        rig.kenari(&["configure", "opencode", "--model", "glm-5-2"])
+            .assert()
+            .success();
+        let out = rig.kenari(&["trace", "opencode"]).assert().success();
+        contains(&stderr(&out), want);
+    }
+}
+
+#[test]
+fn help_is_indonesian_when_asked_and_english_otherwise() {
+    let id = rig_in(Some("id"));
+    let out = id.kenari(&["--help"]).assert().success();
+    let text = stdout(&out);
+    contains(
+        &text,
+        "Jalankan dan konfigurasi setiap coding agent lewat Kenari.",
+    );
+    contains(&text, "Login jika perlu, cari yang terpasang");
+    contains(&text, "Buat `opencode` biasa berjalan lewat kenari");
+    contains(
+        &text,
+        "Jalankan `kenari <harness> [args...]` untuk menjalankan",
+    );
+    let out = id.kenari(&["setup", "--help"]).assert().success();
+    contains(&stdout(&out), "Tampilkan plan lalu berhenti");
+    contains(&stdout(&out), "--use-login-key");
+
+    let en = rig_in(None);
+    let out = en.kenari(&["--help"]).assert().success();
+    contains(
+        &stdout(&out),
+        "Run and configure every coding agent on Kenari.",
+    );
+    lacks(&stdout(&out), "Jalankan");
+}
+
+#[test]
+fn a_mistyped_flag_still_gets_clap_usage_error_and_exit_code_two() {
+    let rig = rig_in(Some("id"));
+    let out = rig.kenari(&["status", "--nope"]).assert().code(2);
+    contains(&stderr(&out), "--nope");
 }
 
 // ---- snapshots ----
