@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -58,36 +59,68 @@ pub fn throttled(program: impl AsRef<OsStr>) -> Command {
     }
 }
 
-/// Process groups started here and not yet finished, so an interrupt can kill them all.
+/// Process groups started here and not yet finished, so an interrupt can signal them all.
 static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 fn live() -> std::sync::MutexGuard<'static, Vec<u32>> {
     LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// How many times Ctrl-C (or SIGTERM) has been received.
+static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
+
+/// How long a group that was told to stop gets before it is killed.
+const GRACE: Duration = Duration::from_secs(3);
+
+/// Whether the run was interrupted. Nothing new is started after that, and what runs is
+/// stopped and waited for, so the run can end the way a normal one does (M5-2).
+pub fn interrupted() -> bool {
+    INTERRUPTS.load(Ordering::SeqCst) > 0
+}
+
+/// Record an interrupt; returns how many there have been, this one included.
+pub fn note_interrupt() -> u32 {
+    INTERRUPTS.fetch_add(1, Ordering::SeqCst) + 1
+}
+
 /// The process groups still running.
+#[cfg(test)]
 pub fn live_pids() -> Vec<u32> {
     live().clone()
 }
 
 /// Kill one of the groups in [`live_pids`]. Only a pid in that list is ever signalled: a
 /// finished group's pid may belong to someone else by now.
+#[cfg(test)]
 pub fn kill_live(pid: u32) {
     if live().contains(&pid) {
         kill_group_of(pid);
     }
 }
 
-fn kill_group_of(pid: u32) {
+/// Ask every live group to stop (`kill` false: SIGTERM), or kill it. The list is locked
+/// while signalling and a group leaves it under the same lock as it is reaped, so a pid
+/// that has been handed on is never signalled.
+pub fn signal_live(kill: bool) {
+    for pid in live().iter() {
+        signal_group_of(*pid, kill);
+    }
+}
+
+fn signal_group_of(pid: u32, kill: bool) {
     #[cfg(unix)]
     {
         use rustix::process::{kill_process_group, Pid, Signal};
         if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
-            let _ = kill_process_group(pid, Signal::KILL);
+            let _ = kill_process_group(pid, if kill { Signal::KILL } else { Signal::TERM });
         }
     }
     #[cfg(not(unix))]
-    let _ = pid;
+    let _ = (pid, kill);
+}
+
+fn kill_group_of(pid: u32) {
+    signal_group_of(pid, true);
 }
 
 pub struct Proc {
@@ -109,6 +142,12 @@ impl Proc {
         out: &Path,
         err: &Path,
     ) -> std::io::Result<Proc> {
+        if interrupted() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "the run was interrupted",
+            ));
+        }
         let open = |p: &Path| File::options().create(true).append(true).open(p);
         let stdout = open(out)?;
         let stderr = if out == err {
@@ -133,7 +172,15 @@ impl Proc {
                 let _ = pipe.write_all(text.as_bytes());
             });
         }
-        live().push(child.id());
+        {
+            // Registered, then the flag is read again: an interrupt that came in between
+            // either finds the group in the list or is seen here.
+            let mut list = live();
+            list.push(child.id());
+            if interrupted() {
+                signal_group_of(child.id(), false);
+            }
+        }
         Ok(Proc { child })
     }
 
@@ -141,11 +188,31 @@ impl Proc {
         self.child.id()
     }
 
-    /// Wait up to `timeout`; past it, kill the whole group.
+    /// Wait up to `timeout`; past it, kill the whole group. After an interrupt the group has
+    /// been asked to stop; one that is still running [`GRACE`] later is killed.
     pub fn wait(mut self, timeout: Duration) -> Exit {
         let started = Instant::now();
+        let pid = self.child.id();
+        let mut interrupted_at: Option<Instant> = None;
+        let mut killed = false;
         let exit = loop {
-            match self.child.try_wait() {
+            if interrupted() && interrupted_at.is_none() {
+                interrupted_at = Some(Instant::now());
+            }
+            if !killed && interrupted_at.is_some_and(|at| at.elapsed() >= GRACE) {
+                self.kill_group();
+                killed = true;
+            }
+            let polled = {
+                // Reaped and removed from the list in one step (see `signal_live`).
+                let mut list = live();
+                let polled = self.child.try_wait();
+                if !matches!(polled, Ok(None)) {
+                    list.retain(|p| *p != pid);
+                }
+                polled
+            };
+            match polled {
                 Ok(Some(status)) => break status.code().map_or(Exit::NoCode, Exit::Code),
                 Ok(None) if started.elapsed() >= timeout => {
                     self.kill_group();
@@ -158,7 +225,6 @@ impl Proc {
                 Err(_) => break Exit::NoCode,
             }
         };
-        let pid = self.child.id();
         live().retain(|p| *p != pid);
         exit
     }
