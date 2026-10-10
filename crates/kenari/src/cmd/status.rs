@@ -15,7 +15,7 @@ use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 use crate::fmt;
 use crate::i18n::t;
 
-const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// One mixed-routing harness as `status` shows it: its slots and what each one does, or
 /// nothing when it has never been configured.

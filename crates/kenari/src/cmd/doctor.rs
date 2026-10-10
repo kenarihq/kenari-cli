@@ -26,7 +26,7 @@ use crate::cmd::harnesses::detect_all;
 use crate::cmd::models::load_catalog;
 use crate::cmd::persist::{describe_child, Keys};
 use crate::cmd::run::unknown_harness;
-use crate::cmd::status::probe_gateway;
+use crate::cmd::status::{probe_gateway, CHECK_TIMEOUT};
 use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 use crate::fmt;
 use crate::i18n::{t, tn};
@@ -98,7 +98,7 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
         checks,
         login,
         unrecorded,
-    } = gather(ctx, args)?;
+    } = gather(ctx, args, Reach::Normal)?;
     let count = |status| checks.iter().filter(|c| c.status == status).count();
     let (ok, warn, fail) = (count(Status::Ok), count(Status::Warn), count(Status::Fail));
     if args.json {
@@ -125,6 +125,31 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
     Ok(i32::from(fail > 0))
 }
 
+/// How patient the checks of [`gather`] are with the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The client's own limits (5 s to connect, 10 s in all, per call).
+    Normal,
+    /// The short limit `status` uses for every call, for the support bundle (M5-10): somebody
+    /// whose gateway is down wants the file now.
+    Quick,
+}
+
+impl Reach {
+    /// The client for one call: a login's, or none.
+    fn client(self, ctx: &Ctx, key: Option<ApiKey>) -> kenari_core::gateway::Client {
+        match self {
+            Reach::Normal => ctx.client(key),
+            Reach::Quick => kenari_core::gateway::Client::with_timeouts(
+                ctx.gateway.clone(),
+                key,
+                CHECK_TIMEOUT,
+                CHECK_TIMEOUT,
+            ),
+        }
+    }
+}
+
 /// The document `kenari doctor --json` prints.
 fn report(checks: &[Check]) -> serde_json::Value {
     let count = |status| checks.iter().filter(|c| c.status == status).count();
@@ -143,8 +168,9 @@ fn report(checks: &[Check]) -> serde_json::Value {
 }
 
 /// `kenari doctor --json` as text, for the support bundle of `kenari trace --bundle`
-/// (docs/m5-spec.md D2). The same checks, the same redaction; never `--probe` and never a
-/// revoke.
+/// (docs/m5-spec.md D2). The same checks, the same redaction; never `--probe`, and read-only
+/// (M5-10): `gather` retries no pending revoke, revokes nothing and changes nothing on the
+/// server, and every call has the short timeout `status` uses ([`Reach::Quick`]).
 pub(crate) fn json_text(ctx: &Ctx) -> Result<String> {
     // A support bundle is read by support: its JSON is English whatever the person's language.
     crate::i18n::english(|| {
@@ -156,12 +182,13 @@ pub(crate) fn json_text(ctx: &Ctx) -> Result<String> {
                 probe: false,
                 revoke_unrecorded: false,
             },
+            Reach::Quick,
         )?;
         Ok(fmt::json(&report(&gathered.checks)))
     })
 }
 
-fn gather(ctx: &Ctx, args: &DoctorArgs) -> Result<Gathered> {
+fn gather(ctx: &Ctx, args: &DoctorArgs, reach: Reach) -> Result<Gathered> {
     // A name that is not a harness is an error before any check runs.
     let scope: Option<String> = match &args.harness {
         None => None,
@@ -174,13 +201,13 @@ fn gather(ctx: &Ctx, args: &DoctorArgs) -> Result<Gathered> {
     let in_scope = |id: &str| scope.as_deref().is_none_or(|s| s == id);
 
     let mut checks: Vec<Check> = Vec::new();
-    let login = login_checks(ctx, &mut checks);
+    let login = login_checks(ctx, reach, &mut checks);
     checks.push(keychain_check(ctx));
     checks.push(gateway_check(ctx));
     if args.probe {
         checks.extend(probe_checks(ctx, login.as_ref()));
     }
-    checks.push(catalog_check(ctx));
+    checks.push(catalog_check(ctx, reach));
     checks.push(router_check());
     checks.push(config_check(ctx));
 
@@ -188,7 +215,7 @@ fn gather(ctx: &Ctx, args: &DoctorArgs) -> Result<Gathered> {
     let keys = Keys::new(ctx);
     let listed = login
         .as_ref()
-        .map(|key| childkeys::list(&ctx.client(Some(key.clone()))));
+        .map(|key| childkeys::list(&reach.client(ctx, Some(key.clone()))));
     for (id, record) in &manifest.harnesses {
         if shim::harness_of_record(id).is_some() || !in_scope(id) {
             continue;
@@ -260,7 +287,7 @@ fn gather(ctx: &Ctx, args: &DoctorArgs) -> Result<Gathered> {
 // ---- account ----
 
 /// The login, and the key when there is one that can be used for the checks after it.
-fn login_checks(ctx: &Ctx, checks: &mut Vec<Check>) -> Option<ApiKey> {
+fn login_checks(ctx: &Ctx, reach: Reach, checks: &mut Vec<Check>) -> Option<ApiKey> {
     let (key, source) = match ctx.key() {
         Err(e) => {
             checks.push(Check::fail("login", t!("doctor.login.unreadable", why = e)));
@@ -275,7 +302,7 @@ fn login_checks(ctx: &Ctx, checks: &mut Vec<Check>) -> Option<ApiKey> {
         Ok(Some(found)) => found,
     };
     let where_ = ctx.describe_source(source);
-    match ctx.client(Some(key.clone())).whoami() {
+    match reach.client(ctx, Some(key.clone())).whoami() {
         Ok(_) => checks.push(Check::ok(
             "login",
             t!("doctor.login.ok", key = key.masked(), source = where_),
@@ -442,8 +469,8 @@ fn probe_protocol(ctx: &Ctx, key: &ApiKey, protocol: Protocol, model: &str) -> C
     }
 }
 
-fn catalog_check(ctx: &Ctx) -> Check {
-    let loaded = catalog::load(&ctx.paths, &ctx.client(None), false, now());
+fn catalog_check(ctx: &Ctx, reach: Reach) -> Check {
+    let loaded = catalog::load(&ctx.paths, &reach.client(ctx, None), false, now());
     match loaded {
         Ok(c) => match c.source {
             Some(CatalogSource::Cache { age_secs }) => Check::ok(
