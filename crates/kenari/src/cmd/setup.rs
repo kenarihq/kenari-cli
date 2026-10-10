@@ -16,7 +16,7 @@ use kenari_core::childkeys::{self, fingerprint, ChildInfo, KeyKind};
 use kenari_core::credentials::ApiKey;
 use kenari_core::gateway::Client;
 use kenari_core::{Error, Result};
-use kenari_exec::describe::describe_install;
+use kenari_exec::describe::{describe_install_opts, DescribeOpts};
 use kenari_exec::install::{self, InstallOpts};
 use kenari_exec::shim;
 use kenari_plan::{Detection, Harness, InstallPlan, KeyDelivery, KeyPlacement, Lifecycle, Tier};
@@ -215,11 +215,21 @@ fn first_placement(harness: &dyn Harness) -> KeyPlacement {
 }
 
 /// What the plan says about the key, in words, for the person to read before agreeing.
-fn key_lines(name: &str, id: &str, plan: &InstallPlan, login_key: bool) -> Vec<String> {
+fn key_lines(
+    name: &str,
+    id: &str,
+    plan: &InstallPlan,
+    login_key: bool,
+    view: &DescribeOpts<'_>,
+) -> Vec<String> {
     match plan.delivery() {
         KeyDelivery::None => Vec::new(),
         KeyDelivery::Literal => {
-            let files = display_paths(plan.secret_copies.iter().map(|c| c.path.clone()));
+            let files = display_paths(
+                plan.secret_copies.iter().map(|c| c.path.clone()),
+                view.collapse,
+                view.home,
+            );
             vec![copy_consent_text(name, &files, login_key)]
         }
         KeyDelivery::Paste { into } => vec![format!(
@@ -285,7 +295,11 @@ pub(crate) fn run(
             Err(e) => return Err(e),
         }
     }
-    print_plan(ctx, &render, &found, &previews, args)?;
+    let view = DescribeOpts {
+        collapse: !args.plan,
+        home: Some(render.home()),
+    };
+    print_plan(ctx, &render, &found, &previews, args, &view)?;
     if args.plan {
         ctx.out.note("nothing was changed (--plan)");
         return Ok(skips.exit_code(ctx));
@@ -302,6 +316,7 @@ pub(crate) fn run(
             placement,
             plan,
             args,
+            &view,
             interactive,
             prompt,
         )?;
@@ -370,6 +385,7 @@ pub(crate) fn run(
                 &client,
                 listed.as_deref(),
                 args,
+                &view,
             );
             if let Err(e) = outcome {
                 ctx.out.warn(&format!("{} was not set up: {e}", c.name()));
@@ -431,6 +447,7 @@ fn print_plan(
     found: &[Candidate],
     previews: &[(usize, KeyPlacement, InstallPlan)],
     args: &SetupArgs,
+    view: &DescribeOpts<'_>,
 ) -> Result<()> {
     let names = |g: Group| -> Vec<String> {
         found
@@ -472,10 +489,10 @@ fn print_plan(
         for (i, _, plan) in previews {
             let c = &found[*i];
             say!("  {}", c.label());
-            for line in describe_install(plan).lines() {
+            for line in describe_install_opts(plan, view).lines() {
                 say!("    {line}");
             }
-            for line in key_lines(c.name(), c.id(), plan, args.use_login_key) {
+            for line in key_lines(c.name(), c.id(), plan, args.use_login_key, view) {
                 say!("    {line}");
             }
         }
@@ -532,6 +549,7 @@ fn resolve_placement(
     first: KeyPlacement,
     first_plan: InstallPlan,
     args: &SetupArgs,
+    view: &DescribeOpts<'_>,
     interactive: bool,
     prompt: &mut dyn Prompt,
 ) -> Result<Placed> {
@@ -568,17 +586,21 @@ fn resolve_placement(
                 }
             };
             say!("  {} with another way to hold the key:", c.label());
-            for line in describe_install(&plan).lines() {
+            for line in describe_install_opts(&plan, view).lines() {
                 say!("    {line}");
             }
-            for line in key_lines(c.name(), c.id(), &plan, args.use_login_key) {
+            for line in key_lines(c.name(), c.id(), &plan, args.use_login_key, view) {
                 say!("    {line}");
             }
             plan
         };
         match placement {
             KeyPlacement::Literal => {
-                let files = display_paths(plan.secret_copies.iter().map(|s| s.path.clone()));
+                let files = display_paths(
+                    plan.secret_copies.iter().map(|s| s.path.clone()),
+                    view.collapse,
+                    view.home,
+                );
                 let text = copy_consent_text(c.name(), &files, args.use_login_key);
                 match ask_copy_consent(prompt, args.yes, interactive, &text)? {
                     Consent::Granted => {
@@ -729,6 +751,7 @@ fn apply(
     client: &Client,
     listed: Option<&[ChildInfo]>,
     args: &SetupArgs,
+    view: &DescribeOpts<'_>,
 ) -> Result<()> {
     let id = c.id();
     let name = c.name();
@@ -811,7 +834,11 @@ fn apply(
             ));
         }
         KeyDelivery::Literal => {
-            let files = display_paths(plan.secret_copies.iter().map(|s| s.path.clone()));
+            let files = display_paths(
+                plan.secret_copies.iter().map(|s| s.path.clone()),
+                view.collapse,
+                view.home,
+            );
             ctx.out.note(&format!(
                 "the key is stored in plain text at {}",
                 files.join(", ")

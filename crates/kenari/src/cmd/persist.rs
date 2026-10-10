@@ -85,6 +85,11 @@ impl Render {
         }))
     }
 
+    /// The person's home, which a collapsed line shows as `~`.
+    pub fn home(&self) -> &std::path::Path {
+        &self.home
+    }
+
     /// The install plan of `harness` holding the key the way `placement` says.
     pub fn plan(
         &self,
@@ -496,18 +501,52 @@ pub fn show_paste_key(
 /// A report as lines: what changed, what to do by hand, what kenari warns about. With
 /// `diff`, the unified diff of each file.
 pub fn print_report(ctx: &Ctx, report: &Report, diff: bool) {
-    for change in &report.changes {
-        let verb = match change.action {
-            Action::Created => "created",
-            Action::Updated => "edited",
-            Action::Unchanged => "already up to date:",
-            Action::Removed => "removed",
-            Action::Ran => "ran",
-            Action::Undone => "undid",
-            Action::Opened => "opened",
-            Action::Printed => "link:",
-        };
-        say!("  {verb} {}", change.target);
+    let verb = |action: Action| match action {
+        Action::Created => "created",
+        Action::Updated => "edited",
+        Action::Unchanged => "already up to date:",
+        Action::Removed => "removed",
+        Action::Ran => "ran",
+        Action::Undone => "undid",
+        Action::Opened => "opened",
+        Action::Printed => "link:",
+    };
+    // What was done, not a plan to read: many files in one directory are one line (M4-3).
+    // A report with diffs (`--plan` of sync and remove) lists every path.
+    let files: Vec<(usize, &str, &std::path::Path)> = if diff {
+        Vec::new()
+    } else {
+        report
+            .changes
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                matches!(
+                    c.action,
+                    Action::Created | Action::Updated | Action::Removed | Action::Unchanged
+                )
+            })
+            .map(|(i, c)| (i, verb(c.action), std::path::Path::new(&c.target)))
+            .collect()
+    };
+    let home = RealEnv.home_dir();
+    let runs = kenari_exec::describe::paths::collapse(
+        files.iter().map(|(_, v, p)| (*v, *p)),
+        home.as_deref(),
+    );
+    for (i, change) in report.changes.iter().enumerate() {
+        let run = files
+            .iter()
+            .position(|(at, _, _)| *at == i)
+            .and_then(|f| runs.iter().find(|r| r.members.contains(&f)));
+        if let Some(run) = run {
+            // Said once, at the first of its files.
+            if files[run.members[0]].0 == i {
+                say!("  {} {}", verb(change.action), run.text);
+            }
+            continue;
+        }
+        say!("  {} {}", verb(change.action), change.target);
         if diff {
             for line in change.detail.iter().flat_map(|d| d.lines()) {
                 say!("      {line}");
@@ -533,7 +572,18 @@ pub fn describe_child(record: &ChildRecord) -> String {
     format!("{} ({})", short_prefix(&record.prefix), record.label)
 }
 
-/// The path of a plain-text copy for people.
-pub fn display_paths(paths: impl IntoIterator<Item = std::path::PathBuf>) -> Vec<String> {
-    paths.into_iter().map(|p| p.display().to_string()).collect()
+/// The paths of plain-text copies for people. With `collapse` (M4-3), a run of them in one
+/// directory is one line (`72 files under ~/.junie/models/, kenari-*.json`); `setup --plan`
+/// lists them all.
+pub fn display_paths(
+    paths: impl IntoIterator<Item = std::path::PathBuf>,
+    collapse: bool,
+    home: Option<&std::path::Path>,
+) -> Vec<String> {
+    let paths: Vec<std::path::PathBuf> = paths.into_iter().collect();
+    if collapse {
+        kenari_exec::describe::paths::summarize(&paths, home)
+    } else {
+        paths.iter().map(|p| p.display().to_string()).collect()
+    }
 }

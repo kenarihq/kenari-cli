@@ -4,6 +4,7 @@
 
 mod install_view;
 mod launch_view;
+pub mod paths;
 
 pub use install_view::*;
 pub use launch_view::*;

@@ -396,7 +396,7 @@ kenari completions <shell>
 
   Every write is shown before it happens. One rule places a harness (M4-4): a harness found without its program (an extension that shares a CLI's files, Goose's desktop app) is never "run through kenari"; it is "configured in place" when it has a persistent target and "needs a manual step" when it has neither a program nor a target, and `kenari <h>` for it says there is no program to start.
   - **A target that cannot be planned is skipped, not fatal (M4-2).** With no harness named, a target whose plan fails, or whose key cannot be placed, is reported on its own line (`skipped Zoo Code: ...`) and `setup` carries on with the others; the exit code is 0 only when nothing was skipped for an error (a target the person declined is not an error). A harness the person named fails the command.
-  - **Many files in one directory are one line (M4-3).** The plan and the consent prompt say `72 files under ~/.junie/models/, kenari-*.json`; `setup --plan` and `--json` still list every path.
+  - **Many files in one directory are one line (M4-3).** The plan and the consent prompt say `72 files under ~/.junie/models/, kenari-*.json`; `setup --plan` (and the `--plan` of `sync` and `remove`) still lists every path; `setup` has no `--json`, and the JSON of the other commands is unchanged.
 - **Language:** English output first. All user-facing strings go through one catalog, so Bahasa Indonesia (`KENARI_LANG=id`) can follow without hunting for strings later.
 
 ---
