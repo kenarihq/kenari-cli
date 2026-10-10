@@ -232,3 +232,28 @@ fn the_login_key_fallback_names_the_files_and_the_risk_and_needs_a_yes() {
     assert!(before.diff(&rig.snapshot()).is_empty());
     assert_eq!(rig.literal_key(), None);
 }
+
+// M4-2: a target skipped because the person declined is not an error.
+#[test]
+fn declining_one_targets_copy_skips_it_with_its_reason_and_the_exit_code_stays_zero() {
+    let rig = Rig::new();
+    // Cline for VS Code holds its key only as a plain-text copy; Fake Env needs no consent.
+    rig.use_fixture("cline-vscode", "existing");
+    rig.use_fixture("fake-env", "existing");
+    rig.login();
+    let session = pty::run(
+        rig.std_command(&["setup"]),
+        &[("Set up which?", ""), (CONSENT, "n"), (APPLY, "y")],
+    );
+    assert_eq!(session.status.code(), Some(0), "{}", session.output);
+    assert!(
+        session
+            .output
+            .contains("skipped Cline (VS Code): you declined"),
+        "{}",
+        session.output
+    );
+    let manifest = rig.manifest();
+    assert!(manifest["harnesses"].get("fake-env").is_some());
+    assert!(manifest["harnesses"].get("cline-vscode").is_none());
+}

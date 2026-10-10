@@ -46,6 +46,8 @@ enum Group {
     RunThrough,
     InPlace,
     Manual,
+    /// An unnamed setup left it out (M4-2): said on its own line, and in no group.
+    Skipped,
 }
 
 struct Candidate {
@@ -170,6 +172,7 @@ fn pick(candidates: Vec<Candidate>, prompt: &mut dyn Prompt) -> Result<Vec<Candi
             Group::RunThrough => "will run through kenari",
             Group::InPlace => "will be configured in place",
             Group::Manual => "needs a manual step",
+            Group::Skipped => "skipped",
         };
         prompt.say(&format!("  {:>2}) {} ({what})", i + 1, c.label()));
     }
@@ -266,38 +269,66 @@ pub(crate) fn run(
         found = pick(found, prompt)?;
     }
 
-    // 3. The plan, group by group.
+    // 3. The plan, group by group. With harnesses named, a plan that fails fails the command;
+    // with none named, that target is skipped and said so on its own line (M4-2).
+    let named = !args.harnesses.is_empty();
+    let mut skips = Skips::default();
     let mut previews: Vec<(usize, KeyPlacement, InstallPlan)> = Vec::new();
-    for (i, c) in found.iter().enumerate() {
-        if c.group == Group::InPlace {
-            let placement = first_placement(c.harness);
-            let plan = render.plan(ctx, c.harness, &c.detection, placement)?;
-            previews.push((i, placement, plan));
+    for (i, c) in found.iter_mut().enumerate() {
+        if c.group != Group::InPlace {
+            continue;
+        }
+        let placement = first_placement(c.harness);
+        match render.plan(ctx, c.harness, &c.detection, placement) {
+            Ok(plan) => previews.push((i, placement, plan)),
+            Err(e) if !named => skips.error(ctx, c, &e.to_string()),
+            Err(e) => return Err(e),
         }
     }
     print_plan(ctx, &render, &found, &previews, args)?;
     if args.plan {
         ctx.out.note("nothing was changed (--plan)");
-        return Ok(0);
+        return Ok(skips.exit_code(ctx));
     }
 
     // 4. Agree. A persistent write needs a person or `--yes`.
     let persistent = !previews.is_empty();
     let mut chosen = Vec::new();
     for (i, placement, plan) in previews {
-        chosen.push((
-            i,
-            resolve_placement(
-                ctx,
-                &render,
-                &found[i],
-                placement,
-                plan,
-                args,
-                interactive,
-                prompt,
-            )?,
-        ));
+        let placed = resolve_placement(
+            ctx,
+            &render,
+            &found[i],
+            placement,
+            plan,
+            args,
+            interactive,
+            prompt,
+        )?;
+        match placed {
+            Placed::Picked(picked) => {
+                // What the executor would refuse is refused now, before anything is asked
+                // or made; for a named target that stays where it was, in `apply`.
+                match (named, dry_run(ctx, &found[i], &picked)) {
+                    (false, Err(e)) => skips.error(ctx, &mut found[i], &e.to_string()),
+                    _ => chosen.push((i, picked)),
+                }
+            }
+            Placed::Unplaced { reasons, declined } => {
+                let c = &found[i];
+                if named {
+                    return Err(Error::msg(format!(
+                        "{} cannot be set up: {reasons}. Nothing was changed",
+                        c.name()
+                    )));
+                }
+                if declined {
+                    skips.declined(ctx, &mut found[i], &reasons);
+                } else {
+                    skips.error(ctx, &mut found[i], &reasons);
+                }
+            }
+        }
     }
     if persistent && !interactive && !args.yes {
         return Err(Error::msg(
@@ -347,10 +378,51 @@ pub(crate) fn run(
         }
     }
     if failed {
+        skips.summarize(ctx);
         return Ok(1);
     }
-    ctx.out.ok("setup finished");
-    Ok(0)
+    let code = skips.exit_code(ctx);
+    if code == 0 {
+        ctx.out.ok("setup finished");
+    }
+    Ok(code)
+}
+
+/// The targets an unnamed setup left out (M4-2). One that failed its plan or could not hold
+/// the key is an error for the exit code; one the person declined is not.
+#[derive(Default)]
+struct Skips {
+    errors: usize,
+}
+
+impl Skips {
+    fn error(&mut self, ctx: &Ctx, c: &mut Candidate, why: &str) {
+        self.errors += 1;
+        c.group = Group::Skipped;
+        ctx.out
+            .warn(&format!("skipped {}: {}", c.name(), why.trim()));
+    }
+
+    fn declined(&mut self, ctx: &Ctx, c: &mut Candidate, why: &str) {
+        c.group = Group::Skipped;
+        ctx.out
+            .note(&format!("skipped {}: {}", c.name(), why.trim()));
+    }
+
+    fn summarize(&self, ctx: &Ctx) {
+        if self.errors > 0 {
+            ctx.out.warn(&format!(
+                "{} target(s) were skipped; the rest were set up",
+                self.errors
+            ));
+        }
+    }
+
+    /// 0 only when nothing was skipped for an error.
+    fn exit_code(&self, ctx: &Ctx) -> i32 {
+        self.summarize(ctx);
+        i32::from(self.errors > 0)
+    }
 }
 
 fn print_plan(
@@ -430,6 +502,17 @@ fn print_plan(
     Ok(())
 }
 
+/// What came of walking a target's placements.
+enum Placed {
+    Picked(Picked),
+    /// None could be used. `declined`: every reason is the person saying no to a
+    /// plain-text copy, which is not an error for an unnamed setup.
+    Unplaced {
+        reasons: String,
+        declined: bool,
+    },
+}
+
 /// A placement and the plan that goes with it, once the person has agreed to it.
 struct Picked {
     placement: KeyPlacement,
@@ -451,27 +534,39 @@ fn resolve_placement(
     args: &SetupArgs,
     interactive: bool,
     prompt: &mut dyn Prompt,
-) -> Result<Picked> {
+) -> Result<Placed> {
     let placements = c.harness.key_placements();
     if placements.is_empty() {
-        return Ok(Picked {
+        return Ok(Placed::Picked(Picked {
             placement: first,
             plan: first_plan,
             literal: false,
-        });
+        }));
     }
     if args.use_login_key && !placements.contains(&KeyPlacement::Literal) {
-        return Err(Error::msg(format!(
-            "--use-login-key stores your login key in a file, and {} does not keep its key in one. Use the per-tool key instead (run `kenari login` with the browser if this one is a dashboard key)",
-            c.name()
-        )));
+        return Ok(Placed::Unplaced {
+            reasons: format!(
+                "--use-login-key stores your login key in a file, and {} does not keep its key in one. Use the per-tool key instead (run `kenari login` with the browser if this one is a dashboard key)",
+                c.name()
+            ),
+            declined: false,
+        });
     }
     let mut reasons: Vec<String> = Vec::new();
+    let mut declined = 0usize;
     for (n, placement) in placements.iter().enumerate() {
         let plan = if n == 0 {
             first_plan.clone()
         } else {
-            let plan = render.plan(ctx, c.harness, &c.detection, *placement)?;
+            let plan = match render.plan(ctx, c.harness, &c.detection, *placement) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    return Ok(Placed::Unplaced {
+                        reasons: e.to_string(),
+                        declined: false,
+                    })
+                }
+            };
             say!("  {} with another way to hold the key:", c.label());
             for line in describe_install(&plan).lines() {
                 say!("    {line}");
@@ -487,16 +582,19 @@ fn resolve_placement(
                 let text = copy_consent_text(c.name(), &files, args.use_login_key);
                 match ask_copy_consent(prompt, args.yes, interactive, &text)? {
                     Consent::Granted => {
-                        return Ok(Picked {
+                        return Ok(Placed::Picked(Picked {
                             placement: *placement,
                             plan,
                             literal: true,
-                        })
+                        }))
                     }
-                    Consent::Declined => reasons.push(format!(
-                        "you declined a plain-text copy of the key at {}",
-                        files.join(", ")
-                    )),
+                    Consent::Declined => {
+                        declined += 1;
+                        reasons.push(format!(
+                            "you declined a plain-text copy of the key at {}",
+                            files.join(", ")
+                        ))
+                    }
                     Consent::NotAsked => reasons.push(format!(
                         "it stores a key in plain text at {} (pass --yes to agree, or run it on a terminal to be asked)",
                         files.join(", ")
@@ -512,19 +610,18 @@ fn resolve_placement(
             KeyPlacement::Env(_) if args.use_login_key => reasons
                 .push("--use-login-key cannot be used with a key read from a variable".to_string()),
             KeyPlacement::Paste | KeyPlacement::Env(_) => {
-                return Ok(Picked {
+                return Ok(Placed::Picked(Picked {
                     placement: *placement,
                     plan,
                     literal: false,
-                })
+                }))
             }
         }
     }
-    Err(Error::msg(format!(
-        "{} cannot be set up: {}. Nothing was changed",
-        c.name(),
-        reasons.join("; ")
-    )))
+    Ok(Placed::Unplaced {
+        declined: declined == reasons.len(),
+        reasons: reasons.join("; "),
+    })
 }
 
 fn needs_choices(ctx: &Ctx, harness: &dyn Harness) -> Result<bool> {
@@ -605,6 +702,23 @@ fn finish_run_through(
     Ok(())
 }
 
+/// What the executor would refuse for this plan, found without writing or making anything.
+fn dry_run(ctx: &Ctx, c: &Candidate, picked: &Picked) -> Result<()> {
+    install::install(
+        c.id(),
+        &picked.plan,
+        DRY_RUN_KEY,
+        &ctx.paths,
+        &InstallOpts {
+            dry_run: true,
+            allow_literal_key: picked.literal,
+            open_browser: false,
+            ..InstallOpts::default()
+        },
+    )
+    .map(|_| ())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply(
     ctx: &Ctx,
@@ -620,18 +734,7 @@ fn apply(
     let name = c.name();
     let plan = &picked.plan;
     // Everything that can be refused is refused before a key is made.
-    install::install(
-        id,
-        plan,
-        DRY_RUN_KEY,
-        &ctx.paths,
-        &InstallOpts {
-            dry_run: true,
-            allow_literal_key: picked.literal,
-            open_browser: false,
-            ..InstallOpts::default()
-        },
-    )?;
+    dry_run(ctx, c, &picked)?;
 
     let needs_key = plan.delivery() != KeyDelivery::None;
     let mut obtained = None;

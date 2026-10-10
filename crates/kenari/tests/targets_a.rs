@@ -426,6 +426,66 @@ fn ccr_through_the_binary_shows_the_link_and_refuses_a_gateway_it_could_not_impo
     assert!(rig.gw.children().is_empty() && before.diff(&rig.snapshot()).is_empty());
 }
 
+// ---- an unnamed setup skips a target whose plan fails (M4-2) ----
+
+/// Cline for VS Code and Zoo Code in one editor, Cline with a model chosen. Zoo's plan fails
+/// on this gateway (it is not the address Zoo's built-in provider has), because no model is
+/// chosen for it: "needs a Kenari model".
+fn cline_and_a_zoo_whose_plan_fails() -> Rig {
+    let rig = rig_with("cline-vscode", "existing");
+    rig.use_fixture("zoo-code", "existing");
+    std::fs::write(
+        rig.at(".vscode/extensions/extensions.json"),
+        r#"[{"identifier":{"id":"saoudrizwan.claude-dev"},"version":"4.1.22"},{"identifier":{"id":"zoocodeorganization.zoo-code"},"version":"3.88.0"}]"#,
+    )
+    .unwrap();
+    rig.kenari(&["configure", "cline-vscode", "--model", "glm-5-2"])
+        .assert()
+        .success();
+    rig
+}
+
+#[test]
+fn an_unnamed_setup_skips_the_target_whose_plan_fails_says_why_and_sets_up_the_others() {
+    let rig = cline_and_a_zoo_whose_plan_fails();
+    let out = rig.kenari(&["setup", "--yes"]).assert().code(1);
+    let err = common::stderr(&out);
+    contains(&err, "skipped Zoo Code:");
+    contains(&err, "needs a Kenari model");
+    // The others went on: Cline has its key and its record, Zoo has neither.
+    let labels: Vec<String> = rig.gw.children().into_iter().map(|c| c.label).collect();
+    assert!(
+        labels.contains(&"kenari-cli \u{b7} cline-vscode \u{b7} testhost".to_string()),
+        "{labels:?}"
+    );
+    assert!(labels.iter().all(|l| !l.contains("zoo-code")), "{labels:?}");
+    let manifest = rig.manifest();
+    assert!(manifest["harnesses"].get("cline-vscode").is_some());
+    assert!(manifest["harnesses"].get("zoo-code").is_none());
+    assert!(!rig.at(ZOO_IMPORT).exists());
+    // Once Zoo has a model the same command sets up both and exits 0.
+    rig.kenari(&["configure", "zoo-code", "--model", "glm-5-2"])
+        .assert()
+        .success();
+    let out = rig.kenari(&["setup", "--yes"]).assert().success();
+    lacks(&common::stderr(&out), "skipped");
+    assert!(rig.manifest()["harnesses"].get("zoo-code").is_some());
+}
+
+#[test]
+fn a_target_the_person_named_still_fails_the_whole_command() {
+    let rig = cline_and_a_zoo_whose_plan_fails();
+    let before = rig.snapshot();
+    let out = rig
+        .kenari(&["setup", "cline-vscode", "zoo-code", "--yes"])
+        .assert()
+        .failure();
+    contains(&common::stderr(&out), "needs a Kenari model");
+    lacks(&common::stderr(&out), "skipped");
+    assert!(rig.gw.children().is_empty());
+    assert!(before.diff(&rig.snapshot()).is_empty());
+}
+
 // ---- doctor over the real targets ----
 
 #[test]
