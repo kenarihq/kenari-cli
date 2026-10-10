@@ -33,11 +33,11 @@ The tier-2 rows of DESIGN §13, plus the persistent column of tier-1 rows. Each 
 
 | Target | Strategy | Key placement |
 |---|---|---|
-| Kilo CLI and Kilo Code (VS Code, JetBrains) | PatchedFile `provider.kenari` in the config file Kilo itself writes, gateway URLs | a literal copy of the child key in `auth.json`, or a paste with `kilo providers login -p kenari` |
+| Kilo CLI and Kilo Code (VS Code, JetBrains) | PatchedFile `provider.kenari` in the config file Kilo itself writes, gateway URLs | a literal copy of the child key in `auth.json` (in the option instead, replacing it, where the file kenari patches already has a `provider.kenari.options.apiKey`), or a paste with `kilo providers login -p kenari` (refused when such an option exists, since a pasted key could not beat it; a key option in any other global config file refuses the setup) |
 | Cline (VS Code) | PatchedFile `providers.json` (`providers.kenari`; `updatedAt` volatile) | literal |
 | Zoo Code | OwnedFile import JSON + PatchedFile VS Code `settings.json` key `zoo-code.autoImportSettingsPath` | literal in the owned file |
 | Zed | PatchedFile `settings.json` `language_models.openai_compatible.kenari-zed` (+ `anthropic_compatible.kenari-zed-messages`) | paste only: the key goes in Zed's keychain, `settings.json` cannot hold one |
-| Copilot in VS Code | PatchedFile `chatLanguageModels.json` of every VS Code build present (vendor `customendpoint`, group `Kenari CLI`) | literal `Authorization` header with consent (offered first), or a paste |
+| Copilot in VS Code | PatchedFile `chatLanguageModels.json` of every VS Code build that has the Copilot Chat extension installed (vendor `customendpoint`, group `Kenari CLI`) | literal `Authorization` header with consent (offered first), or a paste |
 | Junie CLI | OwnedFile `$JUNIE_HOME/models/kenari-<model>.json` | literal in each profile with consent, or `${KENARI_JUNIE_KEY}` from the environment |
 | OpenClaw | PatchedFile `openclaw.json` (`models.providers.kenari = { "$include": ... }`) + OwnedFile `kenari-provider.json`; JSON5 is refused | literal in the provider file with consent, or `${KENARI_OPENCLAW_KEY}` from the environment |
 | Goose (desktop) | OwnedFile `custom_providers/kenari*.json` in the real config directory | literal `Authorization` header with consent, or a paste into the app (its keyring, `KENARI_GOOSE_KEY`) |

@@ -862,6 +862,91 @@ fn no_options_api_key_means_the_key_goes_to_auth_json_as_before() {
     );
 }
 
+// ---- M4-43: every global config file Kilo merges is looked at ----
+//
+// Kilo loads config.json, kilo.json, kilo.jsonc, opencode.json and opencode.jsonc from its
+// global directory, merged in that order, so a `provider.kenari.options.apiKey` in any of them
+// beats the child key in auth.json (a later file's value wins over an earlier file's). kenari
+// patches the one file Kilo itself would write and does not edit a second file of the person's:
+// a key option in another file refuses the setup, naming it. An explicit `null` is a key
+// option (docs/smoke/kilo-persistent.md: "auth + options.apiKey = null": the request is not
+// sent), in the file kenari writes it is replaced like a string.
+
+const NO_KEY_CONFIG: &str = "{\n  \"$schema\": \"https://app.kilo.ai/config.json\"\n}\n";
+
+fn provider_with_key(value: &str) -> String {
+    format!(
+        "{{\n  \"provider\": {{\n    \"kenari\": {{\n      \"options\": {{\n        \"apiKey\": {value}\n      }}\n    }}\n  }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_key_option_in_another_global_config_file_refuses_the_setup_and_names_the_file() {
+    for other in [
+        "config.json",
+        "kilo.json",
+        "opencode.json",
+        "opencode.jsonc",
+    ] {
+        for value in ["\"{env:KENARI_API_KEY}\"", "\"sk-theirs\"", "null", "\"\""] {
+            for placement in [KeyPlacement::Literal, KeyPlacement::Paste] {
+                let c = Canary::empty();
+                c.write(".config/kilo/kilo.jsonc", NO_KEY_CONFIG);
+                c.write(&format!(".config/kilo/{other}"), &provider_with_key(value));
+                let err = detected_world(&c, "rich")
+                    .install(&Kilo, placement)
+                    .map(|_| ())
+                    .expect_err(&format!("{other} {value} {placement:?} was not refused"))
+                    .to_string();
+                assert!(err.contains(other), "{other}: {err}");
+                assert!(err.contains("options.apiKey"), "{other}: {err}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_global_config_file_without_a_key_option_does_not_refuse_anything() {
+    for other in [
+        "config.json",
+        "kilo.json",
+        "opencode.json",
+        "opencode.jsonc",
+    ] {
+        let c = Canary::empty();
+        c.write(".config/kilo/kilo.jsonc", NO_KEY_CONFIG);
+        c.write(
+            &format!(".config/kilo/{other}"),
+            "{\n  \"provider\": {\"kenari\": {\"options\": {\"timeout\": 5}}, \"mycorp\": {\"options\": {\"apiKey\": \"sk-mine\"}}}\n}\n",
+        );
+        detected_world(&c, "rich")
+            .install(&Kilo, KeyPlacement::Literal)
+            .unwrap_or_else(|e| panic!("{other}: {e}"));
+    }
+}
+
+#[test]
+fn an_explicit_null_key_option_in_the_written_file_is_replaced_like_a_string() {
+    let c = Canary::empty();
+    c.write(".config/kilo/kilo.jsonc", &provider_with_key("null"));
+    let w = detected_world(&c, "rich");
+    let plan = install_plan(&w, KeyPlacement::Literal);
+    targetkit::assert_roundtrip(&c, ID, &plan, KEY);
+    targetkit::install(&c, ID, &plan, KEY);
+    let doc = jsonc(&c.read(".config/kilo/kilo.jsonc"));
+    assert_eq!(doc["provider"]["kenari"]["options"]["apiKey"], KEY);
+    assert_eq!(c.files_holding(KEY), vec![config(&c)]);
+    assert!(!auth(&c).exists(), "a second copy in auth.json");
+    targetkit::remove(&c, ID);
+    assert!(c.read(".config/kilo/kilo.jsonc").contains("null"));
+    // Paste cannot beat it either.
+    let err = detected_world(&c, "rich")
+        .install(&Kilo, KeyPlacement::Paste)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("options.apiKey"), "{err}");
+}
+
 // ---- M4-22: a relative XDG directory is ignored ----
 
 #[test]

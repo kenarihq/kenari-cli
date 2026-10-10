@@ -57,7 +57,7 @@ So `options.apiKey` > `auth.json` > the `env` list, and nothing but removing `op
 == remove: IDENTICAL on what Kilo left (Kilo itself adds permission.bash to kilo.jsonc when it runs)
 ```
 
-Paste placement ([`m4a-kilo-paste.py`](m4a-kilo-paste.py), now with the login key exported before the paste): `plain kilo before the paste: Unauthorized: missing authorization` (`authorization=None`: the login key is not handed to Kilo), then after `kilo providers login -p kenari` the plain run is `key_id=key_00000001`. With an `options.apiKey` in the config the paste placement is refused in the plan (a pasted key could never beat it).
+Paste placement ([`m4a-kilo-paste.py`](m4a-kilo-paste.py), now with the login key exported before the paste): `plain kilo before the paste: Unauthorized: missing authorization` (`authorization=None`: the login key is not handed to Kilo), then after `kilo providers login -p kenari` the plain run is `key_id=key_00000001`. With an `options.apiKey` in the config the paste placement is refused in the plan (a pasted key could never beat it; M4-44 approved this as the amendment of M4-15's "both placements").
 
 ## Literal placement: `existing` fixture (the user's own providers, comments, `auth.json` with another login)
 
@@ -124,6 +124,5 @@ The pasted key is in Kilo's `auth.json` and `kilo.db`, which kenari did not writ
 
 - The VS Code and JetBrains extensions themselves (no editor on the host). They are the same client of the same files in the source;
   VS Code's `extensions.json` layout used for detection (`vscode.rs`) is the editor's documented one, covered by unit tests only.
-- `opencode.json`/`opencode.jsonc` in Kilo's config directory load after `kilo.jsonc` and would override a `provider.kenari` of
-  `kilo.jsonc`; only the file Kilo writes is patched.
+- `opencode.json`/`opencode.jsonc` (and `config.json`, `kilo.json`) in Kilo's config directory load after or around `kilo.jsonc` and would override a `provider.kenari` of `kilo.jsonc`; only the file Kilo writes is patched. M4-43: a `provider.kenari.options.apiKey` in any of those (a string or an explicit `null`; the precedence table above shows the `null` case sends no request) refuses the setup, naming the file; kenari does not edit a second file of the person's. A project's own `.kilo`/`opencode.json` is the person's repository and out of scope for a persistent target. The file list is the one the module doc and `FLAVOR.config_files` give (`config.json`, `kilo.json`, `kilo.jsonc`, `opencode.json`, `opencode.jsonc`); it was read from `config.ts` `loadGlobal` at `fb7e96e` and agrees with the 7.8.8 run above, so Kilo was not installed again.
 - Windows paths (`xdg-basedir` gives `~/.local/share` there as well, per its source; not run).

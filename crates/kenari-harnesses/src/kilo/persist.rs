@@ -39,7 +39,8 @@
 //!   the child key (the person's value is kept in the manifest and given back by `remove`); that
 //!   is then the one copy of the key, in the file where the person already kept one, and
 //!   `auth.json` is not written. A pasted key cannot beat that `options.apiKey`, so the paste
-//!   placement is refused in that case with the way forward.
+//!   placement is refused in that case with the way forward (M4-44: the approved deviation from
+//!   M4-15's "both placements replace the option", because a pasted key cannot be made to win).
 //!
 //! # What the plan writes
 //!
@@ -58,8 +59,18 @@
 //! No `X-Kenari-Client` header is written (M4-5): the child key's label already names the tool and
 //! host, and a version in the file would make every kenari upgrade rewrite it.
 //!
-//! Not done: a `provider.kenari` in `opencode.json` or `opencode.jsonc` loads after
-//! `kilo.jsonc` and would win over it. Only the one file Kilo writes is patched.
+//! **Every global config file is looked at** (M4-43). Kilo merges `config.json`, `kilo.json`,
+//! `kilo.jsonc`, `opencode.json` and `opencode.jsonc` of its global directory, in that order, so a
+//! `provider.kenari` in `opencode.json` loads after `kilo.jsonc` and a `provider.kenari.options.apiKey`
+//! in any of them (a string, an empty string or an explicit `null`, which Kilo uses as it is) beats
+//! the child key in `auth.json`. Detection reads all five. In the file the plan patches such an
+//! option is replaced by the child key and given back by `remove`; in any other file the setup is
+//! refused, naming it (`KEY_IN_OTHER_FILE`): kenari edits the one file Kilo itself writes and does
+//! not edit a second file of the person's. Other keys of `provider.kenari` in those files are not
+//! touched or refused: a later file's `provider.kenari` fields merge over the patched ones, which is
+//! the person's own configuration. A project's `.kilo` or `opencode.json` is the person's repository
+//! and out of scope: a persistent target is not a kenari launch, and kenari does not know which
+//! project Kilo will be started in.
 //!
 //! Volatile keys (M4-1): none. A plain `kilo run` adds keys of its own outside `provider.kenari` (`permission.bash`,
 //! docs/smoke/kilo-persistent.md), which are not kenari's; nothing inside `provider.kenari` was seen rewritten.
@@ -91,6 +102,18 @@ pub(crate) const IDE_ONLY: &str = "ide_only";
 /// What `detect` leaves in `Detection::extra` when the config file to patch already has a
 /// `provider.kenari.options.apiKey` (M4-15): Kilo prefers it to `auth.json`.
 pub(crate) const KEY_IN_OPTIONS: &str = "key_in_options";
+
+/// What `detect` leaves in `Detection::extra` when a global config file other than the one to
+/// patch sets `provider.kenari.options.apiKey` (M4-43): the paths, as an array of strings.
+pub(crate) const KEY_IN_OTHER_FILE: &str = "key_in_other_file";
+
+/// Whether `doc` has a `provider.kenari.options.apiKey` at all: a string, an empty one or an
+/// explicit `null`.
+fn sets_key_option(doc: &Value) -> bool {
+    doc.pointer(&format!("/provider/{PROVIDER}/options"))
+        .and_then(Value::as_object)
+        .is_some_and(|options| options.contains_key("apiKey"))
+}
 
 fn set_extra(detection: &mut Detection, key: &str, value: Value) {
     if !detection.extra.is_object() {
@@ -165,16 +188,31 @@ pub(crate) fn extend_detection(detection: &mut Detection, probe: &dyn Probe) {
         let chosen = detection.config_paths.remove(at);
         detection.config_paths.insert(0, chosen);
     }
-    // M4-15: a key of the person's in the provider's options beats `auth.json`.
-    if let Some(first) = detection.config_paths.first().cloned() {
-        if let Some(text) = detection.read(probe, &first) {
-            let has_key = kenari_edit::parse(Format::Jsonc, &text)
-                .ok()
-                .is_some_and(|doc| !doc["provider"][PROVIDER]["options"]["apiKey"].is_null());
-            if has_key {
-                set_extra(detection, KEY_IN_OPTIONS, Value::Bool(true));
-            }
+    // M4-15, M4-43: a key of the person's in the provider's options beats `auth.json`, in
+    // whichever of the global config files Kilo merges it is (a later file's value wins over an
+    // earlier file's, and either beats the key in auth.json). In the file kenari writes it is
+    // replaced (KEY_IN_OPTIONS); in another file of the person's it refuses the setup
+    // (KEY_IN_OTHER_FILE). A JSON `null` counts: Kilo uses it as it is, with no fallthrough.
+    let written = detection.config_paths.first().cloned();
+    let mut elsewhere: Vec<Value> = Vec::new();
+    for path in detection.config_paths.clone() {
+        let Some(text) = detection.read(probe, &path) else {
+            continue;
+        };
+        let sets_key = kenari_edit::parse(Format::Jsonc, &text)
+            .ok()
+            .is_some_and(|doc| sets_key_option(&doc));
+        if !sets_key {
+            continue;
         }
+        if Some(&path) == written.as_ref() {
+            set_extra(detection, KEY_IN_OPTIONS, Value::Bool(true));
+        } else {
+            elsewhere.push(Value::String(path.display().to_string()));
+        }
+    }
+    if !elsewhere.is_empty() {
+        set_extra(detection, KEY_IN_OTHER_FILE, Value::Array(elsewhere));
     }
     let auth = auth_file_of(probe);
     detection.config_paths.push(auth);
@@ -265,6 +303,21 @@ pub(crate) fn install(cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
     let mut plan = InstallPlan::default();
     let config = config_file(cx);
 
+    if let Some(files) = cx
+        .detection
+        .extra
+        .get(KEY_IN_OTHER_FILE)
+        .and_then(Value::as_array)
+        .filter(|files| !files.is_empty())
+    {
+        let files: Vec<&str> = files.iter().filter_map(Value::as_str).collect();
+        return Err(PlanError::Invalid(format!(
+            "{} sets provider.kenari.options.apiKey, which Kilo loads and uses before anything in auth.json, so the key kenari would store for Kilo would never be used. kenari does not edit a second config file of yours: remove that key from {}, or move it into {}, then run this again",
+            files.join(" and "),
+            if files.len() == 1 { "it" } else { "them" },
+            config.display()
+        )));
+    }
     let key_in_options = cx.detection.extra.get(KEY_IN_OPTIONS) == Some(&Value::Bool(true));
     if key_in_options && cx.placement == KeyPlacement::Paste {
         return Err(PlanError::Invalid(format!(
