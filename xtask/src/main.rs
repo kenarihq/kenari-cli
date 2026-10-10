@@ -4,6 +4,7 @@
 
 mod canary;
 mod docs;
+mod release_doc;
 
 use std::process::ExitCode;
 

@@ -3080,6 +3080,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "time",
+ "toml",
 ]
 
 [[package]]
