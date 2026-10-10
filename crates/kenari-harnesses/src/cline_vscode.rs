@@ -42,7 +42,8 @@
 //! model's `maxTokens`, `contextWindow` and `reasoning` under the new model's name (a merge
 //! cannot take a key out). The entry is the key, the model, the base URL, the published limits and
 //! the capabilities, plus every other key the person had there (`timeout`, headers), carried over
-//! and volatile (theirs to change); `remove` gives the original settings back. `updatedAt` is the epoch:
+//! and volatile (theirs to change); `remove` gives the original settings back. With no model chosen
+//! the entry is merged as before (key and base URL only) and the person's model and limits stay. `updatedAt` is the epoch:
 //! Cline only displays it, and a clock value would make every `sync` rewrite the file.
 //! `updatedAt` is also the one volatile key (M4-1): the CLI saves the entry on every run and the
 //! extension whenever the provider or model is changed, each time setting `updatedAt` to the clock
@@ -83,18 +84,9 @@ const PROVIDER_ID: &str = "kenari";
 /// What `detect` leaves in `Detection::extra`: the person's `providers.kenari.settings`.
 const EARLIER: &str = "earlier_settings";
 
-/// The settings keys kenari owns when it writes the entry: whatever of these it does not write is
-/// not the chosen model's, so an earlier value is dropped, not carried over.
-const OWNED_FIELDS: [&str; 8] = [
-    "provider",
-    "apiKey",
-    "baseUrl",
-    "model",
-    "maxTokens",
-    "contextWindow",
-    "capabilities",
-    "reasoning",
-];
+/// The settings keys that describe the model: whatever of these kenari does not write for the model
+/// it chooses is not that model's, so an earlier value is dropped, not carried over.
+const MODEL_FIELDS: [&str; 4] = ["maxTokens", "contextWindow", "capabilities", "reasoning"];
 
 /// Cline only displays `updatedAt`, so kenari does not stamp it (see the module doc).
 const NOT_STAMPED: &str = "1970-01-01T00:00:00.000Z";
@@ -302,51 +294,65 @@ impl Harness for ClineVsCode {
             "Cline's active provider becomes Kenari; `kenari remove cline-vscode` puts back the one it had",
         ));
 
-        // M4-19. A Merge cannot take a key out, so an entry merged over the person's earlier Kenari
-        // settings would keep the limits and the reasoning pin of the model before under the new
-        // model's name. The settings are therefore set whole: kenari's keys, and every other key
-        // the person has there (timeout, headers, ...) carried over and left to them (volatile: an
-        // edit of it is not drift). The shape does not depend on whether the earlier fields are
-        // still in the file, so a sync (which reverts to the person's original and applies the plan
-        // again) writes what the setup wrote. `remove` gives the original settings back.
-        let kenaris: Vec<String> = settings.keys().cloned().collect();
-        let mut carried = Vec::new();
-        let mut whole = settings;
-        if let Some(own) = cx.detection.extra[EARLIER].as_object() {
-            for (key, value) in own {
-                if kenaris.contains(key) || OWNED_FIELDS.contains(&key.as_str()) {
-                    continue;
-                }
-                carried.push(format!("/providers/{PROVIDER_ID}/settings/{key}"));
-                whole.insert(key.clone(), value.clone());
-            }
-        }
+        // M4-19. With a model chosen, the entry describes that model, and a Merge cannot take a key
+        // out: merged over the person's earlier Kenari settings it would keep the limits and the
+        // reasoning pin of the model before under the new model's name. So the settings are set
+        // whole: kenari's keys, and every other key the person has there (timeout, headers, ...)
+        // carried over and left to them (volatile: an edit of it is not drift). The shape depends on
+        // the choice and not on what the file holds, so a sync (which reverts to the person's
+        // original and applies the plan again) writes what the setup wrote; `remove` gives the
+        // original settings back. With no model chosen kenari describes none: it merges its three
+        // keys and the person's model and limits stay as they are (the Cline CLI changes `model` when
+        // it runs, docs/smoke/m4a-cline.sh).
+        let model_chosen = settings.contains_key("model");
         let mut volatile = vec![format!("/providers/{PROVIDER_ID}/updatedAt")];
-        volatile.extend(carried);
+        let mut edits = vec![
+            Edit::Set {
+                pointer: "/version".into(),
+                value: json!(1),
+            },
+            Edit::Set {
+                pointer: "/lastUsedProvider".into(),
+                value: json!(PROVIDER_ID),
+            },
+        ];
+        if model_chosen {
+            let kenaris: Vec<String> = settings.keys().cloned().collect();
+            let mut whole = settings;
+            if let Some(own) = cx.detection.extra[EARLIER].as_object() {
+                for (key, value) in own {
+                    if kenaris.contains(key) || MODEL_FIELDS.contains(&key.as_str()) {
+                        continue;
+                    }
+                    volatile.push(format!("/providers/{PROVIDER_ID}/settings/{key}"));
+                    whole.insert(key.clone(), value.clone());
+                }
+            }
+            edits.push(Edit::Merge {
+                pointer: format!("/providers/{PROVIDER_ID}"),
+                value: json!({
+                    "updatedAt": NOT_STAMPED,
+                    "tokenSource": "manual",
+                }),
+            });
+            edits.push(Edit::Set {
+                pointer: format!("/providers/{PROVIDER_ID}/settings"),
+                value: Value::Object(whole),
+            });
+        } else {
+            edits.push(Edit::Merge {
+                pointer: format!("/providers/{PROVIDER_ID}"),
+                value: json!({
+                    "settings": Value::Object(settings),
+                    "updatedAt": NOT_STAMPED,
+                    "tokenSource": "manual",
+                }),
+            });
+        }
         plan.ops.push(Op::Patch {
             path: file.clone(),
             format: Format::Json,
-            edits: vec![
-                Edit::Set {
-                    pointer: "/version".into(),
-                    value: json!(1),
-                },
-                Edit::Set {
-                    pointer: "/lastUsedProvider".into(),
-                    value: json!(PROVIDER_ID),
-                },
-                Edit::Merge {
-                    pointer: format!("/providers/{PROVIDER_ID}"),
-                    value: json!({
-                        "updatedAt": NOT_STAMPED,
-                        "tokenSource": "manual",
-                    }),
-                },
-                Edit::Set {
-                    pointer: format!("/providers/{PROVIDER_ID}/settings"),
-                    value: Value::Object(whole),
-                },
-            ],
+            edits,
             create_if_missing: true,
             // Cline saves the entry on every run and sets `updatedAt` to the clock
             // (docs/smoke/cline-vscode.md): the key is the app's, not drift (M4-1).

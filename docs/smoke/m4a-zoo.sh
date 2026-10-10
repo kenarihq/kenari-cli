@@ -48,4 +48,4 @@ kenari remove zoo-code 2>&1 | grep -v '^       [+-]'
 diff $T/before.sums $T/after.sums && echo "IDENTICAL: sha256 of each of the $(wc -l < $T/before.sums) files that existed before"
 test -e $T/home/.config/zoo-code/kenari-import.json && echo "IMPORT FILE LEFT" || echo "import file gone"
 echo "== key-shaped strings left in HOME or kenari's directories (credentials aside)"
-grep -rIl 'kn-[0-9a-f]\{16,\}' $T/home $T/kenari --exclude=credentials 2>/dev/null || echo none
+grep -rla 'kn-[0-9a-f]\{16,\}' $T/home $T/kenari --exclude=credentials 2>/dev/null || echo none   # -a: binary files (databases) too (M4-23)

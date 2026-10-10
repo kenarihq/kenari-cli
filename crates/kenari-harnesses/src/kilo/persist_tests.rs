@@ -287,6 +287,20 @@ fn touched_one(op: &Op) -> PathBuf {
 }
 
 #[test]
+fn the_literal_plan_says_kilo_copies_the_key_into_its_own_database() {
+    // M4-23: found by searching every file, binary ones included, after a real `kilo run`.
+    let c = Canary::empty();
+    let plan = install_plan(&world(&c, "rich"), KeyPlacement::Literal);
+    assert!(
+        plan.notices.iter().any(|n| n.text.contains("kilo.db")
+            && n.text.contains("credential")
+            && n.text.contains("revokes")),
+        "{:?}",
+        plan.notices
+    );
+}
+
+#[test]
 fn the_paste_plan_says_where_kilo_keeps_the_pasted_key_and_how_to_delete_it() {
     // Kilo stores a pasted key in auth.json itself, which kenari did not write and so
     // cannot take back: `remove` revokes the key, and the person deletes Kilo's entry.
@@ -310,9 +324,8 @@ fn the_paste_plan_says_where_kilo_keeps_the_pasted_key_and_how_to_delete_it() {
 fn an_empty_catalog_lists_no_models_and_says_so() {
     let c = Canary::empty();
     let plan = install_plan(&world(&c, "empty"), KeyPlacement::Literal);
-    assert_eq!(plan.notices.len(), 1, "{:?}", plan.notices);
     assert!(
-        plan.notices[0].text.contains("no model"),
+        plan.notices.iter().any(|n| n.text.contains("no model")),
         "{:?}",
         plan.notices
     );

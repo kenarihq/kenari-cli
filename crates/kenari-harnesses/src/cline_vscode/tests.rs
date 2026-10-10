@@ -846,3 +846,31 @@ fn an_override_the_extension_reads_moves_the_file_and_the_plan_says_the_editor_n
         "{text}"
     );
 }
+
+#[test]
+fn with_no_model_chosen_the_persons_model_stays_theirs_and_cline_changing_it_is_not_drift() {
+    // The real Cline CLI writes `model` into the entry when it runs (docs/smoke/m4a-cline.sh); with
+    // no model chosen kenari writes none, so the person's (and Cline's) `model` is not kenari's.
+    let c = canary("existing");
+    let plan = set_up(&c, None);
+    let s = providers(&c)["providers"]["kenari"]["settings"].clone();
+    assert_eq!(
+        s["model"], "glm-5-2",
+        "the person's model is left alone: {s}"
+    );
+    let file = c.at(SETTINGS);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replace("\"glm-5-2\"", "\"deepseek-v4-1-flash\""),
+    )
+    .unwrap();
+    let again = targetkit::sync(&c, ID, &plan_for(&world(&c, "rich")), KEY);
+    assert!(!again.changed(), "{:?}", again.changes);
+    let _ = plan;
+    targetkit::remove(&c, ID);
+    assert!(
+        providers(&c)["providers"]["kenari"]["settings"]["apiKey"] == "kn-mine",
+        "the person's own entry comes back"
+    );
+}

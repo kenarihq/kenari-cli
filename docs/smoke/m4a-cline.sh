@@ -59,7 +59,7 @@ PY
 echo "== children on the server"
 curl -s -H "Authorization: Bearer $LOGIN" http://127.0.0.1:$PORT/v1/account/keys | python3 -I -c 'import json,sys; [print(c["id"], c["label"], c.get("active", c.get("revoked_at") is None)) for c in json.load(sys.stdin).get("data", [])]'
 pkill -f -- "--port $HUBPORT" 2>/dev/null; sleep 1
-echo "== remove (the CLI re-stamped updatedAt in the entry while it ran: that is drift, remove stops)"
+echo "== remove (the CLI re-stamped updatedAt in the entry while it ran: volatile since M4-1, so remove goes through)"
 kenari remove cline-vscode 2>&1 | head -12
 echo "== remove --force (a backup is kept)"
 kenari remove cline-vscode --force
@@ -67,7 +67,7 @@ kenari remove cline-vscode --force
 if diff $T/before.sums $T/after.sums; then echo "IDENTICAL: sha256 of each of the $(wc -l < $T/before.sums) files that existed before"; else
   echo "DIFFERENT:"; for f in $(awk '{print $2}' $T/before.sums); do cmp -s $T/orig/$f $T/home/$f || { echo "--- $f"; diff $T/orig/$f $T/home/$f; }; done; fi
 echo "== key-shaped strings left in HOME or kenari's directories (credentials aside)"
-grep -rIl 'kn-[0-9a-f]\{16,\}' $T/home $T/kenari --exclude=credentials 2>/dev/null || echo none
+grep -rla 'kn-[0-9a-f]\{16,\}' $T/home $T/kenari --exclude=credentials 2>/dev/null || echo none   # -a: binary files (databases) too (M4-23)
 echo "== hubs left running on $HUBPORT"; pgrep -f -- "--port $HUBPORT" | wc -l
 echo "== a second cycle with no Cline run in between: setup, remove, no --force needed"
 (cd $T/home && find . -type f -not -path './.cline/data/settings/*.bak*' | sort | xargs sha256sum) > $T/cycle1.sums

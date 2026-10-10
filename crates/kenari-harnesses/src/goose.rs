@@ -57,8 +57,11 @@
 //! - **A literal is possible in the file:** `requires_auth: false` and a `headers` entry
 //!   `Authorization: Bearer <key>`. Observed on all three wires (Chat, Responses, Messages
 //!   reach `/v1/chat/completions`, `/v1/responses`, `/v1/messages` with the bearer, and the
-//!   gateway accepts Bearer on every route). Goose logs no header, so the key is nowhere but
-//!   the provider file (mode 0600).
+//!   gateway accepts Bearer on every route). After one run per wire with the 1.54.0 CLI,
+//!   `grep -a` over every file under HOME (16 under `.local`, among them
+//!   `state/goose/logs/llm_request.*.jsonl`; `docs/smoke/m4b-goose.sh`) found the key in the three
+//!   provider files and nowhere else. The desktop app itself was not run, so nothing is claimed for
+//!   its own files.
 //!
 //! The placements are therefore `Literal` (the file works for the app, the CLI and a plain
 //! `goose` alike) and `Paste` (the keyring through the app). There is no `Env`: the walk takes a

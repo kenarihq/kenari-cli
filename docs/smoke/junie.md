@@ -115,3 +115,14 @@ Read: `setup --persist junie --yes` made one child key (`kenari-cli · junie · 
 
 - The consent sentence names every file, and Junie has one file per model, so the platform's `copy_consent_text` and "the key is stored in plain text at ..." lines are 72 paths long on the live catalog. `display_paths` (crates/kenari/src/cmd/persist.rs) could collapse files of one directory; that is the platform's code and was not touched.
 - `junie --version` writes two small log files into `~/.junie/logs` on every call (Junie's own behaviour), so `kenari harnesses` and `kenari doctor` leave a trace there.
+
+## M4-23: where else the key is (`m4/fix-targ`, 2026-10-10)
+
+The earlier "no other file holds the key" check excluded `logs` and `sessions`, the places Junie writes. [`m4b-junie.sh`](m4b-junie.sh) now searches every file under HOME with `grep -rla` (binary files too; only kenari's own directory is left out), while the setup is in place, after three runs (one per wire):
+
+```
+## M4-23: every file under HOME that holds a key while the setup is in place, after three Junie runs
+     72 .junie/models/kenari-<model>.json
+```
+
+The other 53 files of `.junie` at that point (`logs/log-*.log`, `logs/llm-streaming-*.log`, `sessions/`, `history.jsonl`, `settings.json`, `config.json`) hold none. Junie 26.10.5 was installed again with the official `install.sh` and `HOME` in the smoke prefix; as before, the first `junie --version` created `/root/.junie/logs` outside the prefix (the JVM's `user.home`) and every run created `/root/.junie/instances/`: both were removed again (`rm -rf /root/.junie`, which did not exist before).

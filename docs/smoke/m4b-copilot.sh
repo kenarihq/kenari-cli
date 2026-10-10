@@ -56,7 +56,7 @@ k setup copilot-vscode --persist --yes 2>&1 | grep -v -E "^    " | cut -c1-210
 echo "## files and modes"; (cd "$SM_HOME" && find .config -name 'chatLanguageModels.json' -exec stat -c '%a %n' {} \;)
 echo "## the schema check"; validate "$SM_HOME/$CODE_FILE"
 echo "## the key is in the models files and nowhere else"
-grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home | sed "s#$SM_HOME/##"
+grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home | sed "s#$SM_HOME/##"
 echo "## the first model, as written"
 python3 -I - "$SM_HOME/$CODE_FILE" <<'PY'
 import json, re, sys
@@ -89,7 +89,7 @@ echo "## after: byte for byte"; tree "$SM_HOME" >"$SMOKE/run/copilot.after"; dif
 echo; echo "## the paste placement: decline the plain-text copy on a terminal"
 script -qec "env -i PATH='$SM_PATH' HOME='$SM_HOME' TMPDIR='$SMOKE/tmp' KENARI_HOME='$SM_HOME/.kenari-home' KENARI_CREDENTIAL_STORE=file KENARI_ALLOW_HTTP=1 KENARI_BASE_URL=http://127.0.0.1:$SM_PORT HOSTNAME=smokehost NO_COLOR=1 '$KBIN' setup copilot-vscode --persist" /dev/null <<<$'n\ny\ny\n' 2>&1 |
   sed -E 's/kn-[0-9a-f]{40,}/kn-<THE-NEW-KEY>/' | grep -E "plain text|Paste|paste|warning|setup finished|Declined|declin" | cut -c1-260 | head -8
-grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home | sed "s#$SM_HOME/##"; echo "(no file holds a key)"
+grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home | sed "s#$SM_HOME/##"; echo "(no file holds a key)"
 echo "## now VS Code's Update API Key: it writes an apiKey reference into the group"
 python3 - "$SM_HOME/$CODE_FILE" <<'PY'
 import sys
@@ -106,6 +106,6 @@ tree "$SM_HOME" >"$SMOKE/run/copilot.after2"; diff "$SMOKE/run/copilot.before" "
 echo; echo "## M4-16: a build with a user directory and no Copilot Chat is skipped (Insiders loses its globalStorage marker)"
 rm -rf "$SM_HOME/.config/Code - Insiders/User/globalStorage"
 k setup copilot-vscode --persist --yes 2>&1 | grep -E "Edit|Create|Insiders|stored|key is" | cut -c1-230
-echo "files that hold a key:"; grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home | sed "s#$SM_HOME/##"
+echo "files that hold a key:"; grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home | sed "s#$SM_HOME/##"
 test -e "$SM_HOME/.config/Code - Insiders/User/chatLanguageModels.json" && echo "Insiders file exists (WRONG)" || echo "no chatLanguageModels.json was made for Insiders"
 k remove copilot-vscode 2>&1 | tail -1

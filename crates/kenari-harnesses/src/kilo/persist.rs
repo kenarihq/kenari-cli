@@ -51,6 +51,10 @@
 //! `model` and `small_model` are set only when the person chose them. Variants the person's
 //! other config files define for Kenari's models are not disabled here (a launch does that
 //! with a session-only overlay, R79): in a file they own, a variant of theirs is theirs.
+//! Where else the key ends up (M4-23, `docs/smoke/m4a-kilo.sh` searches every file under HOME,
+//! binary ones included): after a plain `kilo run` with the literal placement, `kilo.db` (Kilo's own
+//! SQLite database, `~/.local/share/kilo/kilo.db`) holds the key in its `credential` table, a copy
+//! Kilo makes itself; the log and config directories hold none. The plan says so in a notice.
 //! No `X-Kenari-Client` header is written (M4-5): the child key's label already names the tool and
 //! host, and a version in the file would make every kenari upgrade rewrite it.
 //!
@@ -289,6 +293,12 @@ pub(crate) fn install(cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
         volatile: Vec::new(),
     });
 
+    if cx.placement == KeyPlacement::Literal {
+        plan.notices.push(notice(
+            NoticeLevel::Info,
+            "once Kilo has used the key it also keeps a copy in its own database (~/.local/share/kilo/kilo.db, table credential), which kenari did not write and cannot take back: `kenari remove kilo` revokes the key, so that copy stops working",
+        ));
+    }
     match cx.placement {
         KeyPlacement::Literal if key_in_options => {
             plan.secret_copies.push(SecretCopy {
