@@ -4,8 +4,6 @@
 //! overwritten; a key that was revoked, or that belongs to an earlier login, is replaced
 //! and every copy of it rewritten.
 
-use std::io::Write;
-
 use kenari_core::childkeys::{self, ChildInfo, KeyKind};
 use kenari_core::credentials::ApiKey;
 use kenari_core::gateway::Client;
@@ -19,8 +17,8 @@ use crate::cli::SyncArgs;
 use crate::cmd::harnesses::real_probe;
 use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::persist::{
-    describe_child, placement_from, placement_name, print_report, say_revoked, show_paste_key,
-    why_new_child, Keys, Render, Why, DRY_RUN_KEY,
+    describe_child, placement_from, placement_name, print_report, say_revoked, why_new_child, Keys,
+    Render, Why, DRY_RUN_KEY,
 };
 use crate::cmd::remove::resolve_targets;
 use crate::ctx::{say, stdout_is_tty, Ctx};
@@ -152,7 +150,7 @@ fn sync_one(
         let fp = childkeys::fingerprint(login);
         let why = why_new_child(&manifest, &keys.secrets, id, &fp, listed)?;
         // A key you paste cannot be replaced behind your back: it has to be shown again.
-        if why.is_some_and(|w| w != Why::NoChild)
+        if why.is_some()
             && matches!(placement, KeyPlacement::Paste)
             && !stdout_is_tty()
             && !args.plan
@@ -236,9 +234,7 @@ fn sync_one(
                 say_revoked(ctx, id, old, &outcome);
             }
             if let KeyDelivery::Paste { into } = plan.delivery() {
-                let mut out = std::io::stdout();
-                let _ = show_paste_key(&mut out, name, &into, &o.key);
-                let _ = out.flush();
+                keys.show_or_take_back(id, name, &into, o, login, client)?;
             }
         }
     }

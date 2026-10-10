@@ -10,8 +10,6 @@
 //! Every write is shown before it happens, and `--plan` stops there: it mints nothing, asks
 //! nothing and writes nothing.
 
-use std::io::Write;
-
 use kenari_core::childkeys::{self, fingerprint, ChildInfo, KeyKind};
 use kenari_core::credentials::ApiKey;
 use kenari_core::gateway::Client;
@@ -823,11 +821,10 @@ fn apply(
         }
     }
     match plan.delivery() {
-        KeyDelivery::Paste { into } => {
-            let mut out = std::io::stdout();
-            let _ = show_paste_key(&mut out, name, &into, &key);
-            let _ = out.flush();
-        }
+        KeyDelivery::Paste { into } => match &obtained {
+            Some(o) => keys.show_or_take_back(id, name, &into, o, Some(login), Some(client))?,
+            None => show_paste_key(name, &into, &key)?,
+        },
         KeyDelivery::Env { variable } => {
             ctx.out.ok(&format!(
                 "{name} reads its key from {variable}. To export it: eval \"$(kenari env --harness {id})\""

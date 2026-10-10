@@ -257,3 +257,33 @@ fn declining_one_targets_copy_skips_it_with_its_reason_and_the_exit_code_stays_z
     assert!(manifest["harnesses"].get("fake-env").is_some());
     assert!(manifest["harnesses"].get("cline-vscode").is_none());
 }
+
+// M4-8: a key is printed only to a terminal, at one choke point. `logout` forgets every
+// child but leaves the record of a paste-placed target, so after a new login `sync` finds
+// no child for it: it must not mint one and print it into a pipe.
+#[test]
+fn sync_after_logout_and_login_never_prints_a_paste_key_to_a_pipe() {
+    let rig = Rig::new();
+    rig.use_fixture("fake-paste", "fresh");
+    rig.login();
+    pty::run(rig.std_command(&["setup", "fake-paste"]), &[(APPLY, "y")]);
+    assert_eq!(rig.gw.children().len(), 1);
+    rig.kenari(&["logout"]).assert().success();
+    rig.login();
+
+    let out = rig.kenari(&["sync", "fake-paste"]).assert().code(1);
+    let (stdout, stderr) = (common::stdout(&out), common::stderr(&out));
+    assert!(!stdout.contains("kn-"), "a key reached a pipe: {stdout}");
+    assert!(
+        stderr.contains("Run `kenari sync` there"),
+        "it says where to run it: {stderr}"
+    );
+    assert_eq!(rig.gw.children().len(), 1, "no key was made for a pipe");
+    assert!(rig.gw.children().iter().all(|c| !c.active));
+
+    // On a terminal the same command makes the key and shows it once.
+    let session = pty::run(rig.std_command(&["sync", "fake-paste"]), &[]);
+    assert!(session.status.success(), "{}", session.output);
+    let new = rig.gw.children().remove(1);
+    assert_eq!(count(&session.output, &new.key), 1, "{}", session.output);
+}

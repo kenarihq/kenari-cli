@@ -31,7 +31,7 @@ use kenari_exec::install::{Action, Report};
 use kenari_exec::manifest::Manifest;
 use kenari_plan::{Detection, Harness, InstallCx, InstallPlan, KeyPlacement, PlanError, SharedCx};
 
-use crate::ctx::{now, say, Ctx};
+use crate::ctx::{now, say, stdout_is_tty, Ctx};
 use crate::prompt::{ask_yes_no, Prompt};
 
 /// What a plan is rendered from: the live catalog, this machine, and what `kenari configure`
@@ -353,6 +353,27 @@ impl<'a> Keys<'a> {
         }
     }
 
+    /// Show a paste key once. The only place that fails is the terminal check inside
+    /// [`show_paste_key`]; when it does, the key just made was never seen by anyone, so it
+    /// is revoked again and forgotten rather than left live and unread (M4-8).
+    pub fn show_or_take_back(
+        &self,
+        harness: &str,
+        name: &str,
+        into: &str,
+        obtained: &Obtained,
+        login: Option<&ApiKey>,
+        client: Option<&Client>,
+    ) -> Result<()> {
+        let Err(e) = show_paste_key(name, into, &obtained.key) else {
+            return Ok(());
+        };
+        let outcome = self.revoke_or_remember(harness, &obtained.record, login, client);
+        say_revoked(self.ctx, harness, &obtained.record, &outcome);
+        let _ = self.forget(harness);
+        Err(e)
+    }
+
     /// Forget the child of `harness`: its record and its key.
     pub fn forget(&self, harness: &str) -> Result<()> {
         children::forget(&self.ctx.paths, harness)?;
@@ -478,9 +499,29 @@ pub fn ask_copy_consent(
     })
 }
 
-/// Print the key once, for a person to paste. Raw on purpose: every other line kenari
-/// prints has key-shaped text masked, and this is the one place a key is meant to be read.
-pub fn show_paste_key(
+/// Print the key once, for a person to paste, to the terminal and to nothing else (M4-8).
+/// Raw on purpose: every other line kenari prints has key-shaped text masked, and this is
+/// the one place a key is meant to be read. It is also the one place that checks there is a
+/// person to read it: whatever path reached here (setup, sync after a logout and a login,
+/// any later caller), a stdout that is a pipe or a file gets no key and an error that says
+/// to run the command on a terminal.
+pub fn show_paste_key(target: &str, into: &str, key: &ApiKey) -> Result<()> {
+    if !stdout_is_tty() {
+        return Err(not_a_terminal(target));
+    }
+    let mut out = std::io::stdout();
+    write_paste_key(&mut out, target, into, key)
+        .and_then(|()| out.flush())
+        .map_err(|e| Error::msg(format!("could not show the key: {e}")))
+}
+
+fn not_a_terminal(target: &str) -> Error {
+    Error::msg(format!(
+        "the key for {target} is a key you paste, which kenari only shows on a terminal, and this output is not one. Run the command on a terminal"
+    ))
+}
+
+fn write_paste_key(
     out: &mut dyn Write,
     target: &str,
     into: &str,
@@ -585,5 +626,31 @@ pub fn display_paths(
         kenari_exec::describe::paths::summarize(&paths, home)
     } else {
         paths.iter().map(|p| p.display().to_string()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // M4-8: the choke point. Under `cargo test` stdout is a capture, not a terminal.
+    #[test]
+    fn show_paste_key_refuses_when_stdout_is_not_a_terminal() {
+        let key = ApiKey::parse("kn-0123456789abcdef0123456789abcdef").unwrap();
+        let err = show_paste_key("Zed", "Zed > Settings", &key).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("only shows on a terminal"), "{text}");
+        assert!(text.contains("Run the command on a terminal"), "{text}");
+        assert!(!text.contains("0123456789abcdef"), "{text}");
+    }
+
+    #[test]
+    fn the_text_a_terminal_gets_has_the_key_once_and_says_where_to_paste_it() {
+        let key = ApiKey::parse("kn-0123456789abcdef0123456789abcdef").unwrap();
+        let mut out = Vec::new();
+        write_paste_key(&mut out, "Zed", "Zed > Settings", &key).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.matches(key.expose()).count(), 1);
+        assert!(text.contains("Paste this key for Zed into: Zed > Settings"));
     }
 }
