@@ -27,8 +27,9 @@ pub struct Ctx<'a> {
     pub bins: &'a Bins,
     /// The `/v1/models` body the fake gateways serve.
     pub fixture: PathBuf,
-    /// The account's real home, to notice what an installer wrote there.
-    pub real_home: PathBuf,
+    /// The account's real home, to notice what an installer wrote there. `None` when
+    /// `HOME` is not an absolute directory: that watching is off.
+    pub real_home: Option<PathBuf>,
     /// Directories first on the PATH of install commands.
     pub path_first: Vec<PathBuf>,
     /// A `kenari run` session.
@@ -527,8 +528,8 @@ pub fn run_harness(ctx: &Ctx<'_>, recipe: &Recipe, installed: Option<Installed>)
     let mut report = HarnessReport::new(recipe.id, harness.map_or(recipe.id, |h| h.meta().name));
     report.tested_range = harness.and_then(|h| h.tested()).map(|r| r.to_string());
     let guard = Outside::snapshot(
-        outside::declared(recipe.id, &ctx.real_home),
-        outside::watched_dirs(&ctx.real_home),
+        outside::declared(recipe.id, ctx.real_home.as_deref()),
+        outside::watched_dirs(ctx.real_home.as_deref()),
     );
 
     let installed = match installed {
@@ -630,7 +631,7 @@ sleep 60
             prefix,
             bins: bins(),
             fixture: root.join("crates/kenari-core/fixtures/catalog/live-2026-10-07.json"),
-            real_home: PathBuf::from("/nonexistent-home"),
+            real_home: None,
             path_first: Vec::new(),
             launch_timeout: Duration::from_secs(secs),
             app_timeout: Duration::from_secs(secs),

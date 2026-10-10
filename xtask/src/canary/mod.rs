@@ -133,7 +133,16 @@ pub fn run(argv: impl Iterator<Item = String>) -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let root = std::fs::canonicalize(&root).unwrap_or(root);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let real_home = std::env::var_os("HOME").map(PathBuf::from);
+    // Outside-home watching needs a HOME that is an absolute directory (M5-4).
+    let (real_home, home_note) = match outside::real_home(std::env::var_os("HOME")) {
+        Ok(home) => (Some(home), None),
+        Err(why) => (
+            None,
+            Some(format!(
+                "Watching the real home for files an installer wrote there is off: {why}."
+            )),
+        ),
+    };
     let wanted = args
         .prefix
         .clone()
@@ -164,13 +173,7 @@ pub fn run(argv: impl Iterator<Item = String>) -> ExitCode {
         }
     });
 
-    let result = execute(
-        &args,
-        &prefix,
-        &recipes,
-        &root,
-        real_home.unwrap_or_default(),
-    );
+    let result = execute(&args, &prefix, &recipes, &root, real_home, home_note);
     let interrupted = proc::interrupted();
     let code = match &result {
         Ok(report) => {
@@ -216,7 +219,8 @@ fn execute(
     prefix: &Prefix,
     recipes: &[&Recipe],
     root: &Path,
-    real_home: PathBuf,
+    real_home: Option<PathBuf>,
+    home_note: Option<String>,
 ) -> Result<Report, String> {
     let bins = world::ensure_bins(root, args.kenari.as_deref(), args.fakegw.as_deref())?;
     let ctx = run::Ctx {
@@ -276,6 +280,7 @@ fn execute(
         commit,
         os: std::env::consts::OS.into(),
         arch: std::env::consts::ARCH.into(),
+        notes: home_note.into_iter().collect(),
         results,
     })
 }
@@ -345,6 +350,7 @@ mod tests {
             commit: None,
             os: "linux".into(),
             arch: "x86_64".into(),
+            notes: Vec::new(),
             results: vec![h],
         }
     }

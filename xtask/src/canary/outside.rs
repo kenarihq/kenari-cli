@@ -3,7 +3,9 @@
 //! account's real home whatever HOME says. The canary records what a declared path was
 //! before, and afterwards removes what is new (or puts a changed link back) and says so.
 //! Anything else that appeared at the top of the real home or in `/usr/local/bin` is only
-//! reported: on a shared machine it may belong to someone else.
+//! reported: on a shared machine it may belong to someone else. The real home is watched only
+//! when `HOME` is an absolute path to a directory; otherwise that part is off and the report
+//! says so.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -26,8 +28,32 @@ fn state(path: &Path) -> Was {
     }
 }
 
-/// The paths a harness's install or run is known to write outside its prefix.
-pub fn declared(id: &str, real_home: &Path) -> Vec<PathBuf> {
+/// The account's real home, as `HOME` names it. Watching it needs an absolute path that is a
+/// directory: an unset, empty or relative `HOME` would make the "home" the current directory
+/// and report whatever happens to be there (M5-4). `Err` says why watching is off.
+pub fn real_home(var: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    let Some(var) = var else {
+        return Err("HOME is not set".into());
+    };
+    let path = PathBuf::from(&var);
+    if !path.is_absolute() {
+        return Err(format!(
+            "HOME is `{}`, which is not an absolute path",
+            path.display()
+        ));
+    }
+    if !path.is_dir() {
+        return Err(format!(
+            "HOME is `{}`, which is not a directory",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+/// The paths a harness's install or run is known to write outside its prefix. Without a
+/// known real home, the ones under it are not watched.
+pub fn declared(id: &str, real_home: Option<&Path>) -> Vec<PathBuf> {
     match id {
         // The installer links into the first writable PATH directory it finds.
         "grok" => vec![
@@ -35,14 +61,16 @@ pub fn declared(id: &str, real_home: &Path) -> Vec<PathBuf> {
             PathBuf::from("/usr/local/bin/agent"),
         ],
         // A JVM program takes its home from the account database, not from HOME.
-        "junie" => vec![real_home.join(".junie")],
+        "junie" => real_home.map(|h| h.join(".junie")).into_iter().collect(),
         _ => Vec::new(),
     }
 }
 
 /// The directories whose top-level names are watched for anything new.
-pub fn watched_dirs(real_home: &Path) -> Vec<PathBuf> {
-    vec![real_home.to_path_buf(), PathBuf::from("/usr/local/bin")]
+pub fn watched_dirs(real_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = real_home.map(Path::to_path_buf).into_iter().collect();
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs
 }
 
 fn names(dir: &Path) -> BTreeSet<String> {
@@ -158,11 +186,38 @@ mod tests {
     #[test]
     fn grok_and_junie_have_declared_paths_and_the_rest_none() {
         let home = Path::new("/home/someone");
-        let grok = declared("grok", home);
+        let grok = declared("grok", Some(home));
         assert!(grok.contains(&PathBuf::from("/usr/local/bin/grok")));
         assert!(grok.contains(&PathBuf::from("/usr/local/bin/agent")));
-        assert_eq!(declared("junie", home), [home.join(".junie")]);
-        assert!(declared("aider", home).is_empty());
+        assert_eq!(declared("junie", Some(home)), [home.join(".junie")]);
+        assert!(declared("aider", Some(home)).is_empty());
+    }
+
+    // M5-4: an empty or relative HOME names the current directory, not a home.
+    #[test]
+    fn a_home_that_is_not_an_absolute_directory_is_not_watched_and_says_why() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        for (var, why) in [
+            (None, "not set"),
+            (Some(""), "not an absolute path"),
+            (Some("relative/home"), "not an absolute path"),
+            (Some("/nonexistent-home-m5-4"), "not a directory"),
+            (Some(file.to_str().unwrap()), "not a directory"),
+        ] {
+            let e = real_home(var.map(Into::into)).unwrap_err();
+            assert!(e.contains(why), "{var:?}: {e}");
+        }
+        assert_eq!(
+            real_home(Some(t.path().into())).unwrap(),
+            t.path().to_path_buf()
+        );
+        // With no real home nothing under it is declared or listed.
+        assert!(declared("junie", None).is_empty());
+        assert_eq!(watched_dirs(None), [PathBuf::from("/usr/local/bin")]);
+        assert_eq!(declared("junie", Some(t.path())), [t.path().join(".junie")]);
+        assert_eq!(watched_dirs(Some(t.path())).len(), 2);
     }
 
     #[test]
