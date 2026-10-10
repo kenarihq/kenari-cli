@@ -74,15 +74,6 @@ pub(crate) fn unique_slugs<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<St
     taken
 }
 
-/// Whether `text` is a document kenari's structural editor can change in place: JSON with
-/// comments and trailing commas. JSON5 (unquoted keys, single-quoted strings) is not, and
-/// an edit that guessed at it could not be undone byte for byte.
-pub(crate) fn editable_jsonc(text: &str) -> Result<(), String> {
-    kenari_edit::parse(kenari_plan::Format::Jsonc, text)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
 /// `probe.env(name)` as a trimmed non-empty string.
 pub(crate) fn env(probe: &dyn Probe, name: &str) -> Option<String> {
     probe
@@ -120,13 +111,5 @@ mod tests {
         let short = unique_slugs(["x", "y"]);
         let long = unique_slugs(["x", "y", "x:"]);
         assert_eq!(short, long[..2]);
-    }
-
-    #[test]
-    fn json5_is_not_editable_and_jsonc_is() {
-        assert!(editable_jsonc("{\n  // c\n  \"a\": 1,\n}\n").is_ok());
-        assert!(editable_jsonc("").is_ok());
-        assert!(editable_jsonc("{ a: 1 }").is_err());
-        assert!(editable_jsonc("{ 'a': 'b' }").is_err());
     }
 }

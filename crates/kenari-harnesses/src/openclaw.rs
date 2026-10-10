@@ -37,6 +37,13 @@
 //! - the key is never in the user's file. It is in the owned provider file (mode 0600), or
 //!   named there by a variable (`Env`).
 //!
+//! OpenClaw merges keys written *next to* an `$include` over the included file's, and merges the
+//! `models` lists (observed: `{ "$include": "./kenari-provider.json", "baseUrl": "https://mine/v1",
+//! "models": [..] }` listed the models of both and kept the user's `baseUrl`, with the `apiKey`
+//! of the included file). A provider of the person's own called `kenari` would therefore send
+//! the Kenari key to their address, so detection records whether `models.providers.kenari`
+//! holds anything besides `$include`, and setup and every later sync refuse until it is renamed.
+//!
 //! The edit goes through kenari's JSON-with-comments editor, which keeps comments, trailing
 //! commas and layout but does not read **JSON5 proper** (unquoted keys, single-quoted strings).
 //! A file written that way is refused with the two ways forward (detection records
@@ -78,7 +85,7 @@ use crate::common::{notice, parse_version};
 use crate::gwmodel::{
     expand_home, inert_for, left_out_notice, pretty, reasons, select, takes_images, CHAT_FIRST,
 };
-use crate::persist::{editable_jsonc, empty_list_notice, env, preset_options, refuse_placement};
+use crate::persist::{empty_list_notice, env, preset_options, refuse_placement};
 
 pub struct OpenClaw;
 
@@ -131,12 +138,22 @@ impl Harness for OpenClaw {
             config_paths: vec![at.config.clone()],
             ..Detection::default()
         };
+        let mut own_provider = false;
         let syntax = match detection.read(probe, &at.config) {
             None => "absent",
-            Some(text) if editable_jsonc(&text).is_ok() => "jsonc",
-            Some(_) => "json5",
+            Some(text) => match kenari_edit::parse(Format::Jsonc, &text) {
+                Ok(value) => {
+                    // A provider named like ours that has more than the include in it: see
+                    // [`own_provider_error`].
+                    own_provider = value["models"]["providers"][PROVIDER_ID]
+                        .as_object()
+                        .is_some_and(|p| p.keys().any(|k| k != "$include"));
+                    "jsonc"
+                }
+                Err(_) => "json5",
+            },
         };
-        detection.extra = json!({"syntax": syntax});
+        detection.extra = json!({"syntax": syntax, "own_provider": own_provider});
         let Some(binary) = probe.which("openclaw") else {
             return detection;
         };
@@ -182,6 +199,9 @@ impl Harness for OpenClaw {
             .refuse_if_unread(&[at.config.as_path()], "where to add its providers")?;
         if cx.detection.extra["syntax"] == "json5" {
             return Err(json5_error(&at.config));
+        }
+        if cx.detection.extra["own_provider"] == true {
+            return Err(own_provider_error(&at.config));
         }
         let dir = at.config.parent().unwrap_or(Path::new("."));
         let selection = select(
@@ -280,6 +300,18 @@ fn json5_error(config: &Path) -> PlanError {
         "{} is written in JSON5 (unquoted keys or single-quoted strings), which kenari cannot edit in place and give back byte for byte. Nothing was changed. Save the file as JSON with comments (kenari keeps comments and trailing commas) and run kenari again, or add the provider yourself: put \"$include\": \"./{PROVIDER_FILE}\" under models.providers.{PROVIDER_ID} and write the provider in that file (fields: {})",
         config.display(),
         META.provider_docs
+    ))
+}
+
+/// OpenClaw merges the keys written next to an `$include` *over* the included file's, and
+/// merges the `models` lists. A provider of the person's own called `kenari`, with a `baseUrl`
+/// (observed on 2026.9.9: theirs wins, the models of both are listed, and the `apiKey` of ours
+/// is used) would send the Kenari key to their address. So kenari does not write the include
+/// next to keys that are not its own, at setup and at every sync after.
+fn own_provider_error(config: &Path) -> PlanError {
+    PlanError::Invalid(format!(
+        "{} already has a provider called {PROVIDER_ID} with keys of its own. OpenClaw merges those over the file kenari would include, so the Kenari key could be sent to the address you wrote there. Rename your provider (for example {PROVIDER_ID}-mine) or remove it, then run kenari again. Nothing was changed",
+        config.display()
     ))
 }
 

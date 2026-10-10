@@ -29,6 +29,7 @@ OpenClaw follows `$HOME` (and `OPENCLAW_HOME`), so nothing is written outside th
 | `models.providers.kenari` given as `{ "$include": "./kenari-provider.json" }` in a **JSON5** `openclaw.json` (unquoted keys, a comment, a trailing comma) | works: `openclaw models list --provider kenari` lists the models and the agent runs them |
 | `apiKey` as a literal | works; nothing else on disk holds it (the agent's sqlite state does not copy it) |
 | `apiKey` as `${KENARI_OPENCLAW_KEY}`, the variable in `~/.openclaw/.env` | works (OpenClaw loads the state directory's `.env`) |
+| Keys written next to the `$include` | They are merged **over** the included file, and the `models` lists are merged: `{ "$include": "./kenari-provider.json", "baseUrl": "https://mine.example/v1", "models": [{ "id": "my-model" }] }` listed `kenari/glm-5-2`, `kenari/glm-5-3` and `kenari/my-model`, and `openclaw config get models.providers.kenari` showed the user's `baseUrl` with the included `apiKey`. A provider of the person's own called `kenari` would send the Kenari key to their address, so the module refuses (at setup and at every sync) while `models.providers.kenari` holds anything besides `$include`. |
 | Does OpenClaw rewrite `openclaw.json` while it runs? | No: the user's file is byte for byte what kenari wrote after two agent runs and `models list`. |
 | `openclaw config set models.providers.<id> '<json>' --strict-json` | writes plain two-space JSON and keeps `${VAR}` references, so a file OpenClaw wrote itself is inside what kenari's JSON editor edits |
 
@@ -51,12 +52,12 @@ will be configured in place: OpenClaw 2026.9.9
 OpenClaw
   edited $SMOKE/h-openclaw/.openclaw/openclaw.json
 choose a Kenari model in OpenClaw with: openclaw models set kenari/agnes-2-0-flash:free (or openclaw agent --model kenari/<id>). A gateway that is already running reads o
-ok: made a key for OpenClaw: kn-8f4a… (kenari-cli · openclaw · smokehost)
+ok: made a key for OpenClaw: kn-a382… (kenari-cli · openclaw · smokehost)
 the key is stored in plain text at $SMOKE/h-openclaw/.openclaw/kenari-provider.json
 ok: setup finished
 total 24
--rw------- 1 root root 13987 Oct 10 13:09 kenari-provider.json
--rw-r--r-- 1 root root   764 Oct 10 13:09 openclaw.json
+-rw------- 1 root root 13987 Oct 10 13:15 kenari-provider.json
+-rw-r--r-- 1 root root   764 Oct 10 13:15 openclaw.json
 drwxr-xr-x 2 root root  4096 Oct 10 12:45 workspace
 ## the user's file now (the include lines only)
 21-      "kenari": {
@@ -78,7 +79,7 @@ key_00000001 kenari-cli · openclaw · smokehost active
 ok    login             logged in with kn-1091…0911 ($SMOKE/h-openclaw/.kenari-home/config/credentials (mode 0600)), and the gateway accepts it
 ok    keychain          not used: KENARI_CREDENTIAL_STORE=file keeps keys in $SMOKE/h-openclaw/.kenari-home/config/credentials
 ok    target:openclaw   unchanged since kenari wrote it
-ok    key:openclaw      its key kn-8f4a… (kenari-cli · openclaw · smokehost) is active on the server (last used 2026-10-10)
+ok    key:openclaw      its key kn-a382… (kenari-cli · openclaw · smokehost) is active on the server (last used 2026-10-10)
 ok    version:openclaw  OpenClaw 2026.9.9 is inside the tested range (>=2026.9.0, <2026.10.0)
 10 ok, 0 to look at, 0 failed
 ## the key is in the provider files only
@@ -92,7 +93,7 @@ kenari-provider.json
 1
 ## remove openclaw
   removed $SMOKE/h-openclaw/.openclaw/kenari-provider.json
-ok: revoked the key of openclaw: kn-8f4a… (kenari-cli · openclaw · smokehost)
+ok: revoked the key of openclaw: kn-a382… (kenari-cli · openclaw · smokehost)
 ok: removed OpenClaw
 ## after: byte for byte
 IDENTICAL
@@ -112,7 +113,7 @@ POST /v1/messages 200 key_id=key_00000002 ['kn-****'] claude-fable-5
 hello from fakegw
 POST /v1/messages 200 key_id=key_00000002 ['kn-****'] claude-fable-5
 ## remove
-ok: revoked the key of openclaw: kn-ea6c… (kenari-cli · openclaw · smokehost)
+ok: revoked the key of openclaw: kn-d612… (kenari-cli · openclaw · smokehost)
 ok: removed OpenClaw
 IDENTICAL
 ```
@@ -141,12 +142,18 @@ The JSON5 `existing-json5` (unquoted keys, single quotes) is refused before anyt
 
 ```
 ## setup --persist openclaw --yes
-error: $SMOKE/h-openclaw/.openclaw/openclaw.json is written in JSON5 (unquoted keys or single-quoted strings), which kenari cannot edit in place and give ba
-...
-## after: byte for byte
+error: $SMOKE/h-openclaw/.openclaw/openclaw.json is written in JSON5 (unquoted keys or single-quoted strings), which kenari cannot edit in place and give back byte for byte. Nothing was changed. Save the file as JSON with comments (kenari keeps comments and trailing commas) and run kenari again, or add the provider yourself: put "$include": "./kenari-provider.json" under models.provi
+## setup was refused; the tree is what it was
 IDENTICAL
-## any kn- key left in HOME outside kenari's own directory
-(end of list)
+```
+
+The `existing-own-kenari` canary (the user's own provider called `kenari`, with a `baseUrl` of theirs) is refused too, because OpenClaw would merge their keys over the included file and send the Kenari key to their address:
+
+```
+## setup --persist openclaw --yes
+error: $SMOKE/h-openclaw/.openclaw/openclaw.json already has a provider called kenari with keys of its own. OpenClaw merges those over the file kenari would include, so the Kenari key could be sent to the address you wrote there. Rename your provider (for example kenari-mine) or remove it, then run kenari again. Nothing was changed
+## setup was refused; the tree is what it was
+IDENTICAL
 ```
 
 ## Findings that are not in the module

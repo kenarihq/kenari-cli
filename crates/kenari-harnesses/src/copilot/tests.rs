@@ -223,7 +223,7 @@ fn a_literal_declares_exactly_the_files_that_hold_the_key_and_a_paste_declares_n
         panic!("a paste")
     };
     assert!(
-        into.contains("Kenari") && into.contains("Update API Key"),
+        into.contains("Kenari CLI") && into.contains("Update API Key"),
         "{into}"
     );
     assert!(paste.secret_copies.is_empty() && paste.env_key.is_none());
@@ -253,7 +253,7 @@ fn the_group_is_a_custom_endpoint_upserted_by_name_with_a_full_url_per_model() {
         Edit::Upsert { pointer, key: "name", .. } if pointer.is_empty()
     ));
     let group = group_of(&plan);
-    assert_eq!(group["name"], "Kenari");
+    assert_eq!(group["name"], "Kenari CLI");
     assert_eq!(group["vendor"], "customendpoint");
     assert!(
         group.get("apiKey").is_none(),
@@ -421,7 +421,7 @@ fn the_users_own_groups_comments_and_files_are_kept_while_kenari_is_set_up() {
         .iter()
         .map(|g| g["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["OpenRouter", "Local Ollama", "Kenari"]);
+    assert_eq!(names, ["OpenRouter", "Local Ollama", "Kenari CLI"]);
     assert_eq!(groups[0]["apiKey"], "${input:chat.lm.secret.3f9a1c2e}");
     assert!(c
         .read(".config/Code/User/settings.json")
@@ -429,6 +429,21 @@ fn the_users_own_groups_comments_and_files_are_kept_while_kenari_is_set_up() {
     assert!(c
         .read(".config/Code/User/keybindings.json")
         .contains("chat.open"));
+}
+
+#[test]
+fn a_group_the_user_made_by_hand_named_kenari_is_left_alone_beside_ours() {
+    // Kenari's docs tell a person to call their own group Kenari; ours is `Kenari CLI`, so an
+    // upsert by name never writes over theirs (and their apiKey reference stays).
+    let c = canary("copilot-vscode", "existing-own-kenari");
+    let before_theirs = file(&c, CODE)[0].clone();
+    let plan = plan_for(&c, "rich", KeyPlacement::Literal).unwrap();
+    targetkit::assert_roundtrip(&c, "copilot-vscode", &plan, KEY);
+    targetkit::install(&c, "copilot-vscode", &plan, KEY);
+    let groups = file(&c, CODE);
+    assert_eq!(groups.as_array().unwrap().len(), 2);
+    assert_eq!(groups[0], before_theirs);
+    assert_eq!(groups[1]["name"], "Kenari CLI");
 }
 
 #[test]
@@ -510,7 +525,7 @@ fn an_edit_inside_the_group_stops_sync_and_remove_with_a_diff_and_changes_nothin
     )
     .unwrap_err()
     .to_string();
-    assert!(err.contains("[name=\"Kenari\"]"), "{err}");
+    assert!(err.contains("[name=\"Kenari CLI\"]"), "{err}");
     assert!(
         err.contains("before kenari:") && err.contains("kenari wrote:") && err.contains("now:"),
         "{err}"
@@ -538,7 +553,7 @@ fn an_edit_in_the_users_own_group_survives_sync_and_remove() {
     targetkit::remove(&c, "copilot-vscode");
     let after = c.read(CODE);
     assert!(
-        after.contains("Qwen3 Coder Plus") && !after.contains("Kenari"),
+        after.contains("Qwen3 Coder Plus") && !after.contains("Kenari CLI"),
         "{after}"
     );
 }
@@ -575,7 +590,7 @@ fn pasting_the_key_in_vs_code_rewrites_the_group_and_kenari_reports_it_instead_o
     .unwrap_err()
     .to_string();
     assert!(
-        err.contains("[name=\"Kenari\"]") && err.contains("9c0ffee1"),
+        err.contains("[name=\"Kenari CLI\"]") && err.contains("9c0ffee1"),
         "{err}"
     );
     assert!(edited.diff(&c.snapshot()).is_empty());

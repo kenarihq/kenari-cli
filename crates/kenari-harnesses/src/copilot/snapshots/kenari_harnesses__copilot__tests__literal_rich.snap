@@ -14,7 +14,7 @@ expression: "shown(&plan, &c.home)"
           "pointer": "",
           "key": "name",
           "value": {
-            "name": "Kenari",
+            "name": "Kenari CLI",
             "vendor": "customendpoint",
             "models": [
               {

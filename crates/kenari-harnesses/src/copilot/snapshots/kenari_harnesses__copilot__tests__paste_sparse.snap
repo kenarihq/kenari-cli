@@ -14,7 +14,7 @@ expression: "shown(&plan, &c.home)"
           "pointer": "",
           "key": "name",
           "value": {
-            "name": "Kenari",
+            "name": "Kenari CLI",
             "vendor": "customendpoint",
             "models": [
               {
@@ -36,7 +36,7 @@ expression: "shown(&plan, &c.home)"
     {
       "kind": "instruct",
       "steps": [
-        "Paste the Kenari key into: VS Code > Chat: Manage Language Models > Kenari > Update API Key"
+        "Paste the Kenari key into: VS Code > Chat: Manage Language Models > Kenari CLI > Update API Key"
       ]
     }
   ],
@@ -56,6 +56,6 @@ expression: "shown(&plan, &c.home)"
     }
   ],
   "paste": {
-    "into": "VS Code > Chat: Manage Language Models > Kenari > Update API Key"
+    "into": "VS Code > Chat: Manage Language Models > Kenari CLI > Update API Key"
   }
 }

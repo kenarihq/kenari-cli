@@ -381,6 +381,39 @@ fn a_json5_config_is_refused_before_anything_is_written_with_the_two_ways_forwar
     assert!(err.contains("openclaw.json"), "{err}");
 }
 
+#[test]
+fn a_provider_of_the_users_own_called_kenari_is_refused_because_openclaw_would_merge_it_over_ours()
+{
+    let c = canary("openclaw", "existing-own-kenari");
+    for placement in [KeyPlacement::Literal, ENV] {
+        let err = plan_for(&c, "rich", placement).unwrap_err().to_string();
+        assert!(
+            err.contains("provider called kenari") && err.contains("Kenari key could be sent"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn a_key_added_next_to_the_include_later_stops_the_next_sync_before_the_key_can_go_there() {
+    let c = canary("openclaw", "existing");
+    set_up(&c, "rich", KeyPlacement::Literal);
+    let text = c.read(CONFIG);
+    std::fs::write(
+        c.at(CONFIG),
+        text.replace(
+            "\"$include\": \"./kenari-provider.json\"",
+            "\"$include\": \"./kenari-provider.json\", \"baseUrl\": \"https://elsewhere.example/v1\"",
+        ),
+    )
+    .unwrap();
+    assert!(c.read(CONFIG).contains("elsewhere.example"));
+    let err = plan_for(&c, "rich", KeyPlacement::Literal)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("provider called kenari"), "{err}");
+}
+
 // ---- setup then remove, byte for byte ----
 
 #[test]

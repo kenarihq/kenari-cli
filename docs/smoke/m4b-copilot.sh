@@ -30,7 +30,7 @@ groups = json.loads(t)
 pkg = json.load(open(sys.argv[2]))
 vendor = next(v for v in pkg["contributes"]["languageModelChatProviders"] if v["vendor"] == "customendpoint")
 schema = vendor["configuration"]
-group = next(g for g in groups if g["name"] == "Kenari")
+group = next(g for g in groups if g["name"] == "Kenari CLI")
 config = {k: v for k, v in group.items() if k not in ("name", "vendor")}
 jsonschema.validate(config, schema)
 required = schema["properties"]["models"]["items"]["required"]
@@ -55,7 +55,7 @@ python3 -I - "$SM_HOME/$CODE_FILE" <<'PY'
 import json, re, sys
 t = open(sys.argv[1]).read()
 t = re.sub(r'(?m)^\s*//.*$|(?<=[,\[{\s"\d])//[^\n"]*$', '', t); t = re.sub(r',(\s*[}\]])', r'\1', t)
-g = next(g for g in json.loads(t) if g["name"] == "Kenari")
+g = next(g for g in json.loads(t) if g["name"] == "Kenari CLI")
 m = g["models"][0]; m["requestHeaders"] = {k: v[:10] + "<key>" for k, v in m["requestHeaders"].items()}
 print(json.dumps({"name": g["name"], "vendor": g["vendor"], "models": [m, "..."]}, indent=2))
 PY
@@ -65,7 +65,7 @@ echo "## the request VS Code sends for a Chat model, made by hand with the heade
 KEYV=$(python3 -I -c "
 import json,re,sys
 t=open('$SM_HOME/$CODE_FILE').read(); t=re.sub(r'(?m)^\s*//.*\$|(?<=[,\[{\s\"\d])//[^\n\"]*\$','',t); t=re.sub(r',(\s*[}\]])',r'\1',t)
-g=next(g for g in json.loads(t) if g['name']=='Kenari'); m=next(m for m in g['models'] if m['apiType']=='chat-completions')
+g=next(g for g in json.loads(t) if g['name']=='Kenari CLI'); m=next(m for m in g['models'] if m['apiType']=='chat-completions')
 print(m['url']+' '+m['id']+' '+m['requestHeaders']['Authorization'])")
 set -- $KEYV
 curl -s -o /dev/null -X POST "$1" -H "Authorization: $3 $4" -H 'content-type: application/json' -d "{\"model\":\"$2\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" -w 'HTTP %{http_code}\n'

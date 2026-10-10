@@ -42,7 +42,7 @@ GitHub Copilot in VS Code
   created $SMOKE/h-copilot/.config/Code - Insiders/User/chatLanguageModels.json
 VS Code needs a context window and an output limit for every model and Kenari publishes at least one of them for agnes-2-0-flash:free, agnes-2-5-flash:free, agnes-3-0-flash:free, claude-fable-5 and 68 more, so 
 enable the models in VS Code with Chat: Manage Language Models; with Copilot Business or Enterprise the policy "Bring Your Own Language Model Key in VS Code" must be on
-ok: made a key for GitHub Copilot in VS Code: kn-51dc… (kenari-cli · copilot-vscode · smokehost)
+ok: made a key for GitHub Copilot in VS Code: kn-607e… (kenari-cli · copilot-vscode · smokehost)
 the key is stored in plain text at $SMOKE/h-copilot/.config/Code/User/chatLanguageModels.json, $SMOKE/h-copilot/.config/Code - Insiders/User/chatLanguageModels.json
 ok: setup finished
 ## files and modes
@@ -55,7 +55,7 @@ valid against the customendpoint schema: 72 models, required ['id', 'name', 'url
 .config/Code/User/chatLanguageModels.json
 ## the first model, as written
 {
-  "name": "Kenari",
+  "name": "Kenari CLI",
   "vendor": "customendpoint",
   "models": [
     {
@@ -83,7 +83,7 @@ POST /v1/chat/completions 200 key_id=key_00000001 ['kn-****'] agnes-2-0-flash:fr
 ok    login                   logged in with kn-1091…0911 ($SMOKE/h-copilot/.kenari-home/config/credentials (mode 0600)), and the gateway accepts it
 ok    keychain                not used: KENARI_CREDENTIAL_STORE=file keeps keys in $SMOKE/h-copilot/.kenari-home/config/credentials
 ok    target:copilot-vscode   unchanged since kenari wrote it
-ok    key:copilot-vscode      its key kn-51dc… (kenari-cli · copilot-vscode · smokehost) is active on the server (last used 2026-10-10)
+ok    key:copilot-vscode      its key kn-607e… (kenari-cli · copilot-vscode · smokehost) is active on the server (last used 2026-10-10)
 ok    version:copilot-vscode  GitHub Copilot in VS Code 1.141.0 is inside the tested range (>=1.141.0, <1.142.0)
 10 ok, 0 to look at, 0 failed
 ## sync after the catalog shrinks to the rich fixture
@@ -92,7 +92,7 @@ GitHub Copilot in VS Code (copilot-vscode): synced
   edited $SMOKE/h-copilot/.config/Code - Insiders/User/chatLanguageModels.json
 enable the models in VS Code with Chat: Manage Language Models; with Copilot Business or Enterprise the policy "Bring Your Own Language Model Key in VS Code" must be on
 ## remove
-ok: revoked the key of copilot-vscode: kn-51dc… (kenari-cli · copilot-vscode · smokehost)
+ok: revoked the key of copilot-vscode: kn-607e… (kenari-cli · copilot-vscode · smokehost)
 ok: removed GitHub Copilot in VS Code
 ## after: byte for byte
 IDENTICAL
@@ -102,31 +102,33 @@ IDENTICAL
     Your key is stored in plain text at $SMOKE/h-copilot/.config/Code - Insiders/User/chatLanguageModels.json: the Kenari key for Copilot, in the Authorization header of each Kenari model in Code - Insiders
     This stores a Kenari key for GitHub Copilot in VS Code in plain text at $SMOKE/h-copilot/.config/Code/User/chatLanguageModels.json, $SMOKE/h-copilot/.config/Code - Insiders/User/chatLanguageModels.json; it is a separate key you 
 This stores a Kenari key for GitHub Copilot in VS Code in plain text at $SMOKE/h-copilot/.config/Code/User/chatLanguageModels.json, $SMOKE/h-copilot/.config/Code - Insiders/User/chatLanguageModels.json; it is a separate key you can 
-       - Paste the Kenari key into: VS Code > Chat: Manage Language Models > Kenari > Update API Key
+       - Paste the Kenari key into: VS Code > Chat: Manage Language Models > Kenari CLI > Update API Key
     warning: when you paste the key, VS Code writes an apiKey reference into the Kenari group, which kenari then sees as an edit of its own entry: `kenari sync` and `kenari remove` will stop on it (run them with --force, and paste the key again after a sync). 
-    kenari will show a new Kenari key for GitHub Copilot in VS Code once on this terminal, for you to paste into: VS Code > Chat: Manage Language Models > Kenari > Update API Key. It writes no key into any file of GitHub Copilot in VS Code.
-  do this yourself: Paste the Kenari key into: VS Code > Chat: Manage Language Models > Kenari > Update API Key
+    kenari will show a new Kenari key for GitHub Copilot in VS Code once on this terminal, for you to paste into: VS Code > Chat: Manage Language Models > Kenari CLI > Update API Key. It writes no key into any file of GitHub Copilot in VS Code.
+  do this yourself: Paste the Kenari key into: VS Code > Chat: Manage Language Models > Kenari CLI > Update API Key
 (no file holds a key)
 ## now VS Code's Update API Key: it writes an apiKey reference into the group
 warning: GitHub Copilot in VS Code (copilot-vscode) was not synced: $SMOKE/h-copilot/.config/Code/User/chatLanguageModels.json has values you changed after kenari wrote them, so kenari s
-  [name="Kenari"]
+  [name="Kenari CLI"]
     before kenari: (not set)
-    kenari wrote:  {"name":"Kenari","vendor":"customendpoint","models":[{"id":"claude-fable-5","name":"Claude Fable 5","url":"http://127.0.0.1:33462/v1/messages","apiType":"messages","toolCalling":tru
-    now:           {"name":"Kenari","vendor":"customendpoint","apiKey":"${input:chat.lm.secret.9c0ffee1}","models":[{"id":"claude-fable-5","name":"Claude Fable 5","url":"http://127.0.0.1:33462/v1/mess
+    kenari wrote:  {"name":"Kenari CLI","vendor":"customendpoint","models":[{"id":"claude-fable-5","name":"Claude Fable 5","url":"http://127.0.0.1:33462/v1/messages","apiType":"messages","toolCalling"
+    now:           {"name":"Kenari CLI","vendor":"customendpoint","apiKey":"${input:chat.lm.secret.9c0ffee1}","models":[{"id":"claude-fable-5","name":"Claude Fable 5","url":"http://127.0.0.1:33462/v1/
 Put your changes elsewhere, or run again with --force to overwrite them (a backup is kept).
 ## cleanup: remove (--force), as the notice says
-ok: revoked the key of copilot-vscode: kn-4892… (kenari-cli · copilot-vscode · smokehost)
+ok: revoked the key of copilot-vscode: kn-6d7e… (kenari-cli · copilot-vscode · smokehost)
 ok: removed GitHub Copilot in VS Code
 IDENTICAL
 ```
 
 Read:
 
-- `setup --persist copilot-vscode --yes` made one child key (`kenari-cli · copilot-vscode · smokehost`), upserted the `Kenari` group into the stable build's file (the user's groups kept) and **created** the file for the Insiders build; both are mode 0600 and the only files with the key.
+- `setup --persist copilot-vscode --yes` made one child key (`kenari-cli · copilot-vscode · smokehost`), upserted the `Kenari CLI` group into the stable build's file (the user's groups kept) and **created** the file for the Insiders build; both are mode 0600 and the only files with the key.
 - The group is valid against the `customendpoint` schema extracted from the Copilot extension's own `package.json` (72 models, every required property present).
 - The header from the file, sent by hand to the fake gateway, arrives with `key_id=key_00000001`, the child.
 - After the catalog shrank, `sync` rewrote the group in both files; `remove` took the groups (and the Insiders file kenari had created) away, revoked the child, and the tree is `IDENTICAL`.
 - The paste: declining the plain-text copy on a terminal falls to the paste, which writes no key (no file holds one). When VS Code then writes its `apiKey` reference into the group (played here with an edit), `sync` stops and shows exactly that, changing nothing; `remove --force` restores the user's file byte for byte.
+
+The group is called `Kenari CLI`, not `Kenari`: Kenari's docs tell a person to call a group they make by hand `Kenari`, and an upsert replaces the whole group it finds by name, so theirs would be written over (and its `apiKey` reference lost). With a hand-made `Kenari` group in the file (the `existing-own-kenari` canary) both groups are there after setup and theirs is byte for byte unchanged.
 
 ## Not verified
 

@@ -23,7 +23,12 @@ echo "## before"; tree "$SM_HOME" >"$SMOKE/run/openclaw.before"; cat "$SMOKE/run
 printf 'kn-1091a1091a1091a1091a1091a1091a1091a1091a1091a10911\n' | k login --api-key >/dev/null
 echo "## harnesses"; k harnesses 2>&1 | grep -E "^openclaw|^ID"
 echo "## setup --persist openclaw --yes"
-k setup openclaw --persist --yes 2>&1 | grep -v -E "^    |^  created" | cut -c1-170
+k setup openclaw --persist --yes 2>&1 | grep -v -E "^    |^  created" | cut -c1-400
+if [ "${PIPESTATUS[0]}" != 0 ]; then
+  echo "## setup was refused; the tree is what it was"
+  tree "$SM_HOME" >"$SMOKE/run/openclaw.after"; diff "$SMOKE/run/openclaw.before" "$SMOKE/run/openclaw.after" && echo IDENTICAL
+  exit 0
+fi
 ls -l "$SM_HOME/.openclaw/"
 echo "## the user's file now (the include lines only)"; grep -n -B1 -A1 'include' "$SM_HOME/.openclaw/openclaw.json"
 echo "## a plain openclaw, one model per wire"

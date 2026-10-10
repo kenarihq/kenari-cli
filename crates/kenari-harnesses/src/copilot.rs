@@ -103,8 +103,10 @@ static META: Meta = Meta {
 };
 
 /// The name of the provider group kenari owns in `chatLanguageModels.json`, and the identity
-/// the upsert finds it by.
-pub const GROUP_NAME: &str = "Kenari";
+/// the upsert finds it by. Not `Kenari`: that is what Kenari's own docs tell a person to call a
+/// group they make by hand, and an upsert replaces the whole group it finds, so a group of theirs
+/// with the same name would be written over (and its `apiKey` reference lost).
+pub const GROUP_NAME: &str = "Kenari CLI";
 /// The context window written for a model that publishes none.
 pub const DEFAULT_CONTEXT: u64 = 128_000;
 /// The output limit written for a model that publishes none: the schema requires one.
