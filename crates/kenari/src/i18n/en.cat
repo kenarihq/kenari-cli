@@ -65,6 +65,18 @@ status.skip.invalid_url = the URL is not valid
 status.skip.credentials = the URL carries credentials
 status.probe.http = HTTP {code} in {millis} ms
 status.probe.timed_out = timed out after {secs} s
+status.line.quota = quota {windows}
+status.line.balance = balance {amount}
+status.window.short.five_hour = 5h
+status.window.short.week = wk
+status.window.short.month = mo
+status.window.long.five_hour = 5-hour
+status.window.long.week = weekly
+status.window.long.month = monthly
+status.months = Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec
+status.warn.when = {day} {month} {time} WIB
+status.warn.quota = Warning: {window} quota {pct}% used, resets {when}.
+status.warn.quota_no_reset = Warning: {window} quota {pct}% used.
 
 # Harnesses
 harnesses.none = no harness modules yet (M3)
@@ -622,6 +634,7 @@ help.arg.kenari_whoami.json = Machine-readable output
 help.cmd.kenari_status = Login state, gateway, catalog, config and detected harnesses
 help.arg.kenari_status.check = Also probe the gateway (3 second limit)
 help.arg.kenari_status.json = Machine-readable output
+help.arg.kenari_status.line = Print one line of quota and balance for a prompt or status bar. Empty on any error
 help.cmd.kenari_models = List the models Kenari serves, with context, capabilities and prices
 help.arg.kenari_models.json = Machine-readable output
 help.arg.kenari_models.preset = Which models to list (default: the preset in your config, else agentic)

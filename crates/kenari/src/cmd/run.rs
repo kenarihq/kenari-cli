@@ -304,6 +304,11 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         say!("{}", describe_launch(&plan).trim_end());
         return Ok(0);
     }
+    // One line before the harness takes the terminal. Only a launch that spends on Kenari has
+    // a quota to warn about, and the cache keeps this from adding a request per launch.
+    if let Some(key) = key.as_ref().filter(|_| needs_kenari) {
+        crate::cmd::statusline::warn_before_launch(ctx, key);
+    }
     let words = launch_words();
     let router = RouterInputs {
         words: Some(&words),

@@ -36,6 +36,8 @@ pub struct Shared {
     /// answers with instead of revoking (0: none), and a pause before a mint is handled.
     revoke_failure: AtomicU16,
     mint_delay_ms: AtomicU64,
+    /// The body of `GET /v1/account/quota`. A plan-less account unless a test sets one.
+    quota: Mutex<Value>,
 }
 
 impl Shared {
@@ -65,7 +67,12 @@ impl Shared {
             sink: Mutex::new(sink),
             revoke_failure: AtomicU16::new(0),
             mint_delay_ms: AtomicU64::new(0),
+            quota: Mutex::new(json!({"plan": null, "coupon": null})),
         })
+    }
+
+    pub fn set_quota(&self, body: Value) {
+        *lock(&self.quota) = body;
     }
 
     pub fn fail_revokes_with(&self, status: Option<u16>) {
@@ -351,7 +358,7 @@ fn account_read(
             "currency": "IDR",
         }))
     } else {
-        ok_json(&json!({"plan": null, "coupon": null}))
+        ok_json(&lock(&shared.quota).clone())
     }
 }
 

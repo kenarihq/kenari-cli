@@ -14,6 +14,7 @@ pub mod run;
 pub mod setup;
 pub mod shim;
 pub mod status;
+pub mod statusline;
 pub mod sync;
 pub mod trace;
 pub mod update;

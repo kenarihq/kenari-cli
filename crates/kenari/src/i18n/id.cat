@@ -65,6 +65,18 @@ status.skip.invalid_url = URL tidak valid
 status.skip.credentials = URL memuat kredensial
 status.probe.http = HTTP {code} dalam {millis} ms
 status.probe.timed_out = melewati batas waktu setelah {secs} dtk
+status.line.quota = kuota {windows}
+status.line.balance = saldo {amount}
+status.window.short.five_hour = 5 jam
+status.window.short.week = mgg
+status.window.short.month = bln
+status.window.long.five_hour = 5 jam
+status.window.long.week = mingguan
+status.window.long.month = bulanan
+status.months = Jan Feb Mar Apr Mei Jun Jul Agu Sep Okt Nov Des
+status.warn.when = {day} {month} {time} WIB
+status.warn.quota = Peringatan: kuota {window} {pct}% terpakai, berputar {when}.
+status.warn.quota_no_reset = Peringatan: kuota {window} {pct}% terpakai.
 
 # Harnesses
 harnesses.none = belum ada modul harness (M3)
@@ -622,6 +634,7 @@ help.arg.kenari_whoami.json = Output yang dapat dibaca mesin
 help.cmd.kenari_status = Status login, gateway, katalog, config, dan harness yang terdeteksi
 help.arg.kenari_status.check = Periksa juga gateway (batas 3 detik)
 help.arg.kenari_status.json = Output yang dapat dibaca mesin
+help.arg.kenari_status.line = Cetak satu baris kuota dan saldo untuk prompt atau status bar. Kosong jika ada galat
 help.cmd.kenari_models = Tampilkan model yang disediakan Kenari, beserta konteks, kemampuan, dan harga
 help.arg.kenari_models.json = Output yang dapat dibaca mesin
 help.arg.kenari_models.preset = Model mana yang ditampilkan (default: preset di config kamu, jika tidak ada agentic)

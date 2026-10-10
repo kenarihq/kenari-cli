@@ -30,13 +30,18 @@ pub fn age(secs: u64) -> String {
 
 /// `1234567` becomes `1.234.567`, the grouping Indonesian readers expect.
 pub fn group(n: i64) -> String {
+    group_with(n, '.')
+}
+
+/// [`group`] with the separator of the reader's language.
+fn group_with(n: i64, separator: char) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
     for (i, c) in digits.chars().enumerate() {
         // `is_multiple_of` would read better, but it needs a newer Rust than the 1.88 MSRV.
         let to_group_end = (digits.len() - i) % 3;
         if i > 0 && to_group_end == 0 {
-            out.push('.');
+            out.push(separator);
         }
         out.push(c);
     }
@@ -53,6 +58,16 @@ pub fn rp(amount: i64) -> String {
     } else {
         format!("Rp{}", group(amount))
     }
+}
+
+/// Whole rupiah for a sentence: `Rp 12.400` in Indonesian, `Rp 12,400` in English, each
+/// with the grouping its readers use.
+pub fn rp_spaced(amount: i64) -> String {
+    let separator = match crate::i18n::lang() {
+        crate::i18n::Lang::Id => '.',
+        crate::i18n::Lang::En => ',',
+    };
+    format!("Rp {}", group_with(amount, separator))
 }
 
 /// A price in micro-rupiah per 1M tokens as rupiah, with up to two decimals when the
@@ -166,6 +181,16 @@ mod tests {
         assert_eq!(rp_from_micro(12_500_000_000), "Rp12.500");
         assert_eq!(rp_from_micro(400_000), "Rp0,4");
         assert_eq!(rp_from_micro(1_250_000), "Rp1,25");
+    }
+
+    #[test]
+    fn rupiah_in_a_sentence_groups_as_its_reader_does() {
+        use crate::i18n::{with_lang, Lang};
+        assert_eq!(with_lang(Lang::Id, || rp_spaced(12_400)), "Rp 12.400");
+        assert_eq!(with_lang(Lang::En, || rp_spaced(12_400)), "Rp 12,400");
+        assert_eq!(with_lang(Lang::En, || rp_spaced(1_234_567)), "Rp 1,234,567");
+        assert_eq!(with_lang(Lang::Id, || rp_spaced(999)), "Rp 999");
+        assert_eq!(with_lang(Lang::En, || rp_spaced(0)), "Rp 0");
     }
 
     #[test]

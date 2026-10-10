@@ -1408,6 +1408,16 @@ mod accounts {
     }
 
     #[test]
+    fn the_quota_answer_can_be_chosen_by_the_test() {
+        let gw = gateway(Script::Text("ok".into()));
+        gw.set_quota(crate::quota_with_windows());
+        let quota = call(&gw, "GET", "/v1/account/quota", Some(LOGIN), None).json();
+        assert_eq!(quota["plan"]["windows"]["week"]["used_frac"], 0.81);
+        assert_eq!(quota["plan"]["windows"]["month"]["budget_rp"], 300_000);
+        assert_eq!(quota["alert_pct"], 80);
+    }
+
+    #[test]
     fn balance_and_quota_answer_to_any_live_key_and_to_nobody_else() {
         let gw = gateway(Script::Text("ok".into()));
         let child = mint(&gw, LOGIN, "zed", "h").json();

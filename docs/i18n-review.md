@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-626 keys in 35 groups.
+639 keys in 35 groups.
 
 
 ## Judgement calls to confirm
@@ -137,6 +137,18 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `status.skip.credentials` | `the URL carries credentials` | `URL memuat kredensial` |
 | `status.probe.http` | `HTTP {code} in {millis} ms` | `HTTP {code} dalam {millis} ms` |
 | `status.probe.timed_out` | `timed out after {secs} s` | `melewati batas waktu setelah {secs} dtk` |
+| `status.line.quota` | `quota {windows}` | `kuota {windows}` |
+| `status.line.balance` | `balance {amount}` | `saldo {amount}` |
+| `status.window.short.five_hour` | `5h` | `5 jam` |
+| `status.window.short.week` | `wk` | `mgg` |
+| `status.window.short.month` | `mo` | `bln` |
+| `status.window.long.five_hour` | `5-hour` | `5 jam` |
+| `status.window.long.week` | `weekly` | `mingguan` |
+| `status.window.long.month` | `monthly` | `bulanan` |
+| `status.months` | `Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec` | `Jan Feb Mar Apr Mei Jun Jul Agu Sep Okt Nov Des` |
+| `status.warn.when` | `{day} {month} {time} WIB` | `{day} {month} {time} WIB` |
+| `status.warn.quota` | `Warning: {window} quota {pct}% used, resets {when}.` | `Peringatan: kuota {window} {pct}% terpakai, berputar {when}.` |
+| `status.warn.quota_no_reset` | `Warning: {window} quota {pct}% used.` | `Peringatan: kuota {window} {pct}% terpakai.` |
 
 ### Harnesses
 
@@ -778,6 +790,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `help.cmd.kenari_status` | `Login state, gateway, catalog, config and detected harnesses` | `Status login, gateway, katalog, config, dan harness yang terdeteksi` |
 | `help.arg.kenari_status.check` | `Also probe the gateway (3 second limit)` | `Periksa juga gateway (batas 3 detik)` |
 | `help.arg.kenari_status.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
+| `help.arg.kenari_status.line` | `Print one line of quota and balance for a prompt or status bar. Empty on any error` | `Cetak satu baris kuota dan saldo untuk prompt atau status bar. Kosong jika ada galat` |
 | `help.cmd.kenari_models` | `List the models Kenari serves, with context, capabilities and prices` | `Tampilkan model yang disediakan Kenari, beserta konteks, kemampuan, dan harga` |
 | `help.arg.kenari_models.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
 | `help.arg.kenari_models.preset` | `Which models to list (default: the preset in your config, else agentic)` | `Model mana yang ditampilkan (default: preset di config kamu, jika tidak ada agentic)` |
