@@ -206,3 +206,148 @@ fn the_list_is_newest_first() {
     );
     assert!(list(Path::new("/nonexistent/state")).is_empty());
 }
+
+#[cfg(unix)]
+mod directory_handle {
+    //! M5-6: rotation deletes by directory handle and only in a directory kenari owns.
+
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+    use super::*;
+
+    const OLD: &str = "2026-01-01T00-00-00Z-claude.jsonl";
+
+    fn mode(dir: &Path, bits: u32) {
+        fs::set_permissions(dir, fs::Permissions::from_mode(bits)).unwrap();
+    }
+
+    #[test]
+    fn a_directory_that_is_not_private_is_not_rotated() {
+        let state = tempfile::tempdir().unwrap();
+        let traces = dir(state.path());
+        touch(&traces, OLD);
+        mode(&traces, 0o755);
+        // `create` would tighten the mode, so rotate it directly, as a second process would.
+        let removed = rotate(&traces, datetime!(2026-10-10 00:00:00 UTC).unix_timestamp()).removed;
+        assert!(removed.is_empty(), "{removed:?}");
+        assert!(traces.join(OLD).exists());
+    }
+
+    #[test]
+    fn a_traces_directory_that_is_a_link_is_not_rotated() {
+        let state = tempfile::tempdir().unwrap();
+        let real = state.path().join("shared");
+        touch(&real, OLD);
+        mode(&real, 0o700);
+        let traces = dir(state.path());
+        symlink(&real, &traces).unwrap();
+        let removed = rotate(&traces, datetime!(2026-10-10 00:00:00 UTC).unix_timestamp()).removed;
+        assert!(removed.is_empty(), "{removed:?}");
+        assert!(real.join(OLD).exists());
+    }
+
+    #[test]
+    fn a_directory_owned_by_somebody_else_is_not_rotated() {
+        let state = tempfile::tempdir().unwrap();
+        let traces = dir(state.path());
+        touch(&traces, OLD);
+        mode(&traces, 0o700);
+        let me = fs::metadata(&traces).unwrap().uid();
+        if std::os::unix::fs::chown(&traces, Some(me.wrapping_add(4242)), None).is_err() {
+            return; // not allowed to hand a directory away: nothing to test here
+        }
+        let removed = rotate(&traces, datetime!(2026-10-10 00:00:00 UTC).unix_timestamp()).removed;
+        assert!(removed.is_empty(), "{removed:?}");
+        assert!(traces.join(OLD).exists());
+    }
+
+    #[test]
+    fn a_private_directory_of_ours_is_still_rotated() {
+        let state = tempfile::tempdir().unwrap();
+        let traces = dir(state.path());
+        touch(&traces, OLD);
+        mode(&traces, 0o700);
+        let removed = rotate(&traces, datetime!(2026-10-10 00:00:00 UTC).unix_timestamp()).removed;
+        assert_eq!(removed.len(), 1, "{removed:?}");
+        assert!(!traces.join(OLD).exists());
+    }
+}
+
+#[cfg(unix)]
+mod swapped_meanwhile {
+    //! M5-6: what a local process can do between the check and the removal.
+
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    use super::*;
+
+    const OLD: &str = "2026-01-01T00-00-00Z-claude.jsonl";
+    const NOW: i64 = 1_791_590_400; // 2026-10-10
+
+    fn private(dir: &Path) {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn the_directory_swapped_for_another_after_the_check_is_not_touched() {
+        let state = tempfile::tempdir().unwrap();
+        let traces = dir(state.path());
+        touch(&traces, OLD);
+        private(&traces);
+        let moved = state.path().join("traces.moved");
+        let rotation = rotate_with(&traces, NOW, &mut || {
+            fs::rename(&traces, &moved).unwrap();
+            touch(&traces, OLD);
+            fs::write(traces.join(OLD), "precious").unwrap();
+        });
+        assert_eq!(rotation.removed.len(), 1, "{rotation:?}");
+        assert_eq!(
+            fs::read_to_string(traces.join(OLD)).unwrap(),
+            "precious",
+            "the file at the path now was not the one checked"
+        );
+        assert!(!moved.join(OLD).exists(), "the checked file was removed");
+    }
+
+    #[test]
+    fn an_entry_swapped_for_a_link_loses_the_link_and_not_the_target() {
+        let state = tempfile::tempdir().unwrap();
+        let traces = dir(state.path());
+        touch(&traces, OLD);
+        private(&traces);
+        let outside = state.path().join("outside.txt");
+        fs::write(&outside, "keep me").unwrap();
+        let rotation = rotate_with(&traces, NOW, &mut || {
+            fs::remove_file(traces.join(OLD)).unwrap();
+            symlink(&outside, traces.join(OLD)).unwrap();
+        });
+        assert_eq!(rotation.removed.len(), 1, "{rotation:?}");
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep me");
+        assert!(fs::symlink_metadata(traces.join(OLD)).is_err());
+    }
+
+    #[test]
+    fn an_entry_swapped_for_a_directory_is_left_alone() {
+        let state = tempfile::tempdir().unwrap();
+        let traces = dir(state.path());
+        touch(&traces, OLD);
+        private(&traces);
+        let rotation = rotate_with(&traces, NOW, &mut || {
+            fs::remove_file(traces.join(OLD)).unwrap();
+            fs::create_dir(traces.join(OLD)).unwrap();
+            fs::write(traces.join(OLD).join("inner"), "x").unwrap();
+        });
+        assert!(rotation.removed.is_empty(), "{rotation:?}");
+        assert!(traces.join(OLD).join("inner").exists());
+    }
+
+    #[test]
+    fn a_refusal_says_why_and_names_the_directory() {
+        let state = tempfile::tempdir().unwrap();
+        let traces = dir(state.path());
+        touch(&traces, OLD);
+        fs::set_permissions(&traces, fs::Permissions::from_mode(0o755)).unwrap();
+        let why = rotate(&traces, NOW).refused.expect("refused");
+        assert!(why.contains("755") && why.contains("traces"), "{why}");
+    }
+}

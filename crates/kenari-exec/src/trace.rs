@@ -11,6 +11,12 @@
 //!   and so does every one beyond the [`KEEP`] newest (the new one counts). Only a regular file
 //!   whose name is a trace's is ever removed: a note the person put there, a directory or a link
 //!   is left alone, and a failure to remove one is not an error.
+//! - **Rotation goes by directory handle** (M5-6, Unix). The traces directory is opened without
+//!   following a link and rotation refuses it unless the user owns it and its mode is 0700
+//!   (the refusal is [`Rotation::refused`] and `create` prints it). Each entry's type is read
+//!   with `fstatat` (no follow) and removed with `unlinkat`, both relative to that handle, so a
+//!   path swapped for another file or link after the check can neither redirect the removal
+//!   into another directory nor remove what a link points at.
 
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -104,7 +110,9 @@ pub fn create(state: &Path, harness: &str, now: OffsetDateTime) -> Result<PathBu
             Err(e) => return Err(io_err(&path, "create the trace file", &e)),
         }
     };
-    rotate(&dir, now.unix_timestamp());
+    if let Some(why) = rotate(&dir, now.unix_timestamp()).refused {
+        eprintln!("kenari: warning: {why}");
+    }
     Ok(path)
 }
 
@@ -127,18 +135,108 @@ fn traces_in(dir: &Path) -> Vec<(i64, PathBuf)> {
     found
 }
 
+/// What [`rotate`] did.
+#[derive(Debug, Default)]
+pub struct Rotation {
+    /// The traces that were removed.
+    pub removed: Vec<PathBuf>,
+    /// Why nothing was rotated, when the directory is not one kenari may rotate in.
+    pub refused: Option<String>,
+}
+
 /// Remove the traces of `dir` that are older than [`MAX_AGE_DAYS`] days at `now` (Unix
-/// seconds) or beyond the [`KEEP`] newest. Returns what was removed. Best effort: a file that
-/// cannot be removed stays.
-pub fn rotate(dir: &Path, now: i64) -> Vec<PathBuf> {
+/// seconds) or beyond the [`KEEP`] newest. Best effort: a file that cannot be removed stays.
+/// On Unix it works through a handle on the directory and refuses a directory that is a link,
+/// is not the user's or is not mode 0700 (see the module doc).
+pub fn rotate(dir: &Path, now: i64) -> Rotation {
+    rotate_with(dir, now, &mut || {})
+}
+
+/// [`rotate`], calling `between` after the directory has been opened and read and before
+/// anything is removed: the window in which a path can be swapped. Tests use it to swap.
+#[cfg(unix)]
+fn rotate_with(dir: &Path, now: i64, between: &mut dyn FnMut()) -> Rotation {
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, CWD};
+
+    let refuse = |why: String| Rotation {
+        removed: Vec::new(),
+        refused: Some(format!(
+            "traces were not rotated: {} {why}",
+            kenari_core::redact::redact(&dir.display().to_string())
+        )),
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let handle = match rustix::fs::openat(CWD, dir, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::LOOP) | Err(rustix::io::Errno::NOTDIR) => {
+            return refuse(
+                "is a link or not a directory. kenari rotates only a real directory it owns"
+                    .to_string(),
+            )
+        }
+        // Nothing there yet, or unreadable: nothing to rotate.
+        Err(_) => return Rotation::default(),
+    };
+    let Ok(stat) = rustix::fs::fstat(&handle) else {
+        return Rotation::default();
+    };
+    let bits = stat.st_mode & 0o777;
+    if stat.st_uid != rustix::process::geteuid().as_raw() || bits != 0o700 {
+        return refuse(format!(
+            "is owned by uid {} with mode {bits:03o}. kenari rotates only a directory it owns \
+             with mode 700. Run: chmod 700 on it, as its owner",
+            stat.st_uid
+        ));
+    }
+    let Ok(mut entries) = Dir::read_from(&handle) else {
+        return Rotation::default();
+    };
+    let mut found: Vec<(i64, std::ffi::CString)> = Vec::new();
+    while let Some(Ok(entry)) = entries.next() {
+        let name = entry.file_name();
+        let Some((at, _)) = name.to_str().ok().and_then(parse_name) else {
+            continue;
+        };
+        // Not a link, not a directory: only a file kenari could have made.
+        let regular = rustix::fs::statat(&handle, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| FileType::from_raw_mode(st.st_mode) == FileType::RegularFile);
+        if regular {
+            found.push((at, name.to_owned()));
+        }
+    }
+    found.sort_by(|a, b| b.cmp(a));
+    between();
     let oldest = now - MAX_AGE_DAYS * 24 * 60 * 60;
     let mut removed = Vec::new();
-    for (n, (at, path)) in traces_in(dir).into_iter().enumerate() {
+    for (n, (at, name)) in found.into_iter().enumerate() {
+        if (n >= KEEP || at < oldest)
+            && rustix::fs::unlinkat(&handle, &name, AtFlags::empty()).is_ok()
+        {
+            removed.push(dir.join(name.to_string_lossy().as_ref()));
+        }
+    }
+    Rotation {
+        removed,
+        refused: None,
+    }
+}
+
+/// Without a directory-handle API the removal goes by path, as before.
+#[cfg(not(unix))]
+fn rotate_with(dir: &Path, now: i64, between: &mut dyn FnMut()) -> Rotation {
+    let oldest = now - MAX_AGE_DAYS * 24 * 60 * 60;
+    let found = traces_in(dir);
+    between();
+    let mut removed = Vec::new();
+    for (n, (at, path)) in found.into_iter().enumerate() {
         if (n >= KEEP || at < oldest) && fs::remove_file(&path).is_ok() {
             removed.push(path);
         }
     }
-    removed
+    Rotation {
+        removed,
+        refused: None,
+    }
 }
 
 /// The traces under `state`, newest first.
