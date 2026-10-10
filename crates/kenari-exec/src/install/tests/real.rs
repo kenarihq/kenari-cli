@@ -1852,3 +1852,28 @@ fn a_volatile_pointer_must_address_a_scalar_kenari_writes_not_an_object() {
     // A scalar kenari wrote is the intended use.
     install_real(&f, "cline", &stamped_plan(&target, &BOTH), &opts()).unwrap();
 }
+
+// M4-42: a pointer that is not there is refused like an object: it names nothing kenari wrote,
+// and a scalar the person had (`/theme`, `/provider/kenari/note`) is theirs, not the app's
+// stamp.
+#[test]
+fn a_volatile_pointer_must_exist_in_what_kenari_writes() {
+    let f = fx();
+    let target = f.write("settings.jsonc", STAMPED);
+    for missing in [
+        "/provider/kenari/missing",
+        "/missing",
+        "/provider/other/updatedAtt",
+        "/theme",
+        "/provider/kenari/note",
+    ] {
+        let err = install_real(&f, "cline", &stamped_plan(&target, &[missing]), &opts())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("bug in the harness module") && err.contains("kenari writes"),
+            "{missing}: {err}"
+        );
+    }
+    assert_eq!(read(&target), STAMPED, "nothing was written");
+}

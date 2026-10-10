@@ -522,7 +522,7 @@ fn prepare_patch(
         .editor
         .apply(format, &base, &edits)
         .map_err(|e| edit_err(path, e))?;
-    check_volatile_leaves(prep, path, format, &after, volatile)?;
+    check_volatile_leaves(prep, path, format, &edits, &after, volatile)?;
     let post_sha256 = store::hash_bytes(after.as_bytes());
     let before_mode = current_bytes
         .as_ref()
@@ -575,13 +575,16 @@ fn check_volatile(path: &Path, volatile: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// M4-33: a volatile pointer addresses a scalar in the value kenari writes. One that names an
-/// object or an array hides every edit inside it, so marking a whole entry "because the app
-/// rewrites it" would turn drift detection off for it.
+/// M4-33, M4-42: a volatile pointer addresses a scalar in the value kenari writes. One that
+/// names an object or an array hides every edit inside it, so marking a whole entry "because
+/// the app rewrites it" would turn drift detection off for it. One that names nothing kenari
+/// writes (a typo, or a scalar the person had there) would hide a change that is theirs.
+/// "What kenari writes" is what the plan's own edits make of an empty file.
 fn check_volatile_leaves(
     prep: &Prep<'_>,
     path: &Path,
     format: Format,
+    edits: &[Edit],
     written: &str,
     volatile: &[String],
 ) -> Result<()> {
@@ -592,15 +595,29 @@ fn check_volatile_leaves(
         .editor
         .parse(format, written)
         .map_err(|e| edit_err(path, e))?;
+    // The edits alone, on nothing. If they cannot be made on an empty file the file itself
+    // is looked at, which still catches an object and a pointer that is not there.
+    let mine = prep
+        .editor
+        .apply(format, "", edits)
+        .ok()
+        .and_then(|(text, _)| prep.editor.parse(format, &text).ok());
+    let looked_at = mine.as_ref().unwrap_or(&doc);
     for pointer in volatile {
-        if matches!(
-            doc.pointer(pointer),
-            Some(Value::Object(_) | Value::Array(_))
-        ) {
-            return Err(file_err(
-                path,
-                format!("lists {pointer:?} as a key the app rewrites, but it is an object or a list, which would hide every change inside it from the drift check; a volatile pointer must address a scalar kenari writes. This is a bug in the harness module"),
-            ));
+        match looked_at.pointer(pointer) {
+            Some(Value::Object(_) | Value::Array(_)) => {
+                return Err(file_err(
+                    path,
+                    format!("lists {pointer:?} as a key the app rewrites, but it is an object or a list, which would hide every change inside it from the drift check; a volatile pointer must address a scalar kenari writes. This is a bug in the harness module"),
+                ));
+            }
+            None => {
+                return Err(file_err(
+                    path,
+                    format!("lists {pointer:?} as a key the app rewrites, but kenari writes nothing there; a volatile pointer must address a scalar kenari writes. This is a bug in the harness module"),
+                ));
+            }
+            Some(_) => {}
         }
     }
     Ok(())
