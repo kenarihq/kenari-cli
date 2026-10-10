@@ -161,6 +161,34 @@ impl FakeGateway {
     }
 }
 
+/// A quota body for [`Handle::set_quota`]: the Indie plan with a week window used 81% and a
+/// month window used 40%, and the account's alert threshold at 80.
+pub fn quota_with_windows() -> Value {
+    serde_json::json!({
+        "plan": {
+            "name": "Indie",
+            "windows": {
+                "week": {
+                    "used_rp": 60_750,
+                    "remaining_rp": 14_250,
+                    "resets_at": "2026-10-14T02:00:00Z",
+                    "budget_rp": 75_000,
+                    "used_frac": 0.81,
+                },
+                "month": {
+                    "used_rp": 120_000,
+                    "remaining_rp": 180_000,
+                    "resets_at": "2026-10-30T02:00:00Z",
+                    "budget_rp": 300_000,
+                    "used_frac": 0.4,
+                },
+            },
+        },
+        "coupon": null,
+        "alert_pct": 80,
+    })
+}
+
 /// A running fake gateway. Dropping it shuts the server down.
 pub struct Handle {
     addr: SocketAddr,
@@ -213,6 +241,12 @@ impl Handle {
     /// be past their look at the manifest when either mints.
     pub fn delay_mints(&self, millis: u64) {
         self.state.delay_mints(millis);
+    }
+
+    /// Answer `GET /v1/account/quota` with `body` from now on (default: no plan, no coupon).
+    /// [`quota_with_windows`] is a plan with a week and a month window.
+    pub fn set_quota(&self, body: Value) {
+        self.state.set_quota(body);
     }
 
     pub fn shutdown(mut self) {

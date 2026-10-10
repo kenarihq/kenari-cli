@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalog::CatalogFetcher;
@@ -369,7 +369,7 @@ pub struct CliGrant {
 }
 
 /// `GET /v1/account/balance`. Amounts are micro-Rupiah (Rp 1 = 1,000,000).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Balance {
     pub balance_micro_idr: i64,
     pub reserved_micro_idr: i64,
@@ -386,13 +386,21 @@ pub fn micro_idr_to_rp(micro: i64) -> i64 {
 }
 
 /// `GET /v1/account/quota`. Both parts are `None` when they do not apply.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Quota {
     pub plan: Option<Plan>,
     pub coupon: Option<Coupon>,
+    /// The used percent at which the account wants to be warned (50, 80 or 90). Absent on a
+    /// gateway older than the notifications: callers then assume [`DEFAULT_ALERT_PCT`].
+    #[serde(default)]
+    pub alert_pct: Option<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// The alert threshold of an account the gateway did not report one for. It is the
+/// gateway's own default for `notify_quota_pct`.
+pub const DEFAULT_ALERT_PCT: u8 = 80;
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Plan {
     pub name: String,
     /// Only windows that have a ceiling are present.
@@ -400,7 +408,7 @@ pub struct Plan {
     pub windows: Windows,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct Windows {
     pub five_hour: Option<QuotaWindow>,
     pub week: Option<QuotaWindow>,
@@ -421,15 +429,42 @@ impl Windows {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct QuotaWindow {
     pub used_rp: i64,
     pub remaining_rp: i64,
     /// RFC 3339 UTC.
     pub resets_at: String,
+    /// The window's ceiling in whole Rupiah. Absent on a gateway that does not send it.
+    #[serde(default)]
+    pub budget_rp: Option<i64>,
+    /// `used / budget`, 0 to 1, four decimals. Absent on a gateway that does not send it.
+    #[serde(default)]
+    pub used_frac: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+impl QuotaWindow {
+    /// The used share in basis points (1 percent = 100), 0 to 10 000, or `None` for a
+    /// window with no ceiling. Taken from `used_frac` when the gateway sent it, else worked
+    /// out from the Rupiah amounts. Whole basis points, so 0.29 is 2900 and not 28.99...
+    pub fn used_bp(&self) -> Option<u32> {
+        let frac = match self.used_frac {
+            Some(f) if f.is_finite() => f,
+            _ => {
+                let budget = self
+                    .budget_rp
+                    .unwrap_or_else(|| self.used_rp.saturating_add(self.remaining_rp));
+                if budget <= 0 {
+                    return None;
+                }
+                self.used_rp as f64 / budget as f64
+            }
+        };
+        Some((frac.clamp(0.0, 1.0) * 10_000.0).round() as u32)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Coupon {
     pub name: String,
     pub used_rp: i64,
@@ -441,7 +476,7 @@ pub struct Coupon {
     pub scope_models: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Whoami {
     pub gateway: String,
     /// The key, masked.
@@ -840,6 +875,53 @@ mod tests {
         assert_eq!(labels, ["week", "month"]);
         assert_eq!(plan.windows.month.unwrap().remaining_rp, 288_000);
         assert!(quota.coupon.is_none());
+    }
+
+    #[test]
+    fn quota_reads_the_new_fields_and_their_absence() {
+        // A gateway without the notification fields: all three are `None`.
+        let server = account_server();
+        let quota = client_for(&server, Some(KEY)).quota().unwrap();
+        let week = quota.plan.unwrap().windows.week.unwrap();
+        assert_eq!(
+            (quota.alert_pct, week.budget_rp, week.used_frac),
+            (None, None, None)
+        );
+
+        let body = r#"{"plan":{"name":"Indie","windows":{"week":{"used_rp":15000,"remaining_rp":60000,"resets_at":"2026-10-13T07:12:00Z","budget_rp":75000,"used_frac":0.2}}},"coupon":null,"alert_pct":90}"#;
+        let server = TestServer::start(move |_| Reply::json(200, body));
+        let quota = client_for(&server, Some(KEY)).quota().unwrap();
+        assert_eq!(quota.alert_pct, Some(90));
+        let week = quota.plan.unwrap().windows.week.unwrap();
+        assert_eq!((week.budget_rp, week.used_frac), (Some(75_000), Some(0.2)));
+    }
+
+    #[test]
+    fn used_share_prefers_the_gateways_fraction_and_falls_back_to_rupiah() {
+        let window =
+            |used: i64, remaining: i64, budget: Option<i64>, frac: Option<f64>| QuotaWindow {
+                used_rp: used,
+                remaining_rp: remaining,
+                resets_at: String::new(),
+                budget_rp: budget,
+                used_frac: frac,
+            };
+        // 0.29 * 100 is 28.999999999999996 in floating point; whole basis points keep 29.00.
+        assert_eq!(window(0, 0, None, Some(0.29)).used_bp(), Some(2900));
+        assert_eq!(window(1, 1, None, Some(0.8123)).used_bp(), Some(8123));
+        // Truncating instead of rounding turns 0.0029 into 28.
+        assert_eq!(window(0, 0, None, Some(0.0029)).used_bp(), Some(29));
+        assert_eq!(window(0, 0, None, Some(1.7)).used_bp(), Some(10_000));
+        assert_eq!(window(0, 0, None, Some(-0.2)).used_bp(), Some(0));
+        // No fraction: used over the budget, or over used + remaining without one.
+        assert_eq!(
+            window(15_000, 60_000, Some(75_000), None).used_bp(),
+            Some(2000)
+        );
+        assert_eq!(window(12_000, 63_000, None, None).used_bp(), Some(1600));
+        // A window with no ceiling has no share.
+        assert_eq!(window(0, 0, None, None).used_bp(), None);
+        assert_eq!(window(5, 0, Some(0), None).used_bp(), None);
     }
 
     #[test]

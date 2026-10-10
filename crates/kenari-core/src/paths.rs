@@ -175,6 +175,11 @@ impl Paths {
     pub fn catalog_cache(&self) -> PathBuf {
         self.cache.join("catalog.json")
     }
+    /// What `kenari status --line` and the launch warning last read from the account
+    /// endpoints, kept for 60 seconds.
+    pub fn status_line_cache(&self) -> PathBuf {
+        self.cache.join("status-line.json")
+    }
     pub fn manifest_file(&self) -> PathBuf {
         self.state.join("manifest.json")
     }
