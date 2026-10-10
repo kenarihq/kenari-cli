@@ -141,7 +141,7 @@ async fn an_upstream_that_dies_before_the_response_is_a_502_naming_the_side() {
                 "{message}"
             );
             assert!(message.contains("proxies or firewalls"), "{message}");
-            assert!(message.contains("--trace"), "{message}");
+            assert!(message.contains("kenari trace"), "{message}");
             // Never the transport detail, which can carry a URL or an address.
             assert!(!message.contains("tcp connect"), "{message}");
         }

@@ -300,6 +300,17 @@ mod on_a_terminal {
         assert_eq!(record["key_kind"], "child");
         assert!(!rig.manifest().to_string().contains(&child.key));
 
+        // Doctor says what is still the person's to do in a line, not the whole guide again.
+        let doctor = rig.kenari(&["doctor"]).assert();
+        let line = stdout(&doctor)
+            .lines()
+            .find(|l| l.contains("target:jetbrains-ai"))
+            .expect("a target line")
+            .to_string();
+        contains(&line, "steps are still yours to do");
+        contains(&line, "kenari setup jetbrains-ai --plan");
+        assert!(line.len() < 220, "{line}");
+
         // Remove: the child is revoked and kenari forgets the target.
         let out = rig.kenari(&["remove", "jetbrains-ai"]).assert().success();
         contains(&stdout(&out), "JetBrains AI Assistant");

@@ -544,10 +544,12 @@ fn target_check(ctx: &Ctx, id: &str) -> Check {
             "kenari sync {id} shows the difference and changes nothing; kenari sync --force {id} puts kenari's values back (a backup is kept); kenari remove {id} undoes the setup"
         ));
     }
-    let manual = if check.manual_steps.is_empty() {
-        String::new()
-    } else {
-        format!("; still yours to do: {}", check.manual_steps.join("; "))
+    // One or two steps are said in full; a guide of several (a tool kenari only explains)
+    // is not repeated here, only counted, with where to read it.
+    let manual = match check.manual_steps.len() {
+        0 => String::new(),
+        1 | 2 => format!("; still yours to do: {}", check.manual_steps.join("; ")),
+        n => format!("; {n} steps are still yours to do (`kenari setup {id} --plan` lists them)"),
     };
     let outside = if outside == 0 {
         String::new()
