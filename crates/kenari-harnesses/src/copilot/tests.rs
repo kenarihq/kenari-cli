@@ -17,25 +17,14 @@ use crate::persist_testkit::{
 use crate::testkit::{catalog, FakeProbe, World};
 
 const CODE: &str = ".config/Code/User/chatLanguageModels.json";
+/// Where the deb package of VS Code keeps the Copilot Chat extension it ships with (checked on the
+/// 1.141.0 tarball: `resources/app/extensions/copilot/package.json`).
+const BUILTIN: &str = "/usr/share/code/resources/app/extensions/copilot/package.json";
 const INSIDERS: &str = ".config/Code - Insiders/User/chatLanguageModels.json";
 
-/// What `detect` sees of a canary HOME: the files under each VS Code user directory.
+/// What `detect` sees of a canary HOME: every small file under it.
 fn detection_of(c: &Canary) -> Detection {
-    let mut probe = FakeProbe::new();
-    probe.home = c.home.clone();
-    for variant in ["Code", "Code - Insiders", "VSCodium"] {
-        let dir = c.home.join(".config").join(variant).join("User");
-        for name in [
-            "settings.json",
-            "chatLanguageModels.json",
-            "keybindings.json",
-        ] {
-            if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
-                probe.files.insert(dir.join(name), text);
-            }
-        }
-    }
-    Copilot.detect(&probe, Depth::Quick)
+    Copilot.detect(&FakeProbe::over_home(&c.home), Depth::Quick)
 }
 
 fn plan_for(
@@ -85,11 +74,14 @@ fn kenari_group(c: &Canary, rel: &str) -> Value {
 
 #[test]
 fn detect_reads_the_version_from_the_first_line_and_names_the_models_file() {
-    let probe = FakeProbe::new().with_binary("code").with_output(
-        "code",
-        "--version",
-        "1.141.0\nabcdef0123456789abcdef0123456789abcdef01\nx64\n",
-    );
+    let probe = FakeProbe::new()
+        .with_binary("code")
+        .with_file(BUILTIN, "{}")
+        .with_output(
+            "code",
+            "--version",
+            "1.141.0\nabcdef0123456789abcdef0123456789abcdef01\nx64\n",
+        );
     let found = Copilot.detect(&probe, Depth::Quick);
     assert!(found.installed);
     assert_eq!(found.binary, Some(PathBuf::from("/usr/bin/code")));
@@ -106,10 +98,13 @@ fn detect_reads_the_version_from_the_first_line_and_names_the_models_file() {
 }
 
 #[test]
-fn the_builds_that_are_there_are_all_listed_and_an_empty_machine_has_none() {
+fn the_builds_with_copilot_chat_are_all_listed_and_an_empty_machine_has_none() {
     let both = FakeProbe::new()
-        .with_file("/home/u/.config/Code/User/settings.json", "{}")
-        .with_file("/home/u/.config/Code - Insiders/User/settings.json", "{}");
+        .with_file("/home/u/.config/Code/User/chatLanguageModels.json", "[]")
+        .with_file(
+            "/home/u/.config/Code - Insiders/User/globalStorage/github.copilot-chat/state.json",
+            "{}",
+        );
     let found = Copilot.detect(&both, Depth::Quick);
     assert!(found.installed && found.binary.is_none());
     assert_eq!(
@@ -119,8 +114,57 @@ fn the_builds_that_are_there_are_all_listed_and_an_empty_machine_has_none() {
             PathBuf::from("/home/u/.config/Code - Insiders/User/chatLanguageModels.json")
         ]
     );
-    let codium = FakeProbe::new().with_binary("codium");
-    let found = Copilot.detect(&codium, Depth::Quick);
+    let absent = Copilot.detect(&FakeProbe::new(), Depth::Quick);
+    assert!(!absent.installed && absent.binary.is_none() && absent.version.is_none());
+    // Nothing found: status still has the stable build's path to show.
+    assert_eq!(
+        absent.config_paths,
+        vec![PathBuf::from(
+            "/home/u/.config/Code/User/chatLanguageModels.json"
+        )]
+    );
+}
+
+// M4-16: a persistent target writes only where its app is present. A VS Code build whose user
+// directory merely exists (settings.json, keybindings) is not a Copilot Chat install, and a copy of the
+// key there would serve no app the person uses.
+
+fn copilot_found(probe: &FakeProbe) -> bool {
+    Copilot.detect(probe, Depth::Quick).installed
+}
+
+#[test]
+fn a_user_directory_without_copilot_chat_is_not_a_copilot_build() {
+    let probe = FakeProbe::new()
+        .with_file("/home/u/.config/Code/User/settings.json", "{}")
+        .with_file("/home/u/.config/Code - Insiders/User/settings.json", "{}")
+        .with_file("/home/u/.config/VSCodium/User/keybindings.json", "[]");
+    let found = Copilot.detect(&probe, Depth::Quick);
+    assert!(!found.installed, "{:?}", found.config_paths);
+    // A VS Code on the PATH without the extension is not one either (VSCodium does not ship it).
+    assert!(!copilot_found(&FakeProbe::new().with_binary("codium")));
+    assert!(!copilot_found(
+        &FakeProbe::new().with_binary("code-insiders")
+    ));
+}
+
+#[test]
+fn copilot_chat_is_found_by_what_it_leaves_or_ships() {
+    // 1. The person already has a language-models file (they use bring-your-own-key).
+    assert!(copilot_found(&FakeProbe::new().with_file(
+        "/home/u/.config/Code/User/chatLanguageModels.json",
+        "[]"
+    )));
+    // 2. The extension has run in this build: it keeps a directory in global storage.
+    assert!(copilot_found(&FakeProbe::new().with_file(
+        "/home/u/.config/Code/User/globalStorage/github.copilot-chat/state.json",
+        "{}"
+    )));
+    // 3. It is listed among the installed extensions of the build (VSCodium installs it by hand).
+    let listed = r#"[{"identifier":{"id":"GitHub.copilot-chat"},"version":"0.50.0"}]"#;
+    let vscodium =
+        FakeProbe::new().with_file("/home/u/.vscode-oss/extensions/extensions.json", listed);
+    let found = Copilot.detect(&vscodium, Depth::Quick);
     assert!(found.installed);
     assert_eq!(
         found.config_paths,
@@ -128,8 +172,74 @@ fn the_builds_that_are_there_are_all_listed_and_an_empty_machine_has_none() {
             "/home/u/.config/VSCodium/User/chatLanguageModels.json"
         )]
     );
-    let absent = Copilot.detect(&FakeProbe::new(), Depth::Quick);
-    assert!(!absent.installed && absent.binary.is_none() && absent.version.is_none());
+    // 4. VS Code ships it inside the application (1.141.0: resources/app/extensions/copilot).
+    //    4a. beside the binary, through the links `code` on the PATH goes through
+    let linked = FakeProbe::new()
+        .with_binary("code")
+        .with_link("/usr/bin/code", "/opt/vsc/bin/code")
+        .with_file(
+            "/opt/vsc/resources/app/extensions/copilot/package.json",
+            "{}",
+        );
+    assert!(copilot_found(&linked));
+    //    4b. the macOS bundle, whose bin directory is inside resources/app
+    let mac = FakeProbe::new()
+        .with_binary("code")
+        .with_link(
+            "/usr/bin/code",
+            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+        )
+        .with_file(
+            "/Applications/Visual Studio Code.app/Contents/Resources/app/extensions/copilot/package.json",
+            "{}",
+        );
+    assert!(copilot_found(&mac));
+    //    4c. the packages' usual places, when the binary is not on the PATH
+    assert!(copilot_found(&FakeProbe::new().with_file(BUILTIN, "{}")));
+    assert!(copilot_found(&FakeProbe::new().with_file(
+        "/usr/share/code-insiders/resources/app/extensions/copilot/package.json",
+        "{}"
+    )));
+    // The stable application's extension says nothing about the Insiders build.
+    let found = Copilot.detect(&FakeProbe::new().with_file(BUILTIN, "{}"), Depth::Quick);
+    assert_eq!(found.config_paths.len(), 1);
+    assert!(found.config_paths[0]
+        .to_string_lossy()
+        .contains("/Code/User/"));
+}
+
+#[test]
+fn a_build_without_copilot_chat_is_skipped_with_a_note_and_no_key_goes_there() {
+    // Stable has Copilot Chat; Insiders is only a user directory with settings.
+    let c = Canary::empty();
+    c.write(".config/Code/User/chatLanguageModels.json", "[]\n");
+    c.write(".config/Code - Insiders/User/settings.json", "{}\n");
+    c.write(".config/VSCodium/User/settings.json", "{}\n");
+    let plan = plan_for(&c, "rich", KeyPlacement::Literal).unwrap();
+    let paths: Vec<&PathBuf> = patches(&plan).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(paths, [&c.home.join(CODE)]);
+    let copies: Vec<&PathBuf> = plan.secret_copies.iter().map(|s| &s.path).collect();
+    assert_eq!(
+        copies,
+        [&c.home.join(CODE)],
+        "one copy, in the build that has Copilot"
+    );
+    let notes: Vec<&str> = plan.notices.iter().map(|n| n.text.as_str()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("Code - Insiders")
+            && n.contains("VSCodium")
+            && n.contains("GitHub Copilot Chat")),
+        "{notes:?}"
+    );
+    targetkit::assert_roundtrip(&c, "copilot-vscode", &plan, KEY);
+    targetkit::install(&c, "copilot-vscode", &plan, KEY);
+    assert!(
+        !c.at(INSIDERS).exists()
+            && !c
+                .at(".config/VSCodium/User/chatLanguageModels.json")
+                .exists()
+    );
+    assert_eq!(c.files_holding(KEY), vec![c.at(CODE)]);
 }
 
 #[test]

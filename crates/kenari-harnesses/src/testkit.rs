@@ -202,7 +202,10 @@ impl Probe for FakeProbe {
         self.asked
             .borrow_mut()
             .push(format!("exists {}", path.display()));
-        self.files.contains_key(path) || self.unread.contains_key(path)
+        // A directory exists when something is in it, as on a disk.
+        self.files.contains_key(path)
+            || self.unread.contains_key(path)
+            || self.files.keys().any(|file| file.starts_with(path))
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {

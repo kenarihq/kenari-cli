@@ -11,10 +11,17 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 SM_HOME=$SMOKE/h-copilot; SM_PORT=33462
 SCEN=${SCENARIO:-existing-both}
-rm -rf "$SM_HOME"; mkdir -p "$SM_HOME" "$SMOKE/bin-code"
+rm -rf "$SM_HOME"; mkdir -p "$SM_HOME" "$SMOKE/vscode-standin/bin"
 cp -a "$ROOT/crates/kenari-harnesses/fixtures/canary/copilot-vscode/$SCEN/home/." "$SM_HOME/"
-printf '#!/bin/sh\nif [ "$1" = "--version" ]; then printf "1.141.0\\nabcdef0123456789abcdef0123456789abcdef01\\nx64\\n"; exit 0; fi\nexit 1\n' >"$SMOKE/bin-code/code"; chmod +x "$SMOKE/bin-code/code"
-SM_PATH="$SMOKE/bin-code:/usr/local/bin:/usr/bin:/bin"
+printf '#!/bin/sh\nif [ "$1" = "--version" ]; then printf "1.141.0\\nabcdef0123456789abcdef0123456789abcdef01\\nx64\\n"; exit 0; fi\nexit 1\n' >"$SMOKE/vscode-standin/bin/code"; chmod +x "$SMOKE/vscode-standin/bin/code"
+# M4-16: VS Code 1.141 ships Copilot Chat inside the application. VSCODE_APP is the unpacked official
+# tarball (only resources/app/extensions/copilot/package.json is needed); the stand-in `code` sits in
+# <root>/bin/code like the real one, so `detect` finds the built-in extension beside it.
+if [ -n "${VSCODE_APP:-}" ]; then
+  mkdir -p "$SMOKE/vscode-standin/resources/app/extensions/copilot"
+  cp "$VSCODE_APP/resources/app/extensions/copilot/package.json" "$SMOKE/vscode-standin/resources/app/extensions/copilot/package.json"
+fi
+SM_PATH="$SMOKE/vscode-standin/bin:/usr/local/bin:/usr/bin:/bin"
 SM_SKIP='^\./\.kenari-home/'
 CODE_FILE=".config/Code/User/chatLanguageModels.json"
 
@@ -95,3 +102,10 @@ k sync copilot-vscode 2>&1 | head -9 | cut -c1-200
 echo "## cleanup: remove (--force), as the notice says"
 k remove copilot-vscode --force 2>&1 | tail -2
 tree "$SM_HOME" >"$SMOKE/run/copilot.after2"; diff "$SMOKE/run/copilot.before" "$SMOKE/run/copilot.after2" && echo IDENTICAL
+
+echo; echo "## M4-16: a build with a user directory and no Copilot Chat is skipped (Insiders loses its globalStorage marker)"
+rm -rf "$SM_HOME/.config/Code - Insiders/User/globalStorage"
+k setup copilot-vscode --persist --yes 2>&1 | grep -E "Edit|Create|Insiders|stored|key is" | cut -c1-230
+echo "files that hold a key:"; grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home | sed "s#$SM_HOME/##"
+test -e "$SM_HOME/.config/Code - Insiders/User/chatLanguageModels.json" && echo "Insiders file exists (WRONG)" || echo "no chatLanguageModels.json was made for Insiders"
+k remove copilot-vscode 2>&1 | tail -1

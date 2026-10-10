@@ -14,8 +14,18 @@
 //! `chatLanguageModels.json` in the user-data directory of the build (`Code`,
 //! `Code - Insiders`, `VSCodium`): `~/.config/<build>/User` on Linux (`$XDG_CONFIG_HOME`),
 //! `~/Library/Application Support/<build>/User` on macOS, `%APPDATA%\<build>\User` on Windows.
-//! Every build that has a user directory gets the group, or the stable build when none has
-//! one; a named profile has its own copy under `User/profiles/<id>/`, which is the person's
+//! Every build **that has Copilot Chat** gets the group (M4-16; a build with only a user
+//! directory is skipped, with a note: a copy of the key there would serve no app the person
+//! uses). Copilot Chat is there when the build ships it or has run it, which `detect` sees
+//! four ways: the build already has a `chatLanguageModels.json`; the extension has a directory
+//! `User/globalStorage/github.copilot-chat` (it creates one when it first runs); the build's
+//! `extensions.json` lists `github.copilot-chat`; or the application itself holds it. Since
+//! 1.141 Microsoft's VS Code ships it built in: the 1.141.0 Linux tarball has
+//! `resources/app/extensions/copilot/package.json` (its `product.json` names `GitHub.copilot-chat`
+//! among the built-in extensions), so `detect` looks for that file beside the `code` binary
+//! (through its links: `/usr/bin/code` to `<root>/bin/code`, and on macOS `<bundle>/Contents/Resources/app/bin/code`)
+//! and in the packages' usual places. VSCodium does not ship Copilot Chat. When no build
+//! has it, Copilot is not installed and `setup` says so; a named profile has its own copy under `User/profiles/<id>/`, which is the person's
 //! (the default profile is the file edited). The file is a JSON array of provider *groups*;
 //! the Custom Endpoint group is `{ name, vendor: "customendpoint", apiKey?, apiType?, models }`
 //! and a model is `{ id, name, url, apiType, toolCalling, vision, contextWindow or
@@ -123,6 +133,114 @@ const VARIANTS: [(&str, &[&str]); 3] = [
     ("VSCodium", &["codium", "vscodium"]),
 ];
 
+/// The build's name in `extensions.json` lookups (`vscode::EDITORS`) and the application
+/// directories where Microsoft's builds put `resources/app`, by system. VSCodium ships no Copilot.
+fn app_roots(
+    os: Os,
+    home: &Path,
+    get: &dyn Fn(&str) -> Option<String>,
+    variant: &str,
+) -> Vec<PathBuf> {
+    let insiders = variant == "Code - Insiders";
+    match (os, variant) {
+        (_, "VSCodium") => Vec::new(),
+        (Os::Linux, _) => {
+            let (share, opt, snap) = if insiders {
+                (
+                    "/usr/share/code-insiders",
+                    "/opt/visual-studio-code-insiders",
+                    "/snap/code-insiders/current/usr/share/code-insiders",
+                )
+            } else {
+                (
+                    "/usr/share/code",
+                    "/opt/visual-studio-code",
+                    "/snap/code/current/usr/share/code",
+                )
+            };
+            [share, opt, snap]
+                .iter()
+                .map(|root| Path::new(root).join("resources/app"))
+                .collect()
+        }
+        (Os::MacOs, _) => {
+            let bundle = if insiders {
+                "Visual Studio Code - Insiders.app"
+            } else {
+                "Visual Studio Code.app"
+            };
+            let inner = Path::new("Contents/Resources/app");
+            vec![
+                Path::new("/Applications").join(bundle).join(inner),
+                home.join("Applications").join(bundle).join(inner),
+            ]
+        }
+        (Os::Windows, _) => {
+            let name = if insiders {
+                "Microsoft VS Code Insiders"
+            } else {
+                "Microsoft VS Code"
+            };
+            let mut roots = Vec::new();
+            if let Some(local) = get("LOCALAPPDATA") {
+                roots.push(
+                    Path::new(&local)
+                        .join("Programs")
+                        .join(name)
+                        .join("resources/app"),
+                );
+            }
+            if let Some(files) = get("ProgramFiles") {
+                roots.push(Path::new(&files).join(name).join("resources/app"));
+            }
+            roots
+        }
+    }
+}
+
+/// Whether the Copilot Chat extension is there in build `variant` (see the module doc).
+fn has_copilot_chat(
+    probe: &dyn Probe,
+    get: &dyn Fn(&str) -> Option<String>,
+    variant: &str,
+    user: &Path,
+    binary: Option<&Path>,
+) -> bool {
+    if probe.exists(&models_file(user))
+        || probe.exists(&user.join("globalStorage").join(COPILOT_CHAT_ID))
+    {
+        return true;
+    }
+    if crate::vscode::find_extension(probe, "github.copilot-chat")
+        .iter()
+        .any(|found| found.editor.product == variant)
+    {
+        return true;
+    }
+    let builtin = |app: &Path| probe.exists(&app.join("extensions/copilot/package.json"));
+    // Beside the binary `code` on the PATH resolves to: `<root>/bin/code` has `resources/app`
+    // next to `bin`, and the macOS `<app>/bin/code` has `extensions` next to `bin`.
+    if let Some(binary) = binary {
+        let real = probe
+            .canonicalize(binary)
+            .unwrap_or_else(|| binary.to_path_buf());
+        if let Some(root) = real.parent().and_then(Path::parent) {
+            if builtin(&root.join("resources/app")) || builtin(root) {
+                return true;
+            }
+        }
+    }
+    app_roots(probe.os(), probe.home(), get, variant)
+        .iter()
+        .any(|app| builtin(app))
+}
+
+/// What `detect` leaves in `Detection::extra`: the builds that exist and have no Copilot Chat.
+const SKIPPED: &str = "skipped";
+
+/// The extension's id, and its directory name in `globalStorage`.
+const COPILOT_CHAT_ID: &str = "github.copilot-chat";
+
 /// `<user data>/<variant>/User`.
 fn user_dir(os: Os, home: &Path, get: &dyn Fn(&str) -> Option<String>, variant: &str) -> PathBuf {
     let base = match os {
@@ -150,13 +268,17 @@ impl Harness for Copilot {
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         let get = |name: &str| env(probe, name);
         let mut detection = Detection::default();
+        // Builds with Copilot Chat, and the user directories of the ones that only exist.
         let mut found = Vec::new();
+        let mut without = Vec::new();
         for (variant, binaries) in VARIANTS {
             let user = user_dir(probe.os(), probe.home(), &get, variant);
             let used = probe.exists(&user) || probe.exists(&user.join("settings.json"));
             let binary = binaries.iter().find_map(|name| probe.which(name));
-            if used || binary.is_some() {
+            if has_copilot_chat(probe, &get, variant, &user, binary.as_deref()) {
                 found.push((variant, user, binary));
+            } else if used || binary.is_some() {
+                without.push(variant);
             }
         }
         detection.config_paths = if found.is_empty() {
@@ -176,6 +298,9 @@ impl Harness for Copilot {
             detection.binary = Some(binary);
         }
         detection.installed = !found.is_empty();
+        if !without.is_empty() {
+            detection.extra = json!({ SKIPPED: without });
+        }
         detection
     }
 
@@ -294,6 +419,20 @@ impl Harness for Copilot {
             plan.notices.push(notice(
                 NoticeLevel::Info,
                 "enable the models in VS Code with Chat: Manage Language Models; with Copilot Business or Enterprise the policy \"Bring Your Own Language Model Key in VS Code\" must be on",
+            ));
+        }
+        let skipped: Vec<&str> = cx.detection.extra[SKIPPED]
+            .as_array()
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if !skipped.is_empty() {
+            plan.notices.push(notice(
+                NoticeLevel::Info,
+                format!(
+                    "{} {} no GitHub Copilot Chat, so nothing was written there. To use Kenari there, install the extension and run kenari setup copilot-vscode again",
+                    skipped.join(" and "),
+                    if skipped.len() == 1 { "has" } else { "have" },
+                ),
             ));
         }
         plan.notices.extend(left_out_notice(
