@@ -178,7 +178,7 @@ pub fn why_new_child(
     login_fp: &str,
     listed: Option<&[ChildInfo]>,
 ) -> Result<Option<Why>> {
-    let Some(record) = manifest.children.get(harness) else {
+    let Some(record) = manifest.children.get(harness).filter(|r| !r.forget_pending) else {
         return Ok(Some(Why::NoChild));
     };
     if record.orphaned || record.parent != login_fp {
@@ -368,8 +368,7 @@ impl<'a> Keys<'a> {
                 let _ = children::record(&self.ctx.paths, harness, old);
             }
             None => {
-                let _ = children::forget(&self.ctx.paths, harness);
-                let _ = self.secrets.delete(harness);
+                let _ = self.forget(harness);
             }
         }
     }
@@ -407,7 +406,10 @@ impl<'a> Keys<'a> {
         }
         match childkeys::revoke(client, &record.id) {
             Ok(()) => Revoked::Done,
-            Err(ChildKeyError::NotFound) => Revoked::AlreadyGone,
+            // The login that made it was revoked, which revoked every key it made.
+            Err(ChildKeyError::NotFound | ChildKeyError::Unauthorized { status: 401 }) => {
+                Revoked::AlreadyGone
+            }
             Err(e) => self.remember(harness, record, e.to_string()),
         }
     }
@@ -433,10 +435,17 @@ impl<'a> Keys<'a> {
         Err(e)
     }
 
-    /// Forget the child of `harness`: its record and its key.
+    /// Forget the child of `harness`: its key first and its record last (M4-11 c). A key that
+    /// cannot be deleted leaves the record marked `forget_pending`, so it is not lost track
+    /// of: the next command tries again and `doctor` lists it.
     pub fn forget(&self, harness: &str) -> Result<()> {
+        if let Err(e) = self.secrets.delete(harness) {
+            let _ = children::mark_forget_pending(&self.ctx.paths, harness);
+            return Err(Error::msg(format!(
+                "{e}. kenari keeps a note of it and tries again the next time it runs, and `kenari doctor` lists it"
+            )));
+        }
         children::forget(&self.ctx.paths, harness)?;
-        self.secrets.delete(harness)?;
         Ok(())
     }
 }
@@ -456,6 +465,7 @@ fn record_of(
         parent,
         orphaned: false,
         store,
+        forget_pending: false,
     }
 }
 
@@ -497,30 +507,110 @@ pub fn say_revoked(ctx: &Ctx, harness: &str, record: &ChildRecord, outcome: &Rev
     }
 }
 
-/// Retry, quietly, every revoke an earlier command could not make. A command that cannot
-/// reach Kenari, or has no login, or holds another login than the one that made the key,
-/// leaves them where they are.
+/// The credential-store name of the login key a logout keeps (M4-11 b): only to finish the
+/// revokes it could not make, used for nothing else, deleted when the last one is done.
+pub const RETIRING: &str = "retiring-login";
+
+/// The login key kept apart by an offline logout, if there is one.
+pub fn retiring_key(ctx: &Ctx) -> Option<ApiKey> {
+    ctx.child_secrets()
+        .get(RETIRING, None)
+        .ok()
+        .flatten()
+        .map(|(key, _)| key)
+}
+
+/// Keep `key` apart, to finish pending revokes with.
+pub fn keep_retiring(ctx: &Ctx, key: &ApiKey) -> Result<()> {
+    ctx.child_secrets().set(RETIRING, key).map(|_| ())
+}
+
+/// Delete the kept login key.
+pub fn drop_retiring(ctx: &Ctx) -> Result<()> {
+    ctx.child_secrets().delete(RETIRING).map(|_| ())
+}
+
+/// Retry, quietly, what an earlier command could not finish: the secrets of children it
+/// could not delete (local), and the revokes it could not make (network). A command that
+/// cannot reach Kenari leaves the revokes where they are. Each is made with the key that made
+/// the child: the login this machine holds, the stored one, or the one a logout kept apart.
+/// Run by the commands that may use the network and by none of the launch path (M4-30).
 pub fn retry_pending_revokes(ctx: &Ctx) {
+    retry_pending_forgets(ctx);
     let Ok(manifest) = Manifest::read(&ctx.paths) else {
         return;
     };
     if manifest.pending_revoke.is_empty() {
+        drop_retiring_if_done(ctx, &manifest);
         return;
     }
-    let Ok(Some((login, _))) = ctx.key() else {
-        return;
+    let mut keys: Vec<ApiKey> = Vec::new();
+    let mut add = |key: Option<ApiKey>| {
+        if let Some(key) = key {
+            if !keys.iter().any(|k| fingerprint(k) == fingerprint(&key)) {
+                keys.push(key);
+            }
+        }
     };
-    let fp = fingerprint(&login);
-    let client =
-        Client::with_timeouts(ctx.gateway.clone(), Some(login), QUIET_CONNECT, QUIET_TOTAL);
-    for pending in manifest.pending_revoke.iter().filter(|p| p.parent == fp) {
+    add(ctx.key().ok().flatten().map(|(k, _)| k));
+    add(kenari_core::credentials::stored_key(&RealEnv, &ctx.paths)
+        .ok()
+        .flatten()
+        .map(|(k, _)| k));
+    add(retiring_key(ctx));
+    for pending in &manifest.pending_revoke {
+        let Some(parent) = keys.iter().find(|k| fingerprint(k) == pending.parent) else {
+            continue;
+        };
+        let client = Client::with_timeouts(
+            ctx.gateway.clone(),
+            Some(parent.clone()),
+            QUIET_CONNECT,
+            QUIET_TOTAL,
+        );
         match childkeys::revoke(&client, &pending.id) {
-            Ok(()) | Err(ChildKeyError::NotFound) => {
+            Ok(()) | Err(ChildKeyError::NotFound | ChildKeyError::Unauthorized { status: 401 }) => {
                 let _ = children::clear_pending(&ctx.paths, &pending.id);
             }
             // No connection: the rest would fail the same way, and each costs a timeout.
             Err(ChildKeyError::Network(_)) => return,
             Err(_) => {}
+        }
+    }
+    if let Ok(after) = Manifest::read(&ctx.paths) {
+        drop_retiring_if_done(ctx, &after);
+    }
+}
+
+/// The login key a logout kept goes when no pending revoke is waiting for it.
+fn drop_retiring_if_done(ctx: &Ctx, manifest: &Manifest) {
+    let Some(kept) = retiring_key(ctx) else {
+        return;
+    };
+    let fp = fingerprint(&kept);
+    if !manifest.pending_revoke.iter().any(|p| p.parent == fp) {
+        let _ = drop_retiring(ctx);
+    }
+}
+
+/// Finish forgetting the children whose secret could not be deleted (M4-11 c).
+fn retry_pending_forgets(ctx: &Ctx) {
+    let Ok(manifest) = Manifest::read(&ctx.paths) else {
+        return;
+    };
+    let waiting: Vec<String> = manifest
+        .children
+        .iter()
+        .filter(|(_, c)| c.forget_pending)
+        .map(|(h, _)| h.clone())
+        .collect();
+    if waiting.is_empty() {
+        return;
+    }
+    let secrets = ctx.child_secrets();
+    for harness in waiting {
+        if secrets.delete(&harness).is_ok() {
+            let _ = children::forget(&ctx.paths, &harness);
         }
     }
 }

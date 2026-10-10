@@ -694,14 +694,156 @@ fn logout_offline_keeps_the_revokes_that_failed_and_says_so() {
     contains(&stderr(&out), "could not revoke");
     contains(&stderr(&out), "dashboard");
     assert!(rig.gw.children()[0].active);
-    assert_eq!(
-        rig.stored_children(),
-        json!({}),
-        "the keys are forgotten locally"
+    assert!(
+        rig.stored_children().get("fake-literal").is_none(),
+        "the child keys are forgotten locally: {}",
+        rig.stored_children()
     );
     assert!(rig.manifest()["pending_revoke"]
         .as_array()
         .is_some_and(|a| a.len() == 1));
+}
+
+// M4-11 (b): the revokes a logout could not make need the parent login key to be made
+// later. It is kept apart, used for nothing else, deleted when the last revoke is done.
+#[test]
+fn an_offline_logout_keeps_the_login_key_only_to_finish_the_revokes_and_then_deletes_it() {
+    let mut rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    rig.extra_env
+        .push(("KENARI_BASE_URL".into(), "http://127.0.0.1:9".into()));
+    let out = rig.kenari(&["logout"]).assert().success();
+    let err = stderr(&out);
+    contains(&err, "only to finish");
+    contains(&err, "--forget-now");
+    // Logged out for every other purpose.
+    rig.kenari(&["whoami"]).assert().code(1);
+    assert!(rig.gw.children()[0].active);
+
+    // Back online: any command that may use the network finishes the revoke, and the
+    // login key is gone from the machine.
+    rig.extra_env.clear();
+    rig.kenari(&["status"]).assert().success();
+    assert!(!rig.gw.children()[0].active, "the pending revoke was made");
+    assert!(
+        rig.files_holding(LOGIN).is_empty(),
+        "{:?}",
+        rig.files_holding(LOGIN)
+    );
+    let manifest = rig.manifest();
+    assert!(manifest
+        .get("pending_revoke")
+        .is_none_or(|v| v.as_array().is_none_or(Vec::is_empty)));
+}
+
+#[test]
+fn logout_forget_now_drops_the_login_key_at_once_and_lists_the_children_by_label() {
+    let mut rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    rig.extra_env
+        .push(("KENARI_BASE_URL".into(), "http://127.0.0.1:9".into()));
+    let out = rig.kenari(&["logout", "--forget-now"]).assert().success();
+    let err = stderr(&out);
+    contains(&err, "kenari-cli \u{b7} fake-literal \u{b7} testhost");
+    contains(&err, "dashboard");
+    assert!(
+        rig.files_holding(LOGIN).is_empty(),
+        "{:?}",
+        rig.files_holding(LOGIN)
+    );
+    assert!(rig
+        .manifest()
+        .get("pending_revoke")
+        .is_none_or(|v| v.as_array().is_none_or(Vec::is_empty)));
+    assert!(
+        rig.gw.children()[0].active,
+        "only the dashboard can revoke it now"
+    );
+}
+
+// M4-26: the parent key is the stored login key, whatever KENARI_API_KEY says.
+#[test]
+fn logout_revokes_with_the_stored_login_key_even_when_the_environment_names_another() {
+    let mut rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    rig.extra_env
+        .push(("KENARI_API_KEY".into(), OTHER_LOGIN.into()));
+    rig.kenari(&["logout"]).assert().success();
+    assert!(
+        !rig.gw.children()[0].active,
+        "revoked with the key that made it"
+    );
+}
+
+// M4-11 (c): the secret goes first and the record last. A secret that cannot be deleted
+// leaves the record marked, retried by the next command and listed by doctor.
+#[test]
+fn a_secret_that_cannot_be_deleted_leaves_a_record_marked_forget_pending_until_it_is() {
+    let rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let store = rig.kenari_home().join("config/child-keys.json");
+    let aside = rig.kenari_home().join("config/child-keys.aside");
+    std::fs::rename(&store, &aside).unwrap();
+    std::fs::create_dir(&store).unwrap();
+
+    let out = rig.kenari(&["remove", "fake-literal"]).assert().success();
+    contains(&stderr(&out), "could not forget");
+    assert!(!rig.gw.children()[0].active, "the key itself was revoked");
+    assert_eq!(
+        rig.manifest()["children"]["fake-literal"]["forget_pending"],
+        true,
+        "the record stays, marked: {}",
+        rig.manifest()
+    );
+    let out = rig.kenari(&["doctor"]).assert();
+    contains(&stdout(&out), "forget-pending");
+
+    // The store works again: the next command finishes the job.
+    std::fs::remove_dir(&store).unwrap();
+    std::fs::rename(&aside, &store).unwrap();
+    rig.kenari(&["status"]).assert().success();
+    assert!(rig.manifest()["children"]
+        .as_object()
+        .is_none_or(|m| m.is_empty()));
+    assert_eq!(rig.stored_children(), json!({}));
+}
+
+// M4-30: a launch, and so a shim, makes no call to the account endpoints.
+#[test]
+fn a_launch_never_retries_a_pending_revoke_but_the_commands_that_may_do_so() {
+    let mut rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    rig.extra_env
+        .push(("KENARI_BASE_URL".into(), "http://127.0.0.1:9".into()));
+    rig.kenari(&["remove", "fake-literal"]).assert().success();
+    rig.extra_env.clear();
+    let deletes = |rig: &Rig| {
+        rig.gw
+            .requests()
+            .iter()
+            .filter(|r| r.method == "DELETE")
+            .count()
+    };
+    assert_eq!(deletes(&rig), 0);
+
+    // `kenari run` and the `kenari <harness>` shorthand: the program is not there, and the
+    // retry would have been the first thing they did.
+    let _ = rig.kenari(&["run", "aider"]).output();
+    let _ = rig.kenari(&["aider"]).output();
+    assert_eq!(deletes(&rig), 0, "a launch made a call to the gateway");
+
+    rig.kenari(&["status"]).assert().success();
+    assert_eq!(deletes(&rig), 1);
 }
 
 #[test]

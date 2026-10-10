@@ -20,6 +20,7 @@ fn child(id: &str, parent: &str) -> ChildRecord {
         parent: parent.into(),
         orphaned: false,
         store: None,
+        forget_pending: false,
     }
 }
 

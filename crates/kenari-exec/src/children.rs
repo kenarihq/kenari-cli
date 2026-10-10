@@ -52,6 +52,22 @@ pub fn forget(paths: &Paths, harness: &str) -> Result<Option<ChildRecord>> {
     .flatten())
 }
 
+/// The secret of `harness`'s child could not be deleted: keep the record, marked, so a later
+/// command deletes the secret and then the record, and `doctor` lists it (M4-11 c).
+pub fn mark_forget_pending(paths: &Paths, harness: &str) -> Result<()> {
+    update(
+        paths,
+        |m| m.children.get(harness).is_none_or(|c| c.forget_pending),
+        |m| {
+            if let Some(child) = m.children.get_mut(harness) {
+                child.forget_pending = true;
+            }
+            ((), true)
+        },
+    )?;
+    Ok(())
+}
+
 /// A login with the key whose fingerprint is `current_parent` was stored: every child
 /// minted under another login key is orphaned, and a child minted under this one is current
 /// again (the person went back to the login that made it). Returns the harnesses newly

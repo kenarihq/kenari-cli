@@ -30,7 +30,7 @@ pub enum Command {
     /// Log in with the browser, or with an API key from a prompt or stdin.
     Login(LoginArgs),
     /// Remove the stored key from the keychain and the credentials file.
-    Logout,
+    Logout(LogoutArgs),
     /// Show the account behind the key: plan, balance and quota.
     Whoami {
         /// Machine-readable output.
@@ -128,6 +128,15 @@ pub struct SetupArgs {
     /// no per-tool key can be made (a dashboard key, no connection).
     #[arg(long = "use-login-key")]
     pub use_login_key: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct LogoutArgs {
+    /// Drop the login key at once, even when per-tool keys are still waiting to be revoked
+    /// with it. They are listed by label, to revoke from the dashboard (revoking the login
+    /// key there revokes them too).
+    #[arg(long = "forget-now")]
+    pub forget_now: bool,
 }
 
 #[derive(Debug, Args)]

@@ -46,12 +46,17 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
 
     let ctx = Ctx::load(out)?;
     migrate::run(&ctx);
-    // A revoke an earlier `remove` could not make is tried again by every command that can
-    // reach the gateway (docs/m4-spec.md D1). Not by `logout`, which settles them itself,
-    // and not by `env`, which is eval'ed by shells and must stay instant.
-    if !matches!(
+    // What an earlier command could not finish (a revoke it could not make, a key it could
+    // not delete) is tried again by the commands that may use the network, and by no launch
+    // and no shim: those must not wait on a connection (M4-30). `login` and `logout` do it
+    // themselves, at the point where the right key is in hand.
+    if matches!(
         cli.command,
-        Some(Command::Logout) | Some(Command::Env { .. }) | Some(Command::Login(_))
+        None | Some(Command::Setup(_))
+            | Some(Command::Sync(_))
+            | Some(Command::Remove(_))
+            | Some(Command::Doctor(_))
+            | Some(Command::Status { .. })
     ) {
         cmd::persist::retry_pending_revokes(&ctx);
     }
@@ -59,7 +64,7 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
     match cli.command {
         None => cmd::status::bare(&ctx),
         Some(Command::Login(args)) => cmd::account::login(&ctx, &args),
-        Some(Command::Logout) => cmd::account::logout(&ctx),
+        Some(Command::Logout(args)) => cmd::account::logout(&ctx, &args),
         Some(Command::Whoami { json }) => cmd::account::whoami(&ctx, json),
         Some(Command::Status { check, json }) => cmd::status::status(&ctx, check, json),
         Some(Command::Models {

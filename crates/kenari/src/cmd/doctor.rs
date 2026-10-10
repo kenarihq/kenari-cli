@@ -128,7 +128,8 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
             ));
         }
     }
-    checks.push(pending_check(&manifest));
+    checks.push(pending_check(ctx, &manifest, login.as_ref()));
+    checks.push(forget_check(&manifest));
     for id in manifest.harnesses.keys() {
         if let Some(harness) = shim::harness_of_record(id) {
             if in_scope(harness) {
@@ -565,36 +566,69 @@ fn key_check(
     }
 }
 
-fn pending_check(manifest: &Manifest) -> Check {
+fn pending_check(ctx: &Ctx, manifest: &Manifest, login: Option<&ApiKey>) -> Check {
     if manifest.pending_revoke.is_empty() {
         return Check::ok("pending-revoke", "no key is waiting to be revoked");
     }
-    let list: Vec<String> = manifest
-        .pending_revoke
-        .iter()
-        .map(|p| {
-            format!(
-                "{} ({} {}, since {})",
-                p.harness,
-                short_prefix(&p.prefix),
-                p.label,
-                fmt::date(p.since)
-            )
-        })
-        .collect();
+    // A pending revoke can be finished only with the login that made the key: the one this
+    // machine holds, or the one a logout kept apart for that.
+    let mut reachable = Vec::new();
+    if let Some(key) = login {
+        reachable.push(fingerprint(key));
+    }
+    if let Some(key) = crate::cmd::persist::retiring_key(ctx) {
+        reachable.push(fingerprint(&key));
+    }
+    let describe = |p: &childkeys::PendingRevoke| {
+        let state = if reachable.contains(&p.parent) {
+            "will be tried again"
+        } else {
+            "only the dashboard can revoke it"
+        };
+        format!(
+            "{} ({} {}, since {}; {state})",
+            p.harness,
+            short_prefix(&p.prefix),
+            p.label,
+            fmt::date(p.since)
+        )
+    };
+    let list: Vec<String> = manifest.pending_revoke.iter().map(describe).collect();
     Check::warn(
         "pending-revoke",
         format!(
-            "{} key{} could not be revoked and will be tried again: {}",
+            "{} key{} could not be revoked: {}",
             list.len(),
             if list.len() == 1 { "" } else { "s" },
             list.join("; ")
         ),
     )
     .advise(format!(
-        "any kenari command with a connection, logged in with the login that made them, retries; or revoke them in the dashboard ({})",
+        "any kenari command with a connection, logged in with the login that made them, retries; or revoke them in the dashboard ({}), where revoking the login key revokes them too",
         kenari_core::credentials::KEYS_URL
     ))
+}
+
+/// Children whose key was given up and whose secret could not be deleted (M4-11 c).
+fn forget_check(manifest: &Manifest) -> Check {
+    let waiting: Vec<String> = manifest
+        .children
+        .iter()
+        .filter(|(_, c)| c.forget_pending)
+        .map(|(h, c)| format!("{h} ({})", describe_child(c)))
+        .collect();
+    if waiting.is_empty() {
+        return Check::ok("forget-pending", "no key is waiting to be deleted");
+    }
+    Check::warn(
+        "forget-pending",
+        format!(
+            "the stored secret of {} could not be deleted yet: {}",
+            if waiting.len() == 1 { "a key" } else { "some keys" },
+            waiting.join("; ")
+        ),
+    )
+    .advise("the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory) and run: kenari doctor")
 }
 
 // ---- shims ----

@@ -76,6 +76,11 @@ pub struct ChildRecord {
     /// kept: it is looked for in both, keychain first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<ChildStore>,
+    /// The key was revoked or given up, and its secret could not be deleted from the
+    /// credential store (M4-11 c). The record stays, marked, until a later command deletes
+    /// the secret; `doctor` lists it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forget_pending: bool,
 }
 
 /// A child that `remove` could not revoke (offline, a server error). Retried quietly by

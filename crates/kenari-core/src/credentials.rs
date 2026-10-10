@@ -446,6 +446,20 @@ pub(crate) fn resolve_key_with(
         })?;
         return Ok(Some((key, KeySource::Env)));
     }
+    stored_key_with(env, paths, keychain)
+}
+
+/// The key `kenari login` stored (keychain, then file), whatever `KENARI_API_KEY` says.
+/// What `logout` revokes the per-tool keys with: the parent is the stored login (M4-26).
+pub fn stored_key(env: &dyn EnvSource, paths: &Paths) -> Result<Option<(ApiKey, KeySource)>> {
+    stored_key_with(env, paths, &KeychainStore::from_env(env))
+}
+
+fn stored_key_with(
+    env: &dyn EnvSource,
+    paths: &Paths,
+    keychain: &dyn CredentialStore,
+) -> Result<Option<(ApiKey, KeySource)>> {
     if !file_store_forced(env) {
         match keychain.get() {
             Ok(Some(key)) => return Ok(Some((key, KeySource::Keychain))),

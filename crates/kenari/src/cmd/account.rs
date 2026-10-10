@@ -12,8 +12,11 @@ use kenari_exec::install::{purge_key_backups, InstallOpts};
 use kenari_exec::manifest::{Manifest, SecretKind};
 use serde_json::json;
 
-use crate::cli::LoginArgs;
-use crate::cmd::persist::{say_revoked, Keys, Revoked, QUIET_CONNECT, QUIET_TOTAL};
+use crate::cli::{LoginArgs, LogoutArgs};
+use crate::cmd::persist::{
+    drop_retiring, keep_retiring, retry_pending_revokes, say_revoked, Keys, Revoked, QUIET_CONNECT,
+    QUIET_TOTAL,
+};
 use crate::ctx::{say, stdin_is_tty, Ctx};
 use crate::fmt;
 
@@ -50,6 +53,8 @@ and paste a key from https://kenari.id/keys.\nusage: kenari login [--api-key]"
         );
     }
     note_login_rotation(ctx, &key);
+    // Revokes an earlier logout could not make, now that a login is here to reach Kenari.
+    retry_pending_revokes(ctx);
     Ok(0)
 }
 
@@ -149,10 +154,17 @@ fn secret_copy_paths(ctx: &Ctx, only_login_key: bool) -> Option<String> {
     (!paths.is_empty()).then(|| paths.join(", "))
 }
 
-pub fn logout(ctx: &Ctx) -> Result<i32> {
+pub fn logout(ctx: &Ctx, args: &LogoutArgs) -> Result<i32> {
+    // Revokes an earlier logout left pending are finished first, with the keys that made them.
+    retry_pending_revokes(ctx);
     // While the login key is still here: the per-tool keys it made are revoked with it
     // (docs/m4-spec.md D1). Best effort; what cannot be revoked is remembered and named.
-    let revoked = revoke_children(ctx);
+    let stored = credentials::stored_key(&RealEnv, &ctx.paths)
+        .ok()
+        .flatten()
+        .map(|(key, _)| key);
+    let revoked = revoke_children(ctx, stored.as_ref());
+    settle_unfinished_revokes(ctx, stored.as_ref(), args.forget_now);
     // Every store, not just the one login writes to: resolution reads the keychain and
     // then the file, so clearing one could let the other's key become the active one.
     // That includes the keychain when the file store is forced (R16): the variable picks
@@ -215,10 +227,71 @@ pub fn logout(ctx: &Ctx) -> Result<i32> {
     Ok(0)
 }
 
+/// What a logout does about the revokes it could not make (M4-11 b). A pending revoke needs
+/// the login key that made the child, and the logout is about to delete it. Unless asked to
+/// forget now, the login key is kept in a separate slot used only to finish those revokes,
+/// and deleted by the command that does the last one. `--forget-now` drops it at once and
+/// lists the children by label, to revoke from the dashboard: revoking the login key there
+/// revokes them too.
+fn settle_unfinished_revokes(ctx: &Ctx, stored: Option<&ApiKey>, forget_now: bool) {
+    let Ok(manifest) = Manifest::read(&ctx.paths) else {
+        return;
+    };
+    if manifest.pending_revoke.is_empty() {
+        return;
+    }
+    let describe = |p: &childkeys::PendingRevoke| format!("{} ({})", p.harness, p.label);
+    if forget_now {
+        let _ = drop_retiring(ctx);
+        let labels: Vec<String> = manifest.pending_revoke.iter().map(describe).collect();
+        for pending in &manifest.pending_revoke {
+            let _ = kenari_exec::children::clear_pending(&ctx.paths, &pending.id);
+        }
+        ctx.out.warn(&format!(
+            "dropped your login key without revoking {} per-tool key{} it made: {}. Revoke them in the dashboard ({}); revoking the login key there revokes them too",
+            labels.len(),
+            if labels.len() == 1 { "" } else { "s" },
+            labels.join("; "),
+            credentials::KEYS_URL
+        ));
+        return;
+    }
+    let Some(stored) = stored else {
+        return;
+    };
+    let fp = childkeys::fingerprint(stored);
+    let waiting: Vec<String> = manifest
+        .pending_revoke
+        .iter()
+        .filter(|p| p.parent == fp)
+        .map(describe)
+        .collect();
+    if waiting.is_empty() {
+        return;
+    }
+    match keep_retiring(ctx, stored) {
+        Ok(()) => ctx.out.warn(&format!(
+            "kenari keeps your login key in a separate slot of its own, only to finish revoking {} key{} it could not reach Kenari to revoke: {}. Nothing else uses it. The next kenari command that can reach Kenari revokes them and deletes it; `kenari logout --forget-now` deletes it at once",
+            waiting.len(),
+            if waiting.len() == 1 { "" } else { "s" },
+            waiting.join("; ")
+        )),
+        Err(e) => ctx.out.warn(&format!(
+            "could not keep your login key to finish revoking {} key{} ({e}): {}. Revoke them in the dashboard ({}); revoking the login key there revokes them too",
+            waiting.len(),
+            if waiting.len() == 1 { "" } else { "s" },
+            waiting.join("; "),
+            credentials::KEYS_URL
+        )),
+    }
+}
+
 /// Revoke every per-tool key kenari recorded, then forget them locally. Returns the
 /// harnesses whose key was dealt with. A revoke that cannot be made (offline, an earlier
 /// login) is said so and remembered (`pending_revoke`); the key is forgotten either way.
-fn revoke_children(ctx: &Ctx) -> Vec<String> {
+/// Each child is revoked with the login that made it: the stored one, or the one in the
+/// environment when that is the parent (M4-26) — never the environment's by default.
+fn revoke_children(ctx: &Ctx, stored: Option<&ApiKey>) -> Vec<String> {
     let Ok(manifest) = Manifest::read(&ctx.paths) else {
         return Vec::new();
     };
@@ -226,25 +299,39 @@ fn revoke_children(ctx: &Ctx) -> Vec<String> {
         return Vec::new();
     }
     let keys = Keys::new(ctx);
-    let login = ctx.key().ok().flatten().map(|(key, _)| key);
-    let client = login.as_ref().map(|key| {
+    let mut parents: Vec<ApiKey> = stored.cloned().into_iter().collect();
+    if let Some((env_key, _)) = ctx.key().ok().flatten() {
+        if !parents
+            .iter()
+            .any(|k| childkeys::fingerprint(k) == childkeys::fingerprint(&env_key))
+        {
+            parents.push(env_key);
+        }
+    }
+    let client_for = |key: &ApiKey| {
         Client::with_timeouts(
             ctx.gateway.clone(),
             Some(key.clone()),
             QUIET_CONNECT,
             QUIET_TOTAL,
         )
-    });
+    };
     let mut unreachable: Option<String> = None;
     let mut done = Vec::new();
     for (harness, record) in &manifest.children {
-        let outcome = match &unreachable {
+        let parent = parents
+            .iter()
+            .find(|k| childkeys::fingerprint(k) == record.parent);
+        let outcome = match (parent, &unreachable) {
+            // Made under a login this machine does not hold: only the dashboard can.
+            (None, _) if !parents.is_empty() => Revoked::Dashboard,
+            (None, _) => keys.remember(harness, record, "you are not logged in".to_string()),
             // One connection failure is enough: the rest would fail the same way, and each
             // costs a timeout.
-            Some(why) => keys.remember(harness, record, why.clone()),
-            None => {
-                let outcome =
-                    keys.revoke_or_remember(harness, record, login.as_ref(), client.as_ref());
+            (Some(_), Some(why)) => keys.remember(harness, record, why.clone()),
+            (Some(parent), None) => {
+                let client = client_for(parent);
+                let outcome = keys.revoke_or_remember(harness, record, Some(parent), Some(&client));
                 if let Revoked::Pending(why) | Revoked::Unnoted(why) = &outcome {
                     unreachable = Some(why.clone());
                 }
