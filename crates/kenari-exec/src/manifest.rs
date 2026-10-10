@@ -101,6 +101,12 @@ pub struct HarnessRecord {
     /// again, so a target does not change how it holds the key behind the person's back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<String>,
+    /// The fingerprint (12 hex characters of the SHA-256) of the key kenari last wrote into
+    /// the plain-text copies, never the key (M4-14). It tells a rotation, where the file
+    /// holds the key kenari wrote before, from a key the person pasted into kenari's slot,
+    /// which is theirs: drift. `None` when no copy was written, or the record is older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_fp: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -461,6 +467,7 @@ mod tests {
                 undo_started: false,
                 key_kind: None,
                 placement: None,
+                key_fp: None,
             },
         );
         m

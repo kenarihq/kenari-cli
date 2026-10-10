@@ -465,6 +465,7 @@ mod tests {
             undo_started: false,
             key_kind: None,
             placement: None,
+            key_fp: None,
         }
     }
 

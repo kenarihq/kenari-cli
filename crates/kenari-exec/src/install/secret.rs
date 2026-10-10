@@ -423,6 +423,12 @@ fn walk_pointer(
     }
 }
 
+/// The fingerprint a record keeps of the key it wrote: the first 12 hex characters of its
+/// SHA-256, the same as `kenari_core::childkeys::fingerprint`.
+pub(crate) fn key_fingerprint(key: &str) -> String {
+    crate::store::hash_bytes(key.as_bytes())[..12].to_string()
+}
+
 /// Whether `bytes` hold key-shaped text.
 pub(crate) fn holds_key(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes).is_ok_and(|t| redact::redact(t) != t)

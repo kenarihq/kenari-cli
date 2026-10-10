@@ -623,19 +623,26 @@ fn an_edit_inside_kenaris_keys_stops_sync_and_remove_with_a_diff_and_changes_not
 }
 
 #[test]
-fn a_different_key_in_the_key_slot_is_not_drift_and_remove_leaves_neither() {
-    // The key is the one value that is meant to change (a rotation rewrites it), so the
-    // platform masks it in the three-way comparison: a person who pasted another key over
-    // ours does not stop `remove`, and the entry kenari made goes with both keys.
+fn a_different_key_in_the_key_slot_is_the_persons_own_and_sync_and_remove_stop_on_it() {
+    // M4-14. A rotation is kenari's own previous key; a key the person pasted over it
+    // (`kilo providers login -p kenari` with a key of theirs) is theirs, so neither `sync`
+    // nor `remove` overwrites or deletes it.
     let c = canary("existing");
-    set_up(&c, "rich");
+    let plan = set_up(&c, "rich");
     let text = std::fs::read_to_string(auth(&c)).unwrap();
     let other = "kn-e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3";
-    std::fs::write(auth(&c), text.replace(KEY, other)).unwrap();
-    targetkit::remove(&c, ID);
-    assert!(c.files_holding(other).is_empty() && c.files_holding(KEY).is_empty());
-    let left: Value = serde_json::from_str(&c.read(".local/share/kilo/auth.json")).unwrap();
-    assert!(left.get("kenari").is_none() && left.get("openrouter").is_some());
+    let pasted = text.replace(KEY, other);
+    std::fs::write(auth(&c), &pasted).unwrap();
+    let err = install::sync(ID, &plan, KEY, &c.paths, &targetkit::opts_for(&plan))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is yours"), "{err}");
+    let err = install::remove(ID, &c.paths, &InstallOpts::default())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is yours"), "{err}");
+    assert_eq!(std::fs::read_to_string(auth(&c)).unwrap(), pasted);
+    assert!(c.manifest().harnesses.contains_key(ID));
 }
 
 #[test]

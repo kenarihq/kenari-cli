@@ -365,9 +365,18 @@ fn a_rotated_key_is_not_drift_for_sync_or_remove_but_an_edit_still_is() {
         .unwrap()
         .contains(new_key));
 
-    // The key is rotated by hand in the file, as `kenari login` plus an editor would.
+    // A key that kenari did not write, put there by hand, is the person's own (M4-14): drift
+    // for sync, which stops. Our own previous key (the sync above) was a rotation.
     fs::write(&target, text.replace(new_key, "kn-0123456789abcdef0123")).unwrap();
-    install::sync("cline", &key_plan(&target), KEY, &f.paths, &key_opts()).unwrap();
+    let err = install::sync("cline", &key_plan(&target), KEY, &f.paths, &key_opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is yours"), "{err}");
+    let force = InstallOpts {
+        force: true,
+        ..key_opts()
+    };
+    install::sync("cline", &key_plan(&target), KEY, &f.paths, &force).unwrap();
 
     // A real edit of a neighbouring kenari value is drift.
     let edited = read(&target).replace("https://kenari.id/v1", "https://elsewhere.example/v1");
@@ -1077,8 +1086,14 @@ fn key_shaped_data_outside_the_placeholder_is_real_drift_but_a_rotated_key_is_no
     assert!(err.contains("/model"), "{err}");
     assert_eq!(read(&target), edited, "nothing was overwritten");
 
-    // Put the id back and rotate the key by hand: that is not drift.
+    // Put the id back. A key of the person's own in the slot is theirs (M4-14), and remove
+    // stops on it; the key kenari wrote is not.
     fs::write(&target, installed.replace(KEY, "kn-0123456789abcdef0123")).unwrap();
+    let err = install::remove("cline", &f.paths, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is yours"), "{err}");
+    fs::write(&target, &installed).unwrap();
     install::remove("cline", &f.paths, &opts()).unwrap();
     assert_eq!(read(&target), "{}\n");
 }

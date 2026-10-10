@@ -520,3 +520,58 @@ fn a_failed_install_removes_the_directories_it_made_and_keeps_the_ones_that_were
         "every directory above the file it made, down to the first that was there"
     );
 }
+
+// M4-14: a key in kenari's slot that is not kenari's child is the user's. The recorded
+// fingerprint of the key kenari wrote tells a rotation (our previous key) from a value the
+// person pasted over it: the latter is drift, so sync and remove stop and say so, and
+// neither overwrites nor deletes it.
+#[test]
+fn a_key_the_person_pasted_into_the_slot_is_drift_and_our_own_previous_key_is_not() {
+    use kenari_plan::KEY_PLACEHOLDER as PLACEHOLDER;
+    let f = fx();
+    let target = f.file("providers.json");
+    let mut p = plan(vec![super::patch(
+        &target,
+        "/kenari/apiKey",
+        json!(PLACEHOLDER),
+    )]);
+    p.secret_copies = vec![secret(&target)];
+    f.install_with("cline", &p, &key_opts()).unwrap();
+    let recorded = &f.manifest().harnesses["cline"];
+    assert!(
+        recorded.key_fp.as_deref().is_some_and(|fp| fp.len() == 12),
+        "the record keeps the fingerprint of the key it wrote: {:?}",
+        recorded.key_fp
+    );
+
+    // Our own previous key is a rotation, however many times.
+    let second = "kn-SECOND00000000000000";
+    f.apply("cline", &p, second, &key_opts(), true).unwrap();
+    assert!(super::read(&target).contains(second));
+
+    // The person pastes a key of their own over it.
+    let theirs = "kn-PASTEDBYME0000000000";
+    let pasted = super::read(&target).replace(second, theirs);
+    std::fs::write(&target, &pasted).unwrap();
+    let third = "kn-THIRD000000000000000";
+    let err = f
+        .apply("cline", &p, third, &key_opts(), true)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("you changed"), "{err}");
+    assert!(err.contains("is yours"), "{err}");
+    assert!(!err.contains(theirs), "{err}");
+    assert_eq!(super::read(&target), pasted, "sync wrote nothing");
+    let err = f.remove("cline").unwrap_err().to_string();
+    assert!(err.contains("is yours"), "{err}");
+    assert_eq!(super::read(&target), pasted, "remove deleted nothing");
+    assert!(f.manifest().harnesses.contains_key("cline"));
+
+    // --force is the person saying kenari may.
+    let force = InstallOpts {
+        force: true,
+        ..key_opts()
+    };
+    f.apply("cline", &p, third, &force, true).unwrap();
+    assert!(super::read(&target).contains(third));
+}

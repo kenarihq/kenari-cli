@@ -13,8 +13,9 @@ use serde_json::Value;
 
 use super::run::program_name;
 use super::secret::{
-    holds_key, key_from_identity, key_from_pointers, op_has_placeholder, placeholderize, redact,
-    restorable, rotation, same_up_to_key, substitute, substitute_edit, KEY_MASK,
+    holds_key, key_fingerprint, key_from_identity, key_from_pointers, op_has_placeholder,
+    placeholderize, redact, restorable, rotation, same_up_to_key, substitute, substitute_edit,
+    KEY_MASK,
 };
 use super::{edit_err, Editor, InstallOpts};
 use crate::manifest::{
@@ -593,6 +594,16 @@ pub(super) fn scan_drifts(
             .drifted(format, text, applied, volatile)
             .map_err(|e| edit_err(path, e))
     };
+    // M4-14: a key in kenari's slot is a rotation only when it is the one kenari wrote
+    // before. Any other is the person's own, and a change to it is drift. A record without
+    // the fingerprint (an older one) takes any key for a rotation, as it always did.
+    let known = prep.previous().and_then(|p| p.key_fp.as_deref());
+    let ours = |key: &str| known.is_none_or(|fp| key_fingerprint(key) == fp);
+    let is_rotation = |d: &Drift| match rotation(d) {
+        None => false,
+        Some(None) => true,
+        Some(Some(key)) => ours(&key),
+    };
     let mut found = drifted(applied)?;
     let from_file = found
         .iter()
@@ -600,7 +611,8 @@ pub(super) fn scan_drifts(
         .or_else(|| {
             let doc = prep.editor.parse(format, text).ok()?;
             key_from_identity(applied, &doc).or_else(|| key_from_pointers(applied, &doc))
-        });
+        })
+        .filter(|key| ours(key));
     // A sync under a new key must not put the new key into what the user had: their
     // value held the key that was current when kenari installed.
     let key = from_file
@@ -611,7 +623,7 @@ pub(super) fn scan_drifts(
     if let Some(usable) = restorable.as_ref().filter(|u| *u != applied) {
         found = drifted(usable)?;
     }
-    found.retain(|d| rotation(d).is_none());
+    found.retain(|d| !is_rotation(d));
     // Drifts were found under the real key, and are named and matched against the record
     // under the placeholder (R48), so a key in a member name is never shown either.
     if let Some(key) = key.filter(|k| !k.is_empty()) {
@@ -740,6 +752,11 @@ pub(super) fn drift_error(path: &Path, applied: &Applied, drifts: &[Drift]) -> E
             show(&Some(drift.written.clone())),
             show(&drift.current),
         ));
+        if rotation(drift).flatten().is_some() {
+            text.push_str(
+                "    the key there is not the one kenari made for this setup, so it is yours: kenari does not replace or delete it\n",
+            );
+        }
     }
     text.push_str("Put your changes elsewhere, or run again with --force to overwrite them (a backup is kept).");
     Error::Message(text)

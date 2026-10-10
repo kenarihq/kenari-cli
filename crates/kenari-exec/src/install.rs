@@ -1166,6 +1166,9 @@ fn apply_plan(
                 .placement
                 .clone()
                 .or(prep.previous().and_then(|p| p.placement.clone())),
+            // The key now in the copies (M4-14); none when this plan writes none.
+            key_fp: (!declared_records.is_empty() && !key.is_empty())
+                .then(|| secret::key_fingerprint(key)),
         },
     );
     if let Err(error) = locked.save(paths) {
