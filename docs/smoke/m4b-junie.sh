@@ -22,6 +22,7 @@ gw_start gw 33422 || exit 1
 trap 'gw_stop gw' EXIT
 echo "## before"; tree "$SM_HOME" >"$SMOKE/run/junie.before"; cat "$SMOKE/run/junie.before"
 echo "## login (the fake gateway takes any unknown kn- key as a browser login key)"
+# The kn-1091a... key below is not a secret: it is the login the fake gateway accepts (to it any kn- string is a login key), and it exists nowhere else.
 printf 'kn-1091a1091a1091a1091a1091a1091a1091a1091a1091a10911\n' | k login --api-key
 echo "## setup --persist junie --yes"; k setup junie --persist --yes 2>&1 | grep -v -E "^  created |Your key is stored|^    " | cut -c1-160
 echo "## a plain junie, one model per wire"

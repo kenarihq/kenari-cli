@@ -17,6 +17,7 @@ SM_SKIP='^\./\.kenari-home/'
 gw_start gw $SM_PORT || exit 1
 trap 'gw_stop gw' EXIT
 echo "## before"; tree "$SM_HOME" >"$SMOKE/run/zed.before"; cat "$SMOKE/run/zed.before"
+# The kn-1091a... key below is not a secret: it is the login the fake gateway accepts (to it any kn- string is a login key), and it exists nowhere else.
 printf 'kn-1091a1091a1091a1091a1091a1091a1091a1091a1091a10911\n' | k login --api-key >/dev/null
 echo "## harnesses"; k harnesses 2>&1 | grep -E "^zed|^ID"
 echo "## setup --persist zed, with no terminal: the key cannot be shown, so nothing is made"

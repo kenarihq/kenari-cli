@@ -113,5 +113,5 @@ Read: `setup --persist junie --yes` made one child key (`kenari-cli · junie · 
 
 ## Findings that are not in the module
 
-- The consent sentence names every file, and Junie has one file per model, so the platform's `copy_consent_text` and "the key is stored in plain text at ..." lines are 72 paths long on the live catalog. `display_paths` (crates/kenari/src/cmd/persist.rs) could collapse files of one directory; that is the platform's code and was not touched.
+- The consent sentence names every file, and Junie has one file per model, so it was 72 paths long on the live catalog when this page was written. Since M4-3 `display_paths` collapses files of one directory into one line (`72 files under ~/.junie/models/, kenari-*.json`, `crates/kenari/tests/many_files.rs`); `--plan` still lists every path. Since M4-25, a later `sync` that finds a new model writes its profile with a notice, because the directory is the one the consent named, and writes nothing anywhere else.
 - `junie --version` writes two small log files into `~/.junie/logs` on every call (Junie's own behaviour), so `kenari harnesses` and `kenari doctor` leave a trace there.

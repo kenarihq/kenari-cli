@@ -13,8 +13,9 @@ A persistent target never holds the login key. It holds a **child key** minted f
 - Stored in the credential store (keychain, or the 0600 file) under `child/<harness id>`, with the server id and prefix recorded in state (never the key) so `remove` and `doctor` can find it.
 - `kenari-core` gets a `childkeys` module: `mint(tool, host)`, `list()`, `revoke(id)`, typed errors for `cli_login_key_required` (the user logged in with `--api-key` using a dashboard key: say that persistent installs need `kenari login` through the browser, and offer the explicit fallback below), `child_key_cap` (say how many exist and how to revoke with `kenari remove` or the dashboard), rate limit, network.
 - **Fallback when no child can be minted** (dashboard key, offline): the install stops and says why. `--use-login-key` stores the login key itself after an explicit consent prompt that names every file it will be written to; non-interactive runs need the flag and `--yes`. Recorded as `KeyKind::Login` so `doctor` keeps flagging it.
-- `logout` revokes every recorded child (best effort, then forgets them locally; the server also cascades when the login key is revoked). `login` with a different login key marks recorded children orphaned; `sync` re-mints and rewrites every copy.
-- An offline `remove` records the child id as `pending_revoke`; every later command that has a network connection retries it quietly, and `doctor` lists what is pending.
+- `logout` revokes every recorded child with the stored login key, whatever `KENARI_API_KEY` says (best effort, then forgets them locally; the server also cascades when the login key is revoked). `login` with a different login key marks recorded children orphaned; `sync` re-mints and rewrites every copy. Sync never writes a login key: a target that holds one (`--use-login-key`) is given a child of its own, and when none can be made `sync` stops and says what `doctor` says.
+- An offline `remove` or `logout` records the child id as `pending_revoke` with the fingerprint of the login that made it. A command that may use the network (`setup`, `sync`, `remove`, `doctor`, `login`, `logout`, `status`, never a launch or a shim) retries it quietly. An offline `logout` keeps the login key in a separate slot, used only to finish those revokes and deleted when the last one is done; `logout --forget-now` drops it at once and lists the children by label. A key that cannot be deleted from the credential store leaves the child's record marked `forget_pending`, retried the same way. `doctor` lists what is pending, and the server's children labelled for this host that no record knows (`doctor --revoke-unrecorded` revokes them after a confirmation).
+- The manifest names which store holds each child's secret: a read goes only there, a write clears the other, `remove` and `logout` purge both. Mint, install and record for one target run under a per-target lock, so two kenari processes end with one live child.
 
 ## D2. Key placement in a persistent target
 
@@ -24,7 +25,7 @@ In order of preference, per target:
 2. **A literal copy** of the child key in the target's own file: the common case for IDEs. Each copy is a `SecretCopy` in the manifest (DESIGN §8), shown in the plan, and needs consent once per target ("this stores a Kenari key for <target> in plain text at <path>; it is a separate key you can revoke at any time"). `--yes` gives the consent in non-interactive runs.
 3. **The user pastes it** into the app's UI: the plan prints the key once on the terminal after consent and says where to paste it; nothing is written.
 
-The child key is never on argv, in a URL, in a log, a trace, a backup that is not tracked as a secret copy, or the manifest (DESIGN §8 rules carry over).
+The child key is never on argv, in a URL, in a log, a trace, a backup that is not tracked as a secret copy, or the manifest (DESIGN §8 rules carry over). A key is printed (case 3) only to a terminal, at one place that checks it. The placement the person chose and the consent they gave are recorded even when the plan wrote nothing; `sync` uses the recorded placement and never defaults to a plain-text copy. A Kenari key the person already had in a slot kenari replaces is kept in the credential store, not in the manifest, and a key in kenari's slot that kenari did not write is theirs (drift).
 
 ## D3. Targets
 
@@ -32,26 +33,28 @@ The tier-2 rows of DESIGN §13, plus the persistent column of tier-1 rows. Each 
 
 | Target | Strategy | Key placement |
 |---|---|---|
-| Kilo CLI and Kilo Code (VS Code, JetBrains) | PatchedFile `~/.config/kilo/kilo.jsonc` (+ `auth.json` for the key) | literal in `auth.json` |
-| Cline (VS Code) | PatchedFile `providers.json` | literal |
+| Kilo CLI and Kilo Code (VS Code, JetBrains) | PatchedFile `provider.kenari` in the config file Kilo itself writes, gateway URLs | a literal copy of the child key in `auth.json`, or a paste with `kilo providers login -p kenari` |
+| Cline (VS Code) | PatchedFile `providers.json` (`providers.kenari`; `updatedAt` volatile) | literal |
 | Zoo Code | OwnedFile import JSON + PatchedFile VS Code `settings.json` key `zoo-code.autoImportSettingsPath` | literal in the owned file |
-| Zed | PatchedFile `settings.json` `language_models.openai_compatible.kenari` (+ `anthropic_compatible`) | Zed reads the key from its keychain or an env var: verify; paste (3) if neither can be written |
-| Copilot in VS Code | PatchedFile `chatLanguageModels.json` (vendor `customendpoint`) | paste by default; literal header copy with consent |
-| Junie CLI | OwnedFile `~/.junie/models/kenari-<model>.json` | literal, or env reference if Junie supports one (verify) |
-| OpenClaw | PatchedFile `~/.openclaw/openclaw.json` (JSON5: edit only if the parser preserves it, else OwnedFile profile via `OPENCLAW_CONFIG_PATH`) | literal |
-| Goose (desktop) | OwnedFile `custom_providers/kenari.json` | Goose's secret store or literal: verify |
-| Continue (frozen) | PatchedFile owned block in `~/.continue/config.yaml` | literal |
-| Claude Code Router | DeepLink `ccr://provider?manifest=...` (the M0 well-known manifest) | the app asks; no key in the link |
+| Zed | PatchedFile `settings.json` `language_models.openai_compatible.kenari-zed` (+ `anthropic_compatible.kenari-zed-messages`) | paste only: the key goes in Zed's keychain, `settings.json` cannot hold one |
+| Copilot in VS Code | PatchedFile `chatLanguageModels.json` of every VS Code build present (vendor `customendpoint`, group `Kenari CLI`) | literal `Authorization` header with consent (offered first), or a paste |
+| Junie CLI | OwnedFile `$JUNIE_HOME/models/kenari-<model>.json` | literal in each profile with consent, or `${KENARI_JUNIE_KEY}` from the environment |
+| OpenClaw | PatchedFile `openclaw.json` (`models.providers.kenari = { "$include": ... }`) + OwnedFile `kenari-provider.json`; JSON5 is refused | literal in the provider file with consent, or `${KENARI_OPENCLAW_KEY}` from the environment |
+| Goose (desktop) | OwnedFile `custom_providers/kenari*.json` in the real config directory | literal `Authorization` header with consent, or a paste into the app (its keyring, `KENARI_GOOSE_KEY`) |
+| Continue (frozen) | OwnedFile `~/.continue/models/kenari-cli.yaml` (`config.yaml` is never edited) | literal |
+| Claude Code Router | DeepLink `ccr://provider?manifest=...` (the M0 well-known manifest) | paste in CCR; no key in the link |
+
+This table is the plan as it shipped; DESIGN §13 has the detail and the version each target was read or run against.
 
 "Verify" items are checked against the current release by the target's implementing agent; the answer goes into the target's module doc and its smoke page. A target whose model list is static gets the catalog rendered at install time and refreshed by `sync`.
 
 ## D4. Commands
 
 - `kenari setup [h...] [--persist] [--yes] [--plan] [--use-login-key]`: log in if needed, detect, choose harnesses and models, show the grouped plan (DESIGN §7: "will run through kenari", "will be configured in place", "needs a manual step"), then apply. For launch-capable CLIs, setup saves `configure` choices and offers a shim (D5); `--persist` instead installs the persistent target where one exists. Every write is shown before it happens; `--plan` stops there.
-- `kenari sync [h...|--all] [--plan]`: re-render every installed target from the live catalog; three-way drift detection (DESIGN §5.6): a target the user edited inside kenari's keys stops with a diff, never overwrites. Re-mints and rewrites copies for orphaned or revoked children.
-- `kenari remove <h...|--all> [--plan]`: the manifest-driven write-ahead undo that exists (R26), then revoke the child key, then forget it. Byte-identical restoration is the exit criterion.
-- `kenari doctor [h] [--json]`: each check is a line with ok, warn or fail, and an exit code that is non-zero on any fail. Checks: logged in and the key valid; gateway reachable per protocol (a `GET /v1/models` and a tiny free-model request only with `--probe`); catalog cache fresh; each installed target present, unchanged since kenari wrote it or drifted (with what to do), and its child key active on the server; pending revokes; shims installed and ahead of the real binary on PATH; each detected harness's version against its tested range; keychain usable; the router self-test.
-- `kenari env [--harness h] [--shell ...]`: unchanged without `--harness` (no secrets). With `--harness`, for a launch-capable harness it refuses and recommends `kenari shim install h` (R90: a shell export would hand the harness a real key); for a target of D2 case 1 it prints the export of that target's child key after consent.
+- `kenari sync [h...|--all] [--plan] [--force] [--yes]`: re-render every installed target from the live catalog; three-way drift detection (DESIGN §5.6): a target the user edited inside kenari's keys stops with a diff, never overwrites. Re-mints and rewrites copies for orphaned or revoked children. New plain-text copies are written, with a notice, only in a directory a recorded copy is in; a new place (a new VS Code build) needs `setup` and its consent, and sync says so. `--yes` answers the consent question of a setup that recorded no placement.
+- `kenari remove <h...|--all> [--plan] [--force]`: the manifest-driven write-ahead undo that exists (R26), then revoke the child key, then forget it. Byte-identical restoration is the exit criterion.
+- `kenari doctor [h] [--json]`: each check is a line with ok, warn or fail, and an exit code that is non-zero on any fail. Checks: logged in and the key valid; gateway reachable per protocol (a `GET /v1/models` and a tiny free-model request only with `--probe`); catalog cache fresh; each installed target present, unchanged since kenari wrote it or drifted (with what to do), its key copies private, its child key active on the server, and the keys of the person's own that it holds for restore; pending revokes and pending forgets; keys the server lists for this machine that no record knows (`--revoke-unrecorded` revokes them after a confirmation listing their labels); shims installed and ahead of the real binary on PATH; each detected harness's version against its tested range; keychain usable; the router self-test.
+- `kenari env [--harness h] [--shell ...]`: unchanged without `--harness` (no secrets). With `--harness`, for a launch-capable harness it refuses and recommends `kenari shim install h` (R90: a shell export would hand the harness a real key); for a target of D2 case 1 it prints the export of that target's child key. It asks nothing: the consent was the `Apply this?` of `setup`, and the record has to say the target reads that variable.
 - Bare `kenari` with no config: runs `setup` on a terminal, prints `status` otherwise.
 
 ## D5. Shims

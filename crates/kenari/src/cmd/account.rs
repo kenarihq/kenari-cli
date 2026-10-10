@@ -326,7 +326,7 @@ fn settle_unfinished_revokes(ctx: &Ctx, stored: Option<&ApiKey>, forget_now: boo
 /// harnesses whose key was dealt with. A revoke that cannot be made (offline, an earlier
 /// login) is said so and remembered (`pending_revoke`); the key is forgotten either way.
 /// Each child is revoked with the login that made it: the stored one, or the one in the
-/// environment when that is the parent (M4-26) — never the environment's by default.
+/// environment when that is the parent (M4-26), never the environment's by default.
 fn revoke_children(ctx: &Ctx, stored: Option<&ApiKey>) -> Vec<String> {
     let Ok(manifest) = Manifest::read(&ctx.paths) else {
         return Vec::new();

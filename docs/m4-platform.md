@@ -107,7 +107,12 @@ What gets stored is a **child key** minted for `(id, host)` (`POST /v1/account/k
 The module never sees which. The key is passed to the executor, which fills the placeholder.
 `sync` re-renders with the placement recorded in the manifest (`placement`, `key_kind`), so a
 target does not change how it holds the key behind the person's back; a revoked, orphaned or
-lost child is replaced and every copy rewritten.
+lost child is replaced and every copy rewritten. The placement is recorded even when the plan
+wrote nothing (an empty catalog), so a person who declined a plain-text copy is not asked
+again and never gets one from `sync`. A setup that recorded none (older) is asked on a terminal,
+and otherwise stops with `kenari sync <id> --yes`. A new copy is written by `sync` only in a
+directory a recorded copy is in (one more Junie model), with a notice; a copy anywhere else (a new
+VS Code build) is left out until `kenari setup <id>`. A key is printed (Paste) only to a terminal.
 
 ## 4. Canary fixtures
 
@@ -130,7 +135,10 @@ Scenarios every real target ships (named like the fakes'):
 
 Add a second `existing-*` scenario for every format quirk worth keeping (a JSONC file with a
 BOM, a YAML file with anchors). Fixtures are data: no keys that look like Kenari keys (`kn-`
-followed by 8 or more characters), nothing machine specific.
+followed by 8 or more characters), nothing machine specific. The one exception is the key of the
+person's own that a target's `existing` scenario holds where kenari writes (Cline's own Kenari
+provider): it has to be key-shaped, because that is what makes kenari keep it in the credential
+store and not in the manifest (M4-13).
 
 ## 5. The helpers
 
@@ -213,16 +221,21 @@ dashboard key. It records `key_id` for requests made with a child key.
 
 For reviewers of the target branches (nothing here needs to change in a target):
 
-- `kenari-core`: `childkeys` (`mint`, `list`, `revoke`, `ChildSecrets`, `fingerprint`,
-  `host_name`, typed `ChildKeyError`), `Paths::shim_dir`.
+- `kenari-core`: `childkeys` (`mint`, `list`, `revoke`, `ChildSecrets` (one store per secret, named by
+  the record's `store`), `fingerprint`, `host_name`, typed `ChildKeyError`), `credentials::stored_key`,
+  `Paths::shim_dir`.
 - `kenari-plan`: `KeyPlacement`, `KeyDelivery`, `PasteKey`, `EnvKey`, `InstallPlan::{paste,
   env_key, delivery}`, `Harness::{key_placements, can_launch, can_persist}`, `InstallCx::placement`.
 - `kenari-exec`: `children` (the registry in the manifest), `inspect::check_target`, `shim`,
   `targetkit`, `InstallOpts::{key_kind, placement}`, `HarnessRecord::{key_kind, placement}`,
-  `Manifest::{children, pending_revoke}`, the launcher's shim guard and PATH exclusion.
+  `Manifest::{children, pending_revoke}` (version 2, read-only when newer), `HarnessRecord::{key_fp,
+  held}` and `install::{Held, HeldStore}` (the user's own keys kept in the credential store),
+  `children::lock_target` (one kenari at a time per target), the launcher's shim guard and PATH
+  exclusion.
 - `kenari-harnesses`: `fake_target` (feature `fake-target`, enabled at run time by
   `KENARI_FAKE_TARGETS=1`): `fake-literal`, `fake-paste`, `fake-env`, `fake-manual`.
-- `kenari`: `setup`, `sync`, `remove`, `doctor`, `shim`, `env --harness`, bare `kenari`.
+- `kenari`: `setup`, `sync` (`--yes`), `remove`, `doctor` (`--revoke-unrecorded`), `logout`
+  (`--forget-now`), `shim`, `env --harness`, bare `kenari`.
 
 ## 9. Not done by the platform
 
