@@ -155,6 +155,10 @@ fn secret_copy_paths(ctx: &Ctx, login_key: bool) -> Option<String> {
 }
 
 pub fn logout(ctx: &Ctx, args: &LogoutArgs) -> Result<i32> {
+    // Logout revokes the per-tool keys and forgets their records before it deletes the login
+    // key. A manifest from a newer kenari cannot be changed by this build, so none of that
+    // could be done and the login key would be gone: stop first (M4-39).
+    Manifest::read(&ctx.paths)?.ensure_writable(&ctx.paths)?;
     // Revokes an earlier logout left pending are finished first, with the keys that made them.
     retry_pending_revokes(ctx);
     // While the login key is still here: the per-tool keys it made are revoked with it

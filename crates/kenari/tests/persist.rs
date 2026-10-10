@@ -956,6 +956,75 @@ fn a_manifest_from_a_newer_kenari_is_read_but_no_command_changes_it_or_mints_a_k
     assert_eq!(rig.gw.children().len(), children, "no key was made");
 }
 
+// M4-39: the version check comes before any cleanup. With a newer manifest in front of it,
+// no command deletes a secret, revokes a key or touches the manifest, not even the quiet
+// retries that run first.
+#[test]
+fn a_newer_manifest_stops_the_cleanup_retries_before_they_delete_or_revoke_anything() {
+    let mut rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let path = rig.kenari_home().join("state/manifest.json");
+    let store = rig.kenari_home().join("config/child-keys.json");
+
+    // A secret waiting to be deleted, in a manifest from the future.
+    let mut manifest = rig.manifest();
+    manifest["children"]["fake-literal"]["forget_pending"] = json!(true);
+    manifest["version"] = json!(99);
+    let text = serde_json::to_string_pretty(&manifest).unwrap();
+    std::fs::write(&path, &text).unwrap();
+    let secrets = std::fs::read_to_string(&store).unwrap();
+    for args in [vec!["status"], vec!["doctor"], vec![]] {
+        let _ = rig.kenari(&args).output().unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(&store).ok().as_deref(),
+        Some(secrets.as_str()),
+        "a secret was deleted on the say-so of a newer manifest"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+    // A revoke waiting to be made, in a manifest from the future.
+    let rig2 = {
+        let mut rig2 = rig_with_literal("existing");
+        rig2.kenari(&["setup", "fake-literal", "--yes"])
+            .assert()
+            .success();
+        rig2.extra_env
+            .push(("KENARI_BASE_URL".into(), "http://127.0.0.1:9".into()));
+        rig2.kenari(&["remove", "fake-literal"]).assert().success();
+        rig2.extra_env.clear();
+        rig2
+    };
+    let path2 = rig2.kenari_home().join("state/manifest.json");
+    let mut manifest = rig2.manifest();
+    assert_eq!(manifest["pending_revoke"].as_array().map(Vec::len), Some(1));
+    manifest["version"] = json!(99);
+    let text2 = serde_json::to_string_pretty(&manifest).unwrap();
+    std::fs::write(&path2, &text2).unwrap();
+    rig2.kenari(&["status"]).assert().success();
+    let _ = rig2.kenari(&["doctor"]).output().unwrap();
+    let deletes = rig2
+        .gw
+        .requests()
+        .iter()
+        .filter(|r| r.method == "DELETE")
+        .count();
+    assert_eq!(deletes, 0, "a revoke was made against a newer manifest");
+    assert!(rig2.gw.children()[0].active);
+    assert_eq!(std::fs::read_to_string(&path2).unwrap(), text2);
+
+    // logout would revoke, forget and delete the login key: it stops first.
+    let out = rig2.kenari(&["logout"]).assert().code(1);
+    contains(&stderr(&out), "newer kenari");
+    assert_eq!(rig2.gw.children().len(), 1);
+    assert!(rig2.gw.children()[0].active);
+    assert_eq!(std::fs::read_to_string(&path2).unwrap(), text2);
+    rig.extra_env.clear();
+    rig2.kenari(&["whoami"]).assert().success();
+}
+
 // M4-31: an app that rewrites its settings can widen the mode of the file that holds the
 // key. doctor says so, and sync puts the mode back.
 #[cfg(unix)]

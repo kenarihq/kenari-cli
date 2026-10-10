@@ -540,6 +540,15 @@ pub fn drop_retiring(ctx: &Ctx) -> Result<()> {
 /// the child: the login this machine holds, the stored one, or the one a logout kept apart.
 /// Run by the commands that may use the network and by none of the launch path (M4-30).
 pub fn retry_pending_revokes(ctx: &Ctx) {
+    // A manifest from a newer kenari is read-only to this build, and so is everything that
+    // would be done on its say-so: no secret is deleted, no key revoked, before the version
+    // is known to be one this build may act on (M4-39).
+    let Ok(manifest) = Manifest::read(&ctx.paths) else {
+        return;
+    };
+    if manifest.ensure_writable(&ctx.paths).is_err() {
+        return;
+    }
     retry_pending_forgets(ctx);
     let Ok(manifest) = Manifest::read(&ctx.paths) else {
         return;
