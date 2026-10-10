@@ -11,13 +11,14 @@ use kenari_edit::{Applied, Drift};
 use kenari_plan::{Arg, Edit, Format, InstallPlan, Op, Program, KEY_PLACEHOLDER};
 use serde_json::Value;
 
+use super::held::{self, Found};
 use super::run::program_name;
 use super::secret::{
     holds_key, key_fingerprint, key_from_identity, key_from_pointers, op_has_placeholder,
     placeholderize, redact, restorable, rotation, same_up_to_key, substitute, substitute_edit,
     KEY_MASK,
 };
-use super::{edit_err, Editor, InstallOpts};
+use super::{edit_err, Editor, Held, InstallOpts};
 use crate::manifest::{
     HarnessRecord, Manifest, OpRecord, ProgramRecord, SecretCopyRecord, SecretKind, UndoRecord,
 };
@@ -42,6 +43,9 @@ pub(super) struct FileStep {
     /// already right.
     pub secret: bool,
     pub record: OpRecord,
+    /// Keys the person already had in the values this write replaces, to be put in the
+    /// credential store before the record that refers to them is saved (M4-13).
+    pub held: Vec<Found>,
 }
 
 pub(super) struct RunStep {
@@ -119,6 +123,8 @@ pub(super) struct Prep<'a> {
     /// A `remove` that stopped half way is being finished (R26): an undo that already
     /// happened is not drift.
     pub resuming: bool,
+    /// The keys held for restore (M4-13).
+    pub held: &'a Held,
 }
 
 impl Prep<'_> {
@@ -442,6 +448,7 @@ fn prepare_owned(prep: &Prep<'_>, path: &Path, contents: &str, mode: Option<u32>
         mode: write_mode(prep, path, mode),
         secret: prep.secret_paths.contains(path),
         record,
+        held: Vec::new(),
     }))
 }
 
@@ -525,11 +532,12 @@ fn prepare_patch(
         Mode::Keep { new } => Some(before_mode.unwrap_or(new)),
         Mode::Private => Some(PRIVATE_FILE_MODE),
     };
+    // R2: what is recorded never holds the key. M4-13: nor one the person already had.
+    let (recorded, held) = held::hold(&placeholderize(&applied, prep.key));
     let record = OpRecord::Patch {
         path: path.to_path_buf(),
         format,
-        // R2: what is recorded never holds the key.
-        applied: placeholderize(&applied, prep.key),
+        applied: recorded,
         volatile: volatile.to_vec(),
         pre_sha256,
         post_sha256,
@@ -547,6 +555,7 @@ fn prepare_patch(
         mode,
         secret: prep.secret_paths.contains(path),
         record,
+        held,
     }))
 }
 
@@ -618,7 +627,10 @@ pub(super) fn scan_drifts(
     let key = from_file
         .as_deref()
         .or(Some(prep.key).filter(|k| !k.is_empty()));
-    let restorable = restorable(applied, key);
+    // The user's own keys come back from the credential store; one that is not there stops a
+    // revert, because a placeholder must never be written into their file.
+    let restorable = restorable(applied, key)
+        .and_then(|usable| held::hydrate(&usable, &|id| prep.held.get(id)).ok());
     // An element's identity may itself be the key: look it up under the real one.
     if let Some(usable) = restorable.as_ref().filter(|u| *u != applied) {
         found = drifted(usable)?;
@@ -732,7 +744,10 @@ fn change_name(change: &kenari_edit::Change) -> String {
 pub(super) fn drift_error(path: &Path, applied: &Applied, drifts: &[Drift]) -> Error {
     let show = |v: &Option<Value>| match v {
         // The record holds a placeholder where the key was: show it as the mask.
-        Some(v) => redact(&v.to_string().replace(KEY_PLACEHOLDER, KEY_MASK), ""),
+        Some(v) => redact(
+            &held::masked(&v.to_string().replace(KEY_PLACEHOLDER, KEY_MASK)),
+            "",
+        ),
         None => "(not set)".to_string(),
     };
     let mut text = format!(
@@ -823,7 +838,8 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
             let scan = scan_drifts(prep, *format, &current, applied, volatile, path)?;
             // The same, when the file was edited since (a key kenari does not own): what
             // is left of kenari's keys is the user's own values, or nothing.
-            if prep.resuming && already_reverted(applied, &scan.drifts) {
+            let hydrated = held::hydrate(applied, &|id| prep.held.get(id)).ok();
+            if prep.resuming && already_reverted(hydrated.as_ref().unwrap_or(applied), &scan.drifts) {
                 return Ok(Cleanup::Forget { warning: None });
             }
             if store::hash_bytes(current.as_bytes()) != *post_sha256 && !scan.drifts.is_empty() && !prep.force {

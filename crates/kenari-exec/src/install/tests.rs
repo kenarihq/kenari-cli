@@ -1510,6 +1510,7 @@ fn a_file_changed_between_prepare_and_write_aborts_the_install() {
             mode: None,
             dirs: vec![],
         },
+        held: vec![],
     };
     let o = opts();
     let err = Tx::new(&f.paths, &o, &f.machine, KEY)

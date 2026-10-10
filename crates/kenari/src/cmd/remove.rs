@@ -10,7 +10,7 @@ use kenari_exec::manifest::Manifest;
 use kenari_exec::shim;
 
 use crate::cli::RemoveArgs;
-use crate::cmd::persist::{describe_child, print_report, say_revoked, Keys};
+use crate::cmd::persist::{describe_child, print_report, say_revoked, Keys, HELD_KEYS};
 use crate::cmd::run::unknown_harness;
 use crate::ctx::{say, Ctx};
 
@@ -65,6 +65,7 @@ pub fn remove(ctx: &Ctx, args: &RemoveArgs) -> Result<i32> {
         dry_run: args.plan,
         force: args.force,
         open_browser: false,
+        held: HELD_KEYS,
         ..InstallOpts::default()
     };
     let mut failed = false;

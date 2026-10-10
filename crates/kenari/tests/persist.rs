@@ -995,6 +995,74 @@ fn doctor_warns_about_a_key_copy_others_can_read_and_sync_makes_it_private_again
     assert!(!stdout(&out).contains("key-copy:"), "{}", stdout(&out));
 }
 
+// M4-13: a Kenari key the person already had in the slot kenari replaces (Cline's own
+// Kenari provider) is a secret. It is kept in the credential store, referred to by id;
+// doctor lists it, logout keeps it and says where, remove puts it back and lets go.
+const THEIRS: &str = "kn-0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0";
+
+#[test]
+fn a_key_the_person_already_had_is_never_in_the_manifest_and_remove_gives_it_back() {
+    let rig = Rig::new();
+    rig.use_fixture("cline-vscode", "existing");
+    rig.login();
+    let providers = rig.at(".cline/data/settings/providers.json");
+    let original = std::fs::read(&providers).unwrap();
+    rig.kenari(&["setup", "cline-vscode", "--yes"])
+        .assert()
+        .success();
+
+    let manifest_file = rig.kenari_home().join("state/manifest.json");
+    let manifest = std::fs::read_to_string(&manifest_file).unwrap();
+    lacks(&manifest, THEIRS);
+    contains(&manifest, "{{kenari:held:");
+    let holders = rig.files_holding(THEIRS);
+    let store = rig.kenari_home().join("config/child-keys.json");
+    assert!(holders.contains(&store), "{holders:?}");
+    assert!(
+        holders
+            .iter()
+            .all(|p| *p == store || p.starts_with(rig.kenari_home().join("state/backups"))),
+        "only the store and kenari's tracked backups: {holders:?}"
+    );
+
+    // doctor lists it as the person's own key, held for restore.
+    let out = rig.kenari(&["doctor", "--json"]).assert();
+    let doctor: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let check = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "held-key:cline-vscode")
+        .unwrap_or_else(|| panic!("no held-key check in {doctor}"));
+    assert_eq!(check["status"], "ok");
+    let summary = check["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("providers.json") && summary.contains("kn-0wn0"),
+        "{summary}"
+    );
+    assert!(!summary.contains(THEIRS), "{summary}");
+
+    // logout keeps it and says where.
+    let out = rig.kenari(&["logout"]).assert().success();
+    let err = stderr(&out);
+    contains(&err, "keeps a key you already had");
+    contains(&err, "providers.json");
+    contains(&err, "kenari remove cline-vscode");
+    assert!(
+        rig.files_holding(THEIRS).contains(&store),
+        "logout did not delete the copy remove needs"
+    );
+
+    // remove restores the file byte for byte and then lets go of the copy.
+    rig.kenari(&["remove", "cline-vscode"]).assert().success();
+    assert_eq!(std::fs::read(&providers).unwrap(), original);
+    assert!(
+        rig.files_holding(THEIRS).iter().all(|p| *p != store),
+        "{:?}",
+        rig.files_holding(THEIRS)
+    );
+}
+
 #[test]
 fn a_logout_on_a_machine_that_never_set_anything_up_creates_no_state() {
     let rig = Rig::new();

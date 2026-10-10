@@ -107,6 +107,22 @@ pub struct HarnessRecord {
     /// which is theirs: drift. `None` when no copy was written, or the record is older.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_fp: Option<String>,
+    /// The person's own Kenari keys this setup replaced, kept in the credential store and
+    /// referred to from the record by id (M4-13). `remove` puts them back and lets go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldKey>,
+}
+
+/// A key the person had where kenari wrote its own. The key is in the credential store
+/// under `held-<id>`; this is what `doctor` and `logout` can say about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldKey {
+    /// The first 12 hex characters of the SHA-256 of the key.
+    pub id: String,
+    /// The file it was in.
+    pub path: PathBuf,
+    /// `kn-abcd…`: enough to tell it from another, too short to be a key.
+    pub prefix: String,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -468,6 +484,7 @@ mod tests {
                 key_kind: None,
                 placement: None,
                 key_fp: None,
+                held: vec![],
             },
         );
         m

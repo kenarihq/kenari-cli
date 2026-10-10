@@ -18,7 +18,7 @@ use crate::cmd::harnesses::real_probe;
 use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::persist::{
     describe_child, display_paths, placement_from, placement_name, print_report, say_revoked,
-    why_new_child, Keys, Render, Why, DRY_RUN_KEY,
+    why_new_child, Keys, Render, Why, DRY_RUN_KEY, HELD_KEYS,
 };
 use crate::cmd::remove::resolve_targets;
 use crate::cmd::setup::{first_placement, resolve_placement, Candidate, Placed};
@@ -305,6 +305,7 @@ fn sync_one(
         dry_run: args.plan,
         force: args.force,
         allow_literal_key: literal,
+        held: HELD_KEYS,
         key_kind: needs_key.then_some(kind),
         // Kept even when this render needs no key, so the answer is never asked again.
         placement: (!harness.key_placements().is_empty()
@@ -466,6 +467,7 @@ mod tests {
             key_kind: None,
             placement: None,
             key_fp: None,
+            held: vec![],
         }
     }
 

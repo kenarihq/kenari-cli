@@ -26,7 +26,7 @@ use crate::cmd::harnesses::{detect_all, Row};
 use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::persist::{
     ask_copy_consent, copy_consent_text, describe_child, display_paths, placement_name,
-    print_report, say_revoked, show_paste_key, Consent, Keys, Render, DRY_RUN_KEY,
+    print_report, say_revoked, show_paste_key, Consent, Keys, Render, DRY_RUN_KEY, HELD_KEYS,
 };
 use crate::cmd::routing;
 use crate::cmd::run::unknown_harness;
@@ -743,6 +743,7 @@ fn dry_run(ctx: &Ctx, c: &Candidate, picked: &Picked) -> Result<()> {
             dry_run: true,
             allow_literal_key: picked.literal,
             open_browser: false,
+            held: HELD_KEYS,
             ..InstallOpts::default()
         },
     )
@@ -803,6 +804,7 @@ fn apply(
         // The answer is kept even when this render wrote no key (an empty catalog): a later
         // `sync` must not choose again, and never in favour of a plain-text copy (M4-9).
         placement: has_placements.then(|| placement_name(picked.placement)),
+        held: HELD_KEYS,
         ..InstallOpts::default()
     };
     let key_text = if needs_key { key.expose() } else { "" };

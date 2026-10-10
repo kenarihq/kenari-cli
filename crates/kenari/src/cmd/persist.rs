@@ -123,6 +123,10 @@ fn plan_error(error: PlanError) -> Error {
 /// copy of the key needs one to be checked.
 pub const DRY_RUN_KEY: &str = "kn-dryrun0dryrun0dryrun0";
 
+/// Where a key the person already had in a slot kenari replaces is kept for restore (M4-13):
+/// the credential store, never the manifest.
+pub const HELD_KEYS: kenari_exec::install::HeldStore = kenari_exec::install::HeldStore::Credentials;
+
 /// How long a quiet retry of a pending revoke may take.
 pub const QUIET_CONNECT: Duration = Duration::from_secs(2);
 pub const QUIET_TOTAL: Duration = Duration::from_secs(4);

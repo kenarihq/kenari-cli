@@ -575,3 +575,114 @@ fn a_key_the_person_pasted_into_the_slot_is_drift_and_our_own_previous_key_is_no
     f.apply("cline", &p, third, &force, true).unwrap();
     assert!(super::read(&target).contains(third));
 }
+
+// M4-13: a Kenari key the person already had in the slot kenari replaces is a secret. R20
+// keeps the user's own values in the manifest so that a revert is exact; that must not leave
+// a key in `manifest.json` in plain text. It is kept in the credential store, the manifest
+// refers to it by id, `remove` puts it back and then deletes it.
+const THEIRS: &str = "kn-THEIRS00000000000000000000000000";
+
+fn user_key_file(f: &Fx) -> (std::path::PathBuf, String) {
+    let text = format!("{{\n  \"kenari\": {{\n    \"apiKey\": \"{THEIRS}\"\n  }}\n}}\n");
+    (f.write("providers.json", &text), text)
+}
+
+fn key_plan(target: &std::path::Path) -> InstallPlan {
+    let mut p = plan(vec![super::patch(
+        target,
+        "/kenari/apiKey",
+        json!(KEY_PLACEHOLDER),
+    )]);
+    p.secret_copies = vec![secret(target)];
+    p
+}
+
+#[test]
+fn a_key_the_person_already_had_is_kept_in_the_credential_store_not_in_the_manifest() {
+    let f = fx();
+    let (target, original) = user_key_file(&f);
+    f.install_with("cline", &key_plan(&target), &key_opts())
+        .unwrap();
+
+    let manifest = std::fs::read_to_string(f.paths.manifest_file()).unwrap();
+    assert!(
+        !manifest.contains(THEIRS),
+        "the manifest holds a key: {manifest}"
+    );
+    assert!(manifest.contains("{{kenari:held:"), "{manifest}");
+    assert!(!manifest.contains(KEY), "{manifest}");
+    let store = std::fs::read_to_string(f.paths.child_keys_file()).unwrap();
+    assert!(
+        store.contains(THEIRS),
+        "the key is in the credential store: {store}"
+    );
+    let held = &f.manifest().harnesses["cline"].held;
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].path, target);
+
+    // A sync keeps holding it (the same id), and the record still refers to one key.
+    f.apply(
+        "cline",
+        &key_plan(&target),
+        "kn-SYNCED0000000000000000",
+        &key_opts(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(f.manifest().harnesses["cline"].held, *held);
+    assert!(!std::fs::read_to_string(f.paths.manifest_file())
+        .unwrap()
+        .contains(THEIRS));
+
+    // Remove puts it back exactly, and only then lets go of the copy.
+    f.remove("cline").unwrap();
+    assert_eq!(super::read(&target), original);
+    let left = std::fs::read_to_string(f.paths.child_keys_file()).unwrap_or_default();
+    assert!(!left.contains(THEIRS), "the held copy is deleted: {left}");
+}
+
+#[test]
+fn a_held_key_two_setups_share_is_released_with_the_last_of_them() {
+    let f = fx();
+    let (a, original_a) = user_key_file(&f);
+    let b = f.write(
+        "other.json",
+        &format!("{{\n  \"kenari\": {{\n    \"apiKey\": \"{THEIRS}\"\n  }}\n}}\n"),
+    );
+    f.install_with("one", &key_plan(&a), &key_opts()).unwrap();
+    f.install_with("two", &key_plan(&b), &key_opts()).unwrap();
+    f.remove("one").unwrap();
+    assert_eq!(super::read(&a), original_a);
+    let kept = std::fs::read_to_string(f.paths.child_keys_file()).unwrap();
+    assert!(kept.contains(THEIRS), "the other setup still needs it");
+    f.remove("two").unwrap();
+    let kept = std::fs::read_to_string(f.paths.child_keys_file()).unwrap_or_default();
+    assert!(!kept.contains(THEIRS));
+}
+
+#[test]
+fn a_remove_that_cannot_find_the_held_key_stops_and_writes_nothing() {
+    let f = fx();
+    let (target, _) = user_key_file(&f);
+    f.install_with("cline", &key_plan(&target), &key_opts())
+        .unwrap();
+    std::fs::remove_file(f.paths.child_keys_file()).unwrap();
+    let after_install = super::read(&target);
+    let err = f.remove("cline").unwrap_err().to_string();
+    assert!(err.contains("no longer has that key"), "{err}");
+    assert!(!err.contains("{{kenari:held"), "{err}");
+    assert_eq!(super::read(&target), after_install);
+    assert!(f.manifest().harnesses.contains_key("cline"));
+}
+
+#[test]
+fn a_failed_install_does_not_leave_a_held_key_behind() {
+    let f = fx();
+    let (target, original) = user_key_file(&f);
+    let mut p = key_plan(&target);
+    p.ops.push(super::sh("exit 1", &[], vec![], None));
+    assert!(f.install_with("cline", &p, &key_opts()).is_err());
+    assert_eq!(super::read(&target), original);
+    let store = std::fs::read_to_string(f.paths.child_keys_file()).unwrap_or_default();
+    assert!(!store.contains(THEIRS), "{store}");
+}

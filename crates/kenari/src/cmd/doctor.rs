@@ -120,6 +120,9 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
         if let Some(check) = key_copy_check(ctx, id) {
             checks.push(check);
         }
+        if let Some(check) = held_key_check(&keys, id, record) {
+            checks.push(check);
+        }
         if let Some(kind) = record.key_kind {
             checks.push(key_check(
                 ctx,
@@ -495,6 +498,60 @@ fn target_check(ctx: &Ctx, id: &str) -> Check {
     Check::ok(
         name,
         format!("unchanged since kenari wrote it{outside}{manual}"),
+    )
+}
+
+/// The keys the person already had where kenari wrote its own (M4-13): the person's, held
+/// in the credential store for `remove` to put back. No line when there are none.
+fn held_key_check(
+    keys: &Keys<'_>,
+    id: &str,
+    record: &kenari_exec::manifest::HarnessRecord,
+) -> Option<Check> {
+    if record.held.is_empty() {
+        return None;
+    }
+    let name = format!("held-key:{id}");
+    let list: Vec<String> = record
+        .held
+        .iter()
+        .map(|h| format!("{} ({})", h.path.display(), h.prefix))
+        .collect();
+    let missing: Vec<&kenari_exec::manifest::HeldKey> = record
+        .held
+        .iter()
+        .filter(|h| {
+            keys.secrets
+                .get(&kenari_exec::install::held_key_name(&h.id), None)
+                .ok()
+                .flatten()
+                .is_none()
+        })
+        .collect();
+    if missing.is_empty() {
+        return Some(Check::ok(
+            name,
+            format!(
+                "holds the key of yours that was in {}: it is yours, kept so `kenari remove {id}` puts it back",
+                list.join(", ")
+            ),
+        ));
+    }
+    Some(
+        Check::warn(
+            name,
+            format!(
+                "the key of yours that was in {} is not in the credential store any more, so `kenari remove {id}` cannot put it back",
+                missing
+                    .iter()
+                    .map(|h| format!("{} ({})", h.path.display(), h.prefix))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+        .advise(format!(
+            "restore the value by hand from the copy of the file in kenari's backups folder, then run: kenari remove {id} --force"
+        )),
     )
 }
 

@@ -50,7 +50,7 @@ pub(crate) fn value_has_placeholder(value: &Value) -> bool {
 
 /// `value` with every string, and every object's member name, passed through `f`: a
 /// key can be spelled as either (A12).
-fn map_strings(value: &Value, f: &dyn Fn(&str) -> String) -> Value {
+pub(super) fn map_strings(value: &Value, f: &dyn Fn(&str) -> String) -> Value {
     match value {
         Value::String(s) => Value::String(f(s)),
         Value::Array(items) => Value::Array(items.iter().map(|v| map_strings(v, f)).collect()),

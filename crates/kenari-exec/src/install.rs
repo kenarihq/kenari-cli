@@ -52,14 +52,17 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::manifest::{
-    HarnessRecord, LockedManifest, Manifest, OpRecord, SecretCopyRecord, SecretKind, UndoRecord,
+    HarnessRecord, HeldKey, LockedManifest, Manifest, OpRecord, SecretCopyRecord, SecretKind,
+    UndoRecord,
 };
 use crate::store::{self, file_err};
 
+mod held;
 mod prepare;
 mod run;
 mod secret;
 
+pub use held::{store_name as held_key_name, Held, HeldStore};
 use prepare::{
     prepare_step, prepare_steps, prepare_undo, secret_copies_for, secret_paths, validate_plan,
     Cleanup, FileStep, Prep, Step,
@@ -87,6 +90,8 @@ pub struct InstallOpts {
     pub key_kind: Option<KeyKind>,
     /// How the target holds it (`literal`, `paste`, `env:<VARIABLE>`), recorded the same way.
     pub placement: Option<String>,
+    /// Where a key the person already had in a slot kenari replaces is kept (M4-13).
+    pub held: HeldStore,
 }
 
 impl Default for InstallOpts {
@@ -99,6 +104,7 @@ impl Default for InstallOpts {
             lock_timeout: Duration::from_secs(10),
             key_kind: None,
             placement: None,
+            held: HeldStore::default(),
         }
     }
 }
@@ -918,6 +924,7 @@ pub(crate) fn patch_drifts(
         enforce_ownership: true,
         secret_paths: secret_paths(&[], manifest.harnesses.get(harness_id)),
         resuming: false,
+        held: &Held::none(),
     };
     let scan = prepare::scan_drifts(&prep, format, text, applied, volatile, path)?;
     Ok(scan.drifts.into_iter().map(|d| d.pointer).collect())
@@ -940,6 +947,7 @@ pub(crate) fn preview(
         enforce_ownership: false,
         secret_paths: secret_paths(&copies, None),
         resuming: false,
+        held: &Held::none(),
     };
     plan.ops
         .iter()
@@ -1054,6 +1062,7 @@ fn apply_plan(
     let declared: Vec<PathBuf> = plan.secret_copies.iter().map(|c| c.path.clone()).collect();
     let previous = manifest.harnesses.get(harness_id);
     let secrets = secret_paths(&declared, previous);
+    let held = Held::open(paths, opts.held);
     let prep = Prep {
         harness: harness_id,
         key,
@@ -1063,6 +1072,7 @@ fn apply_plan(
         enforce_ownership: true,
         secret_paths: secrets.clone(),
         resuming: false,
+        held: &held,
     };
     let steps = prepare_steps(&prep, plan)?;
     let records: Vec<OpRecord> = steps.iter().map(Step::record).collect();
@@ -1093,6 +1103,18 @@ fn apply_plan(
         return Ok(report);
     }
     let locked = locked.as_mut().expect("a real run holds the manifest lock");
+
+    // The keys the person already had in what this replaces go to the credential store
+    // first, so no record ever refers to one that is not there. A run that fails lets go of
+    // the ones it added (M4-13).
+    let mut guard = held::Guard::new(&held);
+    for step in &steps {
+        if let Step::File(f) = step {
+            for found in &f.held {
+                guard.hold(found)?;
+            }
+        }
+    }
 
     let mut tx = Tx::new(paths, opts, machine, key);
     if let Err(error) = tx.apply_steps(&steps, &mut report) {
@@ -1152,6 +1174,7 @@ fn apply_plan(
     }));
     let mut ops = records;
     ops.extend(retained);
+    let held_keys = held_refs(&ops, &held);
     locked.manifest_mut().harnesses.insert(
         harness_id.to_string(),
         HarnessRecord {
@@ -1169,12 +1192,18 @@ fn apply_plan(
             // The key now in the copies (M4-14); none when this plan writes none.
             key_fp: (!declared_records.is_empty() && !key.is_empty())
                 .then(|| secret::key_fingerprint(key)),
+            held: held_keys,
         },
     );
     if let Err(error) = locked.save(paths) {
         return Err(fail_and_roll_back(
             &mut tx, locked, &manifest, paths, error, true,
         ));
+    }
+    guard.keep();
+    // A key an earlier run held that no record refers to any more is let go.
+    if let Some(previous) = prep.previous() {
+        release_unreferenced(&held, &previous.held, locked.manifest());
     }
 
     // Browsers are not undoable, so links open last, once everything else is saved. An
@@ -1201,6 +1230,44 @@ fn apply_plan(
         }
     }
     Ok(report)
+}
+
+/// The keys the person already had that `ops` refer to (M4-13), with the file each was in.
+fn held_refs(ops: &[OpRecord], held: &Held) -> Vec<HeldKey> {
+    let mut out: Vec<HeldKey> = Vec::new();
+    for op in ops {
+        let OpRecord::Patch { path, applied, .. } = op else {
+            continue;
+        };
+        for id in held::ids_in(applied) {
+            if out.iter().any(|h| h.id == id && h.path == *path) {
+                continue;
+            }
+            let prefix = held
+                .get(&id)
+                .map(|key| kenari_core::childkeys::short_prefix(&key))
+                .unwrap_or_else(|| "kn-????\u{2026}".to_string());
+            out.push(HeldKey {
+                id,
+                path: path.clone(),
+                prefix,
+            });
+        }
+    }
+    out
+}
+
+/// Let go of the held keys in `were` that no record in `manifest` refers to.
+fn release_unreferenced(held: &Held, were: &[HeldKey], manifest: &Manifest) {
+    for key in were {
+        let used = manifest
+            .harnesses
+            .values()
+            .any(|record| record.held.iter().any(|h| h.id == key.id));
+        if !used {
+            let _ = held.release(&key.id);
+        }
+    }
 }
 
 /// The record of the harness a `remove` is working through.
@@ -1288,6 +1355,7 @@ fn remove_with(
         return Ok(report);
     };
     let secrets = secret_paths(&[], Some(record));
+    let held = Held::open(paths, opts.held);
     let prep = Prep {
         harness: harness_id,
         key: "",
@@ -1297,6 +1365,7 @@ fn remove_with(
         enforce_ownership: true,
         secret_paths: secrets,
         resuming: record.removing,
+        held: &held,
     };
     // Every drift check happens before the first change, so a stop leaves things as
     // they were. The undo command of the last op may have been started by a run that
@@ -1402,7 +1471,12 @@ fn remove_with(
     report
         .warnings
         .extend(failed.iter().map(|(path, e)| purge_failure(path, e)));
-    locked.manifest_mut().harnesses.remove(harness_id);
+    let was_held = locked
+        .manifest_mut()
+        .harnesses
+        .remove(harness_id)
+        .map(|record| record.held)
+        .unwrap_or_default();
     add_pending_purge(
         locked.manifest_mut(),
         failed.into_iter().map(|(path, _)| path),
@@ -1412,6 +1486,9 @@ fn remove_with(
             "{error}\neverything {harness_id} had changed is undone, but kenari could not save that. {finish}"
         )));
     }
+    // The keys the person had are back in their files; the copies kept for that go, unless
+    // another setup still refers to one.
+    release_unreferenced(&held, &was_held, locked.manifest());
     Ok(report)
 }
 

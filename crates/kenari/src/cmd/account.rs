@@ -232,7 +232,35 @@ pub fn logout(ctx: &Ctx, args: &LogoutArgs) -> Result<i32> {
              `kenari remove --all` puts those files back as they were; or delete the copies by hand"
         ));
     }
+    note_held_keys(ctx);
     Ok(0)
+}
+
+/// Keys the person already had where kenari wrote its own are kept by logout: `remove` needs
+/// them to put the files back (M4-13). Said, with where they are.
+fn note_held_keys(ctx: &Ctx) {
+    let Ok(manifest) = Manifest::read(&ctx.paths) else {
+        return;
+    };
+    for (id, record) in &manifest.harnesses {
+        if record.held.is_empty() {
+            continue;
+        }
+        let files: Vec<String> = record
+            .held
+            .iter()
+            .map(|h| format!("{} ({})", h.path.display(), h.prefix))
+            .collect();
+        ctx.out.warn(&format!(
+            "kenari keeps a key you already had in {} (it is yours, and `kenari remove {id}` puts it back there), in {} next to kenari's other private files. Logging out does not delete it",
+            files.join(", "),
+            if ctx.file_store_forced() {
+                ctx.paths.child_keys_file().display().to_string()
+            } else {
+                "the OS keychain, or the private child-keys file".to_string()
+            }
+        ));
+    }
 }
 
 /// What a logout does about the revokes it could not make (M4-11 b). A pending revoke needs

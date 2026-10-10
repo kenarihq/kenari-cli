@@ -474,7 +474,10 @@ fn the_users_own_providers_and_settings_are_kept_while_kenari_is_set_up() {
     targetkit::remove(&c, ID);
     let back = providers(&c);
     assert_eq!(back["lastUsedProvider"], "anthropic");
-    assert_eq!(back["providers"]["kenari"]["settings"]["apiKey"], "kn-mine");
+    assert_eq!(
+        back["providers"]["kenari"]["settings"]["apiKey"],
+        "kn-0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0"
+    );
     assert_eq!(back["providers"]["kenari"]["settings"]["model"], "glm-5-2");
 }
 
