@@ -692,6 +692,7 @@ mod tests {
             homepage: "https://example.com/fake",
             provider_docs: "https://example.com/fake/docs",
             alternative,
+            unsupported_reason: None,
         }));
         Fake {
             meta,

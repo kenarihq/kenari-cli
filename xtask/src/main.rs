@@ -1,9 +1,11 @@
 //! Repo automation: `cargo xtask docs` (the harness table in `docs/harnesses.md`, and with
 //! `--site` the integration pages of the docs site), `canary` (DESIGN.md §10), `drift`
 //! (upstream schema watch), `fixtures` (refresh the catalog fixtures from the live gateway).
-//! Only `docs` exists so far.
+//! `docs` and `canary` exist so far.
 
+mod canary;
 mod docs;
+mod release_doc;
 mod site;
 
 use std::path::PathBuf;
@@ -53,6 +55,7 @@ fn main() -> ExitCode {
             Ok(Docs::Site { path, check }) => docs::site(&path, check),
             Err(why) => usage(&why),
         },
+        Some("canary") => canary::run(args),
         Some(other) => usage(&format!("`{other}` is not implemented yet")),
         None => usage("no task given"),
     }
@@ -62,6 +65,9 @@ fn usage(why: &str) -> ExitCode {
     eprintln!("xtask: {why}");
     eprintln!("usage: cargo xtask docs [--check]");
     eprintln!("       cargo xtask docs --site <path to kenarihq/docs> [--check]");
+    eprintln!(
+        "       cargo xtask canary [--harness <id>]... [--prefix <dir>] [--json <file>] [--keep]"
+    );
     ExitCode::from(2)
 }
 
