@@ -282,7 +282,15 @@ fn settle_unfinished_revokes(ctx: &Ctx, stored: Option<&ApiKey>, forget_now: boo
     }
     let describe = |p: &childkeys::PendingRevoke| format!("{} ({})", p.harness, p.label);
     if forget_now {
-        let _ = drop_retiring(ctx);
+        let mut parents: Vec<&str> = Vec::new();
+        for pending in &manifest.pending_revoke {
+            if !parents.contains(&pending.parent.as_str()) {
+                parents.push(&pending.parent);
+            }
+        }
+        for fp in parents {
+            let _ = drop_retiring(ctx, fp);
+        }
         let labels: Vec<String> = manifest.pending_revoke.iter().map(describe).collect();
         for pending in &manifest.pending_revoke {
             let _ = kenari_exec::children::clear_pending(&ctx.paths, &pending.id);

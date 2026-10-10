@@ -784,6 +784,55 @@ fn an_offline_logout_keeps_the_login_key_only_to_finish_the_revokes_and_then_del
         .is_none_or(|v| v.as_array().is_none_or(Vec::is_empty)));
 }
 
+// M4-38: the kept login keys are one per parent. A second offline logout, of another login,
+// must not overwrite the key the first one's revokes still need.
+#[test]
+fn two_offline_logouts_of_different_logins_keep_a_key_each_and_both_sets_of_revokes_finish() {
+    let rig = rig_with_literal("existing");
+    rig.use_fixture("fake-env", "existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    // The gateway answers everything but a revoke.
+    rig.gw.fail_revokes_with(Some(503));
+    let out = rig.kenari(&["logout"]).assert().success();
+    contains(&stderr(&out), "only to finish");
+
+    // Another login, another target, another child; and the same failure again.
+    rig.login_with(OTHER_LOGIN);
+    rig.kenari(&["setup", "fake-env", "--yes"])
+        .assert()
+        .success();
+    let out = rig.kenari(&["logout"]).assert().success();
+    contains(&stderr(&out), "only to finish");
+    assert_eq!(rig.gw.children().len(), 2);
+    assert!(rig.gw.children().iter().all(|c| c.active));
+    let pending = rig.manifest()["pending_revoke"].clone();
+    assert_eq!(pending.as_array().map(Vec::len), Some(2), "{pending}");
+
+    // The gateway is well again: both revokes are made, with the key that made each child,
+    // and neither login key stays on the machine.
+    rig.gw.fail_revokes_with(None);
+    rig.kenari(&["status"]).assert().success();
+    let children = rig.gw.children();
+    assert!(
+        children.iter().all(|c| !c.active),
+        "a revoke was left undone: {children:?}"
+    );
+    for key in [LOGIN, OTHER_LOGIN] {
+        assert!(
+            rig.files_holding(key)
+                .iter()
+                .all(|p| !p.starts_with(rig.kenari_home())),
+            "{key} is still kept: {:?}",
+            rig.files_holding(key)
+        );
+    }
+    assert!(rig.manifest()["pending_revoke"]
+        .as_array()
+        .is_none_or(Vec::is_empty));
+}
+
 #[test]
 fn logout_forget_now_drops_the_login_key_at_once_and_lists_the_children_by_label() {
     let mut rig = rig_with_literal("existing");

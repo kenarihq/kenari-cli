@@ -673,8 +673,10 @@ fn pending_check(ctx: &Ctx, manifest: &Manifest, login: Option<&ApiKey>) -> Chec
     if let Some(key) = login {
         reachable.push(fingerprint(key));
     }
-    if let Some(key) = crate::cmd::persist::retiring_key(ctx) {
-        reachable.push(fingerprint(&key));
+    for pending in &manifest.pending_revoke {
+        if let Some(key) = crate::cmd::persist::retiring_key(ctx, &pending.parent) {
+            reachable.push(fingerprint(&key));
+        }
     }
     let describe = |p: &childkeys::PendingRevoke| {
         let state = if reachable.contains(&p.parent) {

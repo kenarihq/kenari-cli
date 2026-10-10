@@ -510,33 +510,44 @@ pub fn say_revoked(ctx: &Ctx, harness: &str, record: &ChildRecord, outcome: &Rev
     }
 }
 
-/// The credential-store name of the login key a logout keeps (M4-11 b): only to finish the
-/// revokes it could not make, used for nothing else, deleted when the last one is done.
-pub const RETIRING: &str = "retiring-login";
+/// The credential-store name of the login key a logout keeps (M4-11 b), one per parent
+/// (M4-38): `retiring-login-<fingerprint>`. Kept only to finish the revokes that login's
+/// children are waiting for, used for nothing else, deleted when its own last revoke is
+/// done.
+pub fn retiring_name(parent_fp: &str) -> String {
+    format!("retiring-login-{parent_fp}")
+}
 
-/// The login key kept apart by an offline logout, if there is one.
-pub fn retiring_key(ctx: &Ctx) -> Option<ApiKey> {
+/// The login key kept apart for the parent with fingerprint `parent_fp`, if there is one.
+pub fn retiring_key(ctx: &Ctx, parent_fp: &str) -> Option<ApiKey> {
     ctx.child_secrets()
-        .get(RETIRING, None)
+        .get(&retiring_name(parent_fp), None)
         .ok()
         .flatten()
         .map(|(key, _)| key)
+        .filter(|key| fingerprint(key) == parent_fp)
 }
 
-/// Keep `key` apart, to finish pending revokes with.
+/// Keep `key` apart, to finish the pending revokes of its children with. Another parent's
+/// key kept earlier is not touched.
 pub fn keep_retiring(ctx: &Ctx, key: &ApiKey) -> Result<()> {
-    ctx.child_secrets().set(RETIRING, key).map(|_| ())
+    ctx.child_secrets()
+        .set(&retiring_name(&fingerprint(key)), key)
+        .map(|_| ())
 }
 
-/// Delete the kept login key.
-pub fn drop_retiring(ctx: &Ctx) -> Result<()> {
-    ctx.child_secrets().delete(RETIRING).map(|_| ())
+/// Delete the key kept for the parent with fingerprint `parent_fp`.
+pub fn drop_retiring(ctx: &Ctx, parent_fp: &str) -> Result<()> {
+    ctx.child_secrets()
+        .delete(&retiring_name(parent_fp))
+        .map(|_| ())
 }
 
 /// Retry, quietly, what an earlier command could not finish: the secrets of children it
 /// could not delete (local), and the revokes it could not make (network). A command that
 /// cannot reach Kenari leaves the revokes where they are. Each is made with the key that made
-/// the child: the login this machine holds, the stored one, or the one a logout kept apart.
+/// the child: the login this machine holds, the stored one, or the one a logout kept apart
+/// for that parent.
 /// Run by the commands that may use the network and by none of the launch path (M4-30).
 pub fn retry_pending_revokes(ctx: &Ctx) {
     // A manifest from a newer kenari is read-only to this build, and so is everything that
@@ -553,7 +564,6 @@ pub fn retry_pending_revokes(ctx: &Ctx) {
         return;
     };
     if manifest.pending_revoke.is_empty() {
-        drop_retiring_if_done(ctx, &manifest);
         return;
     }
     let mut keys: Vec<ApiKey> = Vec::new();
@@ -569,7 +579,18 @@ pub fn retry_pending_revokes(ctx: &Ctx) {
         .ok()
         .flatten()
         .map(|(k, _)| k));
-    add(retiring_key(ctx));
+    let parents: Vec<String> = {
+        let mut fps: Vec<String> = Vec::new();
+        for pending in &manifest.pending_revoke {
+            if !fps.contains(&pending.parent) {
+                fps.push(pending.parent.clone());
+            }
+        }
+        fps
+    };
+    for fp in &parents {
+        add(retiring_key(ctx, fp));
+    }
     for pending in &manifest.pending_revoke {
         let Some(parent) = keys.iter().find(|k| fingerprint(k) == pending.parent) else {
             continue;
@@ -585,23 +606,22 @@ pub fn retry_pending_revokes(ctx: &Ctx) {
                 let _ = children::clear_pending(&ctx.paths, &pending.id);
             }
             // No connection: the rest would fail the same way, and each costs a timeout.
-            Err(ChildKeyError::Network(_)) => return,
+            Err(ChildKeyError::Network(_)) => break,
             Err(_) => {}
         }
     }
     if let Ok(after) = Manifest::read(&ctx.paths) {
-        drop_retiring_if_done(ctx, &after);
+        drop_retiring_if_done(ctx, &parents, &after);
     }
 }
 
-/// The login key a logout kept goes when no pending revoke is waiting for it.
-fn drop_retiring_if_done(ctx: &Ctx, manifest: &Manifest) {
-    let Some(kept) = retiring_key(ctx) else {
-        return;
-    };
-    let fp = fingerprint(&kept);
-    if !manifest.pending_revoke.iter().any(|p| p.parent == fp) {
-        let _ = drop_retiring(ctx);
+/// The login key a logout kept for a parent goes when no pending revoke is waiting for that
+/// parent any more; the keys kept for other parents stay (M4-38).
+fn drop_retiring_if_done(ctx: &Ctx, parents: &[String], manifest: &Manifest) {
+    for fp in parents {
+        if !manifest.pending_revoke.iter().any(|p| &p.parent == fp) {
+            let _ = drop_retiring(ctx, fp);
+        }
     }
 }
 
