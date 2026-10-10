@@ -46,3 +46,20 @@ echo "## remove junie"; k remove junie 2>&1 | tail -3
 echo "## after: byte for byte"; tree "$SM_HOME" >"$SMOKE/run/junie.after"; diff "$SMOKE/run/junie.before" "$SMOKE/run/junie.after" && echo IDENTICAL
 echo "## any kn- key left in HOME outside kenari's own directory"
 grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home --exclude-dir=logs --exclude-dir=sessions 2>/dev/null | head; echo "(end of list)"
+
+echo; echo "## the variable placement: decline the plain-text copy on a terminal"
+script -qec "env -i PATH='$SM_PATH' HOME='$SM_HOME' TMPDIR='$SMOKE/tmp' JUNIE_HOME='$SM_HOME/.junie' JUNIE_DATA='$JUNIE_DATA' KENARI_HOME='$SM_HOME/.kenari-home' KENARI_CREDENTIAL_STORE=file KENARI_ALLOW_HTTP=1 KENARI_BASE_URL=http://127.0.0.1:$SM_PORT HOSTNAME=smokehost NO_COLOR=1 '$KBIN' setup junie --persist" /dev/null <<<$'n\ny\ny\n' 2>&1 |
+  grep -E "reads its key|setup finished" | cut -c1-200
+grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home --exclude-dir=logs --exclude-dir=sessions; echo "(no file holds a key)"
+grep -o '"apiKey": "[^"]*"' "$SM_HOME/.junie/models/kenari-claude-fable-5.json"
+KEYV=$(k env --harness junie | sed -n "s/^export KENARI_JUNIE_KEY='\(.*\)'\$/\1/p")
+echo "## kenari env --harness junie prints the export of the child key: ${KEYV:0:6}... (${#KEYV} characters)"
+echo "## junie with the variable set"
+(cd "$SM_HOME/proj" && env -i PATH="$SM_PATH" HOME="$SM_HOME" JUNIE_HOME="$SM_HOME/.junie" JUNIE_DATA="$JUNIE_DATA" KENARI_JUNIE_KEY="$KEYV" \
+  timeout 120 junie --skip-update-check --model custom:kenari-claude-fable-5 "say hi" >/dev/null 2>&1)
+last_requests gw 1
+echo "## junie without it: only that profile fails to load"
+(cd "$SM_HOME/proj" && env -i PATH="$SM_PATH" HOME="$SM_HOME" JUNIE_HOME="$SM_HOME/.junie" JUNIE_DATA="$JUNIE_DATA" \
+  timeout 120 junie --skip-update-check --model custom:kenari-claude-fable-5 "say hi" 2>&1 | grep -o "Failed to load custom model profile.*" | cut -c1-230)
+echo "## remove"; k remove junie 2>&1 | tail -2
+tree "$SM_HOME" >"$SMOKE/run/junie.after2"; diff "$SMOKE/run/junie.before" "$SMOKE/run/junie.after2" && echo IDENTICAL

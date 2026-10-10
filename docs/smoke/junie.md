@@ -49,7 +49,7 @@ will be configured in place: Junie CLI 26.10.5
 
 Junie CLI
 choose a Kenari model in Junie with: junie --model custom:kenari-agnes-2-0-flash-free (or /model, Custom tab)
-ok: made a key for Junie CLI: kn-7e2a… (kenari-cli · junie · smokehost)
+ok: made a key for Junie CLI: kn-913e… (kenari-cli · junie · smokehost)
 the key is stored in plain text at $SMOKE/h-junie/.junie/models/kenari-agnes-2-0-flash-free.json, $SMOKE/h-junie/.junie/models/kenar
 ok: setup finished
 ## a plain junie, one model per wire
@@ -61,12 +61,12 @@ key_00000001 kenari-cli · junie · smokehost active
 ## doctor junie
 ok    login           logged in with kn-1091…0911 ($SMOKE/h-junie/.kenari-home/config/credentials (mode 0600)), and the gateway accepts it
 ok    keychain        not used: KENARI_CREDENTIAL_STORE=file keeps keys in $SMOKE/h-junie/.kenari-home/config/credentials
-ok    gateway         GET http://127.0.0.1:33422/v1/models: HTTP 200 in 4 ms
+ok    gateway         GET http://127.0.0.1:33422/v1/models: HTTP 200 in 6 ms
 ok    catalog         the cached model list is fresh (101 models, 11s old)
 ok    router          the local router starts and answers its self-test
 ok    config          the configuration reads cleanly
 ok    target:junie    unchanged since kenari wrote it
-ok    key:junie       its key kn-7e2a… (kenari-cli · junie · smokehost) is active on the server (last used 2026-10-10)
+ok    key:junie       its key kn-913e… (kenari-cli · junie · smokehost) is active on the server (last used 2026-10-10)
 ok    pending-revoke  no key is waiting to be revoked
 ok    version:junie   Junie CLI 26.10.5 is inside the tested range (>=26.10.0, <26.11.0)
 
@@ -85,15 +85,31 @@ ollama-qwen3.json
 team-proxy.json
 ## remove junie
   removed $SMOKE/h-junie/.junie/models/kenari-claude-fable-5.json
-ok: revoked the key of junie: kn-7e2a… (kenari-cli · junie · smokehost)
+ok: revoked the key of junie: kn-913e… (kenari-cli · junie · smokehost)
 ok: removed Junie CLI
 ## after: byte for byte
 IDENTICAL
 ## any kn- key left in HOME outside kenari's own directory
 (end of list)
+
+## the variable placement: decline the plain-text copy on a terminal
+    Junie CLI reads its key from the variable KENARI_JUNIE_KEY. `kenari env --harness junie` prints the export of a key made for it alone.
+ok: Junie CLI reads its key from KENARI_JUNIE_KEY. To export it: eval "$(kenari env --harness junie)"
+ok: setup finished
+(no file holds a key)
+"apiKey": "${KENARI_JUNIE_KEY}"
+## kenari env --harness junie prints the export of the child key: kn-409... (51 characters)
+## junie with the variable set
+POST /v1/messages 200 key_id=key_00000002 ['kn-****'] claude-fable-5
+## junie without it: only that profile fails to load
+Failed to load custom model profile 'custom:kenari-claude-fable-5': Environment variable 'KENARI_JUNIE_KEY' referenced in the model profile is not set. Set it before starting Junie, or replace the ${KENARI_JUNIE_KEY} reference wit
+## remove
+ok: revoked the key of junie: kn-4092… (kenari-cli · junie · smokehost)
+ok: removed Junie CLI
+IDENTICAL
 ```
 
-Read: `setup --persist junie --yes` made one child key (`kenari-cli · junie · smokehost`), wrote 72 profiles (the live catalog's agentic preset) mode 0600, and a plain `junie --model custom:kenari-<model>` reached the gateway on all three wires with `key_id=key_00000001`, the child. `doctor` was 10 ok. After the catalog shrank to the `rich` fixture, `sync` removed the profiles of the models that were gone and minted a new child (the restarted fake gateway had forgotten the first, as a revoked key would be). `remove` took the profiles away, revoked the child, and HOME is byte for byte what it was (`IDENTICAL`), with no `kn-` key left outside kenari's own directory. What Junie writes by itself while it runs (`sessions/`, `logs/`, `history.jsonl`, `settings.json`, `misc/`, `versions/`) is left out of the comparison, as it is not kenari's to restore.
+Read: `setup --persist junie --yes` made one child key (`kenari-cli · junie · smokehost`), wrote 72 profiles (the live catalog's agentic preset) mode 0600, and a plain `junie --model custom:kenari-<model>` reached the gateway on all three wires with `key_id=key_00000001`, the child. `doctor` was 10 ok. After the catalog shrank to the `rich` fixture, `sync` removed the profiles of the models that were gone and minted a new child (the restarted fake gateway had forgotten the first, as a revoked key would be). `remove` took the profiles away, revoked the child, and HOME is byte for byte what it was (`IDENTICAL`), with no `kn-` key left outside kenari's own directory. The second half is the variable placement: declining the plain-text copy on a terminal falls to `Env`, the 72 profiles say `${KENARI_JUNIE_KEY}` and no file holds a key, `kenari env --harness junie` prints the export of the child (a second child, `key_00000002`), a plain `junie` with the variable reaches the gateway with it, and without it only that profile fails to load. What Junie writes by itself while it runs (`sessions/`, `logs/`, `history.jsonl`, `settings.json`, `misc/`, `versions/`) is left out of the comparison, as it is not kenari's to restore.
 
 ## Findings that are not in the module
 

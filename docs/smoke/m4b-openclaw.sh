@@ -51,3 +51,22 @@ echo "## remove openclaw"; k remove openclaw 2>&1 | tail -3
 echo "## after: byte for byte"; tree "$SM_HOME" >"$SMOKE/run/openclaw.after"; diff "$SMOKE/run/openclaw.before" "$SMOKE/run/openclaw.after" && echo IDENTICAL
 echo "## any kn- key left in HOME outside kenari's own directory"
 grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home 2>/dev/null | head; echo "(end of list)"
+
+echo; echo "## the variable placement: decline the plain-text copy on a terminal"
+script -qec "env -i PATH='$SM_PATH' HOME='$SM_HOME' TMPDIR='$SMOKE/tmp' KENARI_HOME='$SM_HOME/.kenari-home' KENARI_CREDENTIAL_STORE=file KENARI_ALLOW_HTTP=1 KENARI_BASE_URL=http://127.0.0.1:$SM_PORT HOSTNAME=smokehost NO_COLOR=1 '$KBIN' setup openclaw --persist" /dev/null <<<$'n\ny\ny\n' 2>&1 |
+  grep -E "reads its key|setup finished" | cut -c1-200
+grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home --exclude-dir=agents --exclude-dir=state; echo "(no file holds a key)"
+grep -o '"apiKey": "[^"]*"' "$SM_HOME/.openclaw/kenari-provider.json"
+KEYV=$(k env --harness openclaw | sed -n "s/^export KENARI_OPENCLAW_KEY='\(.*\)'\$/\1/p")
+echo "## openclaw with the variable in its environment"
+(cd "$SM_HOME" && env -i PATH="$SM_PATH" HOME="$SM_HOME" TMPDIR="$SMOKE/tmp" KENARI_OPENCLAW_KEY="$KEYV" \
+  timeout 180 openclaw agent --local --agent main -m "say hi" --model "kenari/claude-fable-5" 2>&1 | grep -E "hello from|rror" | head -2)
+last_requests gw 1
+echo "## ... and with the variable in ~/.openclaw/.env instead (what a gateway service reads)"
+printf 'KENARI_OPENCLAW_KEY=%s\n' "$KEYV" >>"$SM_HOME/.openclaw/.env"
+(cd "$SM_HOME" && env -i PATH="$SM_PATH" HOME="$SM_HOME" TMPDIR="$SMOKE/tmp" \
+  timeout 180 openclaw agent --local --agent main -m "say hi" --model "kenari/claude-fable-5" 2>&1 | grep -E "hello from|rror" | head -2)
+last_requests gw 1
+cp "$ROOT/crates/kenari-harnesses/fixtures/canary/openclaw/${SCENARIO:-existing}/home/.openclaw/.env" "$SM_HOME/.openclaw/.env" 2>/dev/null || rm -f "$SM_HOME/.openclaw/.env"
+echo "## remove"; k remove openclaw 2>&1 | tail -2
+tree "$SM_HOME" >"$SMOKE/run/openclaw.after2"; diff "$SMOKE/run/openclaw.before" "$SMOKE/run/openclaw.after2" && echo IDENTICAL

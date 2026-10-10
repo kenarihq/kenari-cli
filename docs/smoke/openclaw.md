@@ -42,8 +42,8 @@ OpenClaw follows `$HOME` (and `OPENCLAW_HOME`), so nothing is written outside th
 644 60e94a5fd080b90c ./.openclaw/openclaw.json
 stored in $SMOKE/h-openclaw/.kenari-home/config/credentials (mode 0600)
 ## harnesses
-ID        NAME           TIER  LIFECYCLE    STATUS
-openclaw  OpenClaw       2     active       installed 2026.9.9
+ID              NAME                       TIER  LIFECYCLE    STATUS
+openclaw        OpenClaw                   2     active       installed 2026.9.9
 ## setup --persist openclaw --yes
 will be configured in place: OpenClaw 2026.9.9
   OpenClaw 2026.9.9
@@ -51,12 +51,12 @@ will be configured in place: OpenClaw 2026.9.9
 OpenClaw
   edited $SMOKE/h-openclaw/.openclaw/openclaw.json
 choose a Kenari model in OpenClaw with: openclaw models set kenari/agnes-2-0-flash:free (or openclaw agent --model kenari/<id>). A gateway that is already running reads o
-ok: made a key for OpenClaw: kn-2d59… (kenari-cli · openclaw · smokehost)
+ok: made a key for OpenClaw: kn-8f4a… (kenari-cli · openclaw · smokehost)
 the key is stored in plain text at $SMOKE/h-openclaw/.openclaw/kenari-provider.json
 ok: setup finished
 total 24
--rw------- 1 root root 13987 Oct 10 12:53 kenari-provider.json
--rw-r--r-- 1 root root   764 Oct 10 12:53 openclaw.json
+-rw------- 1 root root 13987 Oct 10 13:09 kenari-provider.json
+-rw-r--r-- 1 root root   764 Oct 10 13:09 openclaw.json
 drwxr-xr-x 2 root root  4096 Oct 10 12:45 workspace
 ## the user's file now (the include lines only)
 21-      "kenari": {
@@ -78,7 +78,7 @@ key_00000001 kenari-cli · openclaw · smokehost active
 ok    login             logged in with kn-1091…0911 ($SMOKE/h-openclaw/.kenari-home/config/credentials (mode 0600)), and the gateway accepts it
 ok    keychain          not used: KENARI_CREDENTIAL_STORE=file keeps keys in $SMOKE/h-openclaw/.kenari-home/config/credentials
 ok    target:openclaw   unchanged since kenari wrote it
-ok    key:openclaw      its key kn-2d59… (kenari-cli · openclaw · smokehost) is active on the server (last used 2026-10-10)
+ok    key:openclaw      its key kn-8f4a… (kenari-cli · openclaw · smokehost) is active on the server (last used 2026-10-10)
 ok    version:openclaw  OpenClaw 2026.9.9 is inside the tested range (>=2026.9.0, <2026.10.0)
 10 ok, 0 to look at, 0 failed
 ## the key is in the provider files only
@@ -92,15 +92,32 @@ kenari-provider.json
 1
 ## remove openclaw
   removed $SMOKE/h-openclaw/.openclaw/kenari-provider.json
-ok: revoked the key of openclaw: kn-2d59… (kenari-cli · openclaw · smokehost)
+ok: revoked the key of openclaw: kn-8f4a… (kenari-cli · openclaw · smokehost)
 ok: removed OpenClaw
 ## after: byte for byte
 IDENTICAL
 ## any kn- key left in HOME outside kenari's own directory
 (end of list)
+
+## the variable placement: decline the plain-text copy on a terminal
+    OpenClaw reads its key from the variable KENARI_OPENCLAW_KEY. `kenari env --harness openclaw` prints the export of a key made for it alone.
+ok: OpenClaw reads its key from KENARI_OPENCLAW_KEY. To export it: eval "$(kenari env --harness openclaw)"
+ok: setup finished
+(no file holds a key)
+"apiKey": "${KENARI_OPENCLAW_KEY}"
+## openclaw with the variable in its environment
+hello from fakegw
+POST /v1/messages 200 key_id=key_00000002 ['kn-****'] claude-fable-5
+## ... and with the variable in ~/.openclaw/.env instead (what a gateway service reads)
+hello from fakegw
+POST /v1/messages 200 key_id=key_00000002 ['kn-****'] claude-fable-5
+## remove
+ok: revoked the key of openclaw: kn-ea6c… (kenari-cli · openclaw · smokehost)
+ok: removed OpenClaw
+IDENTICAL
 ```
 
-Read: `setup --persist openclaw --yes` made one child (`kenari-cli · openclaw · smokehost`), wrote `kenari-provider.json` (mode 0600, the only file with the key) and changed the user's file by one `$include`; a plain `openclaw agent --local --model kenari/<id>` reached the gateway with `key_id=key_00000001` on Chat (`glm-5-2`) and on Messages (`claude-sonnet-5` went to `/v1/messages` through the model's own `api`); `doctor` was 10 ok; `sync` after the catalog shrank rewrote the provider file only (`openclaw.json` already up to date); `remove` took the file away, revoked the child, and the tree is `IDENTICAL`.
+Read: `setup --persist openclaw --yes` made one child (`kenari-cli · openclaw · smokehost`), wrote `kenari-provider.json` (mode 0600, the only file with the key) and changed the user's file by one `$include`; a plain `openclaw agent --local --model kenari/<id>` reached the gateway with `key_id=key_00000001` on Chat (`glm-5-2`) and on Messages (`claude-sonnet-5` went to `/v1/messages` through the model's own `api`); `doctor` was 10 ok; `sync` after the catalog shrank rewrote the provider file only (`openclaw.json` already up to date); `remove` took the file away, revoked the child, and the tree is `IDENTICAL`. The second half is the variable placement: declining the plain-text copy on a terminal falls to `Env`, the provider file says `${KENARI_OPENCLAW_KEY}` and no file holds a key, and the child that `kenari env --harness openclaw` prints (`key_00000002`) works from the process environment and from `~/.openclaw/.env` (the line is put there by hand, as the plan says, and removed again before the comparison).
 
 ## The other canaries through the same script
 
