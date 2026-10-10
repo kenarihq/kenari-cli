@@ -13,7 +13,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::{pointer, Applied, Change, Drift, EditError, Element};
+use crate::{pointer, within, Applied, Change, Drift, EditError, Element};
 use kenari_plan::Edit;
 
 /// Text-level primitives. Each is addressed by unescaped pointer segments, and each
@@ -69,7 +69,48 @@ pub(crate) trait Backend {
     fn restore_empty_container(&mut self, _segs: &[String], _raw: &str) -> Result<(), EditError> {
         Ok(())
     }
+    /// Whether a subtree kenari created, and that still holds exactly what kenari wrote, is
+    /// removed by one [`Backend::remove`] of its root in `revert` (M4-6), rather than leaf by
+    /// leaf and then the empty containers. The same final text for a format that takes a
+    /// whole member out cleanly (JSON); not for one whose tables carry their own layout.
+    fn removes_whole_subtrees(&self) -> bool {
+        false
+    }
+    /// Whether a merge is planned against one reading of the document and written by one
+    /// [`Backend::apply_batch`] (M4-6), instead of leaf by leaf. A format whose containers
+    /// are made and filled in order keeps the leaf-by-leaf path (TOML's tables).
+    fn batches_merges(&self) -> bool {
+        false
+    }
+    /// [`Backend::raw`] for several places, from one reading of the text.
+    fn raws(&self, paths: &[Vec<String>]) -> Result<Vec<Option<String>>, EditError> {
+        paths.iter().map(|p| self.raw(p)).collect()
+    }
+    /// Make all of `batch` in one pass over the text. The default makes them one at a time.
+    fn apply_batch(&mut self, batch: Batch) -> Result<(), EditError> {
+        for (segs, value) in &batch.replaces {
+            self.replace(segs, value, None)?;
+        }
+        for (parent, members) in &batch.inserts {
+            for (key, value) in members {
+                self.insert_child(parent, key, value, None)?;
+            }
+        }
+        Ok(())
+    }
 }
+
+/// What a merge changes in the text, worked out against one reading of the document.
+#[derive(Default)]
+pub(crate) struct Batch {
+    /// Existing values to replace.
+    pub replaces: Vec<(Vec<String>, Value)>,
+    /// Members to add to existing objects, at the end, in this order.
+    pub inserts: Vec<(Vec<String>, Vec<Member>)>,
+}
+
+/// An object member to add: its key and value.
+pub(crate) type Member = (String, Value);
 
 fn empty_object() -> Value {
     Value::Object(Map::new())
@@ -334,7 +375,120 @@ impl<B: Backend> Engine<'_, B> {
             }
             _ => self.ensure_container(&segs)?,
         }
+        if self.b.batches_merges() {
+            return self.merge_batched(&segs, obj);
+        }
         self.merge_object(&segs, obj)
+    }
+
+    /// The same changes and records as [`Engine::merge_object`], worked out against one
+    /// reading of the document and written in one pass (M4-6). The record is made in key
+    /// order exactly as the leaf-by-leaf walk makes it; what differs is that a key that is
+    /// missing is added whole, with everything under it, instead of as an empty object that
+    /// is then filled one leaf at a time.
+    fn merge_batched(
+        &mut self,
+        segs: &[String],
+        obj: &Map<String, Value>,
+    ) -> Result<(), EditError> {
+        let doc = self.snap()?;
+        let Some(Value::Object(here)) = doc.as_ref().and_then(|d| lookup(d, segs)) else {
+            // `merge` found an object here a moment ago.
+            return self.merge_object(segs, obj);
+        };
+        let mut batch = Batch::default();
+        let mut raws: Vec<(usize, Vec<String>)> = Vec::new();
+        self.plan_object(segs, here, obj, &mut batch, &mut raws)?;
+        let paths: Vec<Vec<String>> = raws.iter().map(|(_, p)| p.clone()).collect();
+        for ((at, _), raw) in raws.iter().zip(self.b.raws(&paths)?) {
+            self.changes[*at].previous_raw = raw;
+        }
+        self.b.apply_batch(batch)
+    }
+
+    fn plan_object(
+        &mut self,
+        segs: &[String],
+        here: &Map<String, Value>,
+        obj: &Map<String, Value>,
+        batch: &mut Batch,
+        raws: &mut Vec<(usize, Vec<String>)>,
+    ) -> Result<(), EditError> {
+        self.b.check_inside(segs)?;
+        let mut added: Vec<(String, Value)> = Vec::new();
+        for (k, v) in obj {
+            let mut child = segs.to_vec();
+            child.push(k.clone());
+            match (here.get(k), v) {
+                (None, _) => {
+                    // The first thing put into a container that held nothing is the one that
+                    // remembers how its emptiness was spelled.
+                    let parent_raw = if added.is_empty() && here.is_empty() {
+                        self.empty_parent_raw(segs)?
+                    } else {
+                        None
+                    };
+                    self.record_new(child, v, parent_raw);
+                    added.push((k.clone(), v.clone()));
+                }
+                (Some(Value::Object(inside)), Value::Object(sub)) => {
+                    self.plan_object(&child, inside, sub, batch, raws)?;
+                }
+                (Some(current), _) => {
+                    // Something else is there, an object where a scalar goes included: replace it.
+                    if self.b.is_table(&child) {
+                        return Err(pointer::bad(
+                            &pointer::from_segments(&child),
+                            "is a TOML table, and a replaced table cannot be restored exactly \
+                             (comments, dates and layout inside it would be lost). merge into it \
+                             to set the keys you need, or pick another key",
+                        ));
+                    }
+                    if current != v {
+                        batch.replaces.push((child.clone(), v.clone()));
+                    }
+                    raws.push((self.changes.len(), child.clone()));
+                    self.changes.push(Change {
+                        pointer: pointer::from_segments(&child),
+                        previous: Some(current.clone()),
+                        previous_raw: None,
+                        written: v.clone(),
+                        created_parent: false,
+                        element: None,
+                        parent_raw: None,
+                    });
+                }
+            }
+        }
+        if !added.is_empty() {
+            batch.inserts.push((segs.to_vec(), added));
+        }
+        Ok(())
+    }
+
+    /// The records the leaf-by-leaf walk makes for a key that is not there: an object is a
+    /// parent kenari made (written as empty, its keys recorded under it), anything else is a
+    /// value kenari created. `parent_raw` goes on the first, which is the one put into the
+    /// existing container.
+    fn record_new(&mut self, pointer: Vec<String>, value: &Value, parent_raw: Option<String>) {
+        let at = pointer::from_segments(&pointer);
+        match value {
+            Value::Object(map) => {
+                self.changes.push(Change {
+                    parent_raw,
+                    ..created_parent(at, empty_object())
+                });
+                for (k, v) in map {
+                    let mut child = pointer.clone();
+                    child.push(k.clone());
+                    self.record_new(child, v, None);
+                }
+            }
+            other => self.changes.push(Change {
+                parent_raw,
+                ..created(at, other.clone())
+            }),
+        }
     }
 
     fn merge_object(&mut self, segs: &[String], obj: &Map<String, Value>) -> Result<(), EditError> {
@@ -476,14 +630,86 @@ fn missing_root(pointer_str: &str) -> EditError {
 
 pub(crate) fn revert<B: Backend>(b: &mut B, applied: &Applied) -> Result<(), EditError> {
     b.restoring(true);
-    for ch in applied.changes.iter().rev() {
+    let wholes = if b.removes_whole_subtrees() {
+        whole_subtrees(b, applied)?
+    } else {
+        Vec::new()
+    };
+    let mut inside = vec![false; applied.changes.len()];
+    for (root, end) in &wholes {
+        inside[root + 1..*end].fill(true);
+    }
+    for (i, ch) in applied.changes.iter().enumerate().rev() {
+        if inside[i] {
+            continue;
+        }
         let segs = pointer::parse(&ch.pointer)?;
         match &ch.element {
+            None if wholes.iter().any(|(root, _)| *root == i) => {
+                b.remove(&segs)?;
+                if let Some((_, parent)) = segs.split_last() {
+                    if let Some(raw) = original_spelling(applied, parent) {
+                        b.restore_empty_container(parent, raw)?;
+                    }
+                }
+            }
             None => revert_key(b, &segs, ch, applied)?,
             Some(el) => revert_element(b, &segs, el, ch, applied)?,
         }
     }
     Ok(())
+}
+
+/// The containers kenari created that still hold exactly what the changes under them wrote:
+/// `(index of the container's change, end of the run of changes under it)`. Reverting those
+/// changes one by one would take every leaf out and then the empty containers, which is
+/// removing the container; one `remove` does it with one reading of the document (M4-6). A
+/// container the person has added to or changed anything in is left to the leaf-by-leaf
+/// path, which keeps what is theirs.
+fn whole_subtrees<B: Backend>(b: &B, applied: &Applied) -> Result<Vec<(usize, usize)>, EditError> {
+    let changes = &applied.changes;
+    let candidates = changes.iter().enumerate().any(|(i, c)| {
+        c.created_parent
+            && c.element.is_none()
+            && !c.pointer.is_empty()
+            && changes
+                .get(i + 1)
+                .is_some_and(|n| within(&n.pointer, &c.pointer))
+    });
+    if !candidates {
+        return Ok(Vec::new());
+    }
+    let Some(doc) = b.snapshot()? else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < changes.len() {
+        let ch = &changes[i];
+        let end = changes[i + 1..]
+            .iter()
+            .position(|n| !within(&n.pointer, &ch.pointer) || n.pointer == ch.pointer)
+            .map_or(changes.len(), |p| i + 1 + p);
+        if ch.created_parent && ch.element.is_none() && !ch.pointer.is_empty() && end > i + 1 {
+            let segs = pointer::parse(&ch.pointer)?;
+            let mut expected = empty_object();
+            for under in &changes[i + 1..end] {
+                let rel = pointer::parse(&under.pointer)?;
+                if under.element.is_some() || rel.len() <= segs.len() {
+                    expected = Value::Null;
+                    break;
+                }
+                fold(&mut expected, &rel[segs.len()..], under);
+            }
+            if lookup(&doc, &segs) == Some(&expected) {
+                out.push((i, end));
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    Ok(out)
 }
 
 fn is_empty_container(v: &Value) -> bool {
@@ -595,29 +821,90 @@ struct Owner {
     expected: Value,
 }
 
-pub(crate) fn drifted(
-    doc: &Value,
-    applied: &Applied,
-    volatile: &[String],
-) -> Result<Vec<Drift>, EditError> {
-    let volatile: Vec<Vec<String>> = volatile
-        .iter()
-        .map(|p| pointer::parse(p))
-        .collect::<Result<_, _>>()?;
-    // Replay the changes in order: a later edit to a key replaces the earlier claim on
-    // it, and an edit inside a value kenari wrote is part of that value. Created parents
-    // make no claim.
-    let mut owners: Vec<Owner> = Vec::new();
+/// The claims kenari holds while the record is replayed, in the order they were made, with
+/// the two questions the replay asks of them answered without reading all of them: which lie
+/// at or under a pointer, and which one encloses it. (A merge of 500 models records ten
+/// thousand changes, and a scan per change made drift checking quadratic, M4-6.)
+#[derive(Default)]
+struct Owners {
+    /// In order; a superseded claim is left as `None` so the others keep their place.
+    list: Vec<Option<Owner>>,
+    /// The live claim on a pointer that is not an array element.
+    plain: std::collections::HashMap<Vec<String>, usize>,
+    /// Every live claim, by the pointer it sits at (more than one for upserted elements).
+    by_segs: std::collections::BTreeMap<Vec<String>, Vec<usize>>,
+}
+
+impl Owners {
+    fn push(&mut self, owner: Owner) {
+        let at = self.list.len();
+        self.by_segs.entry(owner.segs.clone()).or_default().push(at);
+        if owner.element.is_none() {
+            self.plain.insert(owner.segs.clone(), at);
+        }
+        self.list.push(Some(owner));
+    }
+
+    /// A change at `segs` (an upserted element when `el` is set) replaces an earlier claim
+    /// on the same place or anything inside it.
+    fn supersede(&mut self, segs: &[String], el: Option<&Element>) {
+        match el {
+            None => {
+                let gone: Vec<Vec<String>> = self
+                    .by_segs
+                    .range(segs.to_vec()..)
+                    .map(|(k, _)| k)
+                    .take_while(|k| k.starts_with(segs))
+                    .cloned()
+                    .collect();
+                for key in gone {
+                    for at in self.by_segs.remove(&key).unwrap_or_default() {
+                        self.list[at] = None;
+                    }
+                    self.plain.remove(&key);
+                }
+            }
+            Some(el) => {
+                let Some(held) = self.by_segs.get_mut(segs) else {
+                    return;
+                };
+                let list = &mut self.list;
+                held.retain(|at| {
+                    let same = list[*at]
+                        .as_ref()
+                        .is_some_and(|o| o.element.as_ref() == Some(el));
+                    if same {
+                        list[*at] = None;
+                    }
+                    !same
+                });
+                if held.is_empty() {
+                    self.by_segs.remove(segs);
+                }
+            }
+        }
+    }
+
+    /// The latest live claim on a value that holds `segs`: one on a pointer above it, or,
+    /// for an array element, on the array itself.
+    fn enclosing(&self, segs: &[String], element: bool) -> Option<usize> {
+        let above = (0..segs.len()).filter_map(|n| self.plain.get(&segs[..n]).copied());
+        let itself = element.then(|| self.plain.get(segs).copied()).flatten();
+        above.chain(itself).max()
+    }
+}
+
+/// Replay the changes in order: a later edit to a key replaces the earlier claim on it, and
+/// an edit inside a value kenari wrote is part of that value. Created parents make no claim.
+fn replay(applied: &Applied) -> Result<Vec<Owner>, EditError> {
+    let mut owners = Owners::default();
     for ch in &applied.changes {
         let segs = pointer::parse(&ch.pointer)?;
-        owners.retain(|o| !superseded_by(o, &segs, ch.element.as_ref()));
-        let encloses = |o: &Owner| {
-            let inside = o.segs.len() < segs.len() && segs.starts_with(&o.segs);
-            let array_itself = ch.element.is_some() && o.segs == segs;
-            o.element.is_none() && (inside || array_itself)
-        };
-        if let Some(o) = owners.iter_mut().rev().find(|o| encloses(o)) {
-            fold(&mut o.expected, &segs[o.segs.len()..], ch);
+        owners.supersede(&segs, ch.element.as_ref());
+        if let Some(i) = owners.enclosing(&segs, ch.element.is_some()) {
+            if let Some(o) = owners.list[i].as_mut() {
+                fold(&mut o.expected, &segs[o.segs.len()..], ch);
+            }
             continue;
         }
         if ch.created_parent {
@@ -629,6 +916,19 @@ pub(crate) fn drifted(
             expected: ch.written.clone(),
         });
     }
+    Ok(owners.list.into_iter().flatten().collect())
+}
+
+pub(crate) fn drifted(
+    doc: &Value,
+    applied: &Applied,
+    volatile: &[String],
+) -> Result<Vec<Drift>, EditError> {
+    let volatile: Vec<Vec<String>> = volatile
+        .iter()
+        .map(|p| pointer::parse(p))
+        .collect::<Result<_, _>>()?;
+    let owners = replay(applied)?;
 
     let mut out = Vec::new();
     for mut o in owners {
@@ -695,15 +995,6 @@ fn remove_at(v: &mut Value, rel: &[String]) {
     }
 }
 
-/// A change at `segs` (an upserted element when `el` is set) replaces an earlier claim
-/// on the same place or anything inside it.
-fn superseded_by(o: &Owner, segs: &[String], el: Option<&Element>) -> bool {
-    match el {
-        None => o.segs.starts_with(segs),
-        Some(el) => o.segs == segs && o.element.as_ref() == Some(el),
-    }
-}
-
 /// Apply `ch` to the value an enclosing claim expects, as the edit itself would have:
 /// objects are created on the way.
 pub(crate) fn fold(expected: &mut Value, rel: &[String], ch: &Change) {
@@ -745,4 +1036,139 @@ fn descend_create<'a>(v: &'a mut Value, rel: &[String]) -> Option<&'a mut Value>
         }
     }
     Some(cur)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kenari_plan::Format;
+    use serde_json::json;
+
+    /// The replay as it was before M4-6: every claim scanned for every change.
+    fn replay_by_scanning(applied: &Applied) -> Result<Vec<Owner>, EditError> {
+        let mut owners: Vec<Owner> = Vec::new();
+        for ch in &applied.changes {
+            let segs = pointer::parse(&ch.pointer)?;
+            owners.retain(|o| match ch.element.as_ref() {
+                None => !o.segs.starts_with(&segs),
+                Some(el) => !(o.segs == segs && o.element.as_ref() == Some(el)),
+            });
+            let encloses = |o: &Owner| {
+                let inside = o.segs.len() < segs.len() && segs.starts_with(&o.segs);
+                let array_itself = ch.element.is_some() && o.segs == segs;
+                o.element.is_none() && (inside || array_itself)
+            };
+            if let Some(o) = owners.iter_mut().rev().find(|o| encloses(o)) {
+                fold(&mut o.expected, &segs[o.segs.len()..], ch);
+                continue;
+            }
+            if ch.created_parent {
+                continue;
+            }
+            owners.push(Owner {
+                segs,
+                element: ch.element.clone(),
+                expected: ch.written.clone(),
+            });
+        }
+        Ok(owners)
+    }
+
+    fn shape(owners: Vec<Owner>) -> Vec<(Vec<String>, Option<Element>, Value)> {
+        owners
+            .into_iter()
+            .map(|o| (o.segs, o.element, o.expected))
+            .collect()
+    }
+
+    fn set(pointer: &str, value: Value) -> Edit {
+        Edit::Set {
+            pointer: pointer.into(),
+            value,
+        }
+    }
+    fn merge(pointer: &str, value: Value) -> Edit {
+        Edit::Merge {
+            pointer: pointer.into(),
+            value,
+        }
+    }
+    fn upsert(pointer: &str, value: Value) -> Edit {
+        Edit::Upsert {
+            pointer: pointer.into(),
+            key: "id",
+            value,
+        }
+    }
+
+    // The claims the replay ends with are the same ones the scan-everything replay ended
+    // with, over edit sequences that supersede, enclose and interleave.
+    #[test]
+    fn the_indexed_replay_is_the_scanning_replay() {
+        let start = r#"{
+  "a": {"b": 1},
+  "list": [{"id": "x", "n": 1}],
+  "theme": "d"
+}
+"#;
+        let sequences: Vec<Vec<Edit>> = vec![
+            vec![
+                set("/p/q", json!(1)),
+                set("/p", json!({"z": 1})),
+                set("/p/q", json!(2)),
+            ],
+            vec![
+                merge("/p", json!({"a": {"b": 1}, "c": 2})),
+                set("/p/a", json!(5)),
+                merge("/p/a", json!({"k": {"l": 1}})),
+            ],
+            vec![
+                set("/a/b", json!(2)),
+                set("/a", json!({"b": 3})),
+                set("/a/b/c", json!(4)),
+            ],
+            vec![
+                upsert("/list", json!({"id": "x", "n": 2})),
+                upsert("/list", json!({"id": "y"})),
+                upsert("/list", json!({"id": "x", "n": 3})),
+            ],
+            vec![
+                upsert("/list", json!({"id": "x"})),
+                set("/list", json!([1])),
+                upsert("/list", json!({"id": "x"})),
+            ],
+            vec![
+                upsert("/new", json!({"id": "a"})),
+                upsert("/new", json!({"id": "b"})),
+                set("/new", json!([])),
+            ],
+            vec![
+                merge("/m", json!({"x": {"y": {"z": 1}}})),
+                set("/m/x", json!({"y": 2})),
+                merge("/m/x", json!({"w": {}})),
+            ],
+            vec![
+                set("/theme", json!("l")),
+                merge("", json!({"theme": "m", "extra": {"deep": [1, 2]}})),
+            ],
+            vec![
+                merge("/p/q/r", json!({"s": {"t": 1}, "u": 2})),
+                set("/p/q", json!({})),
+                merge("/p/q/r", json!({"s": 9})),
+            ],
+        ];
+        let mut compared = 0;
+        for edits in sequences {
+            let Ok((_, applied)) = crate::apply(Format::Jsonc, start, &edits) else {
+                continue;
+            };
+            compared += 1;
+            assert_eq!(
+                shape(replay(&applied).unwrap()),
+                shape(replay_by_scanning(&applied).unwrap()),
+                "{edits:?}"
+            );
+        }
+        assert!(compared >= 7, "{compared} sequences applied");
+    }
 }

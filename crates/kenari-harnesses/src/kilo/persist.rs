@@ -132,8 +132,11 @@ pub(crate) fn extend_detection(detection: &mut Detection, probe: &dyn Probe) {
 /// The scalar fields and `options` are merged, so a field the person set on a provider of that
 /// id themselves (`timeout`, their own headers) stays. `whitelist` and `models` are set whole:
 /// they are the catalog rendered at install time, kenari's to replace on `sync` and to give
-/// back on `remove`, and the structural editor re-reads the document for every leaf a merge
-/// touches (a merge of 100 models took half a minute), where a set is one write.
+/// back on `remove`. The structural editor now merges a whole object in one pass (M4-6; 101
+/// models took 25 to 53 s leaf by leaf, 10 ms in one pass), but a merge still records one change
+/// per leaf (2024 for 101 models, in the manifest and in every drift check), where a set records
+/// two, and a model of the person's own in `models` would be hidden by the `whitelist` anyway,
+/// so merging them would preserve nothing a person can use. Both stay sets.
 fn provider_edits(models: &[&kenari_core::ModelSpec], gateway: &Gateway) -> Vec<Edit> {
     let base = gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
     let at = format!("/provider/{PROVIDER}");

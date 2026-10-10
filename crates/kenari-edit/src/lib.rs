@@ -33,6 +33,16 @@
 //! - `drifted(text, applied)` reports keys the user changed after kenari wrote them;
 //!   `sync` and `remove` stop and show a three-way diff instead of overwriting.
 //! - All edits in one `apply` succeed or the call fails and returns nothing.
+//! - A `Merge` into JSON/JSONC is planned against one reading of the document and written in
+//!   one pass (M4-6): a key that is missing is added whole with everything under it, members
+//!   added to one object go in together, replacements and insertions are spliced at once. The
+//!   record (`Applied`) is the one the leaf-by-leaf walk made, so drift and `revert` read it the
+//!   same; `revert` takes a subtree kenari made and that still holds exactly what it wrote out
+//!   with one remove. A merge of 500 models (10 thousand changes) is tens of milliseconds, where
+//!   101 models took 25 to 53 s when each leaf re-read the document. A container is laid out
+//!   once, from the document as it was, so a compact object that receives several multi-line
+//!   members keeps them on its line (`tests/merge_one_pass.rs` says what differs). TOML keeps
+//!   the leaf-by-leaf walk: its tables are made and filled in order.
 //!
 //! How a `Change` list reads back (the manifest stores it as JSON):
 //! - `created_parent: true`: kenari created that object (or, for an upsert, that array)
