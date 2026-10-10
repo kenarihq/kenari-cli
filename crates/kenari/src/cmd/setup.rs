@@ -645,7 +645,7 @@ fn apply(
             return Err(e);
         }
     };
-    say!("{}", ctx.out.label(&format!("{name}")));
+    say!("{}", ctx.out.label(name));
     print_report(ctx, &report, false);
 
     if let Some(o) = &obtained {

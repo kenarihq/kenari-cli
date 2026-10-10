@@ -155,7 +155,7 @@ fn dirs_to_claim(manifest: &Manifest, path: &Path) -> Vec<PathBuf> {
         .map(Path::to_path_buf)
         .collect();
     shared.reverse();
-    shared.extend(dirs.drain(..));
+    shared.append(&mut dirs);
     shared
 }
 
