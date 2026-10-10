@@ -84,17 +84,25 @@ fn the_cli_version_wins_over_the_extensions() {
 }
 
 #[test]
-fn a_config_or_auth_file_of_kilo_means_a_jetbrains_or_other_client_uses_it() {
+fn leftover_config_or_auth_files_do_not_make_kilo_installed() {
+    // M4-16: a persistent target is written only where its app is present. A `kilo.jsonc` or an
+    // `auth.json` left behind by an uninstalled Kilo (or written by a tool that shares the
+    // directory) is not an app: an unnamed `kenari setup` would otherwise store a child key
+    // copy for nothing.
     for file in [
         "/home/u/.config/kilo/kilo.jsonc",
+        "/home/u/.config/kilo/opencode.json",
         "/home/u/.local/share/kilo/auth.json",
     ] {
         let probe = FakeProbe::new().with_file(file, "{}");
         let found = Kilo.detect(&probe, Depth::Quick);
-        assert!(found.installed, "{file}");
+        assert!(!found.installed, "{file}");
         assert!(found.binary.is_none());
     }
     assert!(!Kilo.detect(&FakeProbe::new(), Depth::Quick).installed);
+    // The CLI or an extension is what counts, with the files beside either.
+    let cli = FakeProbe::new().with_binary("kilo");
+    assert!(Kilo.detect(&cli, Depth::Quick).installed);
 }
 
 #[test]
@@ -356,7 +364,9 @@ fn every_model_names_its_own_package_and_the_gateway_not_a_router() {
     let provider = &doc["provider"]["kenari"];
     assert_eq!(provider["options"]["baseURL"], "https://kenari.id/v1");
     assert_eq!(provider["api"], "https://kenari.id/v1");
-    assert!(provider.get("env").is_none() && provider["options"].get("apiKey").is_none());
+    // `env: []` switches off the built-in provider's KENARI_API_KEY (M4-15); no key in options.
+    assert_eq!(provider["env"], serde_json::json!([]));
+    assert!(provider["options"].get("apiKey").is_none());
     let models = provider["models"].as_object().unwrap();
     assert!(!models.is_empty());
     for (id, entry) in models {
@@ -719,4 +729,115 @@ fn the_guide_names_the_persistent_setup_and_the_extensions() {
     assert!(text.contains("kenari setup --persist kilo"), "{text}");
     assert!(text.contains("auth.json") && text.contains("VS Code and JetBrains"));
     assert!(!text.contains("kn-"));
+}
+
+// ---- M4-15: Kilo uses the child key and nothing else ----
+//
+// Verified on the real `@kilocode/cli` 7.8.8 (docs/smoke/kilo-persistent.md, "Which key wins"):
+// `options.apiKey` of the provider beats `auth.json`, which beats the variables in the
+// provider's `env` list; an empty or null `options.apiKey` is used as it is (no fallthrough).
+// So the plan has to empty the `env` list and to replace an `options.apiKey` the person had.
+
+/// A world at `c` whose detection has read the canary's files.
+fn detected_world(c: &Canary, catalog_name: &str) -> World {
+    let probe = FakeProbe::over_home(&c.home);
+    world(c, catalog_name).detection(Kilo.detect(&probe, Depth::Quick))
+}
+
+const OWN_KENARI_PROVIDER: &str = r#"{
+  "$schema": "https://app.kilo.ai/config.json",
+  "provider": {
+    "kenari": {
+      "options": {
+        "apiKey": "{env:KENARI_API_KEY}", // the login key, from my shell
+        "timeout": 600000
+      }
+    }
+  }
+}
+"#;
+
+#[test]
+fn the_provider_names_no_environment_variable_in_either_placement() {
+    // Kilo's built-in `kenari` provider reads KENARI_API_KEY, which is kenari's own variable
+    // for the login key. With `env: []` that read is switched off (real Kilo: a pasted or
+    // missing key never falls back to the login key in a shell).
+    for placement in [KeyPlacement::Literal, KeyPlacement::Paste] {
+        let c = canary("existing");
+        let plan = install_plan(&world(&c, "rich"), placement);
+        targetkit::install(&c, ID, &plan, KEY);
+        let doc = jsonc(&c.read(".config/kilo/kilo.jsonc"));
+        assert_eq!(
+            doc["provider"]["kenari"]["env"],
+            serde_json::json!([]),
+            "{placement:?}"
+        );
+        targetkit::remove(&c, ID);
+    }
+}
+
+#[test]
+fn an_options_api_key_the_person_had_is_replaced_by_the_child_key_and_given_back() {
+    // The person's `{env:KENARI_API_KEY}` is the login key. Kilo prefers it to auth.json, so
+    // the child key written there would never be used.
+    for own in ["{env:KENARI_API_KEY}", "sk-not-a-kenari-key"] {
+        let c = Canary::empty();
+        c.write(
+            ".config/kilo/kilo.jsonc",
+            &OWN_KENARI_PROVIDER.replace("{env:KENARI_API_KEY}", own),
+        );
+        let w = detected_world(&c, "rich");
+        let plan = install_plan(&w, KeyPlacement::Literal);
+        targetkit::assert_roundtrip(&c, ID, &plan, KEY);
+        targetkit::install(&c, ID, &plan, KEY);
+        let doc = jsonc(&c.read(".config/kilo/kilo.jsonc"));
+        let options = &doc["provider"]["kenari"]["options"];
+        assert_eq!(options["apiKey"], KEY, "{own}");
+        assert_eq!(options["timeout"], 600000, "their other options stay");
+        // One copy of the key, in the place Kilo reads first; not a second one in auth.json.
+        assert_eq!(c.files_holding(KEY), vec![config(&c)], "{own}");
+        assert!(!auth(&c).exists(), "{own}");
+        targetkit::assert_key_only_in_declared_copies(&c, &plan, KEY);
+        // sync keeps it, and remove gives the person's value back.
+        let again = targetkit::sync(
+            &c,
+            ID,
+            &install_plan(&detected_world(&c, "rich"), KeyPlacement::Literal),
+            KEY,
+        );
+        assert!(!again.changed(), "{:?}", again.changes);
+        targetkit::remove(&c, ID);
+        let text = c.read(".config/kilo/kilo.jsonc");
+        assert!(text.contains(own) && !text.contains(KEY), "{text}");
+    }
+}
+
+#[test]
+fn a_pasted_key_cannot_beat_an_options_api_key_so_the_plan_refuses_and_says_how_to_go_on() {
+    let c = Canary::empty();
+    c.write(".config/kilo/kilo.jsonc", OWN_KENARI_PROVIDER);
+    let err = detected_world(&c, "rich")
+        .install(&Kilo, KeyPlacement::Paste)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("options.apiKey") && err.contains("auth.json") && err.contains("kilo.jsonc"),
+        "{err}"
+    );
+}
+
+#[test]
+fn no_options_api_key_means_the_key_goes_to_auth_json_as_before() {
+    let c = canary("existing");
+    let w = detected_world(&c, "rich");
+    let plan = install_plan(&w, KeyPlacement::Literal);
+    targetkit::install(&c, ID, &plan, KEY);
+    assert_eq!(c.files_holding(KEY), vec![auth(&c)]);
+    let doc = jsonc(&c.read(".config/kilo/kilo.jsonc"));
+    assert!(doc["provider"]["kenari"]["options"].get("apiKey").is_none());
+    // The person's apiKey on their own provider is not Kenari's and is not touched.
+    assert_eq!(
+        doc["provider"]["mycorp"]["options"]["apiKey"],
+        "sk-not-a-kenari-key"
+    );
 }

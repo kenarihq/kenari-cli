@@ -24,9 +24,22 @@
 //!   because `auth.json` has no way to refer to a variable.
 //! - `kilo providers login -p kenari` asks for the key interactively (no `--key` flag), which is
 //!   what the paste placement points at; the extensions' Settings > Providers does the same.
-//! - A person can also have `KENARI_API_KEY` in the environment: Kilo reads it for the built-in
-//!   provider of that id, and the `auth.json` entry is applied after the environment's, so the
-//!   file wins and the plan needs no `env` list.
+//! - **Which key wins** (M4-15), run on the real 7.8.8 with a spy for a gateway
+//!   (docs/smoke/kilo-persistent.md, "Which key wins"; `provider.ts` `mergeProvider`, line 1876
+//!   `if (options["apiKey"] === undefined && provider.key)`): the provider's `options.apiKey`
+//!   beats an `auth.json` entry, which beats the variables of the provider's `env` list. The
+//!   built-in `kenari` provider (models.dev) lists `KENARI_API_KEY`, which is the variable kenari
+//!   itself uses for the login key, so a shell that exports it hands Kilo the login key whenever
+//!   `auth.json` has no entry (the paste placement, before the person has pasted) or when the
+//!   config names it (`"apiKey": "{env:KENARI_API_KEY}"`, which the pre-M4 guide told people to
+//!   write: it beats the child key in `auth.json` and Kilo keeps sending the login key). An
+//!   empty or `null` `options.apiKey` is used as it is, with no fallthrough to `auth.json`.
+//!   So the plan (a) sets `provider.kenari.env` to `[]`, which switches the variable off, and
+//!   (b) when the config file already has a `provider.kenari.options.apiKey`, replaces it with
+//!   the child key (the person's value is kept in the manifest and given back by `remove`); that
+//!   is then the one copy of the key, in the file where the person already kept one, and
+//!   `auth.json` is not written. A pasted key cannot beat that `options.apiKey`, so the paste
+//!   placement is refused in that case with the way forward.
 //!
 //! # What the plan writes
 //!
@@ -68,6 +81,17 @@ pub(crate) const EXTENSION: &str = "kilocode.kilo-code";
 /// What `detect` leaves in `Detection::extra` when only an extension was found, so a launch can
 /// say there is no CLI to start.
 pub(crate) const IDE_ONLY: &str = "ide_only";
+
+/// What `detect` leaves in `Detection::extra` when the config file to patch already has a
+/// `provider.kenari.options.apiKey` (M4-15): Kilo prefers it to `auth.json`.
+pub(crate) const KEY_IN_OPTIONS: &str = "key_in_options";
+
+fn set_extra(detection: &mut Detection, key: &str, value: Value) {
+    if !detection.extra.is_object() {
+        detection.extra = json!({});
+    }
+    detection.extra[key] = value;
+}
 
 fn data_dir(home: &std::path::Path, xdg_data_home: Option<String>) -> PathBuf {
     match xdg_data_home.filter(|v| !v.trim().is_empty()) {
@@ -111,8 +135,18 @@ pub(crate) fn extend_detection(detection: &mut Detection, probe: &dyn Probe) {
         let chosen = detection.config_paths.remove(at);
         detection.config_paths.insert(0, chosen);
     }
+    // M4-15: a key of the person's in the provider's options beats `auth.json`.
+    if let Some(first) = detection.config_paths.first().cloned() {
+        if let Some(text) = detection.read(probe, &first) {
+            let has_key = kenari_edit::parse(Format::Jsonc, &text)
+                .ok()
+                .is_some_and(|doc| !doc["provider"][PROVIDER]["options"]["apiKey"].is_null());
+            if has_key {
+                set_extra(detection, KEY_IN_OPTIONS, Value::Bool(true));
+            }
+        }
+    }
     let auth = auth_file_of(probe);
-    let files_exist = detection.config_paths.iter().any(|p| probe.exists(p)) || probe.exists(&auth);
     detection.config_paths.push(auth);
     if detection.installed {
         return;
@@ -121,9 +155,11 @@ pub(crate) fn extend_detection(detection: &mut Detection, probe: &dyn Probe) {
     if let Some(first) = found.first() {
         detection.version = first.version.clone();
     }
-    if !found.is_empty() || files_exist {
+    // Only the extension counts (M4-16): the CLI was handled above, and a config or auth file
+    // left by an uninstalled Kilo is not an app to write a key copy for.
+    if !found.is_empty() {
         detection.installed = true;
-        detection.extra = json!({ IDE_ONLY: true });
+        set_extra(detection, IDE_ONLY, Value::Bool(true));
     }
 }
 
@@ -137,15 +173,25 @@ pub(crate) fn extend_detection(detection: &mut Detection, probe: &dyn Probe) {
 /// per leaf (2024 for 101 models, in the manifest and in every drift check), where a set records
 /// two, and a model of the person's own in `models` would be hidden by the `whitelist` anyway,
 /// so merging them would preserve nothing a person can use. Both stay sets.
-fn provider_edits(models: &[&kenari_core::ModelSpec], gateway: &Gateway) -> Vec<Edit> {
+fn provider_edits(
+    models: &[&kenari_core::ModelSpec],
+    gateway: &Gateway,
+    key_in_options: bool,
+) -> Vec<Edit> {
     let base = gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
     let at = format!("/provider/{PROVIDER}");
     let mut options = Map::new();
     options.insert("baseURL".into(), json!(base));
+    if key_in_options {
+        // Replaces the person's value (M4-15); the child key is substituted for the placeholder.
+        options.insert("apiKey".into(), json!(KEY_PLACEHOLDER));
+    }
     let mut edits = vec![
         Edit::Merge {
             pointer: at.clone(),
-            value: json!({ "name": "Kenari", "npm": Wire::Chat.npm(), "api": base }),
+            // `env: []`: Kilo's built-in `kenari` provider reads KENARI_API_KEY, kenari's own
+            // variable for the login key (M4-15).
+            value: json!({ "name": "Kenari", "npm": Wire::Chat.npm(), "api": base, "env": [] }),
         },
         Edit::Merge {
             pointer: format!("{at}/options"),
@@ -189,7 +235,14 @@ pub(crate) fn install(cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
     let mut plan = InstallPlan::default();
     let config = config_file(cx);
 
-    let mut edits = provider_edits(&models, shared.gateway);
+    let key_in_options = cx.detection.extra.get(KEY_IN_OPTIONS) == Some(&Value::Bool(true));
+    if key_in_options && cx.placement == KeyPlacement::Paste {
+        return Err(PlanError::Invalid(format!(
+            "{} sets provider.kenari.options.apiKey, which Kilo uses before anything in auth.json, so a key you paste into Kilo would never be used. Remove that key from kilo.jsonc, or let kenari store the key: it then replaces yours in that file and gives yours back on `kenari remove kilo`",
+            config.display()
+        )));
+    }
+    let mut edits = provider_edits(&models, shared.gateway, key_in_options);
     if let Some(id) = &shared.choices.model {
         edits.push(Edit::Set {
             pointer: "/model".into(),
@@ -211,6 +264,12 @@ pub(crate) fn install(cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
     });
 
     match cx.placement {
+        KeyPlacement::Literal if key_in_options => {
+            plan.secret_copies.push(SecretCopy {
+                path: config_file(cx),
+                description: "the Kenari key for Kilo, in kilo.jsonc where your provider.kenari.options.apiKey was (Kilo uses it before auth.json)".into(),
+            });
+        }
         KeyPlacement::Literal => {
             let auth = auth_file(shared);
             plan.ops.push(Op::Patch {

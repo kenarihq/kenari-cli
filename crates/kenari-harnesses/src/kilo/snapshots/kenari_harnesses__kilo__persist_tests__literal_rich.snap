@@ -15,7 +15,8 @@ expression: "shown(&install_plan(&w, KeyPlacement::Literal))"
           "value": {
             "name": "Kenari",
             "npm": "@ai-sdk/openai-compatible",
-            "api": "https://kenari.id/v1"
+            "api": "https://kenari.id/v1",
+            "env": []
           }
         },
         {

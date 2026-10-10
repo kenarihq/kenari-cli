@@ -14,8 +14,12 @@
 //!   (`kilocode/config/sources.ts`), and Kilo strips it from the environment of its tools.
 //! - Provider resolution (`api`, `npm`, `options.baseURL`, `whitelist`, per-model
 //!   `provider`) is OpenCode's, line for line.
-//! - Global config is `~/.config/kilo/kilo.jsonc`, credentials `~/.local/share/kilo/auth.json`;
-//!   kenari writes neither.
+//! - Global config is `~/.config/kilo/kilo.jsonc`, credentials `~/.local/share/kilo/auth.json`.
+//!   A launch writes neither. The persistent setup ([`persist`], `kenari setup --persist kilo`)
+//!   merges a `kenari` provider into the first and, with the person's agreement, stores the
+//!   child key in the second (or, when the config already had a `provider.kenari.options.apiKey`,
+//!   in that option, which Kilo prefers to `auth.json`); `persist` says which key wins and why the
+//!   provider's `env` list is emptied.
 
 use semver::{Version, VersionReq};
 
