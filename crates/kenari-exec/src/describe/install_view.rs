@@ -4,7 +4,9 @@ use std::path::Path;
 
 use kenari_plan::{InstallPlan, NoticeLevel};
 
-use super::paths::collapse;
+use super::paths::collapse_with;
+use super::words::fill;
+use super::Words;
 use crate::install::{self, Action, Change, Editor, KenariEdit};
 
 /// Human rendering of an install plan: one numbered line per op, with a unified diff
@@ -25,6 +27,8 @@ pub struct DescribeOpts<'a> {
     pub collapse: bool,
     /// Shown as `~` in a collapsed line.
     pub home: Option<&'a Path>,
+    /// The words around the plan; English when `None`.
+    pub words: Option<&'a super::Words>,
 }
 
 /// [`describe_install`] with `opts`.
@@ -38,31 +42,46 @@ pub(crate) fn describe_install_with(editor: &dyn Editor, plan: &InstallPlan) -> 
 }
 
 fn describe_with(editor: &dyn Editor, plan: &InstallPlan, opts: &DescribeOpts<'_>) -> String {
+    let default_words;
+    let words = match opts.words {
+        Some(words) => words,
+        None => {
+            default_words = Words::default();
+            &default_words
+        }
+    };
     let mut out = String::new();
     let previews = install::preview(editor, plan);
     // The files a plan writes (op, change, kind, path), so a run of them in one directory can
     // be one line.
-    let mut files: Vec<(usize, usize, &str, &Path)> = Vec::new();
+    let mut files: Vec<(usize, usize, String, &Path)> = Vec::new();
     if opts.collapse {
         for (n, preview) in previews.iter().enumerate() {
             let Ok(report) = preview else { continue };
             for (c, change) in report.changes.iter().enumerate() {
                 if matches!(change.action, Action::Created | Action::Updated) {
-                    files.push((n, c, verb(change), Path::new(&change.target)));
+                    files.push((n, c, verb(words, change), Path::new(&change.target)));
                 }
             }
         }
     }
-    let runs = collapse(
-        files.iter().map(|(_, _, kind, path)| (*kind, *path)),
+    let runs = collapse_with(
+        files
+            .iter()
+            .map(|(_, _, kind, path)| (kind.as_str(), *path)),
         opts.home,
+        &words.files_under,
     );
     let mut said: Vec<bool> = vec![false; runs.len()];
     for (n, preview) in previews.iter().enumerate() {
         let report = match preview {
             Ok(report) => report,
             Err(e) => {
-                out.push_str(&format!("{}. Cannot preview: {e}\n", n + 1));
+                out.push_str(&fill(
+                    &words.cannot_preview,
+                    &[("n", &(n + 1).to_string()), ("why", &e.to_string())],
+                ));
+                out.push('\n');
                 continue;
             }
         };
@@ -83,10 +102,19 @@ fn describe_with(editor: &dyn Editor, plan: &InstallPlan, opts: &DescribeOpts<'_
                     } else {
                         format!("{first}-{last}")
                     };
-                    out.push_str(&format!("{numbers}. {} {}\n", verb(change), runs[run].text));
+                    out.push_str(&format!(
+                        "{numbers}. {} {}\n",
+                        verb(words, change),
+                        runs[run].text
+                    ));
                 }
                 None => {
-                    out.push_str(&format!("{}. {} {}\n", n + 1, verb(change), change.target));
+                    out.push_str(&format!(
+                        "{}. {} {}\n",
+                        n + 1,
+                        verb(words, change),
+                        change.target
+                    ));
                     for line in change.detail.iter().flat_map(|d| d.lines()) {
                         out.push_str(&format!("   {line}\n"));
                     }
@@ -94,7 +122,11 @@ fn describe_with(editor: &dyn Editor, plan: &InstallPlan, opts: &DescribeOpts<'_
             }
         }
         if !report.steps.is_empty() {
-            out.push_str(&format!("{}. Do this yourself:\n", n + 1));
+            out.push_str(&fill(
+                &words.do_this_yourself,
+                &[("n", &(n + 1).to_string())],
+            ));
+            out.push('\n');
             for step in &report.steps {
                 out.push_str(&format!("   - {step}\n"));
             }
@@ -107,7 +139,11 @@ fn describe_with(editor: &dyn Editor, plan: &InstallPlan, opts: &DescribeOpts<'_
         .map(|c| c.path.as_path())
         .collect();
     let copy_runs = if opts.collapse {
-        collapse(copies.iter().map(|p| ("", *p)), opts.home)
+        collapse_with(
+            copies.iter().map(|p| ("", *p)),
+            opts.home,
+            &words.files_under,
+        )
     } else {
         Vec::new()
     };
@@ -129,45 +165,53 @@ fn describe_with(editor: &dyn Editor, plan: &InstallPlan, opts: &DescribeOpts<'_
                     }
                     _ => String::new(),
                 };
-                out.push_str(&format!(
-                    "Your key is stored in plain text in {}{what}\n",
-                    copy_runs[run].text
+                out.push_str(&fill(
+                    &words.key_in_files,
+                    &[("text", &copy_runs[run].text), ("what", &what)],
                 ));
+                out.push('\n');
             }
-            None => out.push_str(&format!(
-                "Your key is stored in plain text at {}: {}\n",
-                copy.path.display(),
-                copy.description
-            )),
+            None => {
+                out.push_str(&fill(
+                    &words.key_at,
+                    &[
+                        ("path", &copy.path.display().to_string()),
+                        ("description", &copy.description),
+                    ],
+                ));
+                out.push('\n');
+            }
         }
     }
     for notice in &plan.notices {
         let tag = match notice.level {
-            NoticeLevel::Info => "note",
-            NoticeLevel::Warning => "warning",
+            NoticeLevel::Info => &words.note,
+            NoticeLevel::Warning => &words.warning,
         };
         out.push_str(&format!("{tag}: {}\n", notice.text));
     }
     if out.is_empty() {
-        out.push_str("Nothing to do.\n");
+        out.push_str(&words.nothing_to_do);
+        out.push('\n');
     }
     kenari_core::redact::redact(&out)
 }
 
-fn verb(change: &Change) -> &'static str {
+fn verb(words: &Words, change: &Change) -> String {
     match change.action {
-        Action::Created => "Create",
-        Action::Updated => "Edit",
-        Action::Unchanged => "Already up to date:",
-        Action::Ran => "Run:",
-        Action::Printed | Action::Opened => "Open:",
-        Action::Removed => "Remove",
-        Action::Undone => "Undo:",
+        Action::Created => words.create.clone(),
+        Action::Updated => words.edit.clone(),
+        Action::Unchanged => words.unchanged.clone(),
+        Action::Ran => words.run.clone(),
+        Action::Printed | Action::Opened => words.open.clone(),
+        Action::Removed => words.remove.clone(),
+        Action::Undone => words.undo.clone(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::Words;
     use super::*;
     use crate::install::tests::{FakeEditor, KEY};
     use kenari_plan::{Arg, Edit, Format, Notice, Op, Program, SecretCopy, KEY_PLACEHOLDER};
@@ -223,6 +267,69 @@ mod tests {
         assert!(text.contains("   +hello"), "{text}");
         assert!(!fresh.exists(), "describing writes nothing");
         assert_eq!(fs::read_to_string(&existing).unwrap(), "{\n  \"a\": 1\n}\n");
+    }
+
+    #[test]
+    fn a_caller_can_supply_the_words_around_the_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("settings.json");
+        fs::write(&existing, "{\n  \"a\": 1\n}\n").unwrap();
+        let fresh = dir.path().join("kenari.json");
+        let mut p = plan(vec![
+            patch(&existing, "/b", json!(2)),
+            Op::WriteOwnedFile {
+                path: fresh.clone(),
+                contents: "hello\n".into(),
+                mode: None,
+            },
+            Op::Instruct {
+                steps: vec!["Open Settings".into()],
+            },
+        ]);
+        p.secret_copies = vec![SecretCopy {
+            path: fresh.clone(),
+            description: "Cline reads it from here".into(),
+        }];
+        p.notices = vec![Notice {
+            level: NoticeLevel::Warning,
+            text: "restart the app".into(),
+        }];
+        let words = Words {
+            create: "Buat".into(),
+            edit: "Ubah".into(),
+            do_this_yourself: "{n}. Kerjakan sendiri:".into(),
+            key_at: "Key Anda disimpan sebagai teks biasa di {path}: {description}".into(),
+            warning: "peringatan".into(),
+            ..Words::default()
+        };
+        let opts = DescribeOpts {
+            words: Some(&words),
+            ..DescribeOpts::default()
+        };
+        let text = describe_with(&FakeEditor, &p, &opts);
+        assert!(
+            text.contains(&format!("1. Ubah {}", existing.display())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("2. Buat {}", fresh.display())),
+            "{text}"
+        );
+        assert!(text.contains("3. Kerjakan sendiri:"), "{text}");
+        assert!(
+            text.contains(&format!(
+                "Key Anda disimpan sebagai teks biasa di {}: Cline reads it from here",
+                fresh.display()
+            )),
+            "{text}"
+        );
+        assert!(text.contains("peringatan: restart the app"), "{text}");
+        // What the caller leaves alone stays English.
+        assert!(!text.contains("Create") && !text.contains("Edit"), "{text}");
+        // And with no words the plan reads as it always did.
+        let plain = describe_with(&FakeEditor, &p, &DescribeOpts::default());
+        assert!(plain.contains("Do this yourself:"), "{plain}");
+        assert!(plain.contains("warning: restart the app"), "{plain}");
     }
 
     #[test]
@@ -383,6 +490,7 @@ mod tests {
         let opts = DescribeOpts {
             collapse: true,
             home: Some(dir.path()),
+            ..DescribeOpts::default()
         };
         let short = describe_with(&FakeEditor, &p, &opts);
         assert!(
