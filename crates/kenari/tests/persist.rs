@@ -922,6 +922,40 @@ fn logout_names_login_key_copies_apart_as_still_valid_whole_account_keys() {
     assert!(!child_line.contains("settings.jsonc"), "{child_line}");
 }
 
+// M4-28: a manifest from a newer kenari is read-only to this build.
+#[test]
+fn a_manifest_from_a_newer_kenari_is_read_but_no_command_changes_it_or_mints_a_key() {
+    let rig = rig_with_literal("existing");
+    rig.use_fixture("fake-env", "existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let path = rig.kenari_home().join("state/manifest.json");
+    let mut manifest = rig.manifest();
+    assert_eq!(manifest["version"], 2, "this build writes version 2");
+    manifest["version"] = json!(99);
+    let text = serde_json::to_string_pretty(&manifest).unwrap();
+    std::fs::write(&path, &text).unwrap();
+    let before = rig.snapshot();
+    let children = rig.gw.children().len();
+
+    rig.kenari(&["status"]).assert().success();
+    rig.kenari(&["doctor"]).assert();
+    for args in [
+        vec!["sync"],
+        vec!["remove", "fake-literal"],
+        vec!["setup", "fake-env", "--yes"],
+    ] {
+        let out = rig.kenari(&args).assert().code(1);
+        let err = stderr(&out);
+        contains(&err, "newer kenari");
+        contains(&err, "Update kenari");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert!(before.diff(&rig.snapshot()).is_empty());
+    assert_eq!(rig.gw.children().len(), children, "no key was made");
+}
+
 #[test]
 fn a_logout_on_a_machine_that_never_set_anything_up_creates_no_state() {
     let rig = Rig::new();

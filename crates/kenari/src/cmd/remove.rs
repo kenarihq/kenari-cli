@@ -42,6 +42,9 @@ fn name_of(id: &str) -> String {
 
 pub fn remove(ctx: &Ctx, args: &RemoveArgs) -> Result<i32> {
     let manifest = Manifest::read(&ctx.paths)?;
+    if !args.plan {
+        manifest.ensure_writable(&ctx.paths)?;
+    }
     let ids: Vec<String> = if args.all {
         let mut all: BTreeSet<String> = manifest.harnesses.keys().cloned().collect();
         // A key whose setup is gone (an install that failed after the key was made).

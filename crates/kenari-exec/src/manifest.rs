@@ -32,7 +32,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{self, file_err, FileLock};
 
-pub const MANIFEST_VERSION: u32 = 1;
+/// 2: the registry of per-tool children, the pending revokes, the kind and placement of the
+/// key a target holds and the volatile keys (M4). A build that understands only 1 refuses
+/// to read it, instead of saving it back without them.
+pub const MANIFEST_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -254,8 +257,8 @@ impl Manifest {
     }
 
     /// Read without locking, for `status` and `doctor`. A missing file is an empty
-    /// manifest. A corrupt or newer one is an error: silently starting over would
-    /// orphan every file kenari owns.
+    /// manifest. A corrupt one is an error: silently starting over would orphan every file
+    /// kenari owns. A newer one is returned as it is and cannot be written ([`Manifest::ensure_writable`]).
     pub fn read(paths: &Paths) -> Result<Manifest> {
         let file = paths.manifest_file();
         let Some(raw) = store::read_optional_string(&file)? else {
@@ -267,16 +270,22 @@ impl Manifest {
                 "is not a valid kenari manifest ({e}). kenari will not guess what it owns: restore it from a backup or move it aside"
             ),
         })?;
-        if manifest.version > MANIFEST_VERSION {
+        Ok(manifest)
+    }
+
+    /// Whether this build may change the manifest. One written by a newer kenari is
+    /// read-only to it: saving would drop whatever the newer build added.
+    pub fn ensure_writable(&self, paths: &Paths) -> Result<()> {
+        if self.version > MANIFEST_VERSION {
             return Err(Error::File {
-                path: file,
+                path: paths.manifest_file(),
                 message: format!(
-                    "was written by a newer kenari (manifest version {}, this build understands {MANIFEST_VERSION}). Upgrade kenari",
-                    manifest.version
+                    "was written by a newer kenari (manifest version {}, this build understands {MANIFEST_VERSION}), so this build only reads it and will not change it. Update kenari: kenari update",
+                    self.version
                 ),
             });
         }
-        Ok(manifest)
+        Ok(())
     }
 
     /// Whether a save would be refused, found out before anything is changed: a
@@ -328,7 +337,10 @@ impl LockedManifest {
         // Before the first change, not at the last one.
         Manifest::check_destination(paths)?;
         // Read after locking, or another process's write between the two is lost.
-        let manifest = Manifest::read(paths)?;
+        let mut manifest = Manifest::read(paths)?;
+        manifest.ensure_writable(paths)?;
+        // Whatever it was, what this build saves is read as this version from now on.
+        manifest.version = MANIFEST_VERSION;
         Ok(LockedManifest {
             manifest,
             _lock: lock,
@@ -486,16 +498,51 @@ mod tests {
         );
     }
 
+    // M4-28: a manifest newer than this build is read-only to it. Reading is safe (every
+    // field this build knows is still there); writing would drop what a newer build added.
     #[test]
-    fn newer_manifest_version_is_refused() {
+    fn a_manifest_newer_than_this_build_can_be_read_but_never_written() {
         let dir = tempfile::tempdir().unwrap();
         let paths = test_paths(dir.path());
         std::fs::create_dir_all(&paths.state).unwrap();
-        std::fs::write(paths.manifest_file(), r#"{"version":99,"harnesses":{}}"#).unwrap();
-        assert!(Manifest::read(&paths)
-            .unwrap_err()
-            .to_string()
-            .contains("newer kenari"));
+        let text = r#"{"version":99,"harnesses":{},"from_the_future":true}"#;
+        std::fs::write(paths.manifest_file(), text).unwrap();
+        let manifest = Manifest::read(&paths).unwrap();
+        assert_eq!(manifest.version, 99);
+        let refused = |e: kenari_core::Error| {
+            let e = e.to_string();
+            assert!(e.contains("newer kenari"), "{e}");
+            assert!(e.contains("Update kenari"), "{e}");
+        };
+        refused(manifest.ensure_writable(&paths).unwrap_err());
+        refused(LockedManifest::open(&paths, Duration::from_secs(1)).unwrap_err());
+        assert_eq!(
+            std::fs::read_to_string(paths.manifest_file()).unwrap(),
+            text,
+            "never rewritten"
+        );
+    }
+
+    #[test]
+    fn the_version_is_bumped_for_the_records_an_older_kenari_would_drop() {
+        assert_eq!(MANIFEST_VERSION, 2);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        Manifest::default().write(&paths).unwrap();
+        let on_disk = std::fs::read_to_string(paths.manifest_file()).unwrap();
+        assert!(on_disk.contains("\"version\": 2"), "{on_disk}");
+        // An M3 build understands version 1 only, so it refuses this one instead of
+        // saving it back without the children and pending revokes.
+        std::fs::write(paths.manifest_file(), r#"{"version":1,"harnesses":{}}"#).unwrap();
+        assert_eq!(Manifest::read(&paths).unwrap().version, 1);
+        let mut locked = LockedManifest::open(&paths, Duration::from_secs(1)).unwrap();
+        locked.save(&paths).unwrap();
+        drop(locked);
+        assert_eq!(
+            Manifest::read(&paths).unwrap().version,
+            2,
+            "what this build saves is marked as this build's"
+        );
     }
 
     #[cfg(unix)]

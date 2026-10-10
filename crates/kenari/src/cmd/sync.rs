@@ -28,6 +28,9 @@ use kenari_exec::describe::DescribeOpts;
 
 pub fn sync(ctx: &Ctx, args: &SyncArgs) -> Result<i32> {
     let manifest = Manifest::read(&ctx.paths)?;
+    if !args.plan {
+        manifest.ensure_writable(&ctx.paths)?;
+    }
     let recorded: Vec<String> = manifest
         .harnesses
         .keys()

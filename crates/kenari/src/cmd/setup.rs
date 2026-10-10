@@ -764,6 +764,8 @@ fn apply(
     let id = c.id();
     let name = c.name();
     let plan = &picked.plan;
+    // A manifest from a newer kenari is read-only: stop before a key is made for it (M4-28).
+    kenari_exec::manifest::Manifest::read(&ctx.paths)?.ensure_writable(&ctx.paths)?;
     // One kenari at a time per target (M4-32): the look at the manifest, the mint, the
     // install and the record are one step. What the server listed before the wait may be
     // stale by now (the other kenari made the key), so it is asked again.
