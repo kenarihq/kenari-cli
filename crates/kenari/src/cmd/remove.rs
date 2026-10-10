@@ -70,6 +70,10 @@ pub fn remove(ctx: &Ctx, args: &RemoveArgs) -> Result<i32> {
     };
     let mut failed = false;
     for id in &ids {
+        // One kenari at a time per target (M4-32). The record and the child are read under
+        // the lock: what was read before the wait may be another child by now (M4-37).
+        let _target = kenari_exec::children::lock_target(&ctx.paths, id)?;
+        let manifest = Manifest::read(&ctx.paths)?;
         let record = manifest.harnesses.get(id);
         let child = manifest.children.get(id);
         if record.is_none() && child.is_none() {
@@ -79,8 +83,6 @@ pub fn remove(ctx: &Ctx, args: &RemoveArgs) -> Result<i32> {
             continue;
         }
         say!("{}", ctx.out.label(&name_of(id)));
-        // One kenari at a time per target (M4-32).
-        let _target = kenari_exec::children::lock_target(&ctx.paths, id)?;
         if record.is_some() {
             match install::remove(id, &ctx.paths, &opts) {
                 Ok(report) => print_report(ctx, &report, args.plan),
@@ -98,7 +100,7 @@ pub fn remove(ctx: &Ctx, args: &RemoveArgs) -> Result<i32> {
             } else {
                 let outcome = keys.revoke_or_remember(id, child, login.as_ref(), client.as_ref());
                 say_revoked(ctx, id, child, &outcome);
-                if let Err(e) = keys.forget(id) {
+                if let Err(e) = keys.forget(id, &child.id) {
                     ctx.out.warn(&format!(
                         "could not forget the key of {id} in the credential store: {e}"
                     ));

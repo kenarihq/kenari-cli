@@ -359,32 +359,49 @@ fn revoke_children(ctx: &Ctx, stored: Option<&ApiKey>) -> Vec<String> {
     let mut unreachable: Option<String> = None;
     let mut done = Vec::new();
     for (harness, record) in &manifest.children {
-        let parent = parents
-            .iter()
-            .find(|k| childkeys::fingerprint(k) == record.parent);
-        let outcome = match (parent, &unreachable) {
-            // Made under a login this machine does not hold: only the dashboard can.
-            (None, _) if !parents.is_empty() => Revoked::Dashboard,
-            (None, _) => keys.remember(harness, record, "you are not logged in".to_string()),
-            // One connection failure is enough: the rest would fail the same way, and each
-            // costs a timeout.
-            (Some(_), Some(why)) => keys.remember(harness, record, why.clone()),
-            (Some(parent), None) => {
-                let client = client_for(parent);
-                let outcome = keys.revoke_or_remember(harness, record, Some(parent), Some(&client));
-                if let Revoked::Pending(why) | Revoked::Unnoted(why) = &outcome {
-                    unreachable = Some(why.clone());
+        // Under the target lock, and only if the target still has the child this logout
+        // looked at: one a setup made meanwhile is not this logout's to revoke or forget
+        // (M4-37).
+        let step = kenari_exec::children::with_current(&ctx.paths, harness, &record.id, |record| {
+            let parent = parents
+                .iter()
+                .find(|k| childkeys::fingerprint(k) == record.parent);
+            let outcome = match (parent, &unreachable) {
+                // Made under a login this machine does not hold: only the dashboard can.
+                (None, _) if !parents.is_empty() => Revoked::Dashboard,
+                (None, _) => keys.remember(harness, record, "you are not logged in".to_string()),
+                // One connection failure is enough: the rest would fail the same way, and
+                // each costs a timeout.
+                (Some(_), Some(why)) => keys.remember(harness, record, why.clone()),
+                (Some(parent), None) => {
+                    let client = client_for(parent);
+                    keys.revoke_or_remember(harness, record, Some(parent), Some(&client))
                 }
-                outcome
+            };
+            say_revoked(ctx, harness, record, &outcome);
+            let forgotten = keys.forget(harness, &record.id);
+            (outcome, forgotten)
+        });
+        match step {
+            Ok(Some((outcome, forgotten))) => {
+                if let Revoked::Pending(why) | Revoked::Unnoted(why) = &outcome {
+                    unreachable.get_or_insert_with(|| why.clone());
+                }
+                if let Err(e) = forgotten {
+                    ctx.out.warn(&format!(
+                        "could not forget the key of {harness} in the credential store: {e}"
+                    ));
+                }
+                done.push(harness.clone());
             }
-        };
-        say_revoked(ctx, harness, record, &outcome);
-        if let Err(e) = keys.forget(harness) {
-            ctx.out.warn(&format!(
-                "could not forget the key of {harness} in the credential store: {e}"
-            ));
+            Ok(None) => ctx.out.warn(&format!(
+                "the key of {harness} changed while you were logging out, so logout left the new one alone: it was made under the login you are logging out of, so revoke it in the dashboard ({}) if you do not use it",
+                credentials::KEYS_URL
+            )),
+            Err(e) => ctx.out.warn(&format!(
+                "could not take the key of {harness} to revoke it ({e}). Run: kenari logout"
+            )),
         }
-        done.push(harness.clone());
     }
     done
 }

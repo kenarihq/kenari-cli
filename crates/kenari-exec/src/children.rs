@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use kenari_core::childkeys::{ChildRecord, PendingRevoke};
+use kenari_core::childkeys::{ChildRecord, ChildSecrets, PendingRevoke};
 use kenari_core::paths::Paths;
 use kenari_core::Result;
 
@@ -23,8 +23,17 @@ const TARGET_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
 /// revoked. Taken before the manifest lock and the file locks, never after them. Held until
 /// dropped. Takes the R75 advisory lock machinery of `store`, so a process that dies lets go.
 pub fn lock_target(paths: &Paths, harness: &str) -> Result<crate::store::FileLock> {
+    lock_target_within(paths, harness, TARGET_LOCK_TIMEOUT)
+}
+
+/// [`lock_target`] with a wait of the caller's choosing.
+pub fn lock_target_within(
+    paths: &Paths,
+    harness: &str,
+    timeout: Duration,
+) -> Result<crate::store::FileLock> {
     let name = paths.state.join("targets").join(harness);
-    crate::store::lock(paths, &name, TARGET_LOCK_TIMEOUT)
+    crate::store::lock(paths, &name, timeout)
 }
 
 /// Run `change` on the manifest under its lock and save it when `change` says it changed
@@ -134,4 +143,274 @@ pub fn clear_pending(paths: &Paths, id: &str) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+/// How long a quiet retry waits for another kenari working on the same target: it is not
+/// worth a wait, and it runs again with the next command.
+const RETRY_LOCK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Forget the child of `harness` only if it is still the child `id`: the record is dropped
+/// when it is that one, and left alone when the target has a different child now (M4-37).
+/// Returns the record it dropped.
+pub fn forget_if(paths: &Paths, harness: &str, id: &str) -> Result<Option<ChildRecord>> {
+    Ok(update(
+        paths,
+        |m| m.children.get(harness).is_none_or(|c| c.id != id),
+        |m| {
+            // Read again under the manifest lock: the id decides, not the earlier look.
+            if m.children.get(harness).is_some_and(|c| c.id == id) {
+                (m.children.remove(harness), true)
+            } else {
+                (None, false)
+            }
+        },
+    )?
+    .flatten())
+}
+
+/// [`mark_forget_pending`] for the child `id` only.
+pub fn mark_forget_pending_if(paths: &Paths, harness: &str, id: &str) -> Result<()> {
+    update(
+        paths,
+        |m| {
+            m.children
+                .get(harness)
+                .is_none_or(|c| c.id != id || c.forget_pending)
+        },
+        |m| match m.children.get_mut(harness).filter(|c| c.id == id) {
+            Some(child) => {
+                child.forget_pending = true;
+                ((), true)
+            }
+            None => ((), false),
+        },
+    )?;
+    Ok(())
+}
+
+/// What became of a child a command meant to forget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Forgotten {
+    /// Its secret is deleted and its record dropped.
+    Done(ChildRecord),
+    /// The target has no child any more.
+    Absent,
+    /// The target has another child than the one meant: it is not touched.
+    Changed,
+}
+
+/// Forget the child `id` of `harness`: its secret first and its record last (M4-11 c), and
+/// only if the record still names `id`, read now. The caller holds the target lock
+/// ([`lock_target`]), which is what makes "still" mean something. A secret that cannot be
+/// deleted marks the record `forget_pending` and is returned as the error.
+pub fn forget_child(
+    paths: &Paths,
+    secrets: &ChildSecrets,
+    harness: &str,
+    id: &str,
+) -> Result<Forgotten> {
+    let manifest = Manifest::read(paths)?;
+    match manifest.children.get(harness) {
+        None => Ok(Forgotten::Absent),
+        Some(record) if record.id != id => Ok(Forgotten::Changed),
+        Some(record) => {
+            if let Err(e) = secrets.delete(harness) {
+                let _ = mark_forget_pending_if(paths, harness, id);
+                return Err(e);
+            }
+            Ok(match forget_if(paths, harness, id)? {
+                Some(gone) => Forgotten::Done(gone),
+                None => Forgotten::Done(record.clone()),
+            })
+        }
+    }
+}
+
+/// Run `act` on the child of `harness` while holding the target lock, and only if the
+/// record read under the lock still names the child `id` the caller meant (M4-37). `None`
+/// when the target has no child or another one by then.
+pub fn with_current<T>(
+    paths: &Paths,
+    harness: &str,
+    id: &str,
+    act: impl FnOnce(&ChildRecord) -> T,
+) -> Result<Option<T>> {
+    #[cfg(test)]
+    hooks::before_lock();
+    let _target = lock_target(paths, harness)?;
+    let manifest = Manifest::read(paths)?;
+    Ok(manifest
+        .children
+        .get(harness)
+        .filter(|c| c.id == id)
+        .map(act))
+}
+
+/// Finish forgetting the children whose secret could not be deleted (M4-11 c). Each is
+/// taken under its target lock and only if it is still the child that was waiting. Returns
+/// the harnesses it finished.
+pub fn retry_forgets(paths: &Paths, secrets: &ChildSecrets) -> Vec<String> {
+    let Ok(manifest) = Manifest::read(paths) else {
+        return Vec::new();
+    };
+    let waiting: Vec<(String, String)> = manifest
+        .children
+        .iter()
+        .filter(|(_, c)| c.forget_pending)
+        .map(|(h, c)| (h.clone(), c.id.clone()))
+        .collect();
+    #[cfg(test)]
+    hooks::after_snapshot();
+    let mut done = Vec::new();
+    for (harness, id) in waiting {
+        let Ok(_target) = lock_target_within(paths, &harness, RETRY_LOCK_TIMEOUT) else {
+            continue;
+        };
+        if let Ok(Forgotten::Done(_)) = forget_child(paths, secrets, &harness, &id) {
+            done.push(harness);
+        }
+    }
+    done
+}
+
+/// Test hooks: a closure run at a named moment of a function, to put another process's work
+/// at exactly that point.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnOnce()>;
+
+    thread_local! {
+        static AFTER_SNAPSHOT: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static BEFORE_LOCK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `hook` once, in `with_current` before it takes the target lock: the moment a
+    /// caller's snapshot can go stale.
+    pub(crate) fn on_before_lock(hook: impl FnOnce() + 'static) {
+        BEFORE_LOCK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn before_lock() {
+        if let Some(hook) = BEFORE_LOCK.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    /// Run `hook` once, between a retry's look at the manifest and its first change.
+    pub(crate) fn on_after_snapshot(hook: impl FnOnce() + 'static) {
+        AFTER_SNAPSHOT.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn after_snapshot() {
+        if let Some(hook) = AFTER_SNAPSHOT.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::test_paths;
+    use kenari_core::childkeys::ChildStore;
+    use kenari_core::credentials::ApiKey;
+
+    fn key(n: u8) -> ApiKey {
+        ApiKey::parse(&format!("kn-{}", format!("{n:02x}").repeat(24))).unwrap()
+    }
+
+    fn child(id: &str, forget_pending: bool) -> ChildRecord {
+        ChildRecord {
+            id: id.to_string(),
+            prefix: "kn-abcd".to_string(),
+            label: format!("kenari-cli \u{b7} zed \u{b7} h {id}"),
+            host: "h".to_string(),
+            created_at: 1,
+            parent: "p".to_string(),
+            orphaned: false,
+            store: Some(ChildStore::File),
+            forget_pending,
+        }
+    }
+
+    // M4-37: a forget retry that looked at the manifest, then a setup that finished a new
+    // child for the same target. The retry must leave the new child alone.
+    #[test]
+    fn a_forget_retry_interleaved_with_a_setup_that_installs_a_new_child_keeps_the_new_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let secrets = ChildSecrets::file_only(&paths);
+        secrets.set("zed", &key(0xa1)).unwrap();
+        record(&paths, "zed", child("child-a", true)).unwrap();
+
+        let (p, s) = (paths.clone(), ChildSecrets::file_only(&paths));
+        hooks::on_after_snapshot(move || {
+            // What a `setup zed` does, under the target lock it takes.
+            let _lock = lock_target(&p, "zed").unwrap();
+            s.set("zed", &key(0xb2)).unwrap();
+            record(&p, "zed", child("child-b", false)).unwrap();
+        });
+        retry_forgets(&paths, &secrets);
+
+        let manifest = Manifest::read(&paths).unwrap();
+        assert_eq!(
+            manifest.children.get("zed").map(|c| c.id.as_str()),
+            Some("child-b"),
+            "the new child is no longer recorded: {:?}",
+            manifest.children
+        );
+        let held = secrets.get("zed", Some(ChildStore::File)).unwrap();
+        assert_eq!(
+            held.map(|(k, _)| k.expose().to_string()),
+            Some(key(0xb2).expose().to_string()),
+            "the new child's secret was deleted"
+        );
+    }
+
+    // M4-37: logout and remove act on the child they meant. A target whose child changed
+    // between their look and their lock is left alone.
+    #[test]
+    fn a_step_on_a_child_that_was_replaced_before_the_lock_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let secrets = ChildSecrets::file_only(&paths);
+        secrets.set("zed", &key(0xa1)).unwrap();
+        record(&paths, "zed", child("child-a", false)).unwrap();
+
+        let (p, s) = (paths.clone(), ChildSecrets::file_only(&paths));
+        hooks::on_before_lock(move || {
+            let _lock = lock_target(&p, "zed").unwrap();
+            s.set("zed", &key(0xb2)).unwrap();
+            record(&p, "zed", child("child-b", false)).unwrap();
+        });
+        let ran = with_current(&paths, "zed", "child-a", |_| ()).unwrap();
+        assert_eq!(ran, None, "the step ran on a child it did not mean");
+
+        // Forgetting by id does not touch the other child either.
+        let outcome = forget_child(&paths, &secrets, "zed", "child-a").unwrap();
+        assert_eq!(outcome, Forgotten::Changed);
+        let manifest = Manifest::read(&paths).unwrap();
+        assert_eq!(manifest.children["zed"].id, "child-b");
+        assert!(secrets
+            .get("zed", Some(ChildStore::File))
+            .unwrap()
+            .is_some());
+
+        // The child that is current is taken.
+        assert_eq!(
+            with_current(&paths, "zed", "child-b", |c| c.id.clone()).unwrap(),
+            Some("child-b".to_string())
+        );
+        assert!(matches!(
+            forget_child(&paths, &secrets, "zed", "child-b").unwrap(),
+            Forgotten::Done(_)
+        ));
+        assert!(Manifest::read(&paths).unwrap().children.is_empty());
+        assert!(secrets
+            .get("zed", Some(ChildStore::File))
+            .unwrap()
+            .is_none());
+    }
 }

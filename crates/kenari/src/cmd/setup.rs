@@ -845,7 +845,7 @@ fn apply(
         if let Some(old) = keys.manifest()?.children.get(id).cloned() {
             let outcome = keys.revoke_or_remember(id, &old, Some(login), Some(client));
             say_revoked(ctx, id, &old, &outcome);
-            keys.forget(id)?;
+            keys.forget(id, &old.id)?;
         }
     }
     match plan.delivery() {

@@ -372,7 +372,7 @@ impl<'a> Keys<'a> {
                 let _ = children::record(&self.ctx.paths, harness, old);
             }
             None => {
-                let _ = self.forget(harness);
+                let _ = self.forget(harness, &obtained.record.id);
             }
         }
     }
@@ -435,22 +435,21 @@ impl<'a> Keys<'a> {
         };
         let outcome = self.revoke_or_remember(harness, &obtained.record, login, client);
         say_revoked(self.ctx, harness, &obtained.record, &outcome);
-        let _ = self.forget(harness);
+        let _ = self.forget(harness, &obtained.record.id);
         Err(e)
     }
 
-    /// Forget the child of `harness`: its key first and its record last (M4-11 c). A key that
-    /// cannot be deleted leaves the record marked `forget_pending`, so it is not lost track
-    /// of: the next command tries again and `doctor` lists it.
-    pub fn forget(&self, harness: &str) -> Result<()> {
-        if let Err(e) = self.secrets.delete(harness) {
-            let _ = children::mark_forget_pending(&self.ctx.paths, harness);
-            return Err(Error::msg(format!(
+    /// Forget the child `id` of `harness`: its key first and its record last (M4-11 c), and
+    /// only if the record still names `id` (M4-37). The caller holds the target lock. A key
+    /// that cannot be deleted leaves the record marked `forget_pending`, so it is not lost
+    /// track of: the next command tries again and `doctor` lists it.
+    pub fn forget(&self, harness: &str, id: &str) -> Result<()> {
+        match children::forget_child(&self.ctx.paths, &self.secrets, harness, id) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(Error::msg(format!(
                 "{e}. kenari keeps a note of it and tries again the next time it runs, and `kenari doctor` lists it"
-            )));
+            ))),
         }
-        children::forget(&self.ctx.paths, harness)?;
-        Ok(())
     }
 }
 
@@ -606,26 +605,16 @@ fn drop_retiring_if_done(ctx: &Ctx, manifest: &Manifest) {
     }
 }
 
-/// Finish forgetting the children whose secret could not be deleted (M4-11 c).
+/// Finish forgetting the children whose secret could not be deleted (M4-11 c). Each is taken
+/// under its target lock and only if it is still the child that was waiting (M4-37).
 fn retry_pending_forgets(ctx: &Ctx) {
     let Ok(manifest) = Manifest::read(&ctx.paths) else {
         return;
     };
-    let waiting: Vec<String> = manifest
-        .children
-        .iter()
-        .filter(|(_, c)| c.forget_pending)
-        .map(|(h, _)| h.clone())
-        .collect();
-    if waiting.is_empty() {
+    if !manifest.children.values().any(|c| c.forget_pending) {
         return;
     }
-    let secrets = ctx.child_secrets();
-    for harness in waiting {
-        if secrets.delete(&harness).is_ok() {
-            let _ = children::forget(&ctx.paths, &harness);
-        }
-    }
+    children::retry_forgets(&ctx.paths, &ctx.child_secrets());
 }
 
 /// Consent to a plain-text copy of a key, for one target.
