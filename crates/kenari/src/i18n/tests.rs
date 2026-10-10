@@ -372,6 +372,133 @@ fn a_plural_entry_always_has_both_forms() {
     }
 }
 
+// ---- the register of the Indonesian text (M5-11) ----
+
+/// The lower-case words of a catalog text: placeholders left out, split on anything that is not
+/// a letter.
+fn lower_words(text: &str) -> Vec<String> {
+    let mut plain = String::new();
+    let mut depth = 0;
+    for c in text.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            _ if depth == 0 => plain.push(c),
+            _ => {}
+        }
+    }
+    plain
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+#[test]
+fn indonesian_addresses_the_reader_as_kamu_and_never_as_anda() {
+    let found: Vec<String> = id_catalog()
+        .into_iter()
+        .filter(|(_, text)| lower_words(text).iter().any(|w| w == "anda"))
+        .map(|(key, text)| format!("{key} = {text}"))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "`Anda` in {}:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+#[test]
+fn indonesian_text_has_no_semicolon_and_no_dash_for_a_pause() {
+    let found: Vec<String> = id_catalog()
+        .into_iter()
+        .filter(|(_, text)| text.contains([';', '\u{2014}', '\u{2013}']))
+        .map(|(key, text)| format!("{key} = {text}"))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "{} with `;` or a dash:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+/// The docs glossary (kenarihq/docs WRITING.md) where it overlaps the CLI: `key` and never
+/// `kunci`, `request` and `response` and never `respons`, `provider` and never `upstream`,
+/// `backend`, `lane` or `wire` in prose.
+#[test]
+fn indonesian_text_uses_the_docs_glossary_words() {
+    const BANNED: [&str; 5] = ["kunci", "upstream", "backend", "lane", "wire"];
+    let found: Vec<String> = id_catalog()
+        .into_iter()
+        .filter(|(_, text)| {
+            lower_words(text).iter().any(|w| {
+                BANNED.contains(&w.as_str()) || w.ends_with("respons") || w.ends_with("responsnya")
+            })
+        })
+        .map(|(key, text)| format!("{key} = {text}"))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "{} with a word the glossary bans:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+#[test]
+fn the_english_singular_is_not_written_with_an_optional_s() {
+    let found: Vec<String> = en_catalog()
+        .into_iter()
+        .filter(|(_, text)| text.contains("(s)"))
+        .map(|(key, text)| format!("{key} = {text}"))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "plural spelled `(s)` in:\n{}",
+        found.join("\n")
+    );
+}
+
+/// A line's `ok:`, `warning:` or `error:` label is `Out`'s to print, so that colour, `--quiet`
+/// and the language apply to it; a sentence that spells the label itself escapes all three.
+#[test]
+fn no_sentence_spells_a_label_into_its_text() {
+    let labels: Vec<String> = ["label.ok", "label.warning", "label.error"]
+        .iter()
+        .flat_map(|k| [en_catalog()[*k].clone(), id_catalog()[*k].clone()])
+        .collect();
+    for (name, catalog) in [("en", en_catalog()), ("id", id_catalog())] {
+        for (key, text) in catalog {
+            if key.starts_with("label.") {
+                continue;
+            }
+            assert!(
+                !labels.iter().any(|label| text.starts_with(label.as_str())),
+                "{name} `{key}` starts with a label: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_list_of_items_is_joined_without_a_semicolon_in_indonesian() {
+    let items = ["a (x, y)", "b"];
+    assert_eq!(with_lang(Lang::En, || join_items(&items)), "a (x, y); b");
+    assert_eq!(with_lang(Lang::Id, || join_items(&items)), "a (x, y), b");
+    assert_eq!(
+        with_lang(Lang::En, || join_steps(&["one", "two"])),
+        "one; two"
+    );
+    assert_eq!(
+        with_lang(Lang::Id, || join_steps(&["one", "two", "three"])),
+        "one, lalu two, lalu three"
+    );
+    assert_eq!(with_lang(Lang::Id, || join_items::<&str>(&[])), "");
+    assert_eq!(with_lang(Lang::Id, || join_items(&["only"])), "only");
+}
+
 // ---- the scanner itself ----
 
 #[test]

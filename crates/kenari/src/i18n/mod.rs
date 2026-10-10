@@ -256,6 +256,25 @@ pub fn join_or<S: AsRef<str>>(items: &[S]) -> String {
         .unwrap_or_default()
 }
 
+/// The items of a list whose items hold commas and parentheses of their own, in the language's
+/// separator: `; ` in English, a comma in Indonesian (which keeps no semicolons, M5-11).
+pub fn join_items<S: AsRef<str>>(items: &[S]) -> String {
+    items
+        .iter()
+        .map(|item| item.as_ref().to_string())
+        .reduce(|a, b| t!("list.item", a = a, b = b))
+        .unwrap_or_default()
+}
+
+/// Steps to do one after the other: `; ` in English, ", lalu" in Indonesian.
+pub fn join_steps<S: AsRef<str>>(items: &[S]) -> String {
+    items
+        .iter()
+        .map(|item| item.as_ref().to_string())
+        .reduce(|a, b| t!("list.step", a = a, b = b))
+        .unwrap_or_default()
+}
+
 /// An error as the person reads it. The errors the CLI raises are built from catalog text where
 /// they are made; the three the core library raises on its own and every command can meet (no
 /// login, a rejected credential, an invalid config) are translated here. A cause that came from

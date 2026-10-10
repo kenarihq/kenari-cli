@@ -968,6 +968,27 @@ fn update_check_says_when_there_is_nothing_newer() {
     contains(&stdout(&out), "ok: already up to date");
 }
 
+/// M5-11: the `ok:` of `kenari update` goes through `Out::ok` like every other, so `--quiet`
+/// silences it and the label is the language's.
+#[test]
+fn the_ok_line_of_update_follows_quiet_and_the_label_of_the_language() {
+    let home = Home::new();
+    let url = release("v0.0.1");
+    let out = home
+        .kenari(&["--quiet", "update", "--check"])
+        .env("KENARI_UPDATE_URL", &url)
+        .assert()
+        .success();
+    lacks(&stdout(&out), "up to date");
+    let out = home
+        .kenari(&["update", "--check"])
+        .env("KENARI_UPDATE_URL", &url)
+        .env("KENARI_LANG", "id")
+        .assert()
+        .success();
+    contains(&stdout(&out), "ok: sudah versi terbaru");
+}
+
 #[test]
 fn update_check_reports_a_release_list_that_cannot_be_read() {
     let home = Home::new();

@@ -176,7 +176,7 @@ pub fn logout(ctx: &Ctx, args: &LogoutArgs) -> Result<i32> {
             .iter()
             .map(|(store, why)| format!("{store}: {why}"))
             .collect();
-        let failed = failed.join("; ");
+        let failed = crate::i18n::join_items(&failed);
         return Err(Error::msg(if removed.is_empty() {
             t!("logout.remove_failed", failed = failed)
         } else {
@@ -281,7 +281,7 @@ fn settle_unfinished_revokes(ctx: &Ctx, stored: Option<&ApiKey>, forget_now: boo
         ctx.out.warn(&tn!(
             "logout.forget_now",
             labels.len(),
-            labels = labels.join("; "),
+            labels = crate::i18n::join_items(&labels),
             url = credentials::KEYS_URL
         ));
         return;
@@ -303,13 +303,13 @@ fn settle_unfinished_revokes(ctx: &Ctx, stored: Option<&ApiKey>, forget_now: boo
         Ok(()) => ctx.out.warn(&tn!(
             "logout.keeping",
             waiting.len(),
-            list = waiting.join("; ")
+            list = crate::i18n::join_items(&waiting)
         )),
         Err(e) => ctx.out.warn(&tn!(
             "logout.keep_failed",
             waiting.len(),
             why = e,
-            list = waiting.join("; "),
+            list = crate::i18n::join_items(&waiting),
             url = credentials::KEYS_URL
         )),
     }

@@ -144,7 +144,7 @@ fn parse_latest(body: &str) -> Result<Version> {
         .map_err(|_| Error::msg(t!("update.bad_tag", tag = tag)))
 }
 
-pub fn update(_ctx: &Ctx, check_only: bool) -> Result<i32> {
+pub fn update(ctx: &Ctx, check_only: bool) -> Result<i32> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| Error::msg(t!("update.cannot_locate", why = e)))?;
@@ -161,7 +161,7 @@ pub fn update(_ctx: &Ctx, check_only: bool) -> Result<i32> {
     say!("{:<9}{latest}", t!("update.label.latest"));
     say!("{:<9}{}", t!("update.label.install"), method.label());
     if latest <= current {
-        say!("{}", t!("update.up_to_date"));
+        ctx.out.ok(&t!("update.up_to_date"));
         return Ok(0);
     }
     if check_only {
@@ -178,7 +178,7 @@ pub fn update(_ctx: &Ctx, check_only: bool) -> Result<i32> {
         Method::Installer => run_installer_updater(&exe)?,
         Method::Unmanaged => unreachable!("refused above"),
     }
-    say!("{}", t!("update.updated", latest = latest));
+    ctx.out.ok(&t!("update.updated", latest = latest));
     Ok(0)
 }
 

@@ -718,7 +718,7 @@ pub(crate) fn resolve_placement(
     }
     Ok(Placed::Unplaced {
         declined: declined == reasons.len(),
-        reasons: reasons.join("; "),
+        reasons: crate::i18n::join_items(&reasons),
     })
 }
 

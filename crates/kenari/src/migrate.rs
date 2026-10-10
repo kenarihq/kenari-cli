@@ -44,7 +44,7 @@ pub fn run(ctx: &Ctx) {
     if let Some(dir) = &report.archived_to {
         ctx.out.note(&t!(
             "migrate.done",
-            steps = report.steps.join("; "),
+            steps = crate::i18n::join_items(&report.steps),
             dir = dir.display()
         ));
     }

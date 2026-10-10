@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-622 keys in 35 groups.
+626 keys in 35 groups.
 
 
 ## Judgement calls to confirm
@@ -14,7 +14,7 @@ How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_
 2. **The prefixes of a line.** `ok:` and `error:` are the same in both languages (they are what scripts and people grep for, and Indonesian developers read them as they are); `warning:` is `peringatan:`.
 3. **The harness modules' own words stay English** (DESIGN: module notices and guides stay English for 1.0): the steps of a guide, a notice, a reason a tool is unsupported, the description of a plain-text copy. They appear inside Indonesian sentences, and `lang.module_text_english` says so once, on stderr, in the commands that show them (`setup`, `harnesses`). It is never said in English.
 4. **Forms that are not words.** The ids of checks in `doctor` (`login`, `target:zed`), the status words `ok`, `warn` and `fail` at the start of a `doctor` line, the names of config values (`native`, `picker`, `inherit`), flags and commands, and the column key names of `--json` are not translated: they are identifiers a person types or a program reads.
-5. **"Anda", never "kamu".** Neutral and polite, no slang. Technical terms stay English where Indonesian developers use them: API key, endpoint, token, config, login, logout, gateway, harness, shim, plan, catalog is `katalog` and a model list is `daftar model`. `key` stands alone for "a Kenari key" where the sentence already says it is one.
+5. **"kamu", never "Anda".** The register is the docs site's (kenarihq/docs `WRITING.md`): professional, no slang, the reader is `kamu`, written as a separate word (`key kamu`, `config kamu`). There are no semicolons and no em dashes in Indonesian text: a colon, a comma or a new sentence takes their place, and a list of items is joined with a comma (`list.item`; English keeps `; `). Where the glossary of that file overlaps the CLI it binds: `key`, never `kunci`; `request` and `response`, never `respons`; `provider`, never `upstream`, `backend`, `lane` or `wire` in prose. A catalog test holds all of it. This replaces the earlier rule "Anda, never kamu" (M5-11). Technical terms stay English where Indonesian developers use them: API key, endpoint, token, config, login, logout, gateway, harness, shim, plan, catalog is `katalog` and a model list is `daftar model`. `key` stands alone for "a Kenari key" where the sentence already says it is one.
 6. **The yes/no question.** `[Y/n]` is `[Y/t]` (ya/tidak). `y`, `yes` and `ya` all mean yes at any prompt, in either language.
 7. **`kenari run --dry-run`** prints the plan of a launch with the executor's own technical vocabulary (`environment set:`, `<router url>`); it is not translated. `setup --plan`, `sync --plan` and `remove --plan` are (the verbs, the headings, the key and consent sentences), because those are what a person reads before agreeing.
 8. **Errors of the libraries.** An error raised in `kenari-core` or `kenari-exec` keeps its own English words inside the Indonesian sentence around it ("... gagal: <the library's reason>"). The three that every command can meet (no login, a rejected credential, an invalid config) are translated, and the first line of every refusal the CLI itself makes is.
@@ -82,7 +82,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 
 | Key | English | Bahasa Indonesia |
 |---|---|---|
-| `prompt.read_failed` | `cannot read your answer: {why}` | `tidak dapat membaca jawaban Anda: {why}` |
+| `prompt.read_failed` | `cannot read your answer: {why}` | `tidak dapat membaca jawaban kamu: {why}` |
 | `prompt.input_closed` | `no answer: the input was closed. Run the command again, or pass every choice as a flag with --yes` | `tidak ada jawaban: input sudah ditutup. Jalankan perintah ini lagi, atau berikan setiap pilihan sebagai flag dengan --yes` |
 | `prompt.pick` | `pick [Enter = {default}]:` | `pilih [Enter = {default}]:` |
 | `prompt.enter_number` | `enter a number 1-{max}` | `masukkan angka 1-{max}` |
@@ -161,10 +161,12 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `label.model` | `model` | `model` |
 | `label.small_model` | `small model` | `model kecil` |
 | `label.effort` | `effort` | `effort` |
-| `model_line.none_with_default` | `none (no small model; the [defaults] one, kenari/{default}, is not used)` | `tidak ada (tanpa model kecil; model dari [defaults], kenari/{default}, tidak dipakai)` |
+| `model_line.none_with_default` | `none (no small model; the [defaults] one, kenari/{default}, is not used)` | `tidak ada (tanpa model kecil, dan model dari [defaults], kenari/{default}, tidak dipakai)` |
 | `model_line.none_harness_decides` | `none ({harness} decides)` | `tidak ada ({harness} yang menentukan)` |
 | `model_line.from_defaults` | `kenari/{default} (from [defaults])` | `kenari/{default} (dari [defaults])` |
 | `list.or` | `{a} or {b}` | `{a} atau {b}` |
+| `list.item` | `{a}; {b}` | `{a}, {b}` |
+| `list.step` | `{a}; {b}` | `{a}, lalu {b}` |
 | `routing.offers_none` | `none` | `tidak ada` |
 | `routing.pinned` | `{target} (effort {level})` | `{target} (effort {level})` |
 
@@ -206,19 +208,19 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | Key | English | Bahasa Indonesia |
 |---|---|---|
 | `run.no_harness` | `no harness given. Run: kenari harnesses` | `tidak ada harness yang disebutkan. Jalankan: kenari harnesses` |
-| `run.did_you_mean` | ``Did you mean `kenari {name}`?`` | ``Maksud Anda `kenari {name}`?`` |
+| `run.did_you_mean` | ``Did you mean `kenari {name}`?`` | ``Maksud kamu `kenari {name}`?`` |
 | `run.unknown` | ``unknown command or harness `{id}`.{suggestion} Run `kenari harnesses` to see what is supported, or `kenari --help` for the commands.`` | ``perintah atau harness `{id}` tidak dikenal.{suggestion} Jalankan `kenari harnesses` untuk melihat yang didukung, atau `kenari --help` untuk daftar perintah.`` |
 | `run.unsupported` | `{name} cannot be used with kenari: {reason}.` | `{name} tidak dapat digunakan dengan kenari: {reason}.` |
 | `run.use_instead` | `Use {alternative} instead.` | `Gunakan {alternative} sebagai gantinya.` |
 | `run.not_launchable.in_place` | ``{name} is not a program kenari can start with the Kenari settings, so there is nothing to run through kenari. `kenari setup {id}` configures it in place`` | ``{name} bukan program yang dapat dijalankan kenari dengan pengaturan Kenari, jadi tidak ada yang bisa dijalankan lewat kenari. `kenari setup {id}` mengonfigurasinya di tempat`` |
 | `run.not_launchable.manual` | ``{name} is not a program kenari can start with the Kenari settings, so there is nothing to run through kenari. `kenari setup {id}` shows how to point it at Kenari`` | ``{name} bukan program yang dapat dijalankan kenari dengan pengaturan Kenari, jadi tidak ada yang bisa dijalankan lewat kenari. `kenari setup {id}` menunjukkan cara mengarahkannya ke Kenari`` |
 | `run.not_installed` | ``{name} is not installed (no `{id}` found on PATH). Install it, then run: kenari {id}`` | ``{name} belum terpasang (`{id}` tidak ditemukan di PATH). Pasang dulu, lalu jalankan: kenari {id}`` |
-| `run.outside_range` | `{name} {version} is outside the tested range ({range}); continuing` | `{name} {version} berada di luar rentang yang diuji ({range}); dilanjutkan` |
-| `run.not_verified` | `{name} {version} is not yet verified by the canary; continuing` | `{name} {version} belum diverifikasi oleh canary; dilanjutkan` |
+| `run.outside_range` | `{name} {version} is outside the tested range ({range}); continuing` | `{name} {version} berada di luar rentang yang diuji ({range}), tetap dilanjutkan` |
+| `run.not_verified` | `{name} {version} is not yet verified by the canary; continuing` | `{name} {version} belum diverifikasi oleh canary, tetap dilanjutkan` |
 | `run.missing_config` | `missing {id} configuration, run: kenari configure {id}` | `konfigurasi {id} belum ada, jalankan: kenari configure {id}` |
 | `run.model_unavailable` | `selected model "kenari/{id}" is unavailable. Run: kenari configure {harness}` | `model "kenari/{id}" yang dipilih tidak tersedia. Jalankan: kenari configure {harness}` |
 | `run.model_not_in_catalog` | ``model `{id}` is not in Kenari's catalog. Run: kenari models`` | ``model `{id}` tidak ada di katalog Kenari. Jalankan: kenari models`` |
-| `run.needs_model` | `{name} needs a Kenari model. Choose one (saved to your kenari config):` | `{name} membutuhkan model Kenari. Pilih salah satu (disimpan ke config kenari Anda):` |
+| `run.needs_model` | `{name} needs a Kenari model. Choose one (saved to your kenari config):` | `{name} membutuhkan model Kenari. Pilih salah satu (disimpan ke config kenari kamu):` |
 | `run.flags_for_routed` | `{flags} does not apply to {id}, which has a model per slot. Set the slots with: kenari configure {id}` | `{flags} tidak berlaku untuk {id}, yang memiliki satu model per slot. Atur slotnya dengan: kenari configure {id}` |
 | `run.flags_undeclared.none` | `{flags} does not apply to {id}, which takes none of --model, --small-model or --effort` | `{flags} tidak berlaku untuk {id}, yang tidak menerima --model, --small-model, maupun --effort` |
 | `run.flags_undeclared.some` | `{flags} does not apply to {id}, which takes only {takes}` | `{flags} tidak berlaku untuk {id}, yang hanya menerima {takes}` |
@@ -229,31 +231,31 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 |---|---|---|
 | `doctor.totals` | `{ok} ok, {warn} to look at, {fail} failed` | `{ok} ok, {warn} perlu diperiksa, {fail} gagal` |
 | `doctor.advice.login` | `run: kenari login` | `jalankan: kenari login` |
-| `doctor.advice.connection` | `check your connection, then run: kenari doctor` | `periksa koneksi Anda, lalu jalankan: kenari doctor` |
-| `doctor.advice.keychain` | `this is fine on a server or in a container; on a desktop, start your keyring (GNOME Keyring, KWallet) and run: kenari login` | `ini wajar di server atau container; di desktop, jalankan keyring Anda (GNOME Keyring, KWallet) lalu jalankan: kenari login` |
-| `doctor.advice.gateway` | `check your connection, a proxy (HTTPS_PROXY) and KENARI_BASE_URL` | `periksa koneksi Anda, proxy (HTTPS_PROXY), dan KENARI_BASE_URL` |
-| `doctor.advice.rate_limited` | `the gateway is limiting requests; try again in a minute` | `gateway sedang membatasi permintaan; coba lagi satu menit lagi` |
-| `doctor.advice.probe_again` | `` run: kenari doctor --probe again; if it persists, report it with `kenari trace` `` | `` jalankan lagi: kenari doctor --probe; jika masih terjadi, laporkan dengan `kenari trace` `` |
+| `doctor.advice.connection` | `check your connection, then run: kenari doctor` | `periksa koneksi kamu, lalu jalankan: kenari doctor` |
+| `doctor.advice.keychain` | `this is fine on a server or in a container; on a desktop, start your keyring (GNOME Keyring, KWallet) and run: kenari login` | `ini wajar di server atau container. Di desktop, aktifkan keyring kamu (GNOME Keyring, KWallet), lalu jalankan: kenari login` |
+| `doctor.advice.gateway` | `check your connection, a proxy (HTTPS_PROXY) and KENARI_BASE_URL` | `periksa koneksi kamu, proxy (HTTPS_PROXY), dan KENARI_BASE_URL` |
+| `doctor.advice.rate_limited` | `the gateway is limiting requests; try again in a minute` | `gateway sedang membatasi request, coba lagi satu menit lagi` |
+| `doctor.advice.probe_again` | `` run: kenari doctor --probe again; if it persists, report it with `kenari trace` `` | `` jalankan lagi: kenari doctor --probe. Jika masih terjadi, laporkan dengan `kenari trace` `` |
 | `doctor.advice.models_refresh` | `run: kenari models --refresh` | `jalankan: kenari models --refresh` |
 | `doctor.advice.router` | `a firewall or security tool may be blocking local sockets on 127.0.0.1` | `firewall atau alat keamanan mungkin memblokir socket lokal di 127.0.0.1` |
 | `doctor.advice.config` | `fix or delete {path}` | `perbaiki atau hapus {path}` |
 | `doctor.advice.remove` | `run: kenari remove {id}` | `jalankan: kenari remove {id}` |
 | `doctor.advice.setup_or_remove` | `run: kenari setup {id} (or kenari remove {id} to forget it)` | `jalankan: kenari setup {id} (atau kenari remove {id} untuk melupakannya)` |
 | `doctor.advice.fix_file` | `fix the file's permissions or syntax, then run: kenari doctor` | `perbaiki izin atau sintaks file tersebut, lalu jalankan: kenari doctor` |
-| `doctor.advice.drift` | `kenari sync {id} shows the difference and changes nothing; kenari sync --force {id} puts kenari's values back (a backup is kept); kenari remove {id} undoes the setup` | `kenari sync {id} menampilkan perbedaannya dan tidak mengubah apa pun; kenari sync --force {id} mengembalikan nilai dari kenari (cadangan disimpan); kenari remove {id} membatalkan setup` |
+| `doctor.advice.drift` | `kenari sync {id} shows the difference and changes nothing; kenari sync --force {id} puts kenari's values back (a backup is kept); kenari remove {id} undoes the setup` | `kenari sync {id} menampilkan perbedaannya dan tidak mengubah apa pun. kenari sync --force {id} mengembalikan nilai dari kenari (cadangan disimpan). kenari remove {id} membatalkan setup` |
 | `doctor.advice.held` | `restore the value by hand from the copy of the file in kenari's backups folder, then run: kenari remove {id} --force` | `pulihkan nilainya secara manual dari salinan file di folder cadangan kenari, lalu jalankan: kenari remove {id} --force` |
 | `doctor.advice.key_copy` | `run: kenari sync {id} (it makes the file private again)` | `jalankan: kenari sync {id} (file akan dibuat privat kembali)` |
 | `doctor.advice.login_key` | `log in with the browser (kenari login), then: kenari remove {id} && kenari setup {id}` | `login lewat browser (kenari login), lalu: kenari remove {id} && kenari setup {id}` |
 | `doctor.advice.login_then_sync` | `run: kenari login, then: kenari sync {id}` | `jalankan: kenari login, lalu: kenari sync {id}` |
-| `doctor.advice.sync_replaces` | `run: kenari sync {id} (it replaces the key; the old one can only be revoked in the dashboard)` | `jalankan: kenari sync {id} (API key akan diganti; yang lama hanya bisa dicabut di dashboard)` |
+| `doctor.advice.sync_replaces` | `run: kenari sync {id} (it replaces the key; the old one can only be revoked in the dashboard)` | `jalankan: kenari sync {id} (API key akan diganti, dan yang lama hanya bisa dicabut di dashboard)` |
 | `doctor.advice.sync` | `run: kenari sync {id}` | `jalankan: kenari sync {id}` |
-| `doctor.advice.pending` | `any kenari command with a connection, logged in with the login that made them, retries; or revoke them in the dashboard ({url}), where revoking the login key revokes them too` | `setiap perintah kenari yang punya koneksi, dengan login yang membuatnya, akan mencoba lagi; atau cabut di dashboard ({url}), di sana mencabut login key juga mencabut semuanya` |
-| `doctor.advice.unrecorded` | `if you do not use them, run: kenari doctor --revoke-unrecorded (or revoke them in the dashboard, {url})` | `jika Anda tidak memakainya, jalankan: kenari doctor --revoke-unrecorded (atau cabut di dashboard, {url})` |
-| `doctor.advice.forget` | `the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory) and run: kenari doctor` | `perintah kenari berikutnya akan mencoba lagi; jika terus gagal, perbaiki penyimpanan kredensial (keychain, atau file child-keys di direktori config kenari) lalu jalankan: kenari doctor` |
-| `doctor.advice.held_release` | `the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory)` | `perintah kenari berikutnya akan mencoba lagi; jika terus gagal, perbaiki penyimpanan kredensial (keychain, atau file child-keys di direktori config kenari)` |
-| `doctor.advice.shim_reinstall` | `run: kenari shim remove {harness}; kenari shim install {harness}` | `jalankan: kenari shim remove {harness}; kenari shim install {harness}` |
-| `doctor.advice.path` | `add this to your shell profile: {line}` | `tambahkan baris ini ke profil shell Anda: {line}` |
-| `doctor.advice.update` | `` run: kenari update; if something breaks, report it with `kenari trace` `` | `` jalankan: kenari update; jika ada yang rusak, laporkan dengan `kenari trace` `` |
+| `doctor.advice.pending` | `any kenari command with a connection, logged in with the login that made them, retries; or revoke them in the dashboard ({url}), where revoking the login key revokes them too` | `setiap perintah kenari yang punya koneksi, dengan login yang membuatnya, akan mencoba lagi. Kamu juga bisa mencabutnya di dashboard ({url}), di sana mencabut login key juga mencabut semuanya` |
+| `doctor.advice.unrecorded` | `if you do not use them, run: kenari doctor --revoke-unrecorded (or revoke them in the dashboard, {url})` | `jika kamu tidak memakainya, jalankan: kenari doctor --revoke-unrecorded (atau cabut di dashboard, {url})` |
+| `doctor.advice.forget` | `the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory) and run: kenari doctor` | `perintah kenari berikutnya akan mencoba lagi. Jika terus gagal, perbaiki penyimpanan kredensial (keychain, atau file child-keys di direktori config kenari), lalu jalankan: kenari doctor` |
+| `doctor.advice.held_release` | `the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory)` | `perintah kenari berikutnya akan mencoba lagi. Jika terus gagal, perbaiki penyimpanan kredensial (keychain, atau file child-keys di direktori config kenari)` |
+| `doctor.advice.shim_reinstall` | `run: kenari shim remove {harness}; kenari shim install {harness}` | `jalankan: kenari shim remove {harness}, lalu kenari shim install {harness}` |
+| `doctor.advice.path` | `add this to your shell profile: {line}` | `tambahkan baris ini ke profil shell kamu: {line}` |
+| `doctor.advice.update` | `` run: kenari update; if something breaks, report it with `kenari trace` `` | `` jalankan: kenari update. Jika ada yang rusak, laporkan dengan `kenari trace` `` |
 
 ### kenari doctor: account and gateway
 
@@ -263,9 +265,9 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `doctor.login.none` | `not logged in` | `belum login` |
 | `doctor.login.ok` | `logged in with {key} ({source}), and the gateway accepts it` | `sudah login dengan {key} ({source}), dan gateway menerimanya` |
 | `doctor.login.rejected` | `the gateway rejected the key {key} (HTTP {status}): it was revoked or is wrong` | `gateway menolak API key {key} (HTTP {status}): key sudah dicabut atau salah` |
-| `doctor.login.unchecked` | `logged in with {key} ({source}); could not check that the gateway accepts it: {why}` | `sudah login dengan {key} ({source}); tidak dapat memeriksa apakah gateway menerimanya: {why}` |
+| `doctor.login.unchecked` | `logged in with {key} ({source}); could not check that the gateway accepts it: {why}` | `sudah login dengan {key} ({source}), tetapi tidak dapat memeriksa apakah gateway menerimanya: {why}` |
 | `doctor.keychain.file_forced` | `not used: KENARI_CREDENTIAL_STORE=file keeps keys in {path}` | `tidak dipakai: KENARI_CREDENTIAL_STORE=file menyimpan API key di {path}` |
-| `doctor.keychain.ok` | `the OS keychain answers; keys are kept there` | `keychain sistem operasi merespons; API key disimpan di sana` |
+| `doctor.keychain.ok` | `the OS keychain answers; keys are kept there` | `keychain sistem operasi tersedia, dan API key disimpan di sana` |
 | `doctor.keychain.unavailable` | `no OS keychain is available, so keys are kept in a private file ({path})` | `keychain sistem operasi tidak tersedia, jadi API key disimpan di file privat ({path})` |
 | `doctor.gateway.line` | `GET {origin}/v1/models: {detail}` | `GET {origin}/v1/models: {detail}` |
 | `doctor.probe.needs_login` | `not tried: it needs a login key` | `tidak dicoba: perlu login key` |
@@ -276,7 +278,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `doctor.probe.timed_out` | `timed out` | `melewati batas waktu` |
 | `doctor.catalog.fresh` | `the cached model list is fresh ({count} models, {age} old)` | `daftar model di cache masih baru ({count} model, berumur {age})` |
 | `doctor.catalog.stale` | `the cached model list is {age} old` | `daftar model di cache berumur {age}` |
-| `doctor.catalog.embedded` | `no cached model list; kenari would use the one built into it ({built_at})` | `tidak ada daftar model di cache; kenari akan memakai daftar bawaan ({built_at})` |
+| `doctor.catalog.embedded` | `no cached model list; kenari would use the one built into it ({built_at})` | `tidak ada daftar model di cache, jadi kenari memakai daftar bawaan ({built_at})` |
 | `doctor.catalog.count` | `{count} models` | `{count} model` |
 | `doctor.catalog.none` | `no model list is cached ({why})` | `tidak ada daftar model di cache ({why})` |
 | `doctor.router.ok` | `the local router starts and answers its self-test` | `router lokal berjalan dan lolos uji mandirinya` |
@@ -293,19 +295,19 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `doctor.target.removing` | `a remove started and did not finish` | `proses remove dimulai tetapi belum selesai` |
 | `doctor.target.missing` | `missing: {list}` | `hilang: {list}` |
 | `doctor.target.unreadable` | `cannot read: {list}` | `tidak dapat dibaca: {list}` |
-| `doctor.target.drifted` | `you changed what kenari wrote at {drifted}` | `Anda mengubah apa yang ditulis kenari di {drifted}` |
-| `doctor.target.edited` | `you changed {edited} after kenari wrote it` | `Anda mengubah {edited} setelah kenari menuliskannya` |
-| `doctor.target.drifted_and_edited` | `you changed what kenari wrote at {drifted}; you changed {edited} after kenari wrote it` | `Anda mengubah apa yang ditulis kenari di {drifted}; Anda mengubah {edited} setelah kenari menuliskannya` |
-| `doctor.target.manual_few` | `; still yours to do: {steps}` | `; masih perlu Anda kerjakan: {steps}` |
-| `doctor.target.manual_many` | ``; {n} steps are still yours to do (`kenari setup {id} --plan` lists them)`` | ``; {n} langkah masih perlu Anda kerjakan (`kenari setup {id} --plan` menampilkannya)`` |
-| `doctor.target.outside` | ` ({n} changed outside kenari's keys, which is yours)` | ` ({n} berubah di luar key milik kenari, itu hak Anda)` |
+| `doctor.target.drifted` | `you changed what kenari wrote at {drifted}` | `kamu mengubah apa yang ditulis kenari di {drifted}` |
+| `doctor.target.edited` | `you changed {edited} after kenari wrote it` | `kamu mengubah {edited} setelah kenari menuliskannya` |
+| `doctor.target.drifted_and_edited` | `you changed what kenari wrote at {drifted}; you changed {edited} after kenari wrote it` | `kamu mengubah apa yang ditulis kenari di {drifted}, dan kamu mengubah {edited} setelah kenari menuliskannya` |
+| `doctor.target.manual_few` | `; still yours to do: {steps}` | `, masih perlu kamu kerjakan: {steps}` |
+| `doctor.target.manual_many` | ``; {n} steps are still yours to do (`kenari setup {id} --plan` lists them)`` | ``, {n} langkah masih perlu kamu kerjakan (`kenari setup {id} --plan` menampilkannya)`` |
+| `doctor.target.outside` | ` ({n} changed outside kenari's keys, which is yours)` | ` ({n} berubah di luar key milik kenari, bagian itu milik kamu)` |
 | `doctor.target.ok` | `unchanged since kenari wrote it{outside}{manual}` | `tidak berubah sejak kenari menuliskannya{outside}{manual}` |
-| `doctor.held.ok` | ``holds the key of yours that was in {list}: it is yours, kept so `kenari remove {id}` puts it back`` | ``menyimpan API key milik Anda yang sebelumnya ada di {list}: itu milik Anda, disimpan agar `kenari remove {id}` dapat mengembalikannya`` |
-| `doctor.held.missing` | ``the key of yours that was in {list} is not in the credential store any more, so `kenari remove {id}` cannot put it back`` | ``API key milik Anda yang sebelumnya ada di {list} sudah tidak ada di penyimpanan kredensial, jadi `kenari remove {id}` tidak dapat mengembalikannya`` |
+| `doctor.held.ok` | ``holds the key of yours that was in {list}: it is yours, kept so `kenari remove {id}` puts it back`` | ``menyimpan API key milik kamu yang sebelumnya ada di {list}. Key itu milik kamu, dan disimpan agar `kenari remove {id}` dapat mengembalikannya`` |
+| `doctor.held.missing` | ``the key of yours that was in {list} is not in the credential store any more, so `kenari remove {id}` cannot put it back`` | ``API key milik kamu yang sebelumnya ada di {list} sudah tidak ada di penyimpanan kredensial, jadi `kenari remove {id}` tidak dapat mengembalikannya`` |
 | `doctor.key_copy.item` | `{path} (mode {mode})` | `{path} (mode {mode})` |
 | `doctor.key_copy.open` | `a file that holds the key can be read by other users: {list}` | `file yang menyimpan API key dapat dibaca oleh pengguna lain: {list}` |
-| `doctor.key.login` | `it holds your login key itself, not a key of its own` | `setup ini menyimpan login key Anda sendiri, bukan key khusus miliknya` |
-| `doctor.key.login_copies` | `it holds your login key itself in plain text at {copies}, not a key of its own` | `setup ini menyimpan login key Anda sendiri sebagai teks biasa di {copies}, bukan key khusus miliknya` |
+| `doctor.key.login` | `it holds your login key itself, not a key of its own` | `setup ini menyimpan login key kamu sendiri, bukan key khusus miliknya` |
+| `doctor.key.login_copies` | `it holds your login key itself in plain text at {copies}, not a key of its own` | `setup ini menyimpan login key kamu sendiri sebagai teks biasa di {copies}, bukan key khusus miliknya` |
 | `doctor.key.lost` | `kenari no longer has the key it made for this setup` | `kenari sudah tidak memiliki key yang dibuatnya untuk setup ini` |
 | `doctor.key.orphaned` | `its key {described} was made under an earlier login` | `key-nya {described} dibuat di bawah login sebelumnya` |
 | `doctor.key.not_stored` | `its key {described} is not in kenari's credential store any more` | `key-nya {described} sudah tidak ada di penyimpanan kredensial kenari` |
@@ -319,13 +321,13 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `doctor.pending.none` | `no key is waiting to be revoked` | `tidak ada key yang menunggu untuk dicabut` |
 | `doctor.pending.retry` | `will be tried again` | `akan dicoba lagi` |
 | `doctor.pending.dashboard` | `only the dashboard can revoke it` | `hanya dashboard yang dapat mencabutnya` |
-| `doctor.pending.item` | `{harness} ({prefix} {label}, since {since}; {state})` | `{harness} ({prefix} {label}, sejak {since}; {state})` |
+| `doctor.pending.item` | `{harness} ({prefix} {label}, since {since}; {state})` | `{harness} ({prefix} {label}, sejak {since}, {state})` |
 | `doctor.pending.some.one` | `{n} key could not be revoked: {list}` | `{n} key tidak dapat dicabut: {list}` |
 | `doctor.pending.some.other` | `{n} keys could not be revoked: {list}` | `{n} key tidak dapat dicabut: {list}` |
 | `doctor.unrecorded.none` | `every key the server lists for this machine is one kenari knows` | `setiap key yang didaftarkan server untuk mesin ini dikenal oleh kenari` |
 | `doctor.unrecorded.some.one` | `{n} key made for this machine has no record here: {list}` | `{n} key yang dibuat untuk mesin ini tidak tercatat di sini: {list}` |
 | `doctor.unrecorded.some.other` | `{n} keys made for this machine have no record here: {list}` | `{n} key yang dibuat untuk mesin ini tidak tercatat di sini: {list}` |
-| `doctor.revoke.cannot_list` | `could not list the keys on the server, so there is nothing to revoke. Check your connection and run this again` | `tidak dapat mendaftar key di server, jadi tidak ada yang dicabut. Periksa koneksi Anda lalu jalankan lagi` |
+| `doctor.revoke.cannot_list` | `could not list the keys on the server, so there is nothing to revoke. Check your connection and run this again` | `tidak dapat mendaftar key di server, jadi tidak ada yang dicabut. Periksa koneksi kamu lalu jalankan lagi` |
 | `doctor.revoke.none` | `no unrecorded key to revoke` | `tidak ada key tak tercatat yang perlu dicabut` |
 | `doctor.revoke.needs_terminal` | `--revoke-unrecorded asks for a confirmation, which needs a terminal. Run it on one, or revoke the keys listed above in the dashboard` | `--revoke-unrecorded meminta konfirmasi, sehingga memerlukan terminal. Jalankan di terminal, atau cabut key yang tercantum di atas lewat dashboard` |
 | `doctor.revoke.intro` | `These keys were made for this machine and kenari has no record of them. Another kenari install here, with its own KENARI_HOME, may still use them:` | `Key berikut dibuat untuk mesin ini dan kenari tidak memiliki catatannya. Instalasi kenari lain di sini, dengan KENARI_HOME sendiri, mungkin masih memakainya:` |
@@ -338,8 +340,8 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `doctor.forget.some.one` | `the stored secret of a key could not be deleted yet: {list}` | `rahasia tersimpan dari sebuah key belum dapat dihapus: {list}` |
 | `doctor.forget.some.other` | `the stored secret of some keys could not be deleted yet: {list}` | `rahasia tersimpan dari beberapa key belum dapat dihapus: {list}` |
 | `doctor.held_release.none` | `no kept key is waiting to be deleted` | `tidak ada key simpanan yang menunggu untuk dihapus` |
-| `doctor.held_release.some.one` | `kenari still keeps a copy of {n} key you had before it set up your tools, and could not delete it: {list}` | `kenari masih menyimpan salinan {n} key yang Anda miliki sebelum kenari menyiapkan tool Anda, dan tidak dapat menghapusnya: {list}` |
-| `doctor.held_release.some.other` | `kenari still keeps a copy of {n} keys you had before it set up your tools, and could not delete them: {list}` | `kenari masih menyimpan salinan {n} key yang Anda miliki sebelum kenari menyiapkan tool Anda, dan tidak dapat menghapusnya: {list}` |
+| `doctor.held_release.some.one` | `kenari still keeps a copy of {n} key you had before it set up your tools, and could not delete it: {list}` | `kenari masih menyimpan salinan {n} key yang kamu miliki sebelum kenari menyiapkan tool kamu, dan tidak dapat menghapusnya: {list}` |
+| `doctor.held_release.some.other` | `kenari still keeps a copy of {n} keys you had before it set up your tools, and could not delete them: {list}` | `kenari masih menyimpan salinan {n} key yang kamu miliki sebelum kenari menyiapkan tool kamu, dan tidak dapat menghapusnya: {list}` |
 | `doctor.shim.changed` | `the shim file is not as kenari wrote it: {list}` | `file shim tidak seperti yang ditulis kenari: {list}` |
 | `doctor.shim.installed` | `installed` | `terpasang` |
 | `doctor.shim.ahead` | ``a plain `{program}` finds the shim in {dir} first`` | `` `{program}` biasa menemukan shim di {dir} lebih dulu `` |
@@ -349,12 +351,12 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `doctor.health.changed` | `changed` | `berubah` |
 | `doctor.health.unreadable` | `unreadable` | `tidak terbaca` |
 | `doctor.health.intact` | `intact` | `utuh` |
-| `doctor.manual` | ``{name} is installed. kenari cannot see inside it, so it cannot check whether Kenari is set up there; `kenari setup {id} --plan` shows the steps to check by hand`` | ``{name} terpasang. kenari tidak dapat melihat ke dalamnya, jadi tidak bisa memeriksa apakah Kenari sudah diatur di sana; `kenari setup {id} --plan` menampilkan langkah yang perlu diperiksa secara manual`` |
+| `doctor.manual` | ``{name} is installed. kenari cannot see inside it, so it cannot check whether Kenari is set up there; `kenari setup {id} --plan` shows the steps to check by hand`` | ``{name} terpasang. kenari tidak dapat melihat ke dalamnya, jadi tidak bisa memeriksa apakah Kenari sudah diatur di sana. `kenari setup {id} --plan` menampilkan langkah yang perlu kamu periksa sendiri`` |
 | `doctor.version.unreadable` | `{name}: kenari could not read the version ({raw})` | `{name}: kenari tidak dapat membaca versinya ({raw})` |
 | `doctor.version.no_output` | `no output` | `tidak ada output` |
 | `doctor.version.no_range` | `{name} {v}: no tested range recorded yet` | `{name} {v}: belum ada rentang pengujian yang tercatat` |
 | `doctor.version.inside` | `{name} {v} is inside the tested range ({range})` | `{name} {v} berada di dalam rentang yang diuji ({range})` |
-| `doctor.version.outside` | `{name} {v} is outside the range kenari tested ({range}); it may still work` | `{name} {v} berada di luar rentang yang diuji kenari ({range}); mungkin masih berfungsi` |
+| `doctor.version.outside` | `{name} {v} is outside the range kenari tested ({range}); it may still work` | `{name} {v} berada di luar rentang yang diuji kenari ({range}), tetapi mungkin masih berfungsi` |
 
 ### Words that more than one command says
 
@@ -378,24 +380,24 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `persist.take_back.retry` | ``kenari will try again the next time it can reach Kenari, and `kenari doctor` lists it ({described})`` | ``kenari akan mencoba lagi saat berikutnya dapat terhubung ke Kenari, dan `kenari doctor` menampilkannya ({described})`` |
 | `persist.take_back.failed` | `{what}, and the new key could not be revoked again ({why}): {advice}` | `{what}, dan key baru tidak dapat dicabut kembali ({why}): {advice}` |
 | `persist.put_back.delete_failed` | `the new key could not be taken out of the credential store again ({why})` | `key baru tidak dapat dikeluarkan lagi dari penyimpanan kredensial ({why})` |
-| `persist.put_back.set_failed` | `the key it had before could not be put back ({first}; {why}), so run: kenari sync` | `key yang sebelumnya dimiliki tidak dapat dikembalikan ({first}; {why}), jadi jalankan: kenari sync` |
+| `persist.put_back.set_failed` | `the key it had before could not be put back ({first}; {why}), so run: kenari sync` | `key yang sebelumnya dimiliki tidak dapat dikembalikan ({first}, {why}), jadi jalankan: kenari sync` |
 | `persist.put_back.record_differs` | `the key it had before is in {store} but its record still says otherwise ({why}), so run: kenari sync` | `key yang sebelumnya dimiliki ada di {store} tetapi catatannya masih menyebut yang lain ({why}), jadi jalankan: kenari sync` |
 | `persist.store.keychain` | `the OS keychain` | `keychain sistem operasi` |
 | `persist.store.file` | `the private child-keys file` | `file child-keys yang privat` |
-| `persist.undo.record_failed` | `could not put the record of the key {described} back ({why}); run: kenari sync {harness}` | `tidak dapat mengembalikan catatan key {described} ({why}); jalankan: kenari sync {harness}` |
+| `persist.undo.record_failed` | `could not put the record of the key {described} back ({why}); run: kenari sync {harness}` | `tidak dapat mengembalikan catatan key {described} ({why}). Jalankan: kenari sync {harness}` |
 | `persist.undo.forget_failed` | `could not forget the key that was just made for {harness}: {why}` | `tidak dapat melupakan key yang baru dibuat untuk {harness}: {why}` |
-| `persist.not_logged_in` | `you are not logged in` | `Anda belum login` |
+| `persist.not_logged_in` | `you are not logged in` | `kamu belum login` |
 | `persist.forget_failed` | ``{why}. kenari keeps a note of it and tries again the next time it runs, and `kenari doctor` lists it`` | ``{why}. kenari mencatatnya dan mencoba lagi saat berikutnya dijalankan, dan `kenari doctor` menampilkannya`` |
 | `persist.revoked.done` | `revoked the key of {harness}: {name}` | `key untuk {harness} dicabut: {name}` |
 | `persist.revoked.already` | `the key of {harness} ({name}) was already revoked` | `key untuk {harness} ({name}) sudah dicabut sebelumnya` |
-| `persist.revoked.pending` | ``could not revoke the key of {harness} ({name}): {why}. kenari will try again the next time it can reach Kenari; `kenari doctor` lists what is pending, and you can revoke it in the dashboard ({url})`` | ``tidak dapat mencabut key untuk {harness} ({name}): {why}. kenari akan mencoba lagi saat berikutnya dapat terhubung ke Kenari; `kenari doctor` menampilkan yang tertunda, dan Anda dapat mencabutnya di dashboard ({url})`` |
+| `persist.revoked.pending` | ``could not revoke the key of {harness} ({name}): {why}. kenari will try again the next time it can reach Kenari; `kenari doctor` lists what is pending, and you can revoke it in the dashboard ({url})`` | ``tidak dapat mencabut key untuk {harness} ({name}): {why}. kenari akan mencoba lagi saat berikutnya dapat terhubung ke Kenari. `kenari doctor` menampilkan yang tertunda, dan kamu dapat mencabutnya di dashboard ({url})`` |
 | `persist.revoked.unnoted` | `could not revoke the key of {harness} ({name}): {why}, and kenari could not note it to try again. Revoke it in the dashboard: {url}` | `tidak dapat mencabut key untuk {harness} ({name}): {why}, dan kenari tidak dapat mencatatnya untuk dicoba lagi. Cabut di dashboard: {url}` |
 | `persist.revoked.dashboard` | `the key of {harness} ({name}) was made under an earlier login, which this machine no longer holds, so kenari cannot revoke it. Revoke it in the dashboard: {url}` | `key untuk {harness} ({name}) dibuat di bawah login sebelumnya yang sudah tidak dimiliki mesin ini, jadi kenari tidak dapat mencabutnya. Cabut di dashboard: {url}` |
-| `persist.consent.login_key` | `This stores your login key (not a separate per-tool key) for {target} in plain text at {places}. Anyone who can read those files can use your whole account, and revoking that key logs kenari out too.` | `Ini menyimpan login key Anda (bukan key terpisah per tool) untuk {target} sebagai teks biasa di {places}. Siapa pun yang dapat membaca file tersebut dapat memakai seluruh akun Anda, dan mencabut key itu juga membuat kenari logout.` |
-| `persist.consent.child_key` | `This stores a Kenari key for {target} in plain text at {places}; it is a separate key you can revoke at any time.` | `Ini menyimpan API key Kenari untuk {target} sebagai teks biasa di {places}; key ini terpisah dan dapat Anda cabut kapan saja.` |
+| `persist.consent.login_key` | `This stores your login key (not a separate per-tool key) for {target} in plain text at {places}. Anyone who can read those files can use your whole account, and revoking that key logs kenari out too.` | `Ini menyimpan login key kamu (bukan key terpisah per tool) untuk {target} sebagai teks biasa di {places}. Siapa pun yang dapat membaca file tersebut dapat memakai seluruh akun kamu, dan mencabut key itu juga membuat kenari logout.` |
+| `persist.consent.child_key` | `This stores a Kenari key for {target} in plain text at {places}; it is a separate key you can revoke at any time.` | `Ini menyimpan API key Kenari untuk {target} sebagai teks biasa di {places}. Key ini terpisah dan bisa kamu cabut kapan saja.` |
 | `persist.consent.ask` | `Store it there?` | `Simpan di sana?` |
 | `persist.show_failed` | `could not show the key: {why}` | `tidak dapat menampilkan key: {why}` |
-| `persist.paste_not_terminal` | `the key for {target} is a key you paste, which kenari only shows on a terminal, and this output is not one. Run the command on a terminal` | `key untuk {target} adalah key yang Anda tempel, yang hanya ditampilkan kenari di terminal, sedangkan output ini bukan terminal. Jalankan perintah ini di terminal` |
+| `persist.paste_not_terminal` | `the key for {target} is a key you paste, which kenari only shows on a terminal, and this output is not one. Run the command on a terminal` | `key untuk {target} adalah key yang kamu tempel, yang hanya ditampilkan kenari di terminal, sedangkan output ini bukan terminal. Jalankan perintah ini di terminal` |
 | `persist.paste.intro` | `Paste this key for {target} into: {into}` | `Tempel key ini untuk {target} ke: {into}` |
 | `persist.paste.outro` | ``kenari does not write it into any file of {target}, and does not print it again. It is a separate key: `kenari remove` revokes it.`` | ``kenari tidak menuliskannya ke file mana pun milik {target}, dan tidak menampilkannya lagi. Ini adalah key terpisah: `kenari remove` mencabutnya.`` |
 | `persist.verb.created` | `created` | `dibuat` |
@@ -421,8 +423,8 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `plan.undo` | `Undo:` | `Batalkan:` |
 | `plan.cannot_preview` | `{n}. Cannot preview: {why}` | `{n}. Tidak dapat dipratinjau: {why}` |
 | `plan.do_this_yourself` | `{n}. Do this yourself:` | `{n}. Kerjakan sendiri:` |
-| `plan.key_in_files` | `Your key is stored in plain text in {text}{what}` | `Key Anda disimpan sebagai teks biasa di {text}{what}` |
-| `plan.key_at` | `Your key is stored in plain text at {path}: {description}` | `Key Anda disimpan sebagai teks biasa di {path}: {description}` |
+| `plan.key_in_files` | `Your key is stored in plain text in {text}{what}` | `Key kamu disimpan sebagai teks biasa di {text}{what}` |
+| `plan.key_at` | `Your key is stored in plain text at {path}: {description}` | `Key kamu disimpan sebagai teks biasa di {path}: {description}` |
 | `plan.note` | `note` | `catatan` |
 | `plan.warning` | `warning` | `peringatan` |
 | `plan.nothing_to_do` | `Nothing to do.` | `Tidak ada yang perlu dilakukan.` |
@@ -438,14 +440,14 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `setup.group.skipped` | `skipped` | `dilewati` |
 | `setup.note.no_persistent` | `{name} has no persistent setup yet, so it runs through kenari (kenari {id})` | `{name} belum memiliki setup persisten, jadi dijalankan lewat kenari (kenari {id})` |
 | `setup.note.no_program` | ``{name} was found without a program to start (no `{id}` on the PATH) and has no persistent setup, so there is nothing to run through kenari`` | ``{name} ditemukan tanpa program yang dapat dijalankan (tidak ada `{id}` di PATH) dan tidak memiliki setup persisten, jadi tidak ada yang bisa dijalankan lewat kenari`` |
-| `setup.note.not_found` | `{name} was not found on this machine; these steps are for when it is installed` | `{name} tidak ditemukan di mesin ini; langkah-langkah ini untuk saat sudah terpasang` |
+| `setup.note.not_found` | `{name} was not found on this machine; these steps are for when it is installed` | `{name} tidak ditemukan di mesin ini. Langkah-langkah ini untuk saat tool itu sudah terpasang` |
 | `setup.not_installed` | `{name} is not installed (kenari did not find it), so there is nothing to set up. Install it, then run: kenari setup {id}` | `{name} belum terpasang (kenari tidak menemukannya), jadi tidak ada yang bisa disiapkan. Pasang dulu, lalu jalankan: kenari setup {id}` |
 | `setup.found` | `Found {n} harnesses:` | `Ditemukan {n} harness:` |
 | `setup.which` | `Set up which? [Enter = all, or numbers like 1,3]:` | `Siapkan yang mana? [Enter = semua, atau angka seperti 1,3]:` |
 | `setup.enter_numbers` | `enter numbers from 1 to {max}` | `masukkan angka dari 1 sampai {max}` |
-| `setup.key.paste` | `kenari will show a new Kenari key for {name} once on this terminal, for you to paste into: {into}. It writes no key into any file of {name}.` | `kenari akan menampilkan API key Kenari baru untuk {name} satu kali di terminal ini, untuk Anda tempel ke: {into}. kenari tidak menuliskan key ke file mana pun milik {name}.` |
+| `setup.key.paste` | `kenari will show a new Kenari key for {name} once on this terminal, for you to paste into: {into}. It writes no key into any file of {name}.` | `kenari akan menampilkan API key Kenari baru untuk {name} satu kali di terminal ini, untuk kamu tempel ke: {into}. kenari tidak menuliskan key ke file mana pun milik {name}.` |
 | `setup.key.env` | ``{name} reads its key from the variable {variable}. `kenari env --harness {id}` prints the export of a key made for it alone.`` | ``{name} membaca key-nya dari variabel {variable}. `kenari env --harness {id}` mencetak export untuk key yang dibuat khusus untuknya.`` |
-| `setup.not_logged_in` | `You are not logged in to Kenari yet.` | `Anda belum login ke Kenari.` |
+| `setup.not_logged_in` | `You are not logged in to Kenari yet.` | `kamu belum login ke Kenari.` |
 | `setup.none_found` | ``no harness found: install one, then run `kenari setup` again (`kenari harnesses` lists what is supported)`` | ``tidak ada harness yang ditemukan: pasang salah satu, lalu jalankan `kenari setup` lagi (`kenari harnesses` menampilkan yang didukung)`` |
 | `setup.no_key_made` | `no key was made for {name}: {why}` | `tidak ada key yang dibuat untuk {name}: {why}` |
 | `setup.cannot_set_up` | `{name} cannot be set up: {reasons}. Nothing was changed` | `{name} tidak dapat disiapkan: {reasons}. Tidak ada yang diubah` |
@@ -455,23 +457,23 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `setup.not_set_up` | `{name} was not set up: {why}` | `{name} tidak berhasil disiapkan: {why}` |
 | `setup.finished` | `setup finished` | `setup selesai` |
 | `setup.skipped` | `skipped {name}: {why}` | `{name} dilewati: {why}` |
-| `setup.skipped_total.one` | `{n} target(s) were skipped; the rest were set up` | `{n} target dilewati; sisanya sudah disiapkan` |
-| `setup.skipped_total.other` | `{n} target(s) were skipped; the rest were set up` | `{n} target dilewati; sisanya sudah disiapkan` |
-| `setup.run_through_line` | `` {name}: nothing is written; start it with `kenari {id}` `` | `` {name}: tidak ada yang ditulis; jalankan dengan `kenari {id}` `` |
+| `setup.skipped_total.one` | `{n} target was skipped; the rest were set up` | `{n} target dilewati, sisanya sudah disiapkan` |
+| `setup.skipped_total.other` | `{n} targets were skipped; the rest were set up` | `{n} target dilewati, sisanya sudah disiapkan` |
+| `setup.run_through_line` | `` {name}: nothing is written; start it with `kenari {id}` `` | `` {name}: tidak ada yang ditulis. Jalankan dengan `kenari {id}` `` |
 | `setup.make_key_hint` | `To have kenari make a key for {name} alone and show it once, run on a terminal: kenari setup {id}` | `Agar kenari membuat key khusus untuk {name} dan menampilkannya satu kali, jalankan di terminal: kenari setup {id}` |
-| `setup.reason.login_key_no_file` | ``--use-login-key stores your login key in a file, and {name} does not keep its key in one. Use the per-tool key instead (run `kenari login` with the browser if this one is a dashboard key)`` | ``--use-login-key menyimpan login key Anda di sebuah file, sedangkan {name} tidak menyimpan key-nya di file. Gunakan key per tool sebagai gantinya (jalankan `kenari login` lewat browser jika ini adalah key dari dashboard)`` |
+| `setup.reason.login_key_no_file` | ``--use-login-key stores your login key in a file, and {name} does not keep its key in one. Use the per-tool key instead (run `kenari login` with the browser if this one is a dashboard key)`` | ``--use-login-key menyimpan login key kamu di sebuah file, sedangkan {name} tidak menyimpan key-nya di file. Gunakan key per tool sebagai gantinya (jalankan `kenari login` lewat browser jika ini adalah key dari dashboard)`` |
 | `setup.another_way` | `{label} with another way to hold the key:` | `{label} dengan cara lain untuk menyimpan key:` |
-| `setup.reason.declined` | `you declined a plain-text copy of the key at {files}` | `Anda menolak salinan key sebagai teks biasa di {files}` |
+| `setup.reason.declined` | `you declined a plain-text copy of the key at {files}` | `kamu menolak salinan key sebagai teks biasa di {files}` |
 | `setup.reason.not_asked` | `it stores a key in plain text at {files} (pass --yes to agree, or run it on a terminal to be asked)` | `setup ini menyimpan key sebagai teks biasa di {files} (berikan --yes untuk menyetujui, atau jalankan di terminal agar ditanya)` |
-| `setup.reason.login_key_paste` | `--use-login-key cannot be used with a key you paste` | `--use-login-key tidak dapat dipakai dengan key yang Anda tempel` |
-| `setup.reason.paste_needs_terminal` | `it takes a key you paste, which kenari only shows on a terminal` | `setup ini memakai key yang Anda tempel, yang hanya ditampilkan kenari di terminal` |
+| `setup.reason.login_key_paste` | `--use-login-key cannot be used with a key you paste` | `--use-login-key tidak dapat dipakai dengan key yang kamu tempel` |
+| `setup.reason.paste_needs_terminal` | `it takes a key you paste, which kenari only shows on a terminal` | `setup ini memakai key yang kamu tempel, yang hanya ditampilkan kenari di terminal` |
 | `setup.reason.login_key_env` | `--use-login-key cannot be used with a key read from a variable` | `--use-login-key tidak dapat dipakai dengan key yang dibaca dari variabel` |
 | `setup.no_models_yet` | `{name} has no models chosen yet. Run: kenari configure {id}` | `{name} belum memiliki model yang dipilih. Jalankan: kenari configure {id}` |
 | `setup.shim_question` | ``Make a plain `{program}` go through kenari too (a shim in {dir})?`` | ``Buat `{program}` biasa juga berjalan lewat kenari (shim di {dir})?`` |
 | `setup.shim_hint` | ``to make a plain `{program}` go through kenari too, run: kenari shim install {id}`` | ``agar `{program}` biasa juga berjalan lewat kenari, jalankan: kenari shim install {id}`` |
 | `setup.key_made` | `made a key for {name}: {described}` | `key untuk {name} sudah dibuat: {described}` |
 | `setup.key_kept` | `{name} keeps the key it has: {described}` | `{name} tetap memakai key yang dimilikinya: {described}` |
-| `setup.holds_login_key` | ``{name} now holds your login key itself. `kenari doctor` keeps flagging it; log in with the browser (`kenari login`) and run `kenari sync {id}`: sync gives it a key of its own and takes your login key out of it`` | ``{name} sekarang menyimpan login key Anda sendiri. `kenari doctor` akan terus menandainya; login lewat browser (`kenari login`) lalu jalankan `kenari sync {id}`: sync memberinya key tersendiri dan mengeluarkan login key Anda darinya`` |
+| `setup.holds_login_key` | ``{name} now holds your login key itself. `kenari doctor` keeps flagging it; log in with the browser (`kenari login`) and run `kenari sync {id}`: sync gives it a key of its own and takes your login key out of it`` | ``{name} sekarang menyimpan login key kamu sendiri. `kenari doctor` akan terus menandainya. Login lewat browser (`kenari login`), lalu jalankan `kenari sync {id}`: sync memberinya key tersendiri dan mengeluarkan login key kamu darinya`` |
 | `setup.reads_from_variable` | `{name} reads its key from {variable}. To export it: eval "$(kenari env --harness {id})"` | `{name} membaca key-nya dari {variable}. Untuk mengekspornya: eval "$(kenari env --harness {id})"` |
 | `setup.key_in_plain_text` | `the key is stored in plain text at {files}` | `key disimpan sebagai teks biasa di {files}` |
 
@@ -483,24 +485,24 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `sync.nothing` | `nothing to sync: kenari has no persistent setup recorded` | `tidak ada yang perlu disinkronkan: kenari tidak mencatat setup persisten` |
 | `sync.no_module` | `this build of kenari has no module for {id}, so it was not synced` | `build kenari ini tidak memiliki modul untuk {id}, jadi tidak disinkronkan` |
 | `sync.failed` | `{label} was not synced: {why}` | `{label} tidak berhasil disinkronkan: {why}` |
-| `sync.copies.would_write.one` | `{name}: would write {n} new plain-text copy of the key in a directory your consent at setup named: {list}` | `{name}: akan menulis {n} salinan baru key sebagai teks biasa di direktori yang disebut dalam persetujuan Anda saat setup: {list}` |
-| `sync.copies.would_write.other` | `{name}: would write {n} new plain-text copies of the key in a directory your consent at setup named: {list}` | `{name}: akan menulis {n} salinan baru key sebagai teks biasa di direktori yang disebut dalam persetujuan Anda saat setup: {list}` |
-| `sync.copies.wrote.one` | `{name}: wrote {n} new plain-text copy of the key in a directory your consent at setup named: {list}` | `{name}: menulis {n} salinan baru key sebagai teks biasa di direktori yang disebut dalam persetujuan Anda saat setup: {list}` |
-| `sync.copies.wrote.other` | `{name}: wrote {n} new plain-text copies of the key in a directory your consent at setup named: {list}` | `{name}: menulis {n} salinan baru key sebagai teks biasa di direktori yang disebut dalam persetujuan Anda saat setup: {list}` |
-| `sync.copies.refused` | ``{name}: did not write the key into {list}, because your consent at setup did not name that place (a new install of the app, for example). Run `kenari setup {id}` to see it and agree to it`` | ``{name}: key tidak ditulis ke {list}, karena persetujuan Anda saat setup tidak menyebut tempat itu (misalnya instalasi baru aplikasi). Jalankan `kenari setup {id}` untuk melihatnya dan menyetujuinya`` |
-| `sync.moved` | `` {name} now keeps its files in {places}, which your consent at setup did not name, and sync would leave the old ones behind. Nothing was changed. Run `kenari setup {id}` to agree to the new place, or `kenari remove {id}` `` | `` {name} sekarang menyimpan file-nya di {places}, yang tidak disebut dalam persetujuan Anda saat setup, dan sync akan meninggalkan file yang lama. Tidak ada yang diubah. Jalankan `kenari setup {id}` untuk menyetujui tempat baru, atau `kenari remove {id}` `` |
+| `sync.copies.would_write.one` | `{name}: would write {n} new plain-text copy of the key in a directory your consent at setup named: {list}` | `{name}: akan menulis {n} salinan baru key sebagai teks biasa di direktori yang disebut dalam persetujuan yang kamu berikan saat setup: {list}` |
+| `sync.copies.would_write.other` | `{name}: would write {n} new plain-text copies of the key in a directory your consent at setup named: {list}` | `{name}: akan menulis {n} salinan baru key sebagai teks biasa di direktori yang disebut dalam persetujuan yang kamu berikan saat setup: {list}` |
+| `sync.copies.wrote.one` | `{name}: wrote {n} new plain-text copy of the key in a directory your consent at setup named: {list}` | `{name}: menulis {n} salinan baru key sebagai teks biasa di direktori yang disebut dalam persetujuan yang kamu berikan saat setup: {list}` |
+| `sync.copies.wrote.other` | `{name}: wrote {n} new plain-text copies of the key in a directory your consent at setup named: {list}` | `{name}: menulis {n} salinan baru key sebagai teks biasa di direktori yang disebut dalam persetujuan yang kamu berikan saat setup: {list}` |
+| `sync.copies.refused` | ``{name}: did not write the key into {list}, because your consent at setup did not name that place (a new install of the app, for example). Run `kenari setup {id}` to see it and agree to it`` | ``{name}: key tidak ditulis ke {list}, karena persetujuan yang kamu berikan saat setup tidak menyebut tempat itu (misalnya instalasi baru aplikasi). Jalankan `kenari setup {id}` untuk melihatnya dan menyetujuinya`` |
+| `sync.moved` | `` {name} now keeps its files in {places}, which your consent at setup did not name, and sync would leave the old ones behind. Nothing was changed. Run `kenari setup {id}` to agree to the new place, or `kenari remove {id}` `` | `` {name} sekarang menyimpan file-nya di {places}, yang tidak disebut dalam persetujuan yang kamu berikan saat setup, dan sync akan meninggalkan file yang lama. Tidak ada yang diubah. Jalankan `kenari setup {id}` untuk menyetujui tempat baru, atau `kenari remove {id}` `` |
 | `sync.no_recorded_answer` | `` its setup recorded no answer about how it holds its key, and {reasons}. Run `kenari sync {id} --yes` to agree to what is described above, or `kenari remove {id}` and `kenari setup {id}` `` | `` setup-nya tidak mencatat jawaban tentang cara menyimpan key, dan {reasons}. Jalankan `kenari sync {id} --yes` untuk menyetujui yang dijelaskan di atas, atau `kenari remove {id}` lalu `kenari setup {id}` `` |
 | `sync.record_gone` | `{id} has no setup recorded any more, so there is nothing to sync` | `{id} sudah tidak memiliki setup yang tercatat, jadi tidak ada yang perlu disinkronkan` |
 | `sync.placement_gone` | ``it was set up to hold its key as `{placement}`, which this build of kenari no longer offers for it. Run: kenari remove {id}, then kenari setup {id}`` | ``setup-nya menyimpan key sebagai `{placement}`, yang tidak lagi ditawarkan build kenari ini untuknya. Jalankan: kenari remove {id}, lalu kenari setup {id}`` |
-| `sync.paste_replace_needs_terminal` | ``its key has to be replaced and it takes a key you paste, which kenari only shows on a terminal. Run `kenari sync` there`` | ``key-nya harus diganti dan memakai key yang Anda tempel, yang hanya ditampilkan kenari di terminal. Jalankan `kenari sync` di sana`` |
-| `sync.login_key_child_failed` | `it holds your login key itself, and sync gives it a key of its own, which could not be made: {why}. Log in with the browser (kenari login), then run: kenari remove {id} && kenari setup {id}` | `setup ini menyimpan login key Anda sendiri, dan sync memberinya key tersendiri, yang tidak dapat dibuat: {why}. Login lewat browser (kenari login), lalu jalankan: kenari remove {id} && kenari setup {id}` |
+| `sync.paste_replace_needs_terminal` | ``its key has to be replaced and it takes a key you paste, which kenari only shows on a terminal. Run `kenari sync` there`` | ``key-nya harus diganti dan memakai key yang kamu tempel, yang hanya ditampilkan kenari di terminal. Jalankan `kenari sync` di sana`` |
+| `sync.login_key_child_failed` | `it holds your login key itself, and sync gives it a key of its own, which could not be made: {why}. Log in with the browser (kenari login), then run: kenari remove {id} && kenari setup {id}` | `setup ini menyimpan login key kamu sendiri, dan sync memberinya key tersendiri, yang tidak dapat dibuat: {why}. Login lewat browser (kenari login), lalu jalankan: kenari remove {id} && kenari setup {id}` |
 | `sync.would_make_key` | `{label}: would make a new key ({why})` | `{label}: akan membuat key baru ({why})` |
 | `sync.synced` | `{label}: synced` | `{label}: tersinkronkan` |
 | `sync.would_change` | `{label}: would change` | `{label}: akan berubah` |
 | `sync.up_to_date` | `{label}: up to date` | `{label}: sudah terbaru` |
 | `sync.new_key_why` | `made a new key for {name} ({why}): {described}` | `key baru untuk {name} sudah dibuat ({why}): {described}` |
 | `sync.new_key` | `made a new key for {name}: {described}` | `key baru untuk {name} sudah dibuat: {described}` |
-| `sync.env_reexport` | `{name} reads its key from {variable}, which still holds the old one wherever you exported it. Export the new one: eval "$(kenari env --harness {id})"` | `{name} membaca key-nya dari {variable}, yang masih berisi key lama di mana pun Anda mengekspornya. Ekspor yang baru: eval "$(kenari env --harness {id})"` |
+| `sync.env_reexport` | `{name} reads its key from {variable}, which still holds the old one wherever you exported it. Export the new one: eval "$(kenari env --harness {id})"` | `{name} membaca key-nya dari {variable}, yang masih berisi key lama di mana pun kamu mengekspornya. Ekspor yang baru: eval "$(kenari env --harness {id})"` |
 
 ### kenari remove
 
@@ -521,7 +523,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `configure.unknown_tool` | `unknown tool "{name}". Known tools: {list}` | `tool "{name}" tidak dikenal. Tool yang dikenal: {list}` |
 | `configure.yes_needs_tool` | `--yes requires an explicit tool: kenari configure {tools}` | `--yes memerlukan tool yang disebut secara eksplisit: kenari configure {tools}` |
 | `configure.noninteractive_needs_tool` | `non-interactive configuration requires an explicit tool` | `konfigurasi non-interaktif memerlukan tool yang disebut secara eksplisit` |
-| `configure.none_detected` | `no supported harness was detected; listing every one that can be configured` | `tidak ada harness yang didukung terdeteksi; menampilkan semua yang dapat dikonfigurasi` |
+| `configure.none_detected` | `no supported harness was detected; listing every one that can be configured` | `tidak ada harness yang didukung terdeteksi, jadi semua yang dapat dikonfigurasi ditampilkan` |
 | `configure.flag_routed` | `{given} does not apply to {id}, which has a model per slot. Use the slot flags: kenari configure {id} --yes --main kenari/<model-id> ...` | `{given} tidak berlaku untuk {id}, yang memiliki satu model per slot. Gunakan flag slot: kenari configure {id} --yes --main kenari/<model-id> ...` |
 | `configure.no_slots` | `{id} has no model slots to set. It takes --model, --small-model and --effort` | `{id} tidak memiliki slot model untuk diatur. Yang diterima: --model, --small-model, dan --effort` |
 | `configure.role_flags_need_yes` | `role flags need --yes (and every role): kenari configure <tool> --yes --main native ...` | `flag role memerlukan --yes (dan semua role): kenari configure <tool> --yes --main native ...` |
@@ -543,10 +545,10 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `configure.role.fixed_needs_model` | `--{slot} fixed needs a model: write kenari/<model-id>` | `--{slot} fixed memerlukan model: tulis kenari/<model-id>` |
 | `configure.role.unsupported` | `unsupported {id}.{slot} value "{value}"` | `nilai {id}.{slot} "{value}" tidak didukung` |
 | `configure.no_such_role` | `{id} has no {name} role. Its roles: {roles}` | `{id} tidak memiliki role {name}. Role yang ada: {roles}` |
-| `configure.missing_roles` | `--yes requires every {id} role; missing {missing}` | `--yes memerlukan semua role {id}; yang belum ada: {missing}` |
+| `configure.missing_roles` | `--yes requires every {id} role; missing {missing}` | `--yes memerlukan semua role {id}. Yang belum ada: {missing}` |
 | `configure.slot_effort_needs_model` | `--{slot}-effort needs --{slot} set to a kenari/<model-id>` | `--{slot}-effort memerlukan --{slot} yang diatur ke kenari/<model-id>` |
 | `configure.slot_effort_needs_level` | `--{slot}-effort needs a level, for example max` | `--{slot}-effort memerlukan sebuah level, misalnya max` |
-| `configure.must_match_main` | `{id}.{slot} must match {id}.main; {name} {slot} inherit the parent model` | `{id}.{slot} harus sama dengan {id}.main; {slot} pada {name} mewarisi model induknya` |
+| `configure.must_match_main` | `{id}.{slot} must match {id}.main; {name} {slot} inherit the parent model` | `{id}.{slot} harus sama dengan {id}.main karena {slot} pada {name} mewarisi model induknya` |
 | `configure.effort_conflict` | `--{slot}-effort {level} conflicts with --main-effort {current}: {name} {slot} inherit the parent model and its level, so {id} has one level. Use --main-effort only` | `--{slot}-effort {level} bertentangan dengan --main-effort {current}: {slot} pada {name} mewarisi model induk beserta levelnya, sehingga {id} hanya memiliki satu level. Gunakan --main-effort saja` |
 | `configure.follower_needs_main` | `--{slot}-effort needs --main set to a kenari/<model-id>: {name} {slot} inherit main's model and level` | `--{slot}-effort memerlukan --main yang diatur ke kenari/<model-id>: {slot} pada {name} mewarisi model dan level dari main` |
 | `configure.advanced` | `Use advanced {id} role configuration?` | `Gunakan konfigurasi role {id} tingkat lanjut?` |
@@ -569,10 +571,10 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `configure.no_chat_models` | `the Kenari catalog has no chat models` | `katalog Kenari tidak memiliki model chat` |
 | `configure.no_usable_chat_models` | `the Kenari catalog has no chat models {name} can use (it speaks {speaks})` | `katalog Kenari tidak memiliki model chat yang dapat dipakai {name} (menggunakan {speaks})` |
 | `configure.small.inherit` | `inherit kenari/{default} ([defaults] small_model)` | `warisi kenari/{default} (small_model dari [defaults])` |
-| `configure.small.none_strict` | `none (no small model, not even the [defaults] one; {name} decides)` | `tidak ada (tanpa model kecil, termasuk yang dari [defaults]; {name} yang menentukan)` |
+| `configure.small.none_strict` | `none (no small model, not even the [defaults] one; {name} decides)` | `tidak ada (tanpa model kecil, bahkan dari [defaults], karena {name} yang menentukan)` |
 | `configure.small.none` | `none (let {name} decide)` | `tidak ada (biarkan {name} yang menentukan)` |
 | `configure.effort.no_capability` | `gateway reports no capability` | `gateway tidak melaporkan kemampuan` |
-| `configure.effort.ask` | `{id}: {what} effort [Enter = {prior}; {known}]:` | `{id}: effort {what} [Enter = {prior}; {known}]:` |
+| `configure.effort.ask` | `{id}: {what} effort [Enter = {prior}; {known}]:` | `{id}: effort {what} [Enter = {prior}, {known}]:` |
 | `configure.effort.session_decides` | `let the session decide` | `biarkan sesi yang menentukan` |
 | `configure.effort.name` | `the effort` | `effort` |
 | `configure.model_line` | `kenari/{id}  {input} in  {output} out  {context} context` | `kenari/{id}  {input} masuk  {output} keluar  {context} konteks` |
@@ -582,7 +584,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | Key | English | Bahasa Indonesia |
 |---|---|---|
 | `models.fallback.stale` | `using a stale model list (refresh failed: {error})` | `memakai daftar model yang kedaluwarsa (pembaruan gagal: {error})` |
-| `models.fallback.embedded` | `using the model list built into kenari ({built_at}); it may be out of date. Check your connection, then run: kenari models --refresh` | `memakai daftar model bawaan kenari ({built_at}); mungkin sudah usang. Periksa koneksi Anda, lalu jalankan: kenari models --refresh` |
+| `models.fallback.embedded` | `using the model list built into kenari ({built_at}); it may be out of date. Check your connection, then run: kenari models --refresh` | `memakai daftar model bawaan kenari ({built_at}), yang mungkin sudah usang. Periksa koneksi kamu, lalu jalankan: kenari models --refresh` |
 | `models.catalog_line` | `catalog: {source} ({chosen} of {total} models, preset {preset})` | `katalog: {source} ({chosen} dari {total} model, preset {preset})` |
 | `models.header.id` | `ID` | `ID` |
 | `models.header.context` | `CONTEXT` | `KONTEKS` |
@@ -609,9 +611,9 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `env.not_set_up` | `{name} is not set up to read its key from {variable}. Run: kenari setup {id}` | `{name} belum diatur untuk membaca key-nya dari {variable}. Jalankan: kenari setup {id}` |
 | `env.key_gone` | `kenari no longer has the key of {name}. Run: kenari sync {id}` | `kenari sudah tidak memiliki key untuk {name}. Jalankan: kenari sync {id}` |
 | `env.key_comment` | ``# The key of {name}, made for it alone: `kenari remove {id}` revokes it.`` | ``# Key untuk {name}, dibuat khusus untuknya: `kenari remove {id}` mencabutnya.`` |
-| `env.comment.no_secrets` | `# kenari env prints no secrets, and never your key. Log in with: kenari login` | `# kenari env tidak mencetak rahasia apa pun, dan tidak pernah mencetak API key Anda. Login dengan: kenari login` |
-| `env.comment.stand_in` | ``# Tools started with `kenari <harness>` are never given your key: each holds a stand-in credential for that run only and talks to a router that kenari runs on this machine, which adds the key when it forwards.`` | ``# Tool yang dijalankan dengan `kenari <harness>` tidak pernah diberi API key Anda: masing-masing memegang stand-in credential khusus untuk satu sesi itu dan berbicara dengan router yang dijalankan kenari di mesin ini, yang menambahkan key saat meneruskan permintaan.`` |
-| `env.comment.by_hand` | `# A tool you start by hand needs a key of its own, one per tool; per-harness exports come with the harness modules.` | `# Tool yang Anda jalankan sendiri memerlukan key tersendiri, satu per tool; export per harness tersedia bersama modul harness.` |
+| `env.comment.no_secrets` | `# kenari env prints no secrets, and never your key. Log in with: kenari login` | `# kenari env tidak mencetak rahasia apa pun, dan tidak pernah mencetak API key kamu. Login dengan: kenari login` |
+| `env.comment.stand_in` | ``# Tools started with `kenari <harness>` are never given your key: each holds a stand-in credential for that run only and talks to a router that kenari runs on this machine, which adds the key when it forwards.`` | ``# Tool yang dijalankan dengan `kenari <harness>` tidak pernah diberi API key kamu. Masing-masing memegang stand-in credential khusus untuk satu sesi itu dan berbicara dengan router yang dijalankan kenari di mesin ini, yang menambahkan key saat meneruskan request.`` |
+| `env.comment.by_hand` | `# A tool you start by hand needs a key of its own, one per tool; per-harness exports come with the harness modules.` | `# Tool yang kamu jalankan sendiri memerlukan key tersendiri, satu per tool. Export per harness tersedia bersama modul harness.` |
 
 ### kenari shim
 
@@ -626,8 +628,8 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `shim.installed_ahead.other` | `{n} shims installed, and they are already ahead of the real program on PATH` | `{n} shim terpasang, dan semuanya sudah berada di depan program aslinya di PATH` |
 | `shim.installed.one` | `{n} shim installed in {dir}` | `{n} shim terpasang di {dir}` |
 | `shim.installed.other` | `{n} shims installed in {dir}` | `{n} shim terpasang di {dir}` |
-| `shim.add_line` | `Add this line to your shell profile, so the shim is found before the real program:` | `Tambahkan baris ini ke profil shell Anda, agar shim ditemukan sebelum program aslinya:` |
-| `shim.no_edit` | ``kenari does not edit your profile. `kenari doctor` checks the order.`` | ``kenari tidak mengubah profil Anda. `kenari doctor` memeriksa urutannya.`` |
+| `shim.add_line` | `Add this line to your shell profile, so the shim is found before the real program:` | `Tambahkan baris ini ke profil shell kamu, agar shim ditemukan sebelum program aslinya:` |
+| `shim.no_edit` | ``kenari does not edit your profile. `kenari doctor` checks the order.`` | ``kenari tidak mengubah profil kamu. `kenari doctor` memeriksa urutannya.`` |
 | `shim.none_to_remove` | `no shims to remove` | `tidak ada shim yang perlu dihapus` |
 | `shim.not_written` | `kenari wrote no shim for {id}, so there is nothing to remove` | `kenari tidak menulis shim untuk {id}, jadi tidak ada yang perlu dihapus` |
 | `shim.removed` | `removed the shim of {id}` | `shim untuk {id} dihapus` |
@@ -638,6 +640,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | Key | English | Bahasa Indonesia |
 |---|---|---|
 | `trace.nothing_given` | `give a harness to trace (kenari trace <harness>) or --bundle` | `sebutkan harness yang akan di-trace (kenari trace <harness>) atau --bundle` |
+| `trace.bundle_form` | `` `{word}` cannot follow --bundle. To name the bundle's file use: kenari trace --bundle --out <file>. To trace a harness use: kenari trace <harness> `` | `` `{word}` tidak bisa mengikuti --bundle. Untuk menamai file bundle, pakai: kenari trace --bundle --out <file>. Untuk men-trace harness, pakai: kenari trace <harness> `` |
 | `trace.cannot_name` | `cannot name the bundle: {why}` | `tidak dapat menentukan nama bundle: {why}` |
 | `trace.cannot_read` | `cannot read {path}: {why}. The bundle has no trace` | `tidak dapat membaca {path}: {why}. Bundle ini tidak berisi trace` |
 | `trace.wrote` | `wrote {path} (mode 0600)` | `menulis {path} (mode 0600)` |
@@ -666,19 +669,19 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 |---|---|---|
 | `login.text.open_url` | `Open this URL to approve:` | `Buka URL ini untuk menyetujui:` |
 | `login.text.create_key` | `Create a key at {url}` | `Buat API key di {url}` |
-| `login.text.paste_prompt` | `Paste your kenari API key:` | `Tempel API key kenari Anda:` |
+| `login.text.paste_prompt` | `Paste your kenari API key:` | `Tempel API key kenari kamu:` |
 | `login.text.no_key` | `no API key entered. Create one at {url}` | `tidak ada API key yang dimasukkan. Buat di {url}` |
 | `login.text.timed_out` | ``login timed out, run `kenari login` again`` | ``login melewati batas waktu, jalankan `kenari login` lagi`` |
 | `login.text.cancelled` | `login cancelled` | `login dibatalkan` |
-| `login.text.cancelled_key_made` | `login cancelled. The key that was just created was not stored; delete it at {url} if you do not want it` | `login dibatalkan. API key yang baru dibuat tidak disimpan; hapus di {url} jika Anda tidak menginginkannya` |
+| `login.text.cancelled_key_made` | `login cancelled. The key that was just created was not stored; delete it at {url} if you do not want it` | `login dibatalkan. API key yang baru dibuat tidak disimpan. Hapus di {url} jika kamu tidak menginginkannya` |
 | `login.flag_removed` | ``--{flag} was removed. On a machine with no browser, run `kenari login --api-key` and paste a key from https://kenari.id/keys. ⏎ usage: kenari login [--api-key]`` | ``--{flag} sudah dihapus. Di mesin tanpa browser, jalankan `kenari login --api-key` dan tempel API key dari https://kenari.id/keys. ⏎ penggunaan: kenari login [--api-key]`` |
-| `login.argv_key_rejected` | ``--api-key takes no value: a key passed on the command line is recorded in your shell history and visible in `ps`. Run `kenari login --api-key` and paste at the prompt, or pipe it: echo "$KENARI_KEY" \| kenari login --api-key`` | ``--api-key tidak menerima nilai: API key yang diberikan di command line tercatat di riwayat shell Anda dan terlihat di `ps`. Jalankan `kenari login --api-key` dan tempel di prompt, atau lewatkan lewat pipe: echo "$KENARI_KEY" \| kenari login --api-key`` |
+| `login.argv_key_rejected` | ``--api-key takes no value: a key passed on the command line is recorded in your shell history and visible in `ps`. Run `kenari login --api-key` and paste at the prompt, or pipe it: echo "$KENARI_KEY" \| kenari login --api-key`` | ``--api-key tidak menerima nilai: API key yang diberikan di command line tercatat di riwayat shell kamu dan terlihat di `ps`. Jalankan `kenari login --api-key` dan tempel di prompt, atau lewatkan lewat pipe: echo "$KENARI_KEY" \| kenari login --api-key`` |
 | `login.done` | `logged in ({key})` | `berhasil login ({key})` |
 | `login.stored_in` | `stored in {place}` | `disimpan di {place}` |
 | `login.no_keychain` | `note: no OS keychain is available here, so the key is in a private file instead` | `catatan: keychain sistem operasi tidak tersedia di sini, jadi API key disimpan di file privat` |
-| `login.env_wins` | `KENARI_API_KEY is set in your environment and takes precedence over the stored key` | `KENARI_API_KEY diatur di environment Anda dan lebih diutamakan daripada API key yang tersimpan` |
+| `login.env_wins` | `KENARI_API_KEY is set in your environment and takes precedence over the stored key` | `KENARI_API_KEY diatur di environment kamu dan lebih diutamakan daripada API key yang tersimpan` |
 | `login.orphaned` | ``the per-tool keys of {list} were made under a different login. Run `kenari sync` to give each a new key under this one (the old ones can only be revoked in the dashboard: {url})`` | ``key per tool untuk {list} dibuat di bawah login yang berbeda. Jalankan `kenari sync` untuk memberi masing-masing key baru di bawah login ini (yang lama hanya bisa dicabut di dashboard: {url})`` |
-| `login.stale_copies` | ``plain-text copies of your login key recorded in the manifest still hold the previous key: {copies}. Run `kenari sync` to give each target a key of its own (kenari never writes the new login key into a target)`` | ``salinan teks biasa dari login key Anda yang tercatat di manifest masih berisi key sebelumnya: {copies}. Jalankan `kenari sync` untuk memberi setiap target key tersendiri (kenari tidak pernah menuliskan login key yang baru ke target)`` |
+| `login.stale_copies` | ``plain-text copies of your login key recorded in the manifest still hold the previous key: {copies}. Run `kenari sync` to give each target a key of its own (kenari never writes the new login key into a target)`` | ``salinan teks biasa dari login key kamu yang tercatat di manifest masih berisi key sebelumnya: {copies}. Jalankan `kenari sync` untuk memberi setiap target key tersendiri (kenari tidak pernah menuliskan login key yang baru ke target)`` |
 
 ### kenari logout
 
@@ -688,24 +691,24 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `logout.remove_failed_partly` | `could not remove every stored key (the key was removed from {places}): {failed}. Fix that, then run: kenari logout` | `tidak dapat menghapus semua API key yang tersimpan (key sudah dihapus dari {places}): {failed}. Perbaiki dulu, lalu jalankan: kenari logout` |
 | `logout.done_nothing` | `logged out (no stored key was found)` | `berhasil logout (tidak ada API key tersimpan yang ditemukan)` |
 | `logout.done` | `logged out (removed the key from {places})` | `berhasil logout (key dihapus dari {places})` |
-| `logout.env_still_set` | `KENARI_API_KEY is still set in your environment, so kenari still has a key. Unset it to finish logging out` | `KENARI_API_KEY masih diatur di environment Anda, jadi kenari masih memiliki API key. Hapus variabel itu untuk menyelesaikan logout` |
-| `logout.login_key_copies` | ``these files still hold your login key, which is still valid after logout and opens your whole account: {copies}. Run `kenari remove --all` before the next logout to take it out, or revoke it in the dashboard ({url}), where revoking it also revokes the per-tool keys it made`` | ``file berikut masih menyimpan login key Anda, yang tetap berlaku setelah logout dan membuka seluruh akun Anda: {copies}. Jalankan `kenari remove --all` sebelum logout berikutnya untuk mengeluarkannya, atau cabut di dashboard ({url}), di mana mencabutnya juga mencabut key per tool yang dibuatnya`` |
-| `logout.copies_left` | ``plain-text copies of your key recorded in the manifest were left in place: {copies}. `kenari remove --all` puts those files back as they were; or delete the copies by hand`` | ``salinan teks biasa dari API key Anda yang tercatat di manifest dibiarkan di tempatnya: {copies}. `kenari remove --all` mengembalikan file tersebut seperti semula; atau hapus salinannya secara manual`` |
-| `logout.copies_left_revoked` | ``plain-text copies of your key recorded in the manifest were left in place: {copies}. The keys in them for {revoked} are revoked or no longer kept by kenari. `kenari remove --all` puts those files back as they were; or delete the copies by hand`` | ``salinan teks biasa dari API key Anda yang tercatat di manifest dibiarkan di tempatnya: {copies}. Key di dalamnya untuk {revoked} sudah dicabut atau tidak lagi disimpan kenari. `kenari remove --all` mengembalikan file tersebut seperti semula; atau hapus salinannya secara manual`` |
-| `logout.held_key` | ``kenari keeps a key you already had in {files} (it is yours, and `kenari remove {id}` puts it back there), in {place} next to kenari's other private files. Logging out does not delete it`` | ``kenari menyimpan API key yang sudah Anda miliki di {files} (itu milik Anda, dan `kenari remove {id}` mengembalikannya ke sana), di {place} bersama file privat kenari lainnya. Logout tidak menghapusnya`` |
+| `logout.env_still_set` | `KENARI_API_KEY is still set in your environment, so kenari still has a key. Unset it to finish logging out` | `KENARI_API_KEY masih diatur di environment kamu, jadi kenari masih memiliki API key. Hapus variabel itu untuk menyelesaikan logout` |
+| `logout.login_key_copies` | ``these files still hold your login key, which is still valid after logout and opens your whole account: {copies}. Run `kenari remove --all` before the next logout to take it out, or revoke it in the dashboard ({url}), where revoking it also revokes the per-tool keys it made`` | ``file berikut masih menyimpan login key kamu, yang tetap berlaku setelah logout dan membuka seluruh akun kamu: {copies}. Jalankan `kenari remove --all` sebelum logout berikutnya untuk mengeluarkannya, atau cabut di dashboard ({url}), di mana mencabutnya juga mencabut key per tool yang dibuatnya`` |
+| `logout.copies_left` | ``plain-text copies of your key recorded in the manifest were left in place: {copies}. `kenari remove --all` puts those files back as they were; or delete the copies by hand`` | ``salinan teks biasa dari API key kamu yang tercatat di manifest dibiarkan di tempatnya: {copies}. `kenari remove --all` mengembalikan file tersebut seperti semula. Kamu juga bisa menghapus salinannya secara manual`` |
+| `logout.copies_left_revoked` | ``plain-text copies of your key recorded in the manifest were left in place: {copies}. The keys in them for {revoked} are revoked or no longer kept by kenari. `kenari remove --all` puts those files back as they were; or delete the copies by hand`` | ``salinan teks biasa dari API key kamu yang tercatat di manifest dibiarkan di tempatnya: {copies}. Key di dalamnya untuk {revoked} sudah dicabut atau tidak lagi disimpan kenari. `kenari remove --all` mengembalikan file tersebut seperti semula. Kamu juga bisa menghapus salinannya secara manual`` |
+| `logout.held_key` | ``kenari keeps a key you already had in {files} (it is yours, and `kenari remove {id}` puts it back there), in {place} next to kenari's other private files. Logging out does not delete it`` | ``kenari menyimpan API key yang sudah kamu miliki di {files} (itu milik kamu, dan `kenari remove {id}` mengembalikannya ke sana), di {place} bersama file privat kenari lainnya. Logout tidak menghapusnya`` |
 | `logout.held_place` | `the OS keychain, or the private child-keys file` | `keychain sistem operasi, atau file child-keys yang privat` |
-| `logout.forget_now.one` | `dropped your login key without revoking {n} per-tool key it made: {labels}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too` | `login key Anda dibuang tanpa mencabut {n} key per tool yang dibuatnya: {labels}. Cabut di dashboard ({url}); mencabut login key di sana juga mencabut semuanya` |
-| `logout.forget_now.other` | `dropped your login key without revoking {n} per-tool keys it made: {labels}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too` | `login key Anda dibuang tanpa mencabut {n} key per tool yang dibuatnya: {labels}. Cabut di dashboard ({url}); mencabut login key di sana juga mencabut semuanya` |
-| `logout.keeping.one` | ``kenari keeps your login key in a separate slot of its own, only to finish revoking {n} key it could not reach Kenari to revoke: {list}. Nothing else uses it. The next kenari command that can reach Kenari revokes them and deletes it; `kenari logout --forget-now` deletes it at once`` | ``kenari menyimpan login key Anda di slot terpisah, hanya untuk menyelesaikan pencabutan {n} key yang tidak dapat dicabut karena Kenari tidak terjangkau: {list}. Tidak ada yang memakainya untuk hal lain. Perintah kenari berikutnya yang dapat menjangkau Kenari akan mencabutnya dan menghapus slot itu; `kenari logout --forget-now` menghapusnya sekarang juga`` |
-| `logout.keeping.other` | ``kenari keeps your login key in a separate slot of its own, only to finish revoking {n} keys it could not reach Kenari to revoke: {list}. Nothing else uses it. The next kenari command that can reach Kenari revokes them and deletes it; `kenari logout --forget-now` deletes it at once`` | ``kenari menyimpan login key Anda di slot terpisah, hanya untuk menyelesaikan pencabutan {n} key yang tidak dapat dicabut karena Kenari tidak terjangkau: {list}. Tidak ada yang memakainya untuk hal lain. Perintah kenari berikutnya yang dapat menjangkau Kenari akan mencabutnya dan menghapus slot itu; `kenari logout --forget-now` menghapusnya sekarang juga`` |
-| `logout.keep_failed.one` | `could not keep your login key to finish revoking {n} key ({why}): {list}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too` | `tidak dapat menyimpan login key Anda untuk menyelesaikan pencabutan {n} key ({why}): {list}. Cabut di dashboard ({url}); mencabut login key di sana juga mencabut semuanya` |
-| `logout.keep_failed.other` | `could not keep your login key to finish revoking {n} keys ({why}): {list}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too` | `tidak dapat menyimpan login key Anda untuk menyelesaikan pencabutan {n} key ({why}): {list}. Cabut di dashboard ({url}); mencabut login key di sana juga mencabut semuanya` |
-| `logout.key_changed` | `the key of {harness} changed while you were logging out, so logout left the new one alone: it was made under the login you are logging out of, so revoke it in the dashboard ({url}) if you do not use it` | `key untuk {harness} berubah saat Anda logout, jadi logout membiarkan yang baru: key itu dibuat di bawah login yang sedang Anda logout-kan, jadi cabut di dashboard ({url}) jika tidak Anda pakai` |
+| `logout.forget_now.one` | `dropped your login key without revoking {n} per-tool key it made: {labels}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too` | `login key kamu dibuang tanpa mencabut {n} key per tool yang dibuatnya: {labels}. Cabut di dashboard ({url}), karena mencabut login key di sana juga mencabut semuanya` |
+| `logout.forget_now.other` | `dropped your login key without revoking {n} per-tool keys it made: {labels}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too` | `login key kamu dibuang tanpa mencabut {n} key per tool yang dibuatnya: {labels}. Cabut di dashboard ({url}), karena mencabut login key di sana juga mencabut semuanya` |
+| `logout.keeping.one` | ``kenari keeps your login key in a separate slot of its own, only to finish revoking {n} key it could not reach Kenari to revoke: {list}. Nothing else uses it. The next kenari command that can reach Kenari revokes them and deletes it; `kenari logout --forget-now` deletes it at once`` | ``kenari menyimpan login key kamu di slot terpisah, hanya untuk menyelesaikan pencabutan {n} key yang tidak dapat dicabut karena Kenari tidak terjangkau: {list}. Tidak ada yang memakainya untuk hal lain. Perintah kenari berikutnya yang dapat menjangkau Kenari akan mencabutnya dan menghapus slot itu. `kenari logout --forget-now` menghapusnya sekarang juga`` |
+| `logout.keeping.other` | ``kenari keeps your login key in a separate slot of its own, only to finish revoking {n} keys it could not reach Kenari to revoke: {list}. Nothing else uses it. The next kenari command that can reach Kenari revokes them and deletes it; `kenari logout --forget-now` deletes it at once`` | ``kenari menyimpan login key kamu di slot terpisah, hanya untuk menyelesaikan pencabutan {n} key yang tidak dapat dicabut karena Kenari tidak terjangkau: {list}. Tidak ada yang memakainya untuk hal lain. Perintah kenari berikutnya yang dapat menjangkau Kenari akan mencabutnya dan menghapus slot itu. `kenari logout --forget-now` menghapusnya sekarang juga`` |
+| `logout.keep_failed.one` | `could not keep your login key to finish revoking {n} key ({why}): {list}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too` | `tidak dapat menyimpan login key kamu untuk menyelesaikan pencabutan {n} key ({why}): {list}. Cabut di dashboard ({url}), karena mencabut login key di sana juga mencabut semuanya` |
+| `logout.keep_failed.other` | `could not keep your login key to finish revoking {n} keys ({why}): {list}. Revoke them in the dashboard ({url}); revoking the login key there revokes them too` | `tidak dapat menyimpan login key kamu untuk menyelesaikan pencabutan {n} key ({why}): {list}. Cabut di dashboard ({url}), karena mencabut login key di sana juga mencabut semuanya` |
+| `logout.key_changed` | `the key of {harness} changed while you were logging out, so logout left the new one alone: it was made under the login you are logging out of, so revoke it in the dashboard ({url}) if you do not use it` | `key untuk {harness} berubah saat kamu logout, jadi logout membiarkan yang baru. Key itu dibuat di bawah login yang sedang kamu logout-kan, jadi cabut di dashboard ({url}) jika tidak kamu pakai` |
 | `logout.cannot_take` | `could not take the key of {harness} to revoke it ({why}). Run: kenari logout` | `tidak dapat mengambil key untuk {harness} guna mencabutnya ({why}). Jalankan: kenari logout` |
-| `logout.backups_removed.one` | `removed {n} backup of config files that held your key` | `{n} cadangan file konfigurasi yang berisi API key Anda dihapus` |
-| `logout.backups_removed.other` | `removed {n} backups of config files that held your key` | `{n} cadangan file konfigurasi yang berisi API key Anda dihapus` |
-| `logout.backup_failed` | `could not delete a backup that holds your key ({why}). Delete it by hand: {path}` | `tidak dapat menghapus cadangan yang berisi API key Anda ({why}). Hapus secara manual: {path}` |
-| `logout.backups_unknown` | `could not look for backups that hold your key ({why}). Run: kenari logout` | `tidak dapat memeriksa cadangan yang berisi API key Anda ({why}). Jalankan: kenari logout` |
+| `logout.backups_removed.one` | `removed {n} backup of config files that held your key` | `{n} cadangan file konfigurasi yang berisi API key kamu dihapus` |
+| `logout.backups_removed.other` | `removed {n} backups of config files that held your key` | `{n} cadangan file konfigurasi yang berisi API key kamu dihapus` |
+| `logout.backup_failed` | `could not delete a backup that holds your key ({why}). Delete it by hand: {path}` | `tidak dapat menghapus cadangan yang berisi API key kamu ({why}). Hapus secara manual: {path}` |
+| `logout.backups_unknown` | `could not look for backups that hold your key ({why}). Run: kenari logout` | `tidak dapat memeriksa cadangan yang berisi API key kamu ({why}). Jalankan: kenari logout` |
 
 ### kenari whoami
 
@@ -743,9 +746,9 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `update.label.current` | `current` | `saat ini` |
 | `update.label.latest` | `latest` | `terbaru` |
 | `update.label.install` | `install` | `instalasi` |
-| `update.up_to_date` | `ok: already up to date` | `ok: sudah versi terbaru` |
+| `update.up_to_date` | `already up to date` | `sudah versi terbaru` |
 | `update.available` | `update available` | `pembaruan tersedia` |
-| `update.updated` | `ok: updated to {latest}` | `ok: diperbarui ke {latest}` |
+| `update.updated` | `updated to {latest}` | `diperbarui ke {latest}` |
 | `update.unmanaged_help` | `this kenari ({exe}) was not installed by an installer kenari can update, so it will not replace it. To update, rebuild from source (git pull, then cargo install --path crates/kenari --locked --force), or install a release: ⏎   {installer}` | `kenari ini ({exe}) tidak dipasang oleh installer yang dapat diperbarui kenari, jadi kenari tidak akan menggantinya. Untuk memperbarui, build ulang dari source (git pull, lalu cargo install --path crates/kenari --locked --force), atau pasang rilis: ⏎   {installer}` |
 | `update.cannot_run` | ``cannot run `{program}`: {why}`` | ``tidak dapat menjalankan `{program}`: {why}`` |
 | `update.failed` | `` `{command}` failed ({status}) `` | `` `{command}` gagal ({status}) `` |
@@ -755,7 +758,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 
 | Key | English | Bahasa Indonesia |
 |---|---|---|
-| `launch.dropped_env` | `note: not passing {name} to {who}: its value contains your Kenari key. The tool is given a stand-in for this run, not the key` | `catatan: {name} tidak diteruskan ke {who}: nilainya memuat API key Kenari Anda. Tool diberi stand-in khusus untuk sesi ini, bukan API key` |
+| `launch.dropped_env` | `note: not passing {name} to {who}: its value contains your Kenari key. The tool is given a stand-in for this run, not the key` | `catatan: {name} tidak diteruskan ke {who}: nilainya memuat API key Kenari kamu. Tool diberi stand-in khusus untuk sesi ini, bukan API key` |
 | `launch.trace_at` | `note: trace of this session (redacted, private): {path}` | `catatan: trace sesi ini (disamarkan, privat): {path}` |
 
 ### Help text of the commands and flags (kenari --help)
@@ -777,32 +780,32 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `help.arg.kenari_status.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
 | `help.cmd.kenari_models` | `List the models Kenari serves, with context, capabilities and prices` | `Tampilkan model yang disediakan Kenari, beserta konteks, kemampuan, dan harga` |
 | `help.arg.kenari_models.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
-| `help.arg.kenari_models.preset` | `Which models to list (default: the preset in your config, else agentic)` | `Model mana yang ditampilkan (default: preset di config Anda, jika tidak ada agentic)` |
+| `help.arg.kenari_models.preset` | `Which models to list (default: the preset in your config, else agentic)` | `Model mana yang ditampilkan (default: preset di config kamu, jika tidak ada agentic)` |
 | `help.arg.kenari_models.refresh` | `Fetch the list from the gateway even when the cache is fresh` | `Ambil daftar dari gateway meskipun cache masih baru` |
 | `help.cmd.kenari_env` | `Print shell exports. Without --harness: never a key. With one: the export of that target's own key, for a target that reads it from a variable` | `Cetak export shell. Tanpa --harness: tidak pernah memuat key. Dengan --harness: export key milik target itu sendiri, untuk target yang membacanya dari variabel` |
-| `help.arg.kenari_env.shell` | `Output syntax (default: detected from your shell)` | `Sintaks output (default: dideteksi dari shell Anda)` |
+| `help.arg.kenari_env.shell` | `Output syntax (default: detected from your shell)` | `Sintaks output (default: dideteksi dari shell kamu)` |
 | `help.arg.kenari_env.harness` | ``A persistent target that reads its key from a variable (see `kenari setup`)`` | ``Target persisten yang membaca key-nya dari variabel (lihat `kenari setup`)`` |
 | `help.cmd.kenari_setup` | `Log in if needed, find what is installed, show what will change, then apply it` | `Login jika perlu, cari yang terpasang, tampilkan yang akan berubah, lalu terapkan` |
 | `help.arg.kenari_setup.harnesses` | `The harnesses to set up (default: every one that is installed)` | `Harness yang akan disiapkan (default: semua yang terpasang)` |
 | `help.arg.kenari_setup.persist` | `Install the persistent setup where one exists, instead of running through kenari` | `Pasang setup persisten jika ada, alih-alih berjalan lewat kenari` |
 | `help.arg.kenari_setup.yes` | `Never ask: agree to what the plan shows, plain-text key copies included` | `Jangan bertanya: setujui yang ditampilkan plan, termasuk salinan key sebagai teks biasa` |
 | `help.arg.kenari_setup.plan` | `Show the plan and stop. Nothing is changed, minted or asked` | `Tampilkan plan lalu berhenti. Tidak ada yang diubah, dibuat, atau ditanyakan` |
-| `help.arg.kenari_setup.use_login_key` | `Store your login key itself in the target instead of a per-tool key. Only for when no per-tool key can be made (a dashboard key, no connection)` | `Simpan login key Anda sendiri di target, bukan key per tool. Hanya untuk saat key per tool tidak dapat dibuat (key dari dashboard, tanpa koneksi)` |
+| `help.arg.kenari_setup.use_login_key` | `Store your login key itself in the target instead of a per-tool key. Only for when no per-tool key can be made (a dashboard key, no connection)` | `Simpan login key kamu sendiri di target, bukan key per tool. Hanya untuk saat key per tool tidak dapat dibuat (key dari dashboard, tanpa koneksi)` |
 | `help.cmd.kenari_sync` | `Render the persistent setups again from the live catalog, and replace keys that were revoked or belong to an earlier login` | `Render ulang setup persisten dari katalog terbaru, dan ganti key yang sudah dicabut atau milik login sebelumnya` |
 | `help.arg.kenari_sync.harnesses` | `The setups to sync (default: all of them)` | `Setup yang akan disinkronkan (default: semuanya)` |
 | `help.arg.kenari_sync.all` | `Every setup kenari recorded` | `Semua setup yang dicatat kenari` |
 | `help.arg.kenari_sync.plan` | `Show what would change and stop` | `Tampilkan yang akan berubah lalu berhenti` |
-| `help.arg.kenari_sync.force` | `Overwrite values you changed inside kenari's keys (a backup is kept)` | `Timpa nilai yang Anda ubah di dalam key milik kenari (cadangan disimpan)` |
+| `help.arg.kenari_sync.force` | `Overwrite values you changed inside kenari's keys (a backup is kept)` | `Timpa nilai yang kamu ubah di dalam key milik kenari (cadangan disimpan)` |
 | `help.arg.kenari_sync.yes` | `Agree to a plain-text copy of the key for a setup that recorded no answer to that question. Never needed for a setup that did` | `Setujui salinan key sebagai teks biasa untuk setup yang tidak mencatat jawaban atas pertanyaan itu. Tidak pernah diperlukan untuk setup yang sudah mencatatnya` |
 | `help.cmd.kenari_remove` | `Undo persistent setups and revoke their keys` | `Batalkan setup persisten dan cabut key-nya` |
 | `help.arg.kenari_remove.harnesses` | `The setups to undo` | `Setup yang akan dibatalkan` |
 | `help.arg.kenari_remove.all` | `Every setup kenari recorded, shims included` | `Semua setup yang dicatat kenari, termasuk shim` |
 | `help.arg.kenari_remove.plan` | `Show what would change and stop` | `Tampilkan yang akan berubah lalu berhenti` |
-| `help.arg.kenari_remove.force` | `Delete or overwrite things you changed after kenari wrote them (a backup is kept)` | `Hapus atau timpa hal yang Anda ubah setelah kenari menuliskannya (cadangan disimpan)` |
+| `help.arg.kenari_remove.force` | `Delete or overwrite things you changed after kenari wrote them (a backup is kept)` | `Hapus atau timpa hal yang kamu ubah setelah kenari menuliskannya (cadangan disimpan)` |
 | `help.cmd.kenari_doctor` | `Check the login, the gateway, the setups, the shims and this machine` | `Periksa login, gateway, setup, shim, dan mesin ini` |
 | `help.arg.kenari_doctor.harness` | `Limit the per-harness checks to this one` | `Batasi pemeriksaan per harness ke harness ini saja` |
 | `help.arg.kenari_doctor.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
-| `help.arg.kenari_doctor.probe` | `Also send one tiny request per protocol, to a free model` | `Kirim juga satu permintaan kecil per protokol, ke model gratis` |
+| `help.arg.kenari_doctor.probe` | `Also send one tiny request per protocol, to a free model` | `Kirim juga satu request kecil per protokol, ke model gratis` |
 | `help.arg.kenari_doctor.revoke_unrecorded` | `Revoke the per-tool keys the server lists for this machine that kenari has no record of, after a confirmation that lists their labels. Needs a terminal` | `Cabut key per tool yang didaftarkan server untuk mesin ini tetapi tidak tercatat di kenari, setelah konfirmasi yang menampilkan labelnya. Memerlukan terminal` |
 | `help.cmd.kenari_shim` | ``Make a plain `opencode` go through kenari`` | ``Buat `opencode` biasa berjalan lewat kenari`` |
 | `help.cmd.kenari_shim_install` | ``Write `~/.kenari/bin/<program>` for each harness and show the line that puts it on PATH`` | ``Tulis `~/.kenari/bin/<program>` untuk setiap harness dan tampilkan baris yang menaruhnya di PATH`` |
@@ -811,14 +814,15 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `help.arg.kenari_harnesses.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
 | `help.cmd.kenari_run` | ``Launch a harness through Kenari (same as `kenari <harness>`)`` | ``Jalankan sebuah harness lewat Kenari (sama dengan `kenari <harness>`)`` |
 | `help.arg.kenari_run.harness` | `` The harness to launch, e.g. one listed by `kenari harnesses` `` | `` Harness yang akan dijalankan, misalnya salah satu dari `kenari harnesses` `` |
-| `help.arg.kenari_run.model` | `Kenari model to use (default: your config)` | `Model Kenari yang dipakai (default: config Anda)` |
+| `help.arg.kenari_run.model` | `Kenari model to use (default: your config)` | `Model Kenari yang dipakai (default: config kamu)` |
 | `help.arg.kenari_run.small_model` | ``Kenari model for background tasks, or `none` for no small model`` | ``Model Kenari untuk tugas latar belakang, atau `none` untuk tanpa model kecil`` |
 | `help.arg.kenari_run.effort` | `Reasoning level to pin` | `Level reasoning yang disematkan` |
-| `help.arg.kenari_run.trace` | `Log requests locally (redacted) for support` | `Catat permintaan secara lokal (disamarkan) untuk support` |
+| `help.arg.kenari_run.trace` | `Log requests locally (redacted) for support` | `Catat request secara lokal (disamarkan) untuk support` |
 | `help.arg.kenari_run.dry_run` | `Show what would run, without running anything` | `Tampilkan yang akan dijalankan, tanpa menjalankan apa pun` |
 | `help.arg.kenari_run.args` | ``Arguments passed to the harness untouched (after `--`)`` | ``Argumen yang diteruskan ke harness apa adanya (setelah `--`)`` |
-| `help.cmd.kenari_trace` | `Run a harness with request logging (redacted) for support, or write a support bundle` | `Jalankan harness dengan pencatatan permintaan (disamarkan) untuk support, atau tulis bundle support` |
-| `help.arg.kenari_trace.bundle` | ``Write a support bundle instead of running a harness: the newest trace, `kenari doctor --json`, `kenari harnesses --json`, kenari's version and this OS, redacted again, as one private tar.gz. FILE defaults to kenari-support-<UTC time>.tar.gz here. Nothing is uploaded`` | ``Tulis bundle support alih-alih menjalankan harness: trace terbaru, `kenari doctor --json`, `kenari harnesses --json`, versi kenari dan OS ini, disamarkan sekali lagi, sebagai satu tar.gz privat. FILE secara default kenari-support-<waktu UTC>.tar.gz di sini. Tidak ada yang diunggah`` |
+| `help.cmd.kenari_trace` | `Run a harness with request logging (redacted) for support, or write a support bundle` | `Jalankan harness dengan pencatatan request (disamarkan) untuk support, atau tulis bundle support` |
+| `help.arg.kenari_trace.bundle` | ``Write a support bundle instead of running a harness: the newest trace, `kenari doctor --json`, `kenari harnesses --json`, kenari's version and this OS, redacted again, as one private tar.gz. Name the file with `--out`. Nothing is uploaded`` | ``Tulis bundle support alih-alih menjalankan harness: trace terbaru, `kenari doctor --json`, `kenari harnesses --json`, versi kenari dan OS ini, disamarkan sekali lagi, sebagai satu tar.gz privat. Beri nama file dengan `--out`. Tidak ada yang diunggah`` |
+| `help.arg.kenari_trace.out` | `The file of the bundle. Defaults to kenari-support-<UTC time>.tar.gz here. It is never replaced` | `File bundle. Secara default kenari-support-<waktu UTC>.tar.gz di sini. File yang sudah ada tidak pernah diganti` |
 | `help.arg.kenari_trace.harness` | `` The harness to run, e.g. one listed by `kenari harnesses` `` | `` Harness yang akan dijalankan, misalnya salah satu dari `kenari harnesses` `` |
 | `help.arg.kenari_trace.args` | `Arguments passed to the harness untouched` | `Argumen yang diteruskan ke harness apa adanya` |
 | `help.cmd.kenari_configure` | `Choose which models a harness uses: slots for Claude Code, Codex and Grok Build, a default model for the rest` | `Pilih model yang dipakai sebuah harness: slot untuk Claude Code, Codex, dan Grok Build, satu model default untuk yang lain` |

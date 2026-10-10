@@ -1,5 +1,5 @@
 akan dijalankan lewat kenari: OpenCode 1.2.3
-  OpenCode: tidak ada yang ditulis; jalankan dengan `kenari opencode`
+  OpenCode: tidak ada yang ditulis. Jalankan dengan `kenari opencode`
 
 akan dikonfigurasi di tempat: Fake Literal 1.2.3
   Fake Literal 1.2.3
@@ -60,8 +60,8 @@ akan dikonfigurasi di tempat: Fake Literal 1.2.3
        +    }
        +  }
        +}
-    Key Anda disimpan sebagai teks biasa di <TMP>/home/.config/fake-literal/settings.jsonc: the Kenari key for Fake Literal, in its settings
-    Ini menyimpan API key Kenari untuk Fake Literal sebagai teks biasa di <TMP>/home/.config/fake-literal/settings.jsonc; key ini terpisah dan dapat Anda cabut kapan saja.
+    Key kamu disimpan sebagai teks biasa di <TMP>/home/.config/fake-literal/settings.jsonc: the Kenari key for Fake Literal, in its settings
+    Ini menyimpan API key Kenari untuk Fake Literal sebagai teks biasa di <TMP>/home/.config/fake-literal/settings.jsonc. Key ini terpisah dan bisa kamu cabut kapan saja.
 
 perlu langkah manual: JetBrains AI Assistant
   JetBrains AI Assistant
@@ -73,7 +73,7 @@ perlu langkah manual: JetBrains AI Assistant
        - Enter the Model: the id of a Kenari model, for example glm-5-2, claude-opus-4-7 and agnes-2-0-flash:free (`kenari models` lists them all). Click Continue.
        - In Settings | Tools | AI Assistant | Providers & API keys turn on Tool calling for a model that supports tools, and press Test Connection.
     catatan: these steps are for AI Assistant 2026.2 (JetBrains' help pages of July and August 2026). A JetBrains IDE keeps the provider and the key in its own settings, which kenari cannot see: `kenari remove jetbrains-ai` revokes the key but cannot clear the IDE's fields
-    kenari akan menampilkan API key Kenari baru untuk JetBrains AI Assistant satu kali di terminal ini, untuk Anda tempel ke: Settings | Tools | AI Assistant | Providers & API keys > OpenAI-compatible > API Key. kenari tidak menuliskan key ke file mana pun milik JetBrains AI Assistant.
+    kenari akan menampilkan API key Kenari baru untuk JetBrains AI Assistant satu kali di terminal ini, untuk kamu tempel ke: Settings | Tools | AI Assistant | Providers & API keys > OpenAI-compatible > API Key. kenari tidak menuliskan key ke file mana pun milik JetBrains AI Assistant.
 
 --- stderr ---
 Catatan, panduan, dan alasan yang ditulis oleh modul harness ditampilkan dalam bahasa Inggris pada versi ini.

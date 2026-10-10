@@ -557,17 +557,23 @@ fn target_check(ctx: &Ctx, id: &str) -> Check {
     if !unreadable.is_empty() {
         return Check::fail(
             name,
-            t!("doctor.target.unreadable", list = unreadable.join("; ")),
+            t!(
+                "doctor.target.unreadable",
+                list = crate::i18n::join_items(&unreadable)
+            ),
         )
         .advise(t!("doctor.advice.fix_file"));
     }
     if !drifted.is_empty() || !edited.is_empty() {
         let summary = match (drifted.is_empty(), edited.is_empty()) {
-            (false, true) => t!("doctor.target.drifted", drifted = drifted.join("; ")),
+            (false, true) => t!(
+                "doctor.target.drifted",
+                drifted = crate::i18n::join_items(&drifted)
+            ),
             (true, false) => t!("doctor.target.edited", edited = edited.join(", ")),
             _ => t!(
                 "doctor.target.drifted_and_edited",
-                drifted = drifted.join("; "),
+                drifted = crate::i18n::join_items(&drifted),
                 edited = edited.join(", ")
             ),
         };
@@ -579,7 +585,7 @@ fn target_check(ctx: &Ctx, id: &str) -> Check {
         0 => String::new(),
         1 | 2 => t!(
             "doctor.target.manual_few",
-            steps = check.manual_steps.join("; ")
+            steps = crate::i18n::join_steps(&check.manual_steps)
         ),
         n => t!("doctor.target.manual_many", n = n, id = id),
     };
@@ -772,7 +778,11 @@ fn pending_check(ctx: &Ctx, manifest: &Manifest, login: Option<&ApiKey>) -> Chec
     let list: Vec<String> = manifest.pending_revoke.iter().map(describe).collect();
     Check::warn(
         "pending-revoke",
-        tn!("doctor.pending.some", list.len(), list = list.join("; ")),
+        tn!(
+            "doctor.pending.some",
+            list.len(),
+            list = crate::i18n::join_items(&list)
+        ),
     )
     .advise(t!(
         "doctor.advice.pending",
@@ -816,7 +826,7 @@ fn unrecorded_check(unrecorded: &[childkeys::ChildInfo]) -> Check {
         tn!(
             "doctor.unrecorded.some",
             labels.len(),
-            list = labels.join("; ")
+            list = crate::i18n::join_items(&labels)
         ),
     )
     .advise(t!(
@@ -894,7 +904,7 @@ fn forget_check(manifest: &Manifest) -> Check {
         tn!(
             "doctor.forget.some",
             waiting.len(),
-            list = waiting.join("; ")
+            list = crate::i18n::join_items(&waiting)
         ),
     )
     .advise(t!("doctor.advice.forget"))
@@ -916,7 +926,7 @@ fn held_release_check(manifest: &Manifest) -> Check {
         tn!(
             "doctor.held_release.some",
             list.len(),
-            list = list.join("; ")
+            list = crate::i18n::join_items(&list)
         ),
     )
     .advise(t!("doctor.advice.held_release"))
