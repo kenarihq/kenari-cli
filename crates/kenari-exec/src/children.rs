@@ -89,6 +89,32 @@ pub fn mark_forget_pending(paths: &Paths, harness: &str) -> Result<()> {
     Ok(())
 }
 
+/// The secret of the child `id` of `harness` is in `store` now (it was put back somewhere
+/// else than the record said). Only that child's record is changed.
+pub fn set_store_if(
+    paths: &Paths,
+    harness: &str,
+    id: &str,
+    store: kenari_core::childkeys::ChildStore,
+) -> Result<()> {
+    update(
+        paths,
+        |m| {
+            m.children
+                .get(harness)
+                .is_none_or(|c| c.id != id || c.store == Some(store))
+        },
+        |m| match m.children.get_mut(harness).filter(|c| c.id == id) {
+            Some(child) => {
+                child.store = Some(store);
+                ((), true)
+            }
+            None => ((), false),
+        },
+    )?;
+    Ok(())
+}
+
 /// A login with the key whose fingerprint is `current_parent` was stored: every child
 /// minted under another login key is orphaned, and a child minted under this one is current
 /// again (the person went back to the login that made it). Returns the harnesses newly

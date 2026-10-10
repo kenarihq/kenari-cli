@@ -268,9 +268,9 @@ impl<'a> Keys<'a> {
                 previous_secret: None,
             });
         };
-        let previous_secret = manifest
-            .children
-            .get(harness)
+        let previous_record = manifest.children.get(harness).cloned();
+        let previous_secret = previous_record
+            .as_ref()
             .and_then(|r| self.secrets.get(harness, r.store).ok().flatten())
             .map(|(k, _)| k);
         let minted = childkeys::mint(client, harness, &self.host)?;
@@ -291,13 +291,15 @@ impl<'a> Keys<'a> {
         let replaced = match children::record(&self.ctx.paths, harness, record.clone()) {
             Ok(replaced) => replaced,
             Err(e) => {
-                self.restore_secret(harness, previous_secret.as_ref());
-                return Err(self.take_back(
-                    client,
-                    harness,
-                    &record,
-                    &format!("a new key was made but kenari could not record it ({e})"),
-                ));
+                // The record that is still in the manifest is the old one: its key goes
+                // back where that record says it is, and a failure to do so is said.
+                let restored =
+                    self.put_back(harness, previous_record.as_ref(), previous_secret.as_ref());
+                let mut what = format!("a new key was made but kenari could not record it ({e})");
+                if let Err(problem) = restored {
+                    what.push_str(&format!("; {problem}"));
+                }
+                return Err(self.take_back(client, harness, &record, &what));
             }
         };
         Ok(Obtained {
@@ -344,14 +346,57 @@ impl<'a> Keys<'a> {
         }
     }
 
-    /// Put the secret `harness` had back, or none. Returns the store it is in now.
-    fn restore_secret(&self, harness: &str, previous: Option<&ApiKey>) -> Option<ChildStore> {
-        match previous {
-            Some(key) => self.secrets.set(harness, key).ok(),
-            None => {
-                let _ = self.secrets.delete(harness);
-                None
+    /// Put the secret `harness` had back (or none), after a key made for it was stored
+    /// (M4-41). It goes to `named`, the store the old record names, so the record stays
+    /// true; when that store cannot take it, it goes where it can. Returns the store it is
+    /// in now (`None`: there is no secret), and `Err` says, in words for the person, what
+    /// could not be put right.
+    fn put_back_secret(
+        &self,
+        harness: &str,
+        named: Option<ChildStore>,
+        previous: Option<&ApiKey>,
+    ) -> std::result::Result<Option<ChildStore>, String> {
+        let Some(key) = previous else {
+            return self.secrets.delete(harness).map(|_| None).map_err(|e| {
+                format!("the new key could not be taken out of the credential store again ({e})")
+            });
+        };
+        let put = match named {
+            Some(store) => self.secrets.set_in(harness, key, store).map(|()| store),
+            None => self.secrets.set(harness, key),
+        };
+        match put {
+            Ok(store) => Ok(Some(store)),
+            Err(first) => self.secrets.set(harness, key).map(Some).map_err(|e| {
+                format!(
+                    "the key it had before could not be put back ({first}; {e}), so run: kenari sync"
+                )
+            }),
+        }
+    }
+
+    /// The recording of a new key failed, so the manifest still holds the old record: the
+    /// old secret goes back to the store that record names, and the record is changed when
+    /// it had to go elsewhere. Errors are said, never dropped.
+    fn put_back(
+        &self,
+        harness: &str,
+        record: Option<&ChildRecord>,
+        previous: Option<&ApiKey>,
+    ) -> std::result::Result<(), String> {
+        let named = record.and_then(|r| r.store);
+        let store = self.put_back_secret(harness, named, previous)?;
+        match (record, store) {
+            (Some(record), Some(store)) if named != Some(store) => {
+                children::set_store_if(&self.ctx.paths, harness, &record.id, store).map_err(|e| {
+                    format!(
+                        "the key it had before is in {} but its record still says otherwise ({e}), so run: kenari sync",
+                        store.describe()
+                    )
+                })
             }
+            _ => Ok(()),
         }
     }
 
@@ -364,15 +409,27 @@ impl<'a> Keys<'a> {
         let _ = self.revoke_or_remember(harness, &obtained.record, Some(login), Some(client));
         match &obtained.replaced {
             Some(old) => {
-                let mut old = old.clone();
-                if let Some(store) = self.restore_secret(harness, obtained.previous_secret.as_ref())
+                // The record is the new one's until this restores the old: the old secret
+                // goes back to the store the old record names, and what cannot be put right
+                // is said, not dropped.
+                if let Err(problem) =
+                    self.put_back(harness, Some(old), obtained.previous_secret.as_ref())
                 {
-                    old.store = Some(store);
+                    self.ctx.out.warn(&problem);
                 }
-                let _ = children::record(&self.ctx.paths, harness, old);
+                if let Err(e) = children::record(&self.ctx.paths, harness, old.clone()) {
+                    self.ctx.out.warn(&format!(
+                        "could not put the record of the key {} back ({e}); run: kenari sync {harness}",
+                        describe_child(&old)
+                    ));
+                }
             }
             None => {
-                let _ = self.forget(harness, &obtained.record.id);
+                if let Err(e) = self.forget(harness, &obtained.record.id) {
+                    self.ctx.out.warn(&format!(
+                        "could not forget the key that was just made for {harness}: {e}"
+                    ));
+                }
             }
         }
     }
@@ -835,5 +892,161 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.matches(key.expose()).count(), 1);
         assert!(text.contains("Paste this key for Zed into: Zed > Settings"));
+    }
+
+    // ---- the key a failed recording puts back (M4-41) ----
+
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use kenari_core::childkeys::ChildVault;
+    use kenari_core::endpoint::Gateway;
+    use kenari_core::paths::Paths;
+    use kenari_fakegw::{FakeGateway, Options, Script};
+
+    use crate::ctx::Out;
+
+    /// An OS keychain that works and holds what was put in it.
+    #[derive(Clone, Default)]
+    struct Memory {
+        items: Arc<Mutex<BTreeMap<String, String>>>,
+        /// Run once, the first time a key is put in: something that goes wrong meanwhile.
+        on_first_set: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
+    }
+
+    impl ChildVault for Memory {
+        fn get(&self, harness: &str) -> Result<Option<ApiKey>> {
+            Ok(self
+                .items
+                .lock()
+                .unwrap()
+                .get(harness)
+                .map(|k| ApiKey::parse(k).unwrap()))
+        }
+        fn set(&self, harness: &str, key: &ApiKey) -> Result<()> {
+            if let Some(hook) = self.on_first_set.lock().unwrap().take() {
+                hook();
+            }
+            self.items
+                .lock()
+                .unwrap()
+                .insert(harness.to_string(), key.expose().to_string());
+            Ok(())
+        }
+        fn delete(&self, harness: &str) -> Result<bool> {
+            Ok(self.items.lock().unwrap().remove(harness).is_some())
+        }
+    }
+
+    fn test_ctx(dir: &std::path::Path, gateway_url: &str) -> Ctx {
+        Ctx {
+            paths: Paths {
+                config: dir.join("config"),
+                state: dir.join("state"),
+                cache: dir.join("cache"),
+                runtime: dir.join("run"),
+                legacy_home: dir.join("legacy"),
+            },
+            gateway: Gateway::parse(gateway_url, true).unwrap(),
+            out: Out::new(true, true),
+        }
+    }
+
+    fn gateway() -> kenari_fakegw::Handle {
+        FakeGateway::start(Options {
+            models_fixture: serde_json::json!({"data": []}),
+            script: Script::Text("ok".into()),
+        })
+    }
+
+    fn old_child(parent: &str) -> ChildRecord {
+        ChildRecord {
+            id: "key_old".into(),
+            prefix: short_prefix("kn-0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0"),
+            label: "kenari-cli \u{b7} zed \u{b7} h".into(),
+            host: "h".into(),
+            created_at: 1,
+            parent: parent.to_string(),
+            orphaned: false,
+            store: Some(ChildStore::File),
+            forget_pending: false,
+        }
+    }
+
+    const OLD_KEY: &str = "kn-0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0ld0";
+
+    /// A target whose old child is recorded with its key in the file, a session with a
+    /// keychain, and a manifest that cannot be written. Returns what `Keys::child` said and
+    /// the old key as the store the old record names gives it. With `block_file`, the file
+    /// store becomes a directory when the new key is put in the keychain.
+    #[cfg(unix)]
+    fn failed_recording(block_file: bool) -> (String, Option<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let gw = gateway();
+        let ctx = test_ctx(dir.path(), &gw.url());
+        let old_key = ApiKey::parse(OLD_KEY).unwrap();
+        let earlier_login =
+            ApiKey::parse("kn-1111111111111111111111111111111111111111111111111").unwrap();
+        let login = ApiKey::parse("kn-2222222222222222222222222222222222222222222222222").unwrap();
+
+        // An earlier session without a keychain stored the old child's key in the file.
+        kenari_core::childkeys::ChildSecrets::file_only(&ctx.paths)
+            .set("zed", &old_key)
+            .unwrap();
+        let mut old = old_child(&fingerprint(&earlier_login));
+        old.prefix = short_prefix(old_key.expose());
+        children::record(&ctx.paths, "zed", old).unwrap();
+
+        // This session has a keychain, and the manifest cannot be written.
+        let manifest = ctx.paths.manifest_file();
+        let real = manifest.with_extension("real");
+        std::fs::rename(&manifest, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &manifest).unwrap();
+        let keychain = Memory::default();
+        if block_file {
+            let file = ctx.paths.child_keys_file();
+            *keychain.on_first_set.lock().unwrap() = Some(Box::new(move || {
+                std::fs::remove_file(&file).unwrap();
+                std::fs::create_dir(&file).unwrap();
+            }));
+        }
+        let keys = Keys {
+            ctx: &ctx,
+            secrets: childkeys::ChildSecrets::with_keychain(Box::new(keychain), &ctx.paths),
+            host: "h".into(),
+        };
+        let client = ctx.client(Some(login.clone()));
+        let Err(error) = keys.child("zed", &login, &client, None) else {
+            panic!("a child was recorded in a manifest that cannot be written");
+        };
+        let named = keys
+            .secrets
+            .get("zed", Some(ChildStore::File))
+            .ok()
+            .flatten()
+            .map(|(k, _)| k.expose().to_string());
+        (error.to_string(), named)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_put_back_after_a_failed_recording_goes_to_the_store_its_record_names() {
+        let (error, named) = failed_recording(false);
+        assert!(error.contains("could not record"), "{error}");
+        assert_eq!(
+            named.as_deref(),
+            Some(OLD_KEY),
+            "the key the record names is gone from the store the record names"
+        );
+    }
+
+    // The file cannot take the old key back (it became a directory meanwhile): the key goes
+    // to the keychain, the record cannot be changed to say so, and the error says all that.
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_that_cannot_go_back_where_its_record_says_is_reported_not_dropped() {
+        let (error, _) = failed_recording(true);
+        assert!(error.contains("its record still says otherwise"), "{error}");
+        assert!(error.contains("run: kenari sync"), "{error}");
     }
 }

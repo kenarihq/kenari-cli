@@ -266,6 +266,31 @@ impl ChildSecrets {
         Ok(ChildStore::File)
     }
 
+    /// Store `key` for `harness` in `store` and nowhere else: the store a child's record
+    /// names, to put a secret back where the record says it is (M4-41). Fails, and writes
+    /// nothing, when that store cannot take it; the other store is cleared once it has.
+    pub fn set_in(&self, harness: &str, key: &ApiKey, store: ChildStore) -> Result<()> {
+        check_tool(harness)?;
+        match store {
+            ChildStore::Keychain => {
+                let Some(keychain) = &self.keychain else {
+                    return Err(Error::msg(
+                        "the OS keychain is not available in this session",
+                    ));
+                };
+                keychain.set(harness, key)?;
+                let _ = self.file.delete(harness);
+            }
+            ChildStore::File => {
+                self.file.set(harness, key)?;
+                for keychain in self.keychain.iter().chain(self.purge_keychain.iter()) {
+                    let _ = keychain.delete(harness);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Forget the key of `harness` everywhere. Both places are always tried; the first
     /// failure is returned after that. Whether anything was removed. Without a record to
     /// ask, an unavailable keychain is taken to hold nothing; see [`ChildSecrets::delete_from`].
