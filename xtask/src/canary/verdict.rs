@@ -110,8 +110,12 @@ fn carries_masked_credential(r: &Recorded) -> bool {
         .any(|(k, v)| CREDENTIAL_HEADERS.contains(&k.as_str()) && v == MASK)
 }
 
+/// The POSTs that carry the harness's work: not the key management a setup does.
 fn posts(records: &[Recorded]) -> Vec<&Recorded> {
-    records.iter().filter(|r| r.method == "POST").collect()
+    records
+        .iter()
+        .filter(|r| r.method == "POST" && !r.path.starts_with("/v1/account/"))
+        .collect()
 }
 
 fn names(set: impl IntoIterator<Item = impl AsRef<str>>) -> String {
@@ -169,11 +173,17 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
     // What the harness's process tree held while it ran.
     let procs = &e.watch.processes;
     let file_stand_in = e.watch.files.iter().any(|(_, f)| f.stand_in);
-    if procs.iter().any(|p| !p.stand_in_vars.is_empty()) {
+    let holds = |p: &&crate::canary::watch::ProcSeen| {
+        !p.stand_in_vars.is_empty() || !p.launch_vars.is_empty()
+    };
+    if procs.iter().any(|p| holds(&p)) {
         let who: Vec<String> = procs
             .iter()
-            .filter(|p| !p.stand_in_vars.is_empty())
-            .map(|p| format!("{} ({})", p.comm, names(&p.stand_in_vars)))
+            .filter(holds)
+            .map(|p| {
+                let vars: Vec<&String> = p.stand_in_vars.iter().chain(&p.launch_vars).collect();
+                format!("{} ({})", p.comm, names(vars))
+            })
             .collect();
         steps.push(Step::pass(
             "stand-in",
@@ -360,10 +370,24 @@ pub struct PersistEvidence<'a> {
     pub children_after: &'a [Child],
 }
 
+/// The plain run is judged by what reached the gateway (the `child-key` step). The fake
+/// gateway's one-word reply is not what every agent expects of a model, so a non-zero exit
+/// after the request was sent is noted, not failed; a hang or a kill is a failure.
+fn plain_run_step(exit: Exit) -> Step {
+    match exit {
+        Exit::Code(0) => Step::pass("plain-run", "the plain run exited 0"),
+        Exit::Code(n) => Step::pass(
+            "plain-run",
+            format!("the plain run exited with status {n}; only its request to the gateway is judged (child-key)"),
+        ),
+        other => exit_step("plain-run", other, "the plain run"),
+    }
+}
+
 pub fn judge_persist(e: &PersistEvidence<'_>) -> Vec<Step> {
     let mut steps = vec![
         exit_step("setup", e.setup, "`kenari setup --persist`"),
-        exit_step("plain-run", e.app, "the plain run"),
+        plain_run_step(e.app),
     ];
 
     let posts = posts(e.records);
@@ -514,6 +538,7 @@ mod tests {
             key_vars: vars.iter().map(|v| v.to_string()).collect(),
             tail_vars: BTreeSet::new(),
             stand_in_vars: stand_in.iter().map(|v| v.to_string()).collect(),
+            launch_vars: BTreeSet::new(),
             key_in_argv: false,
             has_kenari_api_key: false,
         }
@@ -656,6 +681,16 @@ mod tests {
             outcome(&judge(Exit::Code(0), &[r], &w, &[], 0), "gateway"),
             Outcome::Pass
         );
+    }
+
+    #[test]
+    fn a_capability_token_in_the_per_launch_variable_counts_as_the_router_credential() {
+        // Codex and Claude's native slots carry a token that has no recognisable shape; the
+        // variable that holds it is named KENARI_KEY_<hex>.
+        let mut p = proc(&[], &[]);
+        p.launch_vars.insert("KENARI_KEY_0123456789ABCDEF".into());
+        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![p]), &[], 0);
+        assert_eq!(outcome(&steps, "stand-in"), Outcome::Pass);
     }
 
     #[test]
@@ -869,6 +904,49 @@ mod tests {
         let rejected = rec("POST", "/v1/chat/completions", 401, &[], Some("key_1"));
         let steps = judge_persist(&pe(&[rejected], &[], &d, &minted(), &[]));
         assert_eq!(outcome(&steps, "child-key"), Outcome::Fail);
+    }
+
+    #[test]
+    fn the_request_that_minted_the_child_is_not_the_plain_run() {
+        let d = TreeDiff::default();
+        let mint = rec(
+            "POST",
+            "/v1/account/keys",
+            201,
+            &[("authorization", "kn-****")],
+            None,
+        );
+        let both = [mint, child_post()];
+        let steps = judge_persist(&pe(&both, &[], &d, &minted(), &[]));
+        assert_eq!(outcome(&steps, "child-key"), Outcome::Pass, "{steps:#?}");
+        // And a run that only minted, never sent anything, still fails.
+        let mint = rec(
+            "POST",
+            "/v1/account/keys",
+            201,
+            &[("authorization", "kn-****")],
+            None,
+        );
+        let only = [mint];
+        let steps = judge_persist(&pe(&only, &[], &d, &minted(), &[]));
+        assert_eq!(outcome(&steps, "child-key"), Outcome::Fail);
+    }
+
+    #[test]
+    fn an_app_that_dislikes_the_fake_reply_but_sent_its_request_still_passes_the_plain_run() {
+        let d = TreeDiff::default();
+        let posts = [child_post()];
+        let kids = minted();
+        let mut e = pe(&posts, &[], &d, &kids, &[]);
+        e.app = Exit::Code(1);
+        let steps = judge_persist(&e);
+        let s = steps.iter().find(|s| s.name == "plain-run").unwrap();
+        assert_eq!(s.outcome, Outcome::Pass);
+        assert!(s.detail.contains("status 1"), "{}", s.detail);
+        e.app = Exit::TimedOut { seconds: 240 };
+        assert_eq!(outcome(&judge_persist(&e), "plain-run"), Outcome::Fail);
+        e.app = Exit::NoCode;
+        assert_eq!(outcome(&judge_persist(&e), "plain-run"), Outcome::Fail);
     }
 
     #[test]

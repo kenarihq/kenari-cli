@@ -30,6 +30,8 @@ pub struct EnvScan {
     pub tail_vars: Vec<String>,
     /// Variables whose value contains a stand-in.
     pub stand_in_vars: Vec<String>,
+    /// Variables named like the per-launch credential variable, `KENARI_KEY_<hex>`.
+    pub launch_vars: Vec<String>,
     pub has_kenari_api_key: bool,
 }
 
@@ -53,7 +55,10 @@ pub fn scan_environ(environ: &[u8], key: &str) -> EnvScan {
             out.tail_vars.push(name.clone());
         }
         if contains(value, STAND_IN) {
-            out.stand_in_vars.push(name);
+            out.stand_in_vars.push(name.clone());
+        }
+        if name.starts_with("KENARI_KEY_") {
+            out.launch_vars.push(name);
         }
     }
     out
@@ -110,6 +115,9 @@ pub struct ProcSeen {
     pub key_vars: BTreeSet<String>,
     pub tail_vars: BTreeSet<String>,
     pub stand_in_vars: BTreeSet<String>,
+    /// The per-launch credential variable (`KENARI_KEY_<hex>`), whatever it holds: a
+    /// stand-in, or the capability token of a harness that routes by slot.
+    pub launch_vars: BTreeSet<String>,
     pub key_in_argv: bool,
     pub has_kenari_api_key: bool,
 }
@@ -233,6 +241,7 @@ fn scan_process(pid: u32, key: &str, procs: &mut BTreeMap<u32, ProcSeen>) {
         key_vars: BTreeSet::new(),
         tail_vars: BTreeSet::new(),
         stand_in_vars: BTreeSet::new(),
+        launch_vars: BTreeSet::new(),
         key_in_argv: false,
         has_kenari_api_key: false,
     });
@@ -240,6 +249,7 @@ fn scan_process(pid: u32, key: &str, procs: &mut BTreeMap<u32, ProcSeen>) {
     seen.key_vars.extend(env.key_vars);
     seen.tail_vars.extend(env.tail_vars);
     seen.stand_in_vars.extend(env.stand_in_vars);
+    seen.launch_vars.extend(env.launch_vars);
     seen.key_in_argv |= key_in_argv || tail_in_argv;
     seen.has_kenari_api_key |= env.has_kenari_api_key;
 }
@@ -330,6 +340,19 @@ mod tests {
         let s = scan_environ(&e, KEY);
         assert!(s.key_vars.is_empty());
         assert_eq!(s.tail_vars, ["LOG"]);
+    }
+
+    #[test]
+    fn the_per_launch_credential_variable_is_found_by_its_name_whatever_it_holds() {
+        let e = env(&[
+            ("KENARI_KEY_0123456789ABCDEF", "opaque-token"),
+            ("KENARI_API_KEY", "x"),
+            ("OTHER", "y"),
+        ]);
+        assert_eq!(
+            scan_environ(&e, KEY).launch_vars,
+            ["KENARI_KEY_0123456789ABCDEF"]
+        );
     }
 
     #[test]

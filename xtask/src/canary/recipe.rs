@@ -271,6 +271,10 @@ static RECIPES: &[Recipe] = &[
                 ".local/share/kilo/log/",
                 ".local/share/kilo/kilo.db",
                 ".local/share/kilo/snapshot/",
+                ".local/share/kilo/storage/",
+                ".local/share/kilo/telemetry-id",
+                ".config/kilo/.bash-permission-migrated",
+                ".config/kilo/.gitignore",
                 ".local/state/",
             ],
         }),
@@ -338,7 +342,9 @@ static RECIPES: &[Recipe] = &[
         install: Install::UvTool {
             package: "mistral-vibe",
             bin: "vibe",
-            python: None,
+            // Without a pin uv picks the newest Python, where pydantic-core has no wheel
+            // yet and builds from source (which needs a Rust toolchain).
+            python: Some("3.12"),
         },
         launch: Some(Launch {
             pre: &[],
@@ -475,6 +481,9 @@ static RECIPES: &[Recipe] = &[
                     SAY_HI,
                 ],
                 // A JVM program takes ~/.junie from the account database, not from HOME.
+                // Its JVM also creates ~/.junie/instances in the account's real home whatever
+                // HOME says (JAVA_TOOL_OPTIONS=-Duser.home does not move it); the canary
+                // removes it again and says so.
                 env: &[("JUNIE_HOME", "{home}/.junie")],
                 stdin: None,
             },
