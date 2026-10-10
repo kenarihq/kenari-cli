@@ -2,6 +2,10 @@
 //! read from `/proc` while kenari runs it, and the files in kenari's run directory. Linux
 //! only; elsewhere the report says it could not look, and the verdict says "skipped".
 //!
+//! The watcher is light (decision M5-5): it follows the session's own process tree down from
+//! the launch (`/proc/<pid>/task/<tid>/children`), looks every 50 ms, and lists a directory of
+//! the run directory again only when its mtime has changed; the last look reads everything.
+//!
 //! Nothing here keeps a value. A finding is the NAME of a variable, never what it held.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -161,23 +165,22 @@ impl Watcher {
 
 /// Whether `/proc` is there to read.
 const PROC: bool = cfg!(target_os = "linux");
-const POLL: Duration = Duration::from_millis(10);
+const POLL: Duration = Duration::from_millis(50);
 /// A file larger than this is not read (a database of the harness, say).
 const MAX_FILE: u64 = 8 << 20;
 
 fn watch(root_pid: u32, key: &str, run_root: &Path, stop: &AtomicBool) -> WatchReport {
     let mut procs: BTreeMap<u32, ProcSeen> = BTreeMap::new();
-    let mut files: BTreeMap<String, FileScan> = BTreeMap::new();
-    let mut read_at: HashMap<PathBuf, (u64, Option<SystemTime>)> = HashMap::new();
+    let mut scanner = RunScanner::new(run_root, key);
     loop {
         let stopping = stop.load(Ordering::SeqCst)
             || (PROC && !Path::new(&format!("/proc/{root_pid}")).exists());
         if PROC {
-            for pid in descendants(&proc_children(), root_pid) {
+            for pid in live_descendants(root_pid).0 {
                 scan_process(pid, key, &mut procs);
             }
         }
-        scan_dir(run_root, run_root, key, &mut files, &mut read_at);
+        scanner.scan(stopping);
         if stopping {
             break;
         }
@@ -186,8 +189,58 @@ fn watch(root_pid: u32, key: &str, run_root: &Path, stop: &AtomicBool) -> WatchR
     WatchReport {
         proc_supported: PROC,
         processes: procs.into_values().collect(),
-        files,
+        files: scanner.files,
     }
+}
+
+/// The live descendants of `root`, and how many processes were opened to find them. The
+/// walk goes down from `root` through `/proc/<pid>/task/<tid>/children`, so what it costs
+/// follows the size of the session's tree and not the number of processes on the host. A
+/// kernel without those files gets the full scan of every process instead.
+fn live_descendants(root: u32) -> (Vec<u32>, usize) {
+    let mut opened = 0;
+    let mut seen: Vec<u32> = Vec::new();
+    let mut todo = vec![root];
+    while let Some(parent) = todo.pop() {
+        opened += 1;
+        let Some(kids) = children_of(parent) else {
+            let map = proc_children();
+            let all = map.values().map(Vec::len).sum();
+            return (descendants(&map, root), all);
+        };
+        for kid in kids {
+            if !seen.contains(&kid) {
+                seen.push(kid);
+                todo.push(kid);
+            }
+        }
+    }
+    (seen, opened)
+}
+
+/// The children of one process, from the `children` file of each of its threads. `None`
+/// when the kernel has no such file; empty when the process is gone.
+fn children_of(pid: u32) -> Option<Vec<u32>> {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return Some(Vec::new());
+    };
+    let mut kids = Vec::new();
+    for task in tasks.flatten() {
+        match std::fs::read_to_string(task.path().join("children")) {
+            Ok(text) => kids.extend(
+                text.split_whitespace()
+                    .filter_map(|p| p.parse::<u32>().ok()),
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // The thread ended, or the kernel has no `children` file; tell them apart.
+                if task.path().exists() {
+                    return None;
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    Some(kids)
 }
 
 /// Parent pid to child pids, from `/proc/<pid>/stat`.
@@ -254,43 +307,126 @@ fn scan_process(pid: u32, key: &str, procs: &mut BTreeMap<u32, ProcSeen>) {
     seen.has_kenari_api_key |= env.has_kenari_api_key;
 }
 
-fn scan_dir(
-    root: &Path,
-    dir: &Path,
-    key: &str,
-    files: &mut BTreeMap<String, FileScan>,
-    read_at: &mut HashMap<PathBuf, (u64, Option<SystemTime>)>,
-) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
+/// A directory younger than this is listed again on the next look: a change that lands in
+/// the same clock tick as the listing would otherwise be missed.
+const SETTLE: Duration = Duration::from_millis(100);
+
+struct DirState {
+    mtime: Option<SystemTime>,
+    /// The mtime was old enough, when the directory was listed, to trust.
+    settled: bool,
+    subdirs: Vec<PathBuf>,
+}
+
+/// What has been read of the run directory, and when to look again. A directory is listed
+/// (and its files looked at) only when its mtime has changed since it was last listed; the
+/// final look, once the session is over, ignores that and reads everything. So a file that
+/// is rewritten in place inside an unchanged directory is read at the end, not on the way.
+struct RunScanner {
+    root: PathBuf,
+    key: String,
+    files: BTreeMap<String, FileScan>,
+    read_at: HashMap<PathBuf, (u64, Option<SystemTime>)>,
+    dirs: HashMap<PathBuf, DirState>,
+    /// How many directories were listed.
+    listings: usize,
+}
+
+impl RunScanner {
+    fn new(root: &Path, key: &str) -> RunScanner {
+        RunScanner {
+            root: root.to_path_buf(),
+            key: key.to_owned(),
+            files: BTreeMap::new(),
+            read_at: HashMap::new(),
+            dirs: HashMap::new(),
+            listings: 0,
+        }
+    }
+
+    /// Look at the run directory. `full`: ignore what is remembered.
+    fn scan(&mut self, full: bool) {
+        let root = self.root.clone();
+        self.scan_dir(&root, full);
+    }
+
+    fn scan_dir(&mut self, dir: &Path, full: bool) {
+        let Ok(meta) = std::fs::symlink_metadata(dir) else {
+            self.dirs.remove(dir);
+            return;
         };
-        if meta.is_dir() {
-            scan_dir(root, &path, key, files, read_at);
-        } else if meta.is_file() && meta.len() <= MAX_FILE {
-            let stamp = (meta.len(), meta.modified().ok());
-            if read_at.get(&path) == Some(&stamp) {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else {
+        if !meta.is_dir() {
+            return;
+        }
+        let mtime = meta.modified().ok();
+        let unchanged = self
+            .dirs
+            .get(dir)
+            .is_some_and(|d| d.settled && d.mtime == mtime);
+        if full || !unchanged {
+            self.list(dir, mtime);
+        }
+        let subdirs = self
+            .dirs
+            .get(dir)
+            .map(|d| d.subdirs.clone())
+            .unwrap_or_default();
+        for sub in subdirs {
+            self.scan_dir(&sub, full);
+        }
+    }
+
+    /// List one directory, remember what is in it, and read the files that changed.
+    fn list(&mut self, dir: &Path, mtime: Option<SystemTime>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            self.dirs.remove(dir);
+            return;
+        };
+        self.listings += 1;
+        let settled = mtime
+            .and_then(|m| SystemTime::now().duration_since(m).ok())
+            .is_some_and(|age| age >= SETTLE);
+        let mut subdirs = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
-            read_at.insert(path.clone(), stamp);
-            let found = scan_bytes(&bytes, key);
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .into_owned();
-            let slot = files.entry(rel).or_default();
-            slot.key |= found.key;
-            slot.tail |= found.tail;
-            slot.stand_in |= found.stand_in;
+            if meta.is_dir() {
+                subdirs.push(path);
+            } else if meta.is_file() && meta.len() <= MAX_FILE {
+                self.read_file(&path, &meta);
+            }
         }
+        self.dirs.insert(
+            dir.to_path_buf(),
+            DirState {
+                mtime,
+                settled,
+                subdirs,
+            },
+        );
+    }
+
+    fn read_file(&mut self, path: &Path, meta: &std::fs::Metadata) {
+        let stamp = (meta.len(), meta.modified().ok());
+        if self.read_at.get(path) == Some(&stamp) {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        self.read_at.insert(path.to_path_buf(), stamp);
+        let found = scan_bytes(&bytes, &self.key);
+        let rel = path
+            .strip_prefix(&self.root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned();
+        let slot = self.files.entry(rel).or_default();
+        slot.key |= found.key;
+        slot.tail |= found.tail;
+        slot.stand_in |= found.stand_in;
     }
 }
 
@@ -417,6 +553,59 @@ mod tests {
         d.sort();
         assert_eq!(d, [2, 3, 4]);
         assert!(descendants(&m, 4).is_empty());
+    }
+
+    // M5-5: the watcher is light.
+    #[test]
+    fn the_watcher_polls_every_fifty_milliseconds() {
+        assert_eq!(POLL, Duration::from_millis(50));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_session_s_tree_is_found_without_opening_every_process_of_the_host() {
+        use std::process::Command;
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 2; true"])
+            .spawn()
+            .unwrap();
+        // Let the shell start its `sleep`.
+        std::thread::sleep(Duration::from_millis(300));
+        let (found, opened) = live_descendants(child.id());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(found.len(), 1, "the sleep: {found:?}");
+        assert!(
+            opened <= 2 * (found.len() + 1),
+            "{opened} processes were opened to find {found:?}"
+        );
+    }
+
+    #[test]
+    fn the_run_directory_is_listed_again_only_where_its_mtime_changed() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("f"), format!("k={KEY}")).unwrap();
+        std::fs::write(b.join("g"), "clean").unwrap();
+        // Directories whose mtime is too fresh to trust are listed again, so wait it out.
+        std::thread::sleep(Duration::from_millis(300));
+        let mut s = RunScanner::new(t.path(), KEY);
+        s.scan(false);
+        assert_eq!(s.listings, 3, "the root and its two directories");
+        assert!(s.files["a/f"].key && !s.files["b/g"].key);
+        // Nothing changed: nothing is listed.
+        s.scan(false);
+        assert_eq!(s.listings, 3);
+        // A file appears in `b`: only `b` is listed again, and the new file is read.
+        std::fs::write(b.join("h"), format!("again {KEY}")).unwrap();
+        s.scan(false);
+        assert_eq!(s.listings, 4);
+        assert!(s.files["b/h"].key);
+        // The final scan ignores what is remembered.
+        s.scan(true);
+        assert_eq!(s.listings, 7);
     }
 
     #[cfg(target_os = "linux")]
