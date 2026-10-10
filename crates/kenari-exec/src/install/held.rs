@@ -9,8 +9,9 @@
 //! store; `remove` then lets go of it, once no other record refers to it. `logout` keeps it.
 
 use std::cell::RefCell;
+use std::path::Path;
 
-use kenari_core::childkeys::ChildSecrets;
+use kenari_core::childkeys::{ChildSecrets, ChildStore};
 use kenari_core::credentials::ApiKey;
 use kenari_core::paths::{Paths, RealEnv};
 use kenari_core::Result;
@@ -18,6 +19,7 @@ use kenari_edit::{Applied, Change};
 use serde_json::Value;
 
 use super::secret::{key_fingerprint, map_strings, KEY_MASK};
+use crate::manifest::HeldKey;
 
 /// Where the held keys are kept.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -263,34 +265,67 @@ impl Held {
     }
 
     pub fn get(&self, id: &str) -> Option<String> {
-        let (key, _) = self.secrets()?.get(&store_name(id), None).ok().flatten()?;
-        Some(key.expose().to_string())
+        self.find(id).map(|(key, _)| key)
     }
 
-    pub(super) fn hold(&self, found: &Found) -> Result<()> {
+    /// The held key `id` and the store it is in.
+    pub fn find(&self, id: &str) -> Option<(String, ChildStore)> {
+        let (key, store) = self.secrets()?.get(&store_name(id), None).ok().flatten()?;
+        Some((key.expose().to_string(), store))
+    }
+
+    /// Put `found` in the store. Says which one took it.
+    pub(super) fn hold(&self, found: &Found) -> Result<Option<ChildStore>> {
         let Some(secrets) = self.secrets() else {
-            return Ok(());
+            return Ok(None);
         };
         let key = ApiKey::parse(&found.key).map_err(|_| {
             kenari_core::Error::msg(
                 "a value you had before kenari looks like a Kenari key but is not one kenari can keep for you",
             )
         })?;
-        secrets.set(&store_name(&found.id), &key).map(|_| ())
+        secrets.set(&store_name(&found.id), &key).map(Some)
     }
 
-    pub fn release(&self, id: &str) -> Result<()> {
+    /// Delete the held key `id` from the store the record says it is in (`None`: not known).
+    pub fn release(&self, id: &str, store: Option<ChildStore>) -> Result<()> {
+        #[cfg(test)]
+        if fault::releases_fail() {
+            return Err(kenari_core::Error::msg(
+                "injected failure: the credential store would not delete it",
+            ));
+        }
         match self.secrets() {
-            Some(secrets) => secrets.delete(&store_name(id)).map(|_| ()),
+            Some(secrets) => secrets.delete_from(&store_name(id), store).map(|_| ()),
             None => Ok(()),
         }
+    }
+}
+
+/// A test-only way to make the store refuse to delete a held key: the failure a locked
+/// keychain or a read-only file gives only at the moment of the delete (M4-36).
+#[cfg(test)]
+pub(crate) mod fault {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FAIL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Make every `Held::release` on this thread fail (`true`) or work again (`false`).
+    pub(crate) fn fail_releases(on: bool) {
+        FAIL.with(|f| f.set(on));
+    }
+
+    pub(super) fn releases_fail() -> bool {
+        FAIL.with(Cell::get)
     }
 }
 
 /// Keys newly put in the store by a run that has not finished: let go of them if it fails.
 pub(super) struct Guard<'a> {
     held: &'a Held,
-    new: Vec<String>,
+    new: Vec<HeldKey>,
     armed: bool,
 }
 
@@ -303,13 +338,19 @@ impl<'a> Guard<'a> {
         }
     }
 
-    /// Put `found` in the store unless it is there already.
-    pub fn hold(&mut self, found: &Found) -> Result<()> {
+    /// Put `found` (the previous value of something in `path`) in the store unless it is
+    /// there already.
+    pub fn hold(&mut self, found: &Found, path: &Path) -> Result<()> {
         if self.held.get(&found.id).as_deref() == Some(found.key.as_str()) {
             return Ok(());
         }
-        self.held.hold(found)?;
-        self.new.push(found.id.clone());
+        let store = self.held.hold(found)?;
+        self.new.push(HeldKey {
+            id: found.id.clone(),
+            path: path.to_path_buf(),
+            prefix: kenari_core::childkeys::short_prefix(&found.key),
+            store,
+        });
         Ok(())
     }
 
@@ -317,13 +358,28 @@ impl<'a> Guard<'a> {
     pub fn keep(&mut self) {
         self.armed = false;
     }
+
+    /// The run failed: let go of what it put in the store. The ones that cannot be deleted
+    /// are returned with the reason, for the caller to record (M4-36): nothing is dropped.
+    pub fn roll_back(&mut self) -> Vec<(HeldKey, kenari_core::Error)> {
+        self.armed = false;
+        let mut stuck = Vec::new();
+        for key in std::mem::take(&mut self.new) {
+            if let Err(e) = self.held.release(&key.id, key.store) {
+                stuck.push((key, e));
+            }
+        }
+        stuck
+    }
 }
 
 impl Drop for Guard<'_> {
+    /// A run that unwinds: the callers that fail on purpose use [`Guard::roll_back`], which
+    /// reports; this is only the net under a panic.
     fn drop(&mut self) {
         if self.armed {
-            for id in &self.new {
-                let _ = self.held.release(id);
+            for key in &self.new {
+                let _ = self.held.release(&key.id, key.store);
             }
         }
     }

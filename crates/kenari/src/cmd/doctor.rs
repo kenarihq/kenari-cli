@@ -137,6 +137,7 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
     }
     checks.push(pending_check(ctx, &manifest, login.as_ref()));
     checks.push(forget_check(&manifest));
+    checks.push(held_release_check(&manifest));
     let unrecorded: Option<Vec<childkeys::ChildInfo>> = match &listed {
         Some(Ok(list)) => Some(unrecorded_children(&manifest, list)),
         _ => None,
@@ -837,6 +838,33 @@ fn forget_check(manifest: &Manifest) -> Check {
         ),
     )
     .advise("the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory) and run: kenari doctor")
+}
+
+/// Copies of a key the person had, kept to put back, that nothing refers to any more and that
+/// could not be deleted from the credential store (M4-36).
+fn held_release_check(manifest: &Manifest) -> Check {
+    if manifest.held_pending_release.is_empty() {
+        return Check::ok(
+            "held-pending-release",
+            "no kept key is waiting to be deleted",
+        );
+    }
+    let list: Vec<String> = manifest
+        .held_pending_release
+        .iter()
+        .map(|k| format!("{} ({})", k.prefix, k.path.display()))
+        .collect();
+    Check::warn(
+        "held-pending-release",
+        format!(
+            "kenari still keeps a copy of {} key{} you had before it set up your tools, and could not delete {}: {}",
+            list.len(),
+            if list.len() == 1 { "" } else { "s" },
+            if list.len() == 1 { "it" } else { "them" },
+            list.join("; ")
+        ),
+    )
+    .advise("the next kenari command tries again; if it keeps failing, fix the credential store (the keychain, or the child-keys file in kenari's config directory)")
 }
 
 // ---- shims ----

@@ -57,12 +57,13 @@ use crate::manifest::{
 };
 use crate::store::{self, file_err};
 
-mod held;
+pub(crate) mod held;
 mod prepare;
 mod run;
 mod secret;
 
 pub use held::{store_name as held_key_name, Held, HeldStore};
+
 use prepare::{
     prepare_step, prepare_steps, prepare_undo, secret_copies_for, secret_paths, validate_plan,
     Cleanup, FileStep, Prep, Step,
@@ -996,6 +997,7 @@ fn describe_step(step: &Step, key: &str, report: &mut Report) {
 /// run, so `remove` and `logout` still find them.
 fn fail_and_roll_back(
     tx: &mut Tx<'_>,
+    guard: &mut held::Guard<'_>,
     locked: &mut LockedManifest,
     before_run: &Manifest,
     paths: &Paths,
@@ -1006,18 +1008,161 @@ fn fail_and_roll_back(
         mut problems,
         retained,
     } = tx.rollback();
-    if !retained.is_empty() {
-        *locked.manifest_mut() = before_run.clone();
-        add_pending_purge(locked.manifest_mut(), retained.iter().cloned());
-        if let Err(e) = locked.save(paths) {
+    let stuck = guard.roll_back();
+    problems.extend(track_stuck_holds(
+        locked, before_run, paths, &retained, stuck,
+    ));
+    finish_failure(error, problems, had_work)
+}
+
+/// A run failed and is being taken back. The backups that hold a key and had to stay (R23)
+/// and the held keys the run put in the store and could not delete again (M4-36) are
+/// recorded in the manifest as it was before the run, so `remove`, `logout`, the retries and
+/// `doctor` still find them. Returns what to tell the person.
+fn track_stuck_holds(
+    locked: &mut LockedManifest,
+    before_run: &Manifest,
+    paths: &Paths,
+    retained: &[PathBuf],
+    stuck: Vec<(HeldKey, Error)>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if retained.is_empty() && stuck.is_empty() {
+        return problems;
+    }
+    *locked.manifest_mut() = before_run.clone();
+    add_pending_purge(locked.manifest_mut(), retained.iter().cloned());
+    note_pending_release(
+        locked.manifest_mut(),
+        stuck.iter().map(|(key, _)| key.clone()),
+    );
+    if let Err(e) = locked.save(paths) {
+        if !retained.is_empty() {
             let list: Vec<String> = retained.iter().map(|p| p.display().to_string()).collect();
             problems.push(format!(
                 "could not record the backups that hold your key ({e}). `kenari logout` will not find them, so delete them by hand when you no longer need them: {}",
                 list.join(", ")
             ));
         }
+        for (key, _) in &stuck {
+            problems.push(format!(
+                "could not record the copy of the key you had in {} ({e}). It is in the credential store as `{}`: delete it by hand when you no longer need it",
+                key.path.display(),
+                held::store_name(&key.id)
+            ));
+        }
+    } else {
+        for (key, why) in &stuck {
+            problems.push(release_failed(key, why));
+        }
     }
-    finish_failure(error, problems, had_work)
+    problems
+}
+
+/// What to say about a held key whose copy could not be deleted.
+fn release_failed(key: &HeldKey, why: &Error) -> String {
+    format!(
+        "could not delete the copy of the key you had in {} ({}) from the credential store: {why}. kenari keeps a note of it, tries again with the next command, and `kenari doctor` lists it",
+        key.path.display(),
+        key.prefix
+    )
+}
+
+/// Held keys in `were` that no record in `manifest` refers to.
+fn unreferenced(were: &[HeldKey], manifest: &Manifest) -> Vec<HeldKey> {
+    were.iter()
+        .filter(|key| {
+            !manifest
+                .harnesses
+                .values()
+                .any(|record| record.held.iter().any(|h| h.id == key.id))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Write down, in `manifest`, the held keys about to be deleted. A key already listed is not
+/// listed twice.
+fn note_pending_release(manifest: &mut Manifest, keys: impl IntoIterator<Item = HeldKey>) {
+    for key in keys {
+        if !manifest.held_pending_release.iter().any(|k| k.id == key.id) {
+            manifest.held_pending_release.push(key);
+        }
+    }
+}
+
+/// Delete `keys`, which the manifest in `locked` lists as pending release: the ones that go
+/// are taken off the list, the ones that do not stay on it and become warnings (M4-36).
+fn finish_releases(
+    held: &Held,
+    locked: &mut LockedManifest,
+    paths: &Paths,
+    keys: &[HeldKey],
+    warnings: &mut Vec<String>,
+) {
+    let mut any = false;
+    for key in keys {
+        match held.release(&key.id, key.store) {
+            Ok(()) => {
+                locked
+                    .manifest_mut()
+                    .held_pending_release
+                    .retain(|k| k.id != key.id);
+                any = true;
+            }
+            Err(e) => warnings.push(release_failed(key, &e)),
+        }
+    }
+    if any {
+        // If this cannot be saved the entry stays listed, and the retry finds nothing to
+        // delete and takes it off.
+        let _ = locked.save(paths);
+    }
+}
+
+/// Retry the held keys that could not be deleted before (M4-36): a key no record refers to
+/// any more is deleted; one a record refers to again is only taken off the list. Returns
+/// the ones that are still there with the reason. A manifest from a newer kenari stops it
+/// before anything is deleted (M4-39).
+pub fn retry_held_releases(
+    paths: &Paths,
+    store: HeldStore,
+    lock_timeout: Duration,
+) -> Result<Vec<(HeldKey, Error)>> {
+    if Manifest::read(paths)?.held_pending_release.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut locked = LockedManifest::open(paths, lock_timeout)?;
+    let held = Held::open(paths, store);
+    let waiting = locked.manifest().held_pending_release.clone();
+    let mut left = Vec::new();
+    let mut changed = false;
+    for key in waiting {
+        let used = locked
+            .manifest()
+            .harnesses
+            .values()
+            .any(|record| record.held.iter().any(|h| h.id == key.id));
+        let outcome = if used {
+            Ok(())
+        } else {
+            held.release(&key.id, key.store)
+        };
+        match outcome {
+            Ok(()) => {
+                locked
+                    .manifest_mut()
+                    .held_pending_release
+                    .retain(|k| k.id != key.id);
+                changed = true;
+            }
+            Err(e) => left.push((key, e)),
+        }
+    }
+    if changed {
+        locked.save(paths)?;
+    }
+    Ok(left)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1111,7 +1256,11 @@ fn apply_plan(
     for step in &steps {
         if let Step::File(f) = step {
             for found in &f.held {
-                guard.hold(found)?;
+                if let Err(error) = guard.hold(found, &f.path) {
+                    let stuck = guard.roll_back();
+                    let problems = track_stuck_holds(locked, &manifest, paths, &[], stuck);
+                    return Err(finish_failure(error, problems, false));
+                }
             }
         }
     }
@@ -1120,7 +1269,7 @@ fn apply_plan(
     if let Err(error) = tx.apply_steps(&steps, &mut report) {
         let had_work = !tx.done.is_empty();
         return Err(fail_and_roll_back(
-            &mut tx, locked, &manifest, paths, error, had_work,
+            &mut tx, &mut guard, locked, &manifest, paths, error, had_work,
         ));
     }
 
@@ -1195,16 +1344,21 @@ fn apply_plan(
             held: held_keys,
         },
     );
+    // A key an earlier run held that no record refers to any more is let go, but it is
+    // written down first, in the same save as the record that stopped referring to it, so
+    // a delete that fails leaves it listed (M4-36).
+    let to_release = prep
+        .previous()
+        .map(|previous| unreferenced(&previous.held, locked.manifest()))
+        .unwrap_or_default();
+    note_pending_release(locked.manifest_mut(), to_release.iter().cloned());
     if let Err(error) = locked.save(paths) {
         return Err(fail_and_roll_back(
-            &mut tx, locked, &manifest, paths, error, true,
+            &mut tx, &mut guard, locked, &manifest, paths, error, true,
         ));
     }
     guard.keep();
-    // A key an earlier run held that no record refers to any more is let go.
-    if let Some(previous) = prep.previous() {
-        release_unreferenced(&held, &previous.held, locked.manifest());
-    }
+    finish_releases(&held, locked, paths, &to_release, &mut report.warnings);
 
     // Browsers are not undoable, so links open last, once everything else is saved. An
     // unchanged link was already shown on an earlier run.
@@ -1243,31 +1397,20 @@ fn held_refs(ops: &[OpRecord], held: &Held) -> Vec<HeldKey> {
             if out.iter().any(|h| h.id == id && h.path == *path) {
                 continue;
             }
-            let prefix = held
-                .get(&id)
-                .map(|key| kenari_core::childkeys::short_prefix(&key))
+            let found = held.find(&id);
+            let prefix = found
+                .as_ref()
+                .map(|(key, _)| kenari_core::childkeys::short_prefix(key))
                 .unwrap_or_else(|| "kn-????\u{2026}".to_string());
             out.push(HeldKey {
                 id,
                 path: path.clone(),
                 prefix,
+                store: found.map(|(_, store)| store),
             });
         }
     }
     out
-}
-
-/// Let go of the held keys in `were` that no record in `manifest` refers to.
-fn release_unreferenced(held: &Held, were: &[HeldKey], manifest: &Manifest) {
-    for key in were {
-        let used = manifest
-            .harnesses
-            .values()
-            .any(|record| record.held.iter().any(|h| h.id == key.id));
-        if !used {
-            let _ = held.release(&key.id);
-        }
-    }
 }
 
 /// The record of the harness a `remove` is working through.
@@ -1481,14 +1624,17 @@ fn remove_with(
         locked.manifest_mut(),
         failed.into_iter().map(|(path, _)| path),
     );
+    // The keys the person had are back in their files; the copies kept for that go, unless
+    // another setup still refers to one. Listed in the same save that drops the record, so
+    // a delete that fails leaves the copy tracked (M4-36).
+    let to_release = unreferenced(&was_held, locked.manifest());
+    note_pending_release(locked.manifest_mut(), to_release.iter().cloned());
     if let Err(error) = locked.save(paths) {
         return Err(Error::Message(format!(
             "{error}\neverything {harness_id} had changed is undone, but kenari could not save that. {finish}"
         )));
     }
-    // The keys the person had are back in their files; the copies kept for that go, unless
-    // another setup still refers to one.
-    release_unreferenced(&held, &was_held, locked.manifest());
+    finish_releases(&held, locked, paths, &to_release, &mut report.warnings);
     Ok(report)
 }
 

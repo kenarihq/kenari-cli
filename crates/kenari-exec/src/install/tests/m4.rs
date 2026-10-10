@@ -7,8 +7,9 @@ use serde_json::json;
 
 use super::{fx, key_opts, opts, owned, plan, secret, Fx, KEY};
 use crate::children;
-use crate::install::{self, InstallOpts};
+use crate::install::{self, held, InstallOpts};
 use crate::manifest::Manifest;
+use std::time::Duration;
 
 fn child(id: &str, parent: &str) -> ChildRecord {
     ChildRecord {
@@ -685,4 +686,118 @@ fn a_failed_install_does_not_leave_a_held_key_behind() {
     assert_eq!(super::read(&target), original);
     let store = std::fs::read_to_string(f.paths.child_keys_file()).unwrap_or_default();
     assert!(!store.contains(THEIRS), "{store}");
+}
+
+// M4-36: a held key whose copy cannot be deleted stays tracked until it is deleted. The
+// record of it is written before the delete is tried (in the save that drops the harness),
+// so the failure that used to lose it leaves it listed, retried and shown by doctor.
+fn pending_release(f: &Fx) -> Vec<String> {
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(f.paths.manifest_file()).unwrap()).unwrap();
+    raw["held_pending_release"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|k| k["id"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn store_text(f: &Fx) -> String {
+    std::fs::read_to_string(f.paths.child_keys_file()).unwrap_or_default()
+}
+
+#[test]
+fn a_held_key_that_cannot_be_deleted_by_remove_stays_listed_until_a_retry_deletes_it() {
+    let f = fx();
+    let (target, original) = user_key_file(&f);
+    f.install_with("cline", &key_plan(&target), &key_opts())
+        .unwrap();
+
+    held::fault::fail_releases(true);
+    let report = f.remove("cline").unwrap();
+    held::fault::fail_releases(false);
+    assert_eq!(super::read(&target), original, "the person's file is back");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("could not delete the copy of the key you had")),
+        "the failure is reported: {:?}",
+        report.warnings
+    );
+    assert!(
+        store_text(&f).contains(THEIRS),
+        "the copy is still in the store"
+    );
+    assert_eq!(
+        pending_release(&f).len(),
+        1,
+        "the copy is in the store and nothing in the manifest knows it"
+    );
+
+    // The store works again: the retry deletes it and takes it off the list.
+    let left =
+        install::retry_held_releases(&f.paths, install::HeldStore::File, Duration::from_secs(1))
+            .unwrap();
+    assert!(left.is_empty());
+    assert!(!store_text(&f).contains(THEIRS));
+    assert!(pending_release(&f).is_empty());
+}
+
+#[test]
+fn a_held_key_a_failed_install_cannot_delete_again_stays_listed() {
+    let f = fx();
+    let (target, original) = user_key_file(&f);
+    let mut p = key_plan(&target);
+    p.ops.push(super::sh("exit 1", &[], vec![], None));
+
+    held::fault::fail_releases(true);
+    let err = f
+        .install_with("cline", &p, &key_opts())
+        .unwrap_err()
+        .to_string();
+    held::fault::fail_releases(false);
+    assert_eq!(super::read(&target), original);
+    assert!(
+        err.contains("could not delete the copy of the key you had"),
+        "{err}"
+    );
+    assert!(store_text(&f).contains(THEIRS));
+    assert_eq!(
+        pending_release(&f).len(),
+        1,
+        "an untracked copy of the person's key"
+    );
+
+    let left =
+        install::retry_held_releases(&f.paths, install::HeldStore::File, Duration::from_secs(1))
+            .unwrap();
+    assert!(left.is_empty());
+    assert!(!store_text(&f).contains(THEIRS));
+    assert!(pending_release(&f).is_empty());
+}
+
+#[test]
+fn a_pending_release_of_a_key_a_record_refers_to_again_is_dropped_not_deleted() {
+    let f = fx();
+    let (target, _) = user_key_file(&f);
+    f.install_with("cline", &key_plan(&target), &key_opts())
+        .unwrap();
+    // A stale listing of a key that is in use again.
+    let held_key = f.manifest().harnesses["cline"].held[0].clone();
+    let mut locked =
+        crate::manifest::LockedManifest::open(&f.paths, Duration::from_secs(1)).unwrap();
+    locked.manifest_mut().held_pending_release.push(held_key);
+    locked.save(&f.paths).unwrap();
+    drop(locked);
+
+    install::retry_held_releases(&f.paths, install::HeldStore::File, Duration::from_secs(1))
+        .unwrap();
+    assert!(
+        store_text(&f).contains(THEIRS),
+        "the key a record needs was deleted"
+    );
+    assert!(pending_release(&f).is_empty());
 }

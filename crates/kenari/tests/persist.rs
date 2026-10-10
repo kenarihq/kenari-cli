@@ -1074,6 +1074,57 @@ fn a_newer_manifest_stops_the_cleanup_retries_before_they_delete_or_revoke_anyth
     rig2.kenari(&["whoami"]).assert().success();
 }
 
+// M4-36: a copy of a key the person had, kept for restore, whose delete failed: doctor lists
+// it, and the next command that may retry deletes it and takes it off the list.
+#[test]
+fn a_held_key_waiting_to_be_deleted_is_listed_by_doctor_and_deleted_by_the_next_command() {
+    let rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let held_id = "0123456789ab";
+    let theirs = "kn-held0000000000000000000000000000000000000000000";
+    // What a remove that could not delete the copy leaves: the copy in the store, and the
+    // manifest saying so.
+    let manifest_path = rig.kenari_home().join("state/manifest.json");
+    let mut manifest = rig.manifest();
+    manifest["held_pending_release"] = json!([{
+        "id": held_id,
+        "path": "/home/someone/.config/app/providers.json",
+        "prefix": "kn-held0000\u{2026}"
+    }]);
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let store = rig.kenari_home().join("config/child-keys.json");
+    let mut secrets: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+    secrets["children"][format!("held-{held_id}")] = json!(theirs);
+    std::fs::write(&store, serde_json::to_string_pretty(&secrets).unwrap()).unwrap();
+
+    // doctor retries first, like every command that may: look at it through a store that
+    // cannot be written.
+    let aside = rig.kenari_home().join("config/child-keys.aside");
+    std::fs::rename(&store, &aside).unwrap();
+    std::fs::create_dir(&store).unwrap();
+    let out = rig.kenari(&["doctor"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    contains(&text, "held-pending-release");
+    contains(&text, "providers.json");
+    assert!(!text.contains(theirs));
+
+    std::fs::remove_dir(&store).unwrap();
+    std::fs::rename(&aside, &store).unwrap();
+    rig.kenari(&["status"]).assert().success();
+    assert!(
+        !std::fs::read_to_string(&store).unwrap().contains(theirs),
+        "the copy of the person's key is still in the store"
+    );
+    assert!(rig.manifest().get("held_pending_release").is_none());
+}
+
 // M4-31: an app that rewrites its settings can widen the mode of the file that holds the
 // key. doctor says so, and sync puts the mode back.
 #[cfg(unix)]

@@ -617,6 +617,8 @@ pub fn retry_pending_revokes(ctx: &Ctx) {
         return;
     }
     retry_pending_forgets(ctx);
+    // The copies of a key the person had that a remove or a sync could not delete (M4-36).
+    let _ = kenari_exec::install::retry_held_releases(&ctx.paths, HELD_KEYS, QUIET_CONNECT);
     let Ok(manifest) = Manifest::read(&ctx.paths) else {
         return;
     };

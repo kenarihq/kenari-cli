@@ -57,6 +57,12 @@ pub struct Manifest {
     /// connection; `doctor` lists them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_revoke: Vec<PendingRevoke>,
+    /// Held keys (M4-13) that no record refers to any more and whose copy in the credential
+    /// store could not be deleted. They are written here before the delete is tried, so a
+    /// copy of the person's key is never in the store without a record of it: retried by
+    /// later commands, listed by `doctor` (M4-36).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_pending_release: Vec<HeldKey>,
 }
 
 impl Default for Manifest {
@@ -67,6 +73,7 @@ impl Default for Manifest {
             pending_purge: Vec::new(),
             children: BTreeMap::new(),
             pending_revoke: Vec::new(),
+            held_pending_release: Vec::new(),
         }
     }
 }
@@ -123,6 +130,10 @@ pub struct HeldKey {
     pub path: PathBuf,
     /// `kn-abcd…`: enough to tell it from another, too short to be a key.
     pub prefix: String,
+    /// The store that holds the copy, so an unreachable keychain is not taken for a
+    /// deleted one (M4-40). `None` in a record made before that was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<kenari_core::childkeys::ChildStore>,
 }
 
 fn is_false(b: &bool) -> bool {
