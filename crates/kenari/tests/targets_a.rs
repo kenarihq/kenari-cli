@@ -428,3 +428,51 @@ fn ccr_through_the_binary_shows_the_link_and_refuses_a_gateway_it_could_not_impo
     contains(&err, "not https");
     assert!(rig.gw.children().is_empty() && before.diff(&rig.snapshot()).is_empty());
 }
+
+// ---- doctor over the real targets ----
+
+#[test]
+fn doctor_reads_the_real_targets_clean_after_setup_and_warns_about_drift_without_a_key() {
+    let rig = rig_with("kilo", "existing");
+    rig.use_fixture("cline-vscode", "existing");
+    // One editor with both extensions.
+    std::fs::write(
+        rig.at(".vscode/extensions/extensions.json"),
+        r#"[{"identifier":{"id":"kilocode.kilo-code"},"version":"7.8.7"},{"identifier":{"id":"saoudrizwan.claude-dev"},"version":"4.1.22"}]"#,
+    )
+    .unwrap();
+    rig.kenari(&["configure", "cline-vscode", "--model", "glm-5-2"])
+        .assert()
+        .success();
+    rig.kenari(&["setup", "kilo", "cline-vscode", "--yes"])
+        .assert()
+        .success();
+    let out = rig.kenari(&["doctor", "--json"]).assert().success();
+    let report: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(report["counts"]["fail"], 0, "{report}");
+    assert_eq!(report["counts"]["warn"], 0, "{report}");
+    let text = report.to_string();
+    for id in [
+        "target:kilo",
+        "key:kilo",
+        "target:cline-vscode",
+        "key:cline-vscode",
+    ] {
+        assert!(text.contains(id), "{id} in {text}");
+    }
+
+    // The user edits inside kenari's keys of Kilo's config: doctor warns, names the key and the command.
+    let file = rig.at(KILO_CONFIG);
+    let edited = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"name\": \"Kenari\"", "\"name\": \"Mine\"");
+    std::fs::write(&file, edited).unwrap();
+    let out = rig.kenari(&["doctor", "kilo", "--json"]).assert().success();
+    let text = stdout(&out);
+    contains(&text, "you changed what kenari wrote");
+    contains(&text, "/provider/kenari/name");
+    contains(&text, "kenari sync kilo shows the difference");
+    for child in rig.gw.children() {
+        lacks(&text, &child.key);
+    }
+}

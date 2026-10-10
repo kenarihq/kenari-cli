@@ -452,6 +452,22 @@ fn a_setting_that_already_points_at_the_file_kenari_made_is_fine_in_either_spell
     }
 }
 
+#[test]
+fn an_empty_setting_is_no_setting_to_zoo_and_to_kenari() {
+    // Zoo skips the import for a blank path, so there is no file of the person's to protect.
+    for blank in ["", "  "] {
+        let c = canary("fresh");
+        c.write(
+            CODE_SETTINGS,
+            &format!("{{\n    \"{SETTING}\": \"{blank}\"\n}}\n"),
+        );
+        let plan = world(&c, "rich")
+            .install(&ZooCode, KeyPlacement::Literal)
+            .expect("a blank setting is not theirs");
+        targetkit::assert_roundtrip(&c, ID, &plan, KEY);
+    }
+}
+
 // ---- sync and drift (DESIGN 5.6) ----
 
 fn set_up(c: &Canary, model: Option<&str>) -> kenari_plan::InstallPlan {

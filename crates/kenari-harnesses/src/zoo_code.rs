@@ -313,7 +313,8 @@ fn refuse_a_setting_that_is_theirs(
             continue;
         };
         let value = value.trim();
-        if value == SETTING_VALUE || Path::new(value) == import {
+        // Zoo skips the import for a blank path, so a blank one is nobody's file.
+        if value.is_empty() || value == SETTING_VALUE || Path::new(value) == import {
             continue;
         }
         return Err(PlanError::Invalid(format!(
