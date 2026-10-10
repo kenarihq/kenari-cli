@@ -238,6 +238,10 @@ async fn requests_on_a_kept_alive_connection_count_as_one_connection() {
             .header("content-type", "application/json")
             .body(full(r#"{"model":"glm-5-2"}"#))
             .unwrap();
+        // hyper's client refuses a request before the connection task has reported itself
+        // ready again ("connection was not ready"): under load that is a race in the test,
+        // not in the router. Wait for the connection, as hyper documents.
+        sender.ready().await.unwrap();
         let response = sender.send_request(request).await.unwrap();
         assert_eq!(response.status(), 200);
         use http_body_util::BodyExt;

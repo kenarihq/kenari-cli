@@ -225,8 +225,9 @@ For reviewers of the target branches (nothing here needs to change in a target):
 
 ## 9. Not done by the platform
 
-- No real target. `kenari setup --persist kilo` says Kilo has no persistent setup yet and runs
-  it through kenari.
+- No real target, in the platform branch. The persistent targets are the modules of
+  `m4/targets-a` and `m4/targets-b` (Kilo included: `kenari setup --persist kilo` configures
+  `provider.kenari` in Kilo's own config, M4-7); only the fakes are the platform's.
 - Windows shim scripts (`.cmd`, `.ps1`) are generated and unit tested; nothing ran them.
 - `doctor --probe` sends `Authorization: Bearer` on the Anthropic route as well; if the
   production gateway only accepts `x-api-key` there, the third protocol line will fail until
