@@ -75,3 +75,15 @@ The tier-2 rows of DESIGN §13, plus the persistent column of tier-1 rows. Each 
 2. `m4/targets-a`: Kilo (CLI and IDE), Cline VS Code, Zoo Code, Continue, CCR.
 3. `m4/targets-b`: Zed, Copilot VS Code, Junie, OpenClaw, Goose desktop.
 4. Lenses, fix round, verification, merge.
+
+## Integration decisions (after the platform and both target groups)
+
+| # | Decision |
+|---|---|
+| M4-1 | **Volatile owned keys.** `Op::Patch` can mark an owned key volatile: the app itself rewrites it in normal use (Cline's `providers.kenari.updatedAt`). A change to a volatile key is not drift: `sync` rewrites it, `remove` removes it with the rest of kenari's keys, and neither stops. Any other change inside kenari's keys still stops with the diff. Cline (VS Code) marks `updatedAt`; each target module reviews whether its app re-stamps anything else. Tests: Cline re-stamps then `sync` and `remove` succeed byte-identical to the before-state; a non-volatile edit still stops. |
+| M4-2 | **An unnamed `setup` skips a target whose plan fails** and says why on its own line ("skipped Zoo Code: ..."), then carries on with the others; the exit code is 0 only when nothing was skipped for an error (a target skipped because the user declined is not an error). A target the user named fails the command as today. |
+| M4-3 | **The consent prompt and plan collapse many files in one directory** into one line ("72 files under ~/.junie/models/, kenari-*.json"), with `--plan` and `--json` still listing every path. |
+| M4-4 | **A harness found without its program is grouped "will be configured in place"** when it has a persistent target, and "needs a manual step" when it has neither a program nor a target; `kenari <h>` for it says there is no program to start. One rule in `setup.rs` covers Kilo, Goose desktop and every later case. |
+| M4-5 | **Persistent files carry no attribution header.** The child key's label already names the tool and host, and a version in the file would make every kenari upgrade rewrite it. Targets-a's Kilo, Cline, Zoo and Continue stop writing `X-Kenari-Client`. |
+| M4-6 | **Structural merges are one pass.** `kenari-edit`'s `Edit::Merge` applies a whole object in one parse-and-render, not one re-read per leaf; a test pins a 500-model merge under one second in debug. Kilo may go back to merging instead of `Set` where that preserves more of the user's file. |
+| M4-7 | **Small items.** `docs/m4-platform.md` §9 no longer says Kilo has no persistent setup. The router test `requests_on_a_kept_alive_connection_count_as_one_connection` is made deterministic (it flaked once under load). |
