@@ -140,3 +140,10 @@ Two checks cannot be made against a fake gateway and need the operator's go, wit
 ## 10. Thirty days later
 
 DESIGN §14, step 2: `npm deprecate @kenarihq/cli "moved to @kenarihq/kenari"`, archive `kenarihq/cli`, and point its README at `kenarihq/kenari`.
+
+## Running the canary
+
+- Run it on a machine where the harnesses it installs are not in real use at the same time. It quarantines and removes whole any directory an installer created outside its prefix (for example `~/.junie`).
+- Install steps run in a cleared environment with an allowlist (M5-1), but they resolve programs through your own `PATH`.
+- The harnesses it runs can make their own network calls, such as vendor telemetry and updates. Their Kenari traffic goes only to the local fake gateway, and nothing is configured to reach a Kenari endpoint.
+- A second Ctrl-C stops at once and prints the prefix to remove by hand.

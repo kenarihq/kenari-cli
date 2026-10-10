@@ -16,3 +16,11 @@ Lenses on `m5/i18n` (08fda98): Fable on the whole diff (`/root/wt/m5r/.rv/fable.
 | M5-10 | **A bundle is read-only** (Fable 5). Building it gathers doctor's checks with no retries, no revokes and no other server change, with the short timeouts `status` uses. |
 | M5-11 | **Indonesian follows the docs site's register** (orchestrator's review, Fable 8). Address the reader as `kamu`, never `Anda` (78 strings). No semicolons and no em dashes in Indonesian text. The docs glossary binds where it overlaps: `key`, never `kunci`; `request` and `response`, never `respons`; `provider`, never `upstream`, `backend`, `lane` or `wire` in prose. A catalog test enforces the banned words and punctuation. `docs/i18n-review.md` records the decision, replacing judgement call 5. The English slips are fixed too: `setup.skipped_total.one` is singular, and `update.up_to_date` and `update.updated` use the `ok:` label instead of spelling it. |
 | M5-12 | **The docs branch is rebased** on kenarihq/docs `main` before its PR, dropping its copy of the fix that PR #45 merged. |
+
+## Verification round (Astra on m5/fix-merged, canary only)
+
+Report: `/root/wt/m5v2/.rv/verify.md`. M5-1, M5-4 and M5-5 are fixed as decided, and M5-2 and M5-3 are implemented as decided. Its four remaining items are residuals of the decisions, accepted here and documented in `docs/release.md` under "Running the canary":
+
+| # | Decision |
+|---|---|
+| M5-13 | **Accepted canary residuals.** (a) The install steps resolve programs through the runner's own `PATH`: the runner's files are trusted, downloaded code is not. (b) A second Ctrl-C exits without waiting, by design (M5-2), and prints the prefix to clean. (c) A directory an installer created outside the prefix (for example `~/.junie`) is quarantined and removed whole, so the canary must not run while the same tool is in real use on that machine. (d) Downloaded harnesses can make their own network calls (vendor telemetry and updates). Their Kenari traffic goes only to the local fake gateway, and each run starts from a fresh home with no Kenari configuration. Network isolation (namespaces) is a later improvement, not a 1.0 blocker. |
