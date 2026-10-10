@@ -161,7 +161,10 @@ fn meta_is_filled_in_for_every_harness() {
             ),
         }
         let strategies = h.strategies(None);
-        assert!(!strategies.is_empty(), "{id}: no strategies");
+        // An unsupported entry (docs/m5-spec.md D1) is in the registry to explain itself: it has
+        // no strategy and speaks no protocol, and every other entry has both.
+        let unsupported = meta.tier == kenari_plan::Tier::Unsupported;
+        assert_eq!(strategies.is_empty(), unsupported, "{id}: strategies");
         let mut sorted = strategies.to_vec();
         sorted.sort();
         sorted.dedup();
@@ -170,7 +173,7 @@ fn meta_is_filled_in_for_every_harness() {
             "{id}: strategies are listed once each, in preference order"
         );
         let protocols = h.protocols();
-        assert!(!protocols.is_empty(), "{id}: no protocols");
+        assert_eq!(protocols.is_empty(), unsupported, "{id}: protocols");
         let unique: BTreeSet<_> = protocols.iter().collect();
         assert_eq!(unique.len(), protocols.len(), "{id}: a protocol twice");
         let guide = h.guide(&world(id, "rich", true).shared());
