@@ -86,7 +86,8 @@ use serde_json::{json, Value};
 
 use crate::common::{notice, parse_version};
 use crate::gwmodel::{
-    expand_home, inert_for, left_out_notice, pretty, reasons, select, takes_images, CHAT_FIRST,
+    expand_home, inert_for, left_out_notice, pretty, published, reasons, select, takes_images,
+    CHAT_FIRST,
 };
 use crate::persist::{empty_list_notice, env, preset_options, refuse_placement};
 
@@ -367,10 +368,10 @@ fn render_model(shared: &SharedCx<'_>, spec: &ModelSpec, protocol: Protocol) -> 
         json!(["text"])
     };
     model.insert("input".into(), input);
-    if let Some(context) = spec.context {
+    if let Some(context) = published(spec.context) {
         model.insert("contextWindow".into(), json!(context));
     }
-    if let Some(max) = spec.max_output {
+    if let Some(max) = published(spec.max_output) {
         model.insert("maxTokens".into(), json!(max));
     }
     if protocol != DEFAULT_WIRE.0 {

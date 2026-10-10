@@ -71,7 +71,7 @@ use serde_json::{json, Value};
 
 use crate::common::{notice, parse_version};
 use crate::gwmodel::{
-    efforts, inert_for, left_out_notice, reasons, select, takes_images, CHAT_FIRST,
+    efforts, inert_for, left_out_notice, published, reasons, select, takes_images, CHAT_FIRST,
 };
 use crate::persist::{empty_list_notice, env, preset_options, refuse_placement};
 
@@ -254,7 +254,7 @@ impl Harness for Zed {
             let unknown: Vec<&str> = selection
                 .picked
                 .iter()
-                .filter(|(m, _)| m.context.is_none())
+                .filter(|(m, _)| published(m.context).is_none())
                 .map(|(m, _)| m.id.as_str())
                 .collect();
             if !unknown.is_empty() {
@@ -323,9 +323,9 @@ fn model_head(spec: &ModelSpec) -> serde_json::Map<String, Value> {
     );
     model.insert(
         "max_tokens".into(),
-        json!(spec.context.unwrap_or(DEFAULT_CONTEXT)),
+        json!(published(spec.context).unwrap_or(DEFAULT_CONTEXT)),
     );
-    if let Some(max) = spec.max_output {
+    if let Some(max) = published(spec.max_output) {
         model.insert("max_output_tokens".into(), json!(max));
     }
     model

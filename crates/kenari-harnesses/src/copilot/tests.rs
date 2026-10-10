@@ -427,6 +427,29 @@ fn a_model_with_no_published_limits_gets_the_fields_the_schema_requires_and_the_
 }
 
 #[test]
+fn a_published_zero_limit_is_a_missing_one_with_the_default_and_the_notice() {
+    // M4-19: 0 means no limit is known. A window of 0 would leave the model no input budget.
+    let mut zero = crate::testkit::model("zero-limits", None);
+    zero.context = Some(0);
+    zero.max_output = Some(0);
+    let c = Canary::empty();
+    let plan = World::new(vec![zero])
+        .at_home(&c.home)
+        .install(&Copilot, KeyPlacement::Paste)
+        .unwrap();
+    let model = &group_of(&plan)["models"][0];
+    assert_eq!(model["contextWindow"], DEFAULT_CONTEXT);
+    assert_eq!(model["maxOutputTokens"], DEFAULT_OUTPUT);
+    assert!(
+        plan.notices
+            .iter()
+            .any(|n| n.text.contains("zero-limits") && n.text.contains("128000")),
+        "{:?}",
+        plan.notices
+    );
+}
+
+#[test]
 fn a_model_that_cannot_call_tools_says_so() {
     let mut models = catalog("rich");
     models[2].tool_call = Some(false);

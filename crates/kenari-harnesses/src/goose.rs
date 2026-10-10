@@ -108,7 +108,7 @@ use kenari_plan::{
 use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
 use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_level, effort_use, left_out_notice, pretty,
-    reasons, router_url_in, select, EffortUse, CHAT_FIRST,
+    published, reasons, router_url_in, select, EffortUse, CHAT_FIRST,
 };
 use crate::persist::{empty_list_notice, refuse_placement};
 
@@ -705,7 +705,7 @@ fn protocol_order(spec: &ModelSpec) -> Vec<Protocol> {
 pub fn render_model(spec: &ModelSpec) -> Value {
     let mut model = Map::new();
     model.insert("name".into(), json!(spec.id));
-    if let Some(context) = spec.context {
+    if let Some(context) = published(spec.context) {
         model.insert("context_limit".into(), json!(context));
     }
     // Either the flag or the levels say the model reasons, a flag that says no wins, and

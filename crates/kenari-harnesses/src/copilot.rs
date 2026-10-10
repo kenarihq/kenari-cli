@@ -98,7 +98,7 @@ use serde_json::{json, Value};
 
 use crate::common::{notice, parse_version};
 use crate::gwmodel::{
-    efforts, inert_for, left_out_notice, reasons, select, takes_images, CHAT_FIRST,
+    efforts, inert_for, left_out_notice, published, reasons, select, takes_images, CHAT_FIRST,
 };
 use crate::persist::{empty_list_notice, env, preset_options, refuse_placement};
 
@@ -404,7 +404,9 @@ impl Harness for Copilot {
             let unknown: Vec<&str> = selection
                 .picked
                 .iter()
-                .filter(|(m, _)| m.context.is_none() || m.max_output.is_none())
+                .filter(|(m, _)| {
+                    published(m.context).is_none() || published(m.max_output).is_none()
+                })
                 .map(|(m, _)| m.id.as_str())
                 .collect();
             if !unknown.is_empty() {
@@ -506,8 +508,8 @@ fn render_model(
     literal: bool,
 ) -> Value {
     let wire = api_type(protocol);
-    let context = spec.context.unwrap_or(DEFAULT_CONTEXT);
-    let mut output = spec.max_output.unwrap_or(DEFAULT_OUTPUT);
+    let context = published(spec.context).unwrap_or(DEFAULT_CONTEXT);
+    let mut output = published(spec.max_output).unwrap_or(DEFAULT_OUTPUT);
     if output >= context {
         // The input limit is the window minus the output limit, so it has to stay positive.
         output = context / 2;

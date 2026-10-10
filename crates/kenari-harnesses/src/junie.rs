@@ -69,7 +69,9 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use crate::common::{notice, parse_version};
-use crate::gwmodel::{expand_home, inert_for, left_out_notice, pretty, select, CHAT_FIRST};
+use crate::gwmodel::{
+    expand_home, inert_for, left_out_notice, pretty, published, select, CHAT_FIRST,
+};
 use crate::persist::{empty_list_notice, env, preset_options, refuse_placement, unique_slugs};
 
 pub struct Junie;
@@ -267,7 +269,7 @@ pub fn render_profile(
     );
     profile.insert("apiType".into(), json!(api_type(protocol)));
     profile.insert("apiKey".into(), json!(api_key));
-    if let Some(context) = spec.context {
+    if let Some(context) = published(spec.context) {
         profile.insert("maxContextLength".into(), json!(context));
     }
     Value::Object(profile)

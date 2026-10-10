@@ -2484,3 +2484,69 @@ fn no_persistent_guide_sends_the_person_to_put_the_login_key_into_a_tool() {
         );
     }
 }
+
+// ---- M4-19: a limit is written only when published and positive ----
+
+/// Every key any persistent target spells a context or output limit with.
+const LIMIT_KEYS: [&str; 8] = [
+    "maxContextLength",
+    "max_tokens",
+    "max_output_tokens",
+    "contextWindow",
+    "maxTokens",
+    "maxOutputTokens",
+    "context_limit",
+    "contextLength",
+];
+
+/// A limit key of `value` (or a JSON document inside one of its strings, as an owned file's
+/// contents) that holds a zero.
+fn zero_limits(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map {
+                if LIMIT_KEYS.contains(&key.as_str()) && v.as_u64() == Some(0) {
+                    found.push(key.clone());
+                }
+                zero_limits(v, found);
+            }
+        }
+        Value::Array(list) => list.iter().for_each(|v| zero_limits(v, found)),
+        Value::String(text) if text.trim_start().starts_with('{') => {
+            if let Ok(inner) = serde_json::from_str::<Value>(text) {
+                zero_limits(&inner, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn a_published_zero_limit_is_written_by_no_persistent_target() {
+    // The catalog keeps a published 0 (it means no limit is known), and the engine publishes
+    // whatever the feed or an operator override says. A zero context window gives Zed and
+    // Copilot a model with no room, and OpenClaw's strict schema may refuse the whole config.
+    let mut zero = crate::testkit::model("zero-limits", None);
+    zero.context = Some(0);
+    zero.max_output = Some(0);
+    let mut checked = 0;
+    for h in all().iter().filter(|h| h.can_persist()) {
+        let mut w = World::new(vec![zero.clone()]);
+        w.choices.preset = kenari_core::Preset::Ids(vec!["zero-limits".into()]);
+        w.choices.model = Some("zero-limits".into());
+        for placement in h.key_placements() {
+            let Ok(plan) = w.install(*h, *placement) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            zero_limits(&serde_json::to_value(&plan).unwrap(), &mut found);
+            assert!(
+                found.is_empty(),
+                "{} writes a zero limit ({found:?}) with {placement:?}",
+                h.meta().id
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 10, "{checked} plans were checked");
+}
