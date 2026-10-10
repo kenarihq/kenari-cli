@@ -1619,7 +1619,11 @@ fn the_bound_check_reads_comparators_not_sampled_versions() {
 fn every_tested_range_is_bounded_below_the_next_minor() {
     // The newest release a module was run against where that is not the range's lowest
     // (docs/smoke/<harness>.md): the range may stop below the next minor of that one.
-    let smoked_newest = |id: &str| (id == "droid").then_some((0, 236, 0));
+    let smoked_newest = |id: &str| match id {
+        "droid" => Some((0, 236, 0)),
+        "goose" => Some((1, 54, 0)),
+        _ => None,
+    };
     for h in all() {
         if let Some(req) = h.tested() {
             if let Some(why) = unbounded_from(&req, smoked_newest(h.meta().id)) {

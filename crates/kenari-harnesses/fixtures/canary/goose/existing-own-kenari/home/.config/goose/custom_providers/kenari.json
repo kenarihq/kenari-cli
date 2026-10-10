@@ -1,0 +1,8 @@
+{
+  "name": "kenari",
+  "engine": "openai",
+  "display_name": "My Kenari",
+  "api_key_env": "MY_OWN_KENARI_KEY",
+  "base_url": "https://kenari.id/v1/chat/completions",
+  "models": [{ "name": "glm-5-2" }]
+}

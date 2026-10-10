@@ -1,0 +1,49 @@
+#!/bin/bash
+# Goose desktop provider smoke (docs/smoke/goose-desktop.md): setup --persist, the CLI reading
+# the same provider files on every wire, sync, remove.
+#   SMOKE=... KBIN=... GWBIN=... FIXTURE=... GOOSE=<path of the goose CLI> bash docs/smoke/m4b-goose.sh
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/m4b-lib.sh"
+: "${GOOSE:?the goose CLI binary (release tarball goose-x86_64-unknown-linux-musl)}"
+ROOT=$(cd "$HERE/../.." && pwd)
+SM_HOME=$SMOKE/h-goose; SM_PORT=33432
+rm -rf "$SM_HOME"; mkdir -p "$SM_HOME/work" "$SMOKE/bin-goose"
+cp -a "$ROOT/crates/kenari-harnesses/fixtures/canary/goose/existing/home/." "$SM_HOME/"   # the canary's own provider, config and secrets
+ln -sf "$GOOSE" "$SMOKE/bin-goose/goose"
+SM_PATH="$SMOKE/bin-goose:/usr/local/bin:/usr/bin:/bin"
+# What Goose writes by itself while it runs (sessions, logs) is not kenari's to restore.
+SM_SKIP='^\./\.local/|^\./\.kenari-home/|^\./work/'
+
+gw_start gw $SM_PORT || exit 1
+trap 'gw_stop gw' EXIT
+echo "## before"; tree "$SM_HOME" >"$SMOKE/run/goose.before"; cat "$SMOKE/run/goose.before"
+printf 'kn-1091a1091a1091a1091a1091a1091a1091a1091a1091a10911\n' | k login --api-key >/dev/null
+echo "## harnesses"; k harnesses 2>&1 | grep -E "^goose|^ID"
+echo "## setup --persist goose --yes"
+k setup goose --persist --yes 2>&1 | grep -v -E "^    |^  created" | cut -c1-170
+ls -l "$SM_HOME/.config/goose/custom_providers/"
+echo "## the CLI reads the same files: one run per wire"
+run_goose() {   # provider model
+  (cd "$SM_HOME/work" && env -i PATH="$SM_PATH" HOME="$SM_HOME" TMPDIR="$SMOKE/tmp" GOOSE_PROVIDER=$1 GOOSE_MODEL=$2 \
+    timeout 120 goose run -t "say hi" --no-session --no-profile 2>&1 | tail -1)
+  last_requests gw 1
+}
+run_goose kenari glm-5-2
+run_goose kenari-responses gpt-5-4-mini
+run_goose kenari-messages claude-sonnet-5
+echo "## the server's view of the child"
+curl -s -H "Authorization: Bearer kn-1091a1091a1091a1091a1091a1091a1091a1091a1091a10911" "http://127.0.0.1:$SM_PORT/v1/account/keys" | python3 -I -c "import json,sys; [print(c['id'], c['label'], 'active' if c.get('active', True) else 'revoked') for c in json.load(sys.stdin)['data']]"
+echo "## doctor goose"; k doctor goose 2>&1 | grep -E "goose|failed"
+echo "## the user's own secrets and provider were not touched"
+diff <(tree "$SM_HOME" | grep -E "secrets.yaml|custom_ollama|config.yaml") <(grep -E "secrets.yaml|custom_ollama|config.yaml" "$SMOKE/run/goose.before") && echo SAME
+echo "## sync after the catalog shrinks to the rich fixture"
+gw_stop gw; gw_start gw $SM_PORT "$ROOT/crates/kenari-core/fixtures/catalog/rich.json" || exit 1
+curl -s -X POST -H "Authorization: Bearer kn-1091a1091a1091a1091a1091a1091a1091a1091a1091a10911" -H 'content-type: application/json' \
+  -d '{"tool":"dummy","host":"smokehost"}' "http://127.0.0.1:$SM_PORT/v1/account/keys" >/dev/null
+k sync goose 2>&1 | grep -v -E "^    " | cut -c1-170 | tail -6
+ls "$SM_HOME/.config/goose/custom_providers/"
+echo "## remove goose"; k remove goose 2>&1 | tail -3
+echo "## after: byte for byte"; tree "$SM_HOME" >"$SMOKE/run/goose.after"; diff "$SMOKE/run/goose.before" "$SMOKE/run/goose.after" && echo IDENTICAL
+echo "## any kn- key left in HOME outside kenari's own directory"
+grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home --exclude-dir=.local 2>/dev/null | head; echo "(end of list)"

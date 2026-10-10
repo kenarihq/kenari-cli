@@ -17,7 +17,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `vibe` | Mistral Vibe | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=2.26.0, <2.27.0` |
 | `droid` | Factory Droid | cli | active | 1 | env, flags, overlay, router | chat, messages, responses | `>=0.235.0, <0.237.0` |
 | `qwen` | Qwen Code | cli | active | 1 | env, overlay, router | chat, messages, responses | `>=0.25.0, <0.26.0` |
-| `goose` | Goose | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=1.53.0, <1.54.0` |
+| `goose` | Goose | cli | active | 1 | env, shadow-home, router, owned-file | chat, messages, responses | `>=1.53.0, <1.55.0` |
 | `aider` | Aider | cli | maintenance | 1 | env, flags, overlay, router | chat | `>=0.86.0, <0.87.0` |
 | `hermes` | Hermes Agent | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=2026.9.24, <2026.10.0` |
 | `cline` | Cline CLI | cli | active | 1 | env, flags, overlay, router | chat | `>=3.0.69, <3.1.0` |

@@ -31,7 +31,7 @@ gw_stop() { [ -f "$SMOKE/run/$1.pid" ] && kill "$(cat "$SMOKE/run/$1.pid")" 2>/d
 k() {
   env -i PATH="${SM_PATH:-/usr/local/bin:/usr/bin:/bin}" HOME="$SM_HOME" TMPDIR="$SMOKE/tmp" \
     KENARI_HOME="$SM_HOME/.kenari-home" KENARI_CREDENTIAL_STORE=file KENARI_ALLOW_HTTP=1 \
-    KENARI_BASE_URL="http://127.0.0.1:$SM_PORT" HOSTNAME=smokehost NO_COLOR=1 $SM_ENV \
+    KENARI_BASE_URL="http://127.0.0.1:$SM_PORT" HOSTNAME=smokehost NO_COLOR=1 ${SM_ENV:-} \
     nice -n 19 "$KBIN" "$@"
 }
 
