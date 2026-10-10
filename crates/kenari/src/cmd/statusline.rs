@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use kenari_core::childkeys;
 use kenari_core::credentials::ApiKey;
-use kenari_core::fsx::{write_atomic, Mode};
+use kenari_core::fsx::{collecting_warnings, write_atomic, Mode};
 use kenari_core::gateway::{
     micro_idr_to_rp, Balance, Client, Quota, QuotaWindow, DEFAULT_ALERT_PCT,
 };
@@ -107,9 +107,14 @@ fn read_cache(path: &Path, who: &Identity) -> Option<CacheFile> {
 
 /// Best effort: a read-only home or a full disk leaves the cache as it was, and the next
 /// call fetches again. This holds a display value, so nothing else depends on the write.
+///
+/// Silent too: a status bar is a new process on every redraw, so the once-per-process warning
+/// about a cache directory that is a symlink to a directory that is not 0700 would land in the
+/// prompt each time. The warnings are collected and dropped.
 fn write_cache(path: &Path, file: &CacheFile) {
     if let Ok(bytes) = serde_json::to_vec(file) {
-        let _ = write_atomic(path, &bytes, Mode::Private);
+        let (_ignored, _warnings) =
+            collecting_warnings(|| write_atomic(path, &bytes, Mode::Private));
     }
 }
 
@@ -132,7 +137,15 @@ pub fn resolve(
 ) -> Option<Snapshot> {
     let cached = read_cache(path, who);
     if let Some(file) = &cached {
-        let since_check = now - file.fetched_at.max(file.last_attempt);
+        // A reading dated in the future (a clock set back) says nothing about when the gateway
+        // was last asked: only the attempt does, or a gateway that is down is retried, and
+        // waited on for 3 s, on every second redraw.
+        let checked_at = if file.fetched_at > now {
+            file.last_attempt
+        } else {
+            file.fetched_at.max(file.last_attempt)
+        };
+        let since_check = now - checked_at;
         if (0..TTL_SECS).contains(&since_check) {
             return file.usable(now).cloned();
         }
@@ -574,6 +587,21 @@ mod tests {
         // Served as stale (and marked), not as fresh for an hour.
         assert_eq!((got, calls.get()), (Some(old()), 0));
         assert!(read_cache(&path, &who()).unwrap().refresh_due);
+    }
+
+    #[test]
+    fn a_reading_from_the_future_does_not_defeat_the_throttle_while_the_gateway_is_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status-line.json");
+        put_cache(&path, &old(), -3600, false);
+        let calls = Cell::new(0);
+        let fetch = down(&calls);
+        // The first call marks it, the second is the refresh that fails, and the two after it
+        // are inside the minute that failure started: one fetch, and the reading shown throughout.
+        for at in [NOW, NOW + 1, NOW + 2, NOW + 3] {
+            assert_eq!(resolve(&path, &who(), at, &fetch), Some(old()), "at {at}");
+        }
+        assert_eq!(calls.get(), 1);
     }
 
     /// A fetch that fails and counts its calls.

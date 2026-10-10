@@ -186,6 +186,33 @@ fn a_gateway_that_goes_down_leaves_the_last_reading_for_a_day_and_then_an_empty_
     assert_eq!(line(&home, "en"), "\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_cache_directory_that_is_a_symlink_to_an_open_directory_leaves_stderr_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_gateway, home) = with_windows();
+    // `ensure_private_dir` warns, once per process, about a symlink to a directory that is not
+    // 0700. A status bar is a new process on every redraw: that line would land in the prompt.
+    let target = home.path().join("shared-cache");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cache = home.path().join("cache");
+    let _ = std::fs::remove_dir_all(&cache);
+    std::os::unix::fs::symlink(&target, &cache).unwrap();
+
+    let out = home
+        .kenari(&["status", "--line"])
+        .env("KENARI_LANG", "en")
+        .assert()
+        .success();
+    assert_eq!(stdout(&out), "quota wk 81% · mo 40% · balance Rp 50,000\n");
+    assert_eq!(stderr(&out), "");
+    assert!(
+        target.join("status-line.json").exists(),
+        "the cache was written"
+    );
+}
+
 #[test]
 fn a_rejected_key_is_an_empty_line_too() {
     let gateway = fake_gateway();
