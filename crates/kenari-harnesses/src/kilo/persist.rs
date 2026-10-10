@@ -1,0 +1,261 @@
+//! Kilo's persistent setup (docs/m4-spec.md D3): the Kilo CLI and the Kilo Code extensions for
+//! VS Code and JetBrains, which read the same two files.
+//!
+//! # Facts, checked against Kilo 7.8.8
+//!
+//! Read in `Kilo-Org/kilocode` at `fb7e96e` (2026-10-09, `packages/opencode` 7.8.8) and run with
+//! the real `@kilocode/cli@7.8.8` (docs/smoke/kilo-persistent.md):
+//!
+//! - The VS Code extension is a thin client that starts a bundled `kilo serve`, and the
+//!   JetBrains plugin does the same, so all three clients load one global config and one
+//!   credential file (`packages/opencode/src/config/config.ts` `loadGlobal`, `auth/index.ts`).
+//! - Global config: `<XDG config>/kilo/` (`~/.config/kilo`, on Windows too, `xdg-basedir`). Kilo
+//!   loads `config.json`, `kilo.json`, `kilo.jsonc`, `opencode.json`, `opencode.jsonc` from it,
+//!   merged in that order, and when it has to write its own settings it uses the first existing
+//!   of `kilo.jsonc`, `kilo.json`, `opencode.jsonc`, `opencode.json`, `config.json`, else it
+//!   creates `kilo.jsonc` holding only `$schema` (`globalConfigFile`). The plan patches that
+//!   same file, so the edit lands where Kilo's own settings page writes.
+//! - Credentials: `<XDG data>/kilo/auth.json` (`~/.local/share/kilo`), `{"<provider id>":
+//!   {"type": "api", "key": "..."}}`, written 0600 by Kilo. `Auth.all` drops an entry that does
+//!   not decode instead of failing, and `provider.ts` merges every `api` entry into the
+//!   provider of that id, a provider that only the config defines included, as the provider's
+//!   key. That is how the plan keeps the key out of `kilo.jsonc` (Kilo's docs say not to put
+//!   one there) and still has a custom `kenari` provider authenticate. The key is a literal
+//!   because `auth.json` has no way to refer to a variable.
+//! - `kilo providers login -p kenari` asks for the key interactively (no `--key` flag), which is
+//!   what the paste placement points at; the extensions' Settings > Providers does the same.
+//! - A person can also have `KENARI_API_KEY` in the environment: Kilo reads it for the built-in
+//!   provider of that id, and the `auth.json` entry is applied after the environment's, so the
+//!   file wins and the plan needs no `env` list.
+//!
+//! # What the plan writes
+//!
+//! `provider.kenari` is merged into the config file: the models.dev entry Kilo has for Kenari
+//! lags the live catalog (60 models against 101 when this was written) and says nothing about
+//! another gateway, so the block carries `npm`, `api`, `options.baseURL`, a `whitelist` of the
+//! models the preset chose, and every model with its own `provider.{npm,api}` (the renderer is
+//! the one `kenari kilo` uses, `ocfamily`, with the gateway where a launch has its router).
+//! `model` and `small_model` are set only when the person chose them. Variants the person's
+//! other config files define for Kenari's models are not disabled here (a launch does that
+//! with a session-only overlay, R79): in a file they own, a variant of theirs is theirs.
+//! `X-Kenari-Client` is a header of the provider when attribution is on, since no router adds it.
+//!
+//! Not done: a `provider.kenari` in `opencode.json` or `opencode.jsonc` loads after
+//! `kilo.jsonc` and would win over it. Only the one file Kilo writes is patched.
+
+use std::path::PathBuf;
+
+use kenari_core::endpoint::Gateway;
+use kenari_core::{Protocol, UrlStyle};
+use kenari_plan::{
+    Detection, Edit, Format, InstallCx, InstallPlan, KeyPlacement, NoticeLevel, Op, PasteKey,
+    PlanError, Probe, SecretCopy, SharedCx, KEY_PLACEHOLDER,
+};
+use serde_json::{json, Map, Value};
+
+use super::FLAVOR;
+use crate::common::notice;
+use crate::ocfamily::{self, Wire, PROVIDER};
+use crate::vscode;
+
+/// The extension's id in the VS Code marketplace and Open VSX.
+pub(crate) const EXTENSION: &str = "kilocode.kilo-code";
+
+/// What `detect` leaves in `Detection::extra` when only an extension was found, so a launch can
+/// say there is no CLI to start.
+pub(crate) const IDE_ONLY: &str = "ide_only";
+
+fn data_dir(home: &std::path::Path, xdg_data_home: Option<String>) -> PathBuf {
+    match xdg_data_home.filter(|v| !v.trim().is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("kilo"),
+        None => home.join(".local/share/kilo"),
+    }
+}
+
+/// `<XDG data>/kilo/auth.json` as detection sees the machine.
+pub(crate) fn auth_file_of(probe: &dyn Probe) -> PathBuf {
+    data_dir(probe.home(), probe.env("XDG_DATA_HOME")).join("auth.json")
+}
+
+fn auth_file(shared: &SharedCx<'_>) -> PathBuf {
+    data_dir(shared.home, shared.env("XDG_DATA_HOME").map(str::to_string)).join("auth.json")
+}
+
+/// The config file the plan patches: the first path detection listed (the one Kilo itself would
+/// write), else `kilo.jsonc` in the XDG config directory.
+fn config_file(cx: &InstallCx<'_>) -> PathBuf {
+    if let Some(first) = cx.detection.config_paths.first() {
+        return first.clone();
+    }
+    let dir = match cx.shared.env("XDG_CONFIG_HOME") {
+        Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir).join("kilo"),
+        _ => cx.shared.home.join(".config/kilo"),
+    };
+    dir.join("kilo.jsonc")
+}
+
+/// What `detect` adds to the CLI's detection: the extensions, the shared files, and which
+/// config file is the one to patch.
+pub(crate) fn extend_detection(detection: &mut Detection, probe: &dyn Probe) {
+    // The file Kilo itself would write goes first (`config_paths` is in Kilo's own order, and
+    // its `globalConfigFile` takes the first that exists).
+    if let Some(at) = detection
+        .config_paths
+        .iter()
+        .position(|path| probe.exists(path))
+    {
+        let chosen = detection.config_paths.remove(at);
+        detection.config_paths.insert(0, chosen);
+    }
+    let auth = auth_file_of(probe);
+    let files_exist = detection.config_paths.iter().any(|p| probe.exists(p)) || probe.exists(&auth);
+    detection.config_paths.push(auth);
+    if detection.installed {
+        return;
+    }
+    let found = vscode::find_extension(probe, EXTENSION);
+    if let Some(first) = found.first() {
+        detection.version = first.version.clone();
+    }
+    if !found.is_empty() || files_exist {
+        detection.installed = true;
+        detection.extra = json!({ IDE_ONLY: true });
+    }
+}
+
+/// The edits that make `provider.kenari` the gateway's.
+///
+/// The scalar fields and `options` are merged, so a field the person set on a provider of that
+/// id themselves (`timeout`, their own headers) stays. `whitelist` and `models` are set whole:
+/// they are the catalog rendered at install time, kenari's to replace on `sync` and to give
+/// back on `remove`, and the structural editor re-reads the document for every leaf a merge
+/// touches (a merge of 100 models took half a minute), where a set is one write.
+fn provider_edits(
+    shared: &SharedCx<'_>,
+    detection: &Detection,
+    models: &[&kenari_core::ModelSpec],
+    gateway: &Gateway,
+) -> Vec<Edit> {
+    let base = gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
+    let at = format!("/provider/{PROVIDER}");
+    let mut options = Map::new();
+    options.insert("baseURL".into(), json!(base));
+    let headers = shared.attribution_headers(super::META.id, detection);
+    if !headers.is_empty() {
+        let map: Map<String, Value> = headers.into_iter().map(|(k, v)| (k, json!(v))).collect();
+        options.insert("headers".into(), Value::Object(map));
+    }
+    let mut edits = vec![
+        Edit::Merge {
+            pointer: at.clone(),
+            value: json!({ "name": "Kenari", "npm": Wire::Chat.npm(), "api": base }),
+        },
+        Edit::Merge {
+            pointer: format!("{at}/options"),
+            value: Value::Object(options),
+        },
+    ];
+    if !models.is_empty() {
+        edits.push(Edit::Set {
+            pointer: format!("{at}/whitelist"),
+            value: Value::Array(models.iter().map(|m| json!(m.id)).collect()),
+        });
+        let address = |wire: Wire| gateway.base_url(wire.protocol(), UrlStyle::V1);
+        let rendered: Map<String, Value> = models
+            .iter()
+            .map(|m| (m.id.clone(), ocfamily::render_model_at(m, &[], &address)))
+            .collect();
+        edits.push(Edit::Set {
+            pointer: format!("{at}/models"),
+            value: Value::Object(rendered),
+        });
+    }
+    edits
+}
+
+pub(crate) fn install(cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
+    let name = super::META.name;
+    if !matches!(cx.placement, KeyPlacement::Literal | KeyPlacement::Paste) {
+        return Err(PlanError::Invalid(format!(
+            "{name} cannot hold the key that way"
+        )));
+    }
+    let shared = &cx.shared;
+    let models = ocfamily::selection_of(shared, &FLAVOR)?.models();
+    // A catalog with models and a preset that selects none would leave Kilo's own list for
+    // Kenari, paid models included, in place of the person's choice (R56).
+    if models.is_empty() && !shared.catalog.is_empty() {
+        return Err(PlanError::Invalid(format!(
+            "the preset selects no Kenari model {name} can use, so its list would be empty. Choose another preset, or run: kenari models"
+        )));
+    }
+    let mut plan = InstallPlan::default();
+    let config = config_file(cx);
+
+    let mut edits = provider_edits(shared, cx.detection, &models, shared.gateway);
+    if let Some(id) = &shared.choices.model {
+        edits.push(Edit::Set {
+            pointer: "/model".into(),
+            value: json!(format!("{PROVIDER}/{id}")),
+        });
+    }
+    if let Some(id) = &shared.choices.small_model {
+        edits.push(Edit::Set {
+            pointer: "/small_model".into(),
+            value: json!(format!("{PROVIDER}/{id}")),
+        });
+    }
+    plan.ops.push(Op::Patch {
+        path: config,
+        format: Format::Jsonc,
+        edits,
+        create_if_missing: true,
+    });
+
+    match cx.placement {
+        KeyPlacement::Literal => {
+            let auth = auth_file(shared);
+            plan.ops.push(Op::Patch {
+                path: auth.clone(),
+                format: Format::Json,
+                edits: vec![Edit::Merge {
+                    pointer: format!("/{PROVIDER}"),
+                    value: json!({ "type": "api", "key": KEY_PLACEHOLDER }),
+                }],
+                create_if_missing: true,
+            });
+            plan.secret_copies.push(SecretCopy {
+                path: auth,
+                description: "the Kenari key for Kilo, in auth.json (shared by the Kilo CLI and the VS Code and JetBrains extensions)".into(),
+            });
+        }
+        KeyPlacement::Paste => {
+            let into =
+                "Kilo > Settings > Providers > Kenari (or run: kilo providers login -p kenari)"
+                    .to_string();
+            plan.ops.push(Op::Instruct {
+                steps: vec![format!("Paste the Kenari key into: {into}")],
+            });
+            plan.paste = Some(PasteKey { into });
+            plan.notices.push(notice(
+                NoticeLevel::Info,
+                "Kilo keeps the key you paste in its own auth.json, which kenari did not write and cannot take back: `kenari remove kilo` revokes the key, and `kilo providers logout -p kenari` deletes Kilo's entry",
+            ));
+        }
+        KeyPlacement::Env(_) => unreachable!("refused above"),
+    }
+
+    if models.is_empty() {
+        plan.notices.push(notice(
+            NoticeLevel::Warning,
+            "the Kenari catalog has no model Kilo can use, so Kilo keeps its own built-in list for Kenari, which may be out of date. Run: kenari models",
+        ));
+    }
+    if shared.choices.model.is_none() && !models.is_empty() {
+        plan.notices.push(notice(
+            NoticeLevel::Info,
+            "Kilo keeps its own default model; choose a Kenari one in Kilo with /models, or run: kenari configure kilo",
+        ));
+    }
+    Ok(plan)
+}

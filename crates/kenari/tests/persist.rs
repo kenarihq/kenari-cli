@@ -149,22 +149,24 @@ fn an_unknown_harness_is_an_error_that_suggests_the_list() {
 }
 
 #[test]
-fn persistent_setup_for_kilo_waits_for_its_target_module() {
+fn persistent_setup_for_a_cli_without_a_target_module_runs_it_through_kenari() {
+    // Crush has no persistent target (Kilo had none when the platform was written; it has
+    // one now, `tests/targets_a.rs`).
     let rig = Rig::new();
     rig.login();
-    let kilo = rig.bin().join("kilo");
-    std::fs::write(&kilo, "#!/bin/sh\necho 7.8.3\n").unwrap();
+    let crush = rig.bin().join("crush");
+    std::fs::write(&crush, "#!/bin/sh\necho 0.9.3\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&kilo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&crush, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let out = rig
-        .kenari(&["setup", "kilo", "--persist", "--plan"])
+        .kenari(&["setup", "crush", "--persist", "--plan"])
         .assert()
         .success();
     let text = stdout(&out);
-    contains(&text, "will run through kenari: Kilo CLI");
+    contains(&text, "will run through kenari: Crush");
     contains(&text, "no persistent setup yet");
     // Nothing was minted or written for it.
     assert!(rig.gw.children().is_empty());

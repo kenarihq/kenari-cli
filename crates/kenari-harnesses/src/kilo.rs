@@ -1,8 +1,11 @@
-//! Kilo CLI. DESIGN.md §13: Env (the per-launch key variable, R81) plus Overlay `KILO_CONFIG_CONTENT`.
+//! Kilo CLI and the Kilo Code extensions. DESIGN.md §13: Env (the per-launch key variable, R81)
+//! plus Overlay `KILO_CONFIG_CONTENT` for a launch, and PatchedFile `kilo.jsonc` plus the key in
+//! `auth.json` for the persistent setup (M4, [`persist`]).
 //!
-//! The Kilo CLI (`@kilocode/cli`, `kilo`) is a fork of OpenCode, so the plan is OpenCode's
+//! The Kilo CLI (`@kilocode/cli`, `kilo`) is a fork of OpenCode, so the launch plan is OpenCode's
 //! with Kilo's names, see [`crate::ocfamily`]. The VS Code and JetBrains extensions read the
-//! same files, but they are persistent targets (M4) and are not this module.
+//! same files as the CLI, so one persistent setup serves all three; a machine with only an
+//! extension has `kilo` detected without a binary, and `kenari kilo` then says there is no CLI.
 //!
 //! Facts checked against `Kilo-Org/kilocode` (`packages/opencode`, 7.8.8) and the real 7.8.3
 //! binary (docs/smoke/kilo.md):
@@ -17,8 +20,8 @@
 use semver::{Version, VersionReq};
 
 use kenari_plan::{
-    Depth, Detection, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta, OptionSchema,
-    PlanError, Probe, SharedCx, Strategy, Tier,
+    Depth, Detection, Guide, Harness, InstallCx, InstallPlan, KeyPlacement, Kind, LaunchCx,
+    LaunchPlan, Lifecycle, Meta, OptionSchema, PlanError, Probe, SharedCx, Strategy, Tier,
 };
 
 use crate::common::Guard;
@@ -28,7 +31,7 @@ pub struct Kilo;
 
 static META: Meta = Meta {
     id: "kilo",
-    name: "Kilo CLI",
+    name: "Kilo",
     aliases: &["kilocode"],
     kind: Kind::Cli,
     lifecycle: Lifecycle::Active,
@@ -78,7 +81,9 @@ impl Harness for Kilo {
     }
 
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
-        ocfamily::detect(&FLAVOR, probe, depth)
+        let mut detection = ocfamily::detect(&FLAVOR, probe, depth);
+        persist::extend_detection(&mut detection, probe);
+        detection
     }
 
     fn protocols(&self) -> &'static [kenari_core::Protocol] {
@@ -96,7 +101,18 @@ impl Harness for Kilo {
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::Overlay, Strategy::Router]
+        &[
+            Strategy::Env,
+            Strategy::Overlay,
+            Strategy::Router,
+            Strategy::PatchedFile,
+        ]
+    }
+
+    /// A literal copy in `auth.json` (the file Kilo's own login writes), or a paste into
+    /// Kilo's provider settings.
+    fn key_placements(&self) -> &'static [KeyPlacement] {
+        &[KeyPlacement::Literal, KeyPlacement::Paste]
     }
 
     fn options(&self) -> OptionSchema {
@@ -104,7 +120,17 @@ impl Harness for Kilo {
     }
 
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
+        if cx.detection.extra.get(persist::IDE_ONLY) == Some(&serde_json::Value::Bool(true)) {
+            return Err(PlanError::LaunchUnsupported {
+                harness: META.id,
+                reason: "the Kilo CLI is not on the PATH (only the Kilo Code extension or its files were found), so there is nothing to start. Install it with `npm install -g @kilocode/cli`, or use `kenari setup kilo` to configure the extension".into(),
+            });
+        }
         ocfamily::launch(&FLAVOR, cx)
+    }
+
+    fn install(&self, cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
+        persist::install(cx)
     }
 
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
@@ -115,7 +141,7 @@ impl Harness for Kilo {
                 "Start Kilo through kenari: kenari kilo. kenari points it at a local router and gives it a stand-in credential in a variable made for that run (not KENARI_API_KEY, so a config that names KENARI_API_KEY gets nothing). Your Kenari key never enters the process: the router attaches it and a temporary config (KILO_CONFIG_CONTENT) with Kenari's live model list. Nothing is written to ~/.config/kilo or ~/.local/share/kilo, and your own config still applies.".into(),
                 "Choose the model with /models, or set model under [harness.kilo] in the kenari config. Claude models use the Messages API, the others Chat Completions. The list shows the models of the preset (agentic by default), not every model Kenari has: set preset = \"all\" under [harness.kilo] to see them all.".into(),
                 "Reasoning levels are variants: cycle them with ctrl+t.".into(),
-                "The Kilo extensions for VS Code and JetBrains share Kilo's config files but are not started by kenari. To use Kenari there, add the provider to ~/.config/kilo/kilo.jsonc (Settings > Providers > Custom provider), with the key in KENARI_API_KEY.".into(),
+                "The Kilo extensions for VS Code and JetBrains share Kilo's config files but are not started by kenari. `kenari setup --persist kilo` configures them, and the CLI, in place: it merges a `kenari` provider with Kenari's live model list into ~/.config/kilo/kilo.jsonc and stores a key made for Kilo alone in ~/.local/share/kilo/auth.json (plain text, mode 0600, after you agree; or it shows you the key to paste with `kilo providers login -p kenari`). `kenari sync kilo` refreshes the model list and `kenari remove kilo` takes both files back and revokes the key. By hand: add the provider to ~/.config/kilo/kilo.jsonc (Settings > Providers > Custom provider) and the key under \"kenari\" in auth.json.".into(),
             ],
             links: vec![
                 ("Kilo custom models".into(), "https://kilo.ai/docs/ai-providers/openai-compatible".into()),
@@ -125,5 +151,8 @@ impl Harness for Kilo {
     }
 }
 
+mod persist;
+#[cfg(test)]
+mod persist_tests;
 #[cfg(test)]
 mod tests;

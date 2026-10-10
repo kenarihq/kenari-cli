@@ -244,6 +244,8 @@ pub struct World {
     pub choices: Choices,
     pub detection: Detection,
     pub trace: bool,
+    /// `[defaults] attribution`: on unless a test turns it off.
+    pub attribution: bool,
 }
 
 impl World {
@@ -261,6 +263,7 @@ impl World {
                 ..Detection::default()
             },
             trace: false,
+            attribution: true,
         }
     }
 
@@ -296,7 +299,7 @@ impl World {
             env: &self.env,
             choices: &self.choices,
             client: "kenari/0.1.0",
-            attribution: true,
+            attribution: self.attribution,
             key_env: TEST_KEY_ENV,
         }
     }

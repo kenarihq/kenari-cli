@@ -1,0 +1,63 @@
+---
+source: crates/kenari-harnesses/src/kilo/persist_tests.rs
+expression: "shown(&install_plan(&w, KeyPlacement::Literal))"
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.config/kilo/kilo.jsonc",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "merge",
+          "pointer": "/provider/kenari",
+          "value": {
+            "name": "Kenari",
+            "npm": "@ai-sdk/openai-compatible",
+            "api": "https://kenari.id/v1"
+          }
+        },
+        {
+          "op": "merge",
+          "pointer": "/provider/kenari/options",
+          "value": {
+            "baseURL": "https://kenari.id/v1",
+            "headers": {
+              "X-Kenari-Client": "kenari/0.1.0 kilo/7.8.8"
+            }
+          }
+        }
+      ],
+      "create_if_missing": true
+    },
+    {
+      "kind": "patch",
+      "path": "<home>/.local/share/kilo/auth.json",
+      "format": "json",
+      "edits": [
+        {
+          "op": "merge",
+          "pointer": "/kenari",
+          "value": {
+            "type": "api",
+            "key": "{{kenari:api-key}}"
+          }
+        }
+      ],
+      "create_if_missing": true
+    }
+  ],
+  "secret_copies": [
+    {
+      "path": "<home>/.local/share/kilo/auth.json",
+      "description": "the Kenari key for Kilo, in auth.json (shared by the Kilo CLI and the VS Code and JetBrains extensions)"
+    }
+  ],
+  "notices": [
+    {
+      "level": "warning",
+      "text": "the Kenari catalog has no model Kilo can use, so Kilo keeps its own built-in list for Kenari, which may be out of date. Run: kenari models"
+    }
+  ]
+}

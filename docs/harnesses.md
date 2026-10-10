@@ -10,7 +10,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `codex` | Codex CLI | cli | active | 1 | env, flags, overlay, router | responses | `>=0.144.1, <0.145.0` |
 | `grok` | Grok Build | cli | active | 1 | env, router | chat | not yet verified |
 | `opencode` | OpenCode | cli | active | 1 | env, overlay, router | chat, messages, responses | `>=1.18.35, <1.19.0` |
-| `kilo` | Kilo CLI | cli | active | 1 | env, overlay, router | chat, messages, responses | `>=7.8.3, <7.9.0` |
+| `kilo` | Kilo | cli | active | 1 | env, overlay, router, patched-file | chat, messages, responses | `>=7.8.3, <7.9.0` |
 | `crush` | Crush | cli | active | 1 | env, shadow-home, router | chat, messages | `>=0.97.1, <0.98.0` |
 | `kimi` | Kimi Code | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=2.1.1, <2.2.0` |
 | `pi` | Pi | cli | active | 1 | env, flags, shadow-home, router | chat, messages, responses | `>=1.0.4, <1.1.0` |

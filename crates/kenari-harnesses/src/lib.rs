@@ -29,6 +29,7 @@ mod registry_tests;
 mod roles;
 #[cfg(test)]
 mod testkit;
+mod vscode;
 
 /// All harnesses, in the order `kenari harnesses` lists them.
 pub fn all() -> &'static [&'static dyn Harness] {

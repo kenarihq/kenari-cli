@@ -1,0 +1,92 @@
+# Kilo persistent setup smoke (M4, branch `m4/targets-a`)
+
+Evidence for `crates/kenari-harnesses/src/kilo/persist.rs`: after `kenari setup --persist kilo`, a **plain** `kilo`
+(no kenari process, no kenari variable in its environment) reaches the gateway with the child key.
+
+- Date: 2026-10-10, Linux x86_64 (Debian 13), Node 22.
+- Program: npm `@kilocode/cli@7.8.8` (`latest` that day; source read at `Kilo-Org/kilocode` `fb7e96e`), installed with
+  `npm install --prefix /root/wt/m4-ta-smoke/prefix-kilo @kilocode/cli@7.8.8` (disk, `nice -n 19 ionice -c3`), deleted afterwards.
+- Gateway: `kenari-fakegw` copied to a unique name (`fakegw-m4a-kilo-<pid>`), `--port 0`, the live-2026-10-07 fixture. The
+  production gateway was never called.
+- Drivers: [`m4a-kilo.sh`](m4a-kilo.sh) (literal placement, `SCENARIO=existing|fresh`) and
+  [`m4a-kilo-paste.py`](m4a-kilo-paste.py) (paste placement, on a pseudo-terminal, helper [`spy/ptyrun.py`](spy/ptyrun.py)).
+  Each runs in its own HOME, kills the gateway and deletes its scratch directory.
+
+## What was verified against the release
+
+| Claim in the module | How it was checked |
+|---|---|
+| Kilo CLI, VS Code and JetBrains read one global config and one credential file | source: the extension starts a bundled `kilo serve`; `config/config.ts` `loadGlobal`, `auth/index.ts`. The extensions themselves could not be run here (no editor, headless host) |
+| the file Kilo writes is the first existing of `kilo.jsonc`, `kilo.json`, `opencode.jsonc`, `opencode.json`, `config.json`, else a new `kilo.jsonc` holding `{"$schema": ...}` | source (`globalConfigFile`); a run in an empty HOME created exactly `{\n  "$schema": "https://app.kilo.ai/config.json"\n}` (no trailing newline), which is the `fresh` fixture byte for byte, plus `.gitignore` and `.bash-permission-migrated` |
+| `auth.json` is `{"<provider>": {"type": "api", "key": "..."}}`, mode 0600, and its `api` entries become the key of the provider of that id, a provider only the config defines included | `kilo providers login -p kenari` (typed on a pseudo-terminal) wrote `{"kenari": {"type": "api", "key": "kn-e98..."}}` mode 0600; then a plain `kilo run -m kenari/glm-5-2` with only a config-defined `provider.kenari` authenticated with it (below) |
+| a config with a 70-model `provider.kenari` block loads | `kilo providers list` shows `Kenari api`; `kilo models kenari` lists the 70 whitelisted ids |
+| `kilo providers login` has no `--key` flag and asks interactively | prompt `Enter your API key` (hidden), accepted the key typed after it |
+
+## Literal placement: `existing` fixture (the user's own providers, comments, `auth.json` with another login)
+
+```
+== setup --persist kilo --yes
+will be configured in place: Kilo 7.8.8
+    1. Edit .../home/.config/kilo/kilo.jsonc
+    2. Edit .../home/.local/share/kilo/auth.json
+    Your key is stored in plain text at .../auth.json: the Kenari key for Kilo, in auth.json (shared by the Kilo CLI and the VS Code and JetBrains extensions)
+ok: made a key for Kilo: kn-5436… (kenari-cli · kilo · smokehost)
+-rw------- 1 root root 187 .../home/.local/share/kilo/auth.json
+== kilo providers list (plain, no kenari env)
+┌  Credentials ~/.local/share/kilo/auth.json
+●  OpenRouter api
+●  Kenari api
+└  2 credentials
+== plain kilo run -m kenari/glm-5-2 "say hi"
+> code · glm-5-2
+pong
+== what the gateway recorded
+POST /v1/account/keys 201 (mint, with the login key)
+POST /v1/chat/completions 200 key_id=key_00000001 model=glm-5-2 auth=kn-**** x-kenari-client=kenari/0.1.0 kilo/7.8.8
+== children on the server
+key_00000001 kenari-cli · kilo · smokehost True
+== remove
+ok: revoked the key of kilo: kn-5436… (kenari-cli · kilo · smokehost)
+IDENTICAL: sha256 of each of the 3 files that existed before
+key-shaped strings left in HOME or kenari's directories (credentials aside): none
+```
+
+`key_id=key_00000001` is the child's id: the fake gateway records it only for keys it minted through
+`POST /v1/account/keys`, so the request was made with the child key and not the login key.
+
+## `fresh` fixture (Kilo's own seeded config, no `auth.json`)
+
+Same result: `kilo providers list` shows `Kenari api`, the plain `kilo run` is `key_id=key_00000001`. After `remove` the file is not
+byte-identical to the seeded one for a reason that is Kilo's, not kenari's: the `kilo run` between them added
+`"permission": {"bash": "allow"}` to `kilo.jsonc` itself. A second `setup` then `remove` on what Kilo left was byte-identical
+(`IDENTICAL: 7 files`), which is what the script's last step checks; the fixture round trip without a `kilo run` is
+`persist_tests::a_fresh_home_with_only_kilos_seeded_config_round_trips`.
+
+## Paste placement (answering "n" to the plain-text copy)
+
+```
+Store it there? [y/N]: n
+  Kilo 7.8.8 with another way to hold the key:
+    1. Create .../home/.config/kilo/kilo.jsonc
+    2. Do this yourself:
+Paste this key for Kilo into: Kilo > Settings > Providers > Kenari (or run: kilo providers login -p kenari)
+    kn-<key shown once>
+== files holding the key after setup: ['.../kenari/config/child-keys.json']      (kenari's own store only)
+== kilo providers login -p kenari: typed the key at the prompt, exit status 0
+   auth.json written by Kilo: {'kenari': {'type': 'api', 'key': 'kn-e98...'}} 0o600
+== plain kilo run: ['pong']
+   gateway: POST /v1/chat/completions 200 key_id=key_00000001
+== remove: 0 ... ok: revoked the key of kilo
+   files still holding the (revoked) pasted key: auth.json (Kilo's own), kilo.db (Kilo's own database)
+```
+
+The pasted key is in Kilo's `auth.json` and `kilo.db`, which kenari did not write: `remove` revokes it and the plan's notice says to run
+`kilo providers logout -p kenari`.
+
+## Not verified
+
+- The VS Code and JetBrains extensions themselves (no editor on the host). They are the same client of the same files in the source;
+  VS Code's `extensions.json` layout used for detection (`vscode.rs`) is the editor's documented one, covered by unit tests only.
+- `opencode.json`/`opencode.jsonc` in Kilo's config directory load after `kilo.jsonc` and would override a `provider.kenari` of
+  `kilo.jsonc`; only the file Kilo writes is patched.
+- Windows paths (`xdg-basedir` gives `~/.local/share` there as well, per its source; not run).

@@ -1,0 +1,25 @@
+// Kilo settings. My own providers, MCP servers and comments.
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "model": "mycorp/llama-70b", // my default, do not touch
+  "theme": "tokyonight",
+  "provider": {
+    "mycorp": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "MyCorp",
+      "options": {
+        "baseURL": "https://llm.mycorp.example/v1",
+        "apiKey": "sk-not-a-kenari-key", // for the proxy
+      },
+      "models": {
+        "llama-70b": { "name": "Llama 70B", "tool_call": true },
+      },
+    },
+  },
+  "permission": {
+    "bash": "ask",
+  },
+  "mcp": {
+    "docs": { "type": "remote", "url": "https://docs.mycorp.example/mcp", "enabled": true },
+  },
+}

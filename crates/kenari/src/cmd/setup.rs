@@ -71,8 +71,15 @@ impl Candidate {
     }
 }
 
-fn group_of(harness: &dyn Harness, persist: bool) -> (Group, Option<String>) {
-    let in_place = harness.can_persist() && (persist || !harness.can_launch());
+fn group_of(
+    harness: &dyn Harness,
+    detection: &Detection,
+    persist: bool,
+) -> (Group, Option<String>) {
+    // A harness that can launch but was found without a program (an editor extension that
+    // shares the CLI's files) has nothing to run through kenari, only files to configure.
+    let no_program = detection.installed && detection.binary.is_none();
+    let in_place = harness.can_persist() && (persist || !harness.can_launch() || no_program);
     if in_place {
         (Group::InPlace, None)
     } else if harness.can_launch() {
@@ -98,7 +105,7 @@ fn candidates(rows: Vec<Row>, names: &[String], persist: bool) -> Result<Vec<Can
         if chosen.iter().any(|c| c.id() == row.meta.id) {
             return;
         }
-        let (group, note) = group_of(harness, persist);
+        let (group, note) = group_of(harness, &row.detection, persist);
         chosen.push(Candidate {
             harness,
             detection: row.detection,
