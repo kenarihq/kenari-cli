@@ -214,7 +214,7 @@ pub fn forget_child(
         None => Ok(Forgotten::Absent),
         Some(record) if record.id != id => Ok(Forgotten::Changed),
         Some(record) => {
-            if let Err(e) = secrets.delete(harness) {
+            if let Err(e) = secrets.delete_from(harness, record.store) {
                 let _ = mark_forget_pending_if(paths, harness, id);
                 return Err(e);
             }
@@ -412,5 +412,94 @@ mod tests {
             .get("zed", Some(ChildStore::File))
             .unwrap()
             .is_none());
+    }
+
+    /// A keychain that cannot be reached (locked, no session bus), or one that works and
+    /// holds what was stored.
+    struct Keychain {
+        down: bool,
+        items: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+    }
+
+    impl kenari_core::childkeys::ChildVault for Keychain {
+        fn get(&self, harness: &str) -> kenari_core::Result<Option<ApiKey>> {
+            self.check()?;
+            Ok(self
+                .items
+                .lock()
+                .unwrap()
+                .get(harness)
+                .map(|k| ApiKey::parse(k).unwrap()))
+        }
+        fn set(&self, harness: &str, key: &ApiKey) -> kenari_core::Result<()> {
+            self.check()?;
+            self.items
+                .lock()
+                .unwrap()
+                .insert(harness.to_string(), key.expose().to_string());
+            Ok(())
+        }
+        fn delete(&self, harness: &str) -> kenari_core::Result<bool> {
+            self.check()?;
+            Ok(self.items.lock().unwrap().remove(harness).is_some())
+        }
+    }
+
+    impl Keychain {
+        fn check(&self) -> kenari_core::Result<()> {
+            if self.down {
+                Err(kenari_core::Error::msg(
+                    "no OS keychain is available on this machine (the session is locked)",
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    // M4-40: a record that says the secret is in the keychain does not let an unavailable
+    // keychain count as a deleted secret. The record stays, marked, and the retry that
+    // finds the keychain again deletes the secret and then the record.
+    #[test]
+    fn an_unavailable_keychain_is_not_a_successful_delete_of_a_secret_the_record_puts_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let items = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+        let up = ChildSecrets::with_keychain(
+            Box::new(Keychain {
+                down: false,
+                items: items.clone(),
+            }),
+            &paths,
+        );
+        assert_eq!(up.set("zed", &key(0xa1)).unwrap(), ChildStore::Keychain);
+        let mut record_a = child("child-a", false);
+        record_a.store = Some(ChildStore::Keychain);
+        record(&paths, "zed", record_a).unwrap();
+
+        let down = ChildSecrets::with_keychain(
+            Box::new(Keychain {
+                down: true,
+                items: items.clone(),
+            }),
+            &paths,
+        );
+        let result = forget_child(&paths, &down, "zed", "child-a");
+        assert!(
+            result.is_err(),
+            "an unreachable keychain counted as a delete: {result:?}"
+        );
+        let manifest = Manifest::read(&paths).unwrap();
+        assert!(
+            manifest.children["zed"].forget_pending,
+            "the record is not marked: {:?}",
+            manifest.children
+        );
+        assert_eq!(items.lock().unwrap().len(), 1, "the secret is still there");
+
+        // The keychain is back: the retry finishes the job.
+        assert_eq!(retry_forgets(&paths, &up), vec!["zed".to_string()]);
+        assert!(Manifest::read(&paths).unwrap().children.is_empty());
+        assert!(items.lock().unwrap().is_empty());
     }
 }

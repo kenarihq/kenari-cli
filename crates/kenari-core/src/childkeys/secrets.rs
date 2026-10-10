@@ -267,17 +267,43 @@ impl ChildSecrets {
     }
 
     /// Forget the key of `harness` everywhere. Both places are always tried; the first
-    /// failure is returned after that. Whether anything was removed.
+    /// failure is returned after that. Whether anything was removed. Without a record to
+    /// ask, an unavailable keychain is taken to hold nothing; see [`ChildSecrets::delete_from`].
     pub fn delete(&self, harness: &str) -> Result<bool> {
+        self.delete_from(harness, None)
+    }
+
+    /// [`ChildSecrets::delete`] for a child whose record says where its secret is. A
+    /// keychain that cannot be reached holds nothing as far as a machine without one is
+    /// concerned, but when the record says the secret is in it, it may hold exactly that:
+    /// the delete then fails, so the caller keeps the record and tries again when the
+    /// keychain is back (M4-40).
+    pub fn delete_from(&self, harness: &str, from: Option<ChildStore>) -> Result<bool> {
         check_tool(harness)?;
         let mut removed = false;
         let mut failure = None;
         for keychain in self.keychain.iter().chain(self.purge_keychain.iter()) {
             match keychain.delete(harness) {
                 Ok(gone) => removed |= gone,
-                Err(e) if is_keychain_unavailable(&e) => {}
+                Err(e) if is_keychain_unavailable(&e) => {
+                    if from == Some(ChildStore::Keychain) {
+                        failure = failure.or(Some(Error::msg(format!(
+                            "the OS keychain holds the key of {harness} and cannot be reached now ({e})"
+                        ))));
+                    }
+                }
                 Err(e) => failure = failure.or(Some(e)),
             }
+        }
+        // The record names the keychain, and this session has none to ask (a machine
+        // without one, or a forced file store whose purge handle is not here).
+        if from == Some(ChildStore::Keychain)
+            && self.keychain.is_none()
+            && self.purge_keychain.is_none()
+        {
+            failure = failure.or(Some(Error::msg(format!(
+                "the OS keychain holds the key of {harness} and this session has no keychain to delete it from"
+            ))));
         }
         match self.file.delete(harness) {
             Ok(gone) => removed |= gone,
