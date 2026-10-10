@@ -199,3 +199,36 @@ fn bare_kenari_without_a_terminal_prints_the_status_and_never_asks() {
     let out = rig.kenari(&[]).assert().success();
     assert!(!common::stdout(&out).contains("Apply this?"));
 }
+
+#[test]
+fn the_login_key_fallback_names_the_files_and_the_risk_and_needs_a_yes() {
+    let rig = Rig::with_dashboard_key();
+    rig.use_fixture("fake-literal", "existing");
+    rig.login();
+    let session = pty::run(
+        rig.std_command(&["setup", "fake-literal", "--use-login-key"]),
+        &[(CONSENT, "y"), (APPLY, "y")],
+    );
+    assert!(session.status.success(), "{}", session.output);
+    assert!(
+        session.output.contains("stores your login key"),
+        "{}",
+        session.output
+    );
+    assert!(session.output.contains("settings.jsonc"));
+    assert!(session.output.contains("whole account"));
+    assert_eq!(rig.literal_key().as_deref(), Some(common::persist::LOGIN));
+
+    // Declined: nothing is written and nothing falls back to a paste of the login key.
+    let rig = Rig::with_dashboard_key();
+    rig.use_fixture("fake-literal", "existing");
+    rig.login();
+    let before = rig.snapshot();
+    let session = pty::run(
+        rig.std_command(&["setup", "fake-literal", "--use-login-key"]),
+        &[(CONSENT, "n")],
+    );
+    assert_eq!(session.status.code(), Some(1), "{}", session.output);
+    assert!(before.diff(&rig.snapshot()).is_empty());
+    assert_eq!(rig.literal_key(), None);
+}

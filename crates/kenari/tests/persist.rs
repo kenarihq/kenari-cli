@@ -865,3 +865,39 @@ fn a_key_cap_a_rate_limit_and_a_gateway_that_is_down_each_stop_setup_with_their_
         .as_object()
         .is_none_or(|m| m.is_empty()));
 }
+
+// ---- remove and drift ----
+
+#[test]
+fn remove_stops_on_an_edit_inside_kenaris_keys_keeps_the_key_valid_and_force_goes_on() {
+    let rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let child = rig.gw.children().remove(0);
+    let path = rig.at(SETTINGS);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace("\"name\": \"Kenari\"", "\"name\": \"Mine\""),
+    )
+    .unwrap();
+    let edited = std::fs::read(&path).unwrap();
+
+    let out = rig.kenari(&["remove", "fake-literal"]).assert().code(1);
+    contains(&stderr(&out), "--force");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        edited,
+        "the person's edit is untouched"
+    );
+    // The copies of the key are still there, so the key must stay valid and recorded.
+    assert!(rig.gw.children()[0].active);
+    assert_eq!(rig.manifest()["children"]["fake-literal"]["id"], child.id);
+
+    rig.kenari(&["remove", "fake-literal", "--force"])
+        .assert()
+        .success();
+    assert!(!rig.gw.children()[0].active);
+    assert!(rig.files_holding(&child.key).is_empty());
+}
