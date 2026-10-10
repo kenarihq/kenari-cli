@@ -37,6 +37,9 @@ pub struct TargetCheck {
     pub manual_steps: Vec<String>,
     /// A `remove` started and did not finish.
     pub removing: bool,
+    /// Recorded plain-text key copies that other users can read, with their mode (M4-31):
+    /// an app that rewrites its own settings can widen it. Empty off Unix.
+    pub open_copies: Vec<(PathBuf, u32)>,
 }
 
 impl TargetCheck {
@@ -114,5 +117,26 @@ pub fn check_target(paths: &Paths, harness_id: &str) -> Result<Option<TargetChec
             .map(str::to_string)
             .collect(),
         removing: record.removing,
+        open_copies: readable_copies(record),
     }))
+}
+
+/// The declared key copies of `record` whose mode lets group or others read them.
+#[cfg(unix)]
+fn readable_copies(record: &crate::manifest::HarnessRecord) -> Vec<(PathBuf, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    record
+        .secret_copies
+        .iter()
+        .filter(|c| c.kind == crate::manifest::SecretKind::File)
+        .filter_map(|c| {
+            let mode = std::fs::metadata(&c.path).ok()?.permissions().mode() & 0o777;
+            (mode & 0o077 != 0).then(|| (c.path.clone(), mode))
+        })
+        .collect()
+}
+
+#[cfg(not(unix))]
+fn readable_copies(_record: &crate::manifest::HarnessRecord) -> Vec<(PathBuf, u32)> {
+    Vec::new()
 }

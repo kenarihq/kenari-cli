@@ -117,6 +117,9 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
             continue;
         }
         checks.push(target_check(ctx, id));
+        if let Some(check) = key_copy_check(ctx, id) {
+            checks.push(check);
+        }
         if let Some(kind) = record.key_kind {
             checks.push(key_check(
                 ctx,
@@ -492,6 +495,31 @@ fn target_check(ctx: &Ctx, id: &str) -> Check {
     Check::ok(
         name,
         format!("unchanged since kenari wrote it{outside}{manual}"),
+    )
+}
+
+/// A recorded key copy other users can read (M4-31). No line when there is none.
+fn key_copy_check(ctx: &Ctx, id: &str) -> Option<Check> {
+    let check = check_target(&ctx.paths, id).ok().flatten()?;
+    if check.open_copies.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = check
+        .open_copies
+        .iter()
+        .map(|(path, mode)| format!("{} (mode {mode:o})", path.display()))
+        .collect();
+    Some(
+        Check::warn(
+            format!("key-copy:{id}"),
+            format!(
+                "a file that holds the key can be read by other users: {}",
+                list.join(", ")
+            ),
+        )
+        .advise(format!(
+            "run: kenari sync {id} (it makes the file private again)"
+        )),
     )
 }
 

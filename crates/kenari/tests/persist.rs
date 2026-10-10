@@ -956,6 +956,45 @@ fn a_manifest_from_a_newer_kenari_is_read_but_no_command_changes_it_or_mints_a_k
     assert_eq!(rig.gw.children().len(), children, "no key was made");
 }
 
+// M4-31: an app that rewrites its settings can widen the mode of the file that holds the
+// key. doctor says so, and sync puts the mode back.
+#[cfg(unix)]
+#[test]
+fn doctor_warns_about_a_key_copy_others_can_read_and_sync_makes_it_private_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let path = rig.at(SETTINGS);
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let out = rig.kenari(&["doctor", "--json"]).assert();
+    let doctor: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let check = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "key-copy:fake-literal")
+        .unwrap_or_else(|| panic!("no key-copy check in {doctor}"));
+    assert_eq!(check["status"], "warn");
+    assert!(check["summary"]
+        .as_str()
+        .unwrap()
+        .contains("settings.jsonc"));
+    assert!(check["summary"].as_str().unwrap().contains("644"));
+    assert!(check["advice"]
+        .as_str()
+        .unwrap()
+        .contains("kenari sync fake-literal"));
+
+    rig.kenari(&["sync", "fake-literal"]).assert().success();
+    assert_eq!(mode(&path), 0o600, "the mode is back");
+    let out = rig.kenari(&["doctor", "--json"]).assert();
+    assert!(!stdout(&out).contains("key-copy:"), "{}", stdout(&out));
+}
+
 #[test]
 fn a_logout_on_a_machine_that_never_set_anything_up_creates_no_state() {
     let rig = Rig::new();
