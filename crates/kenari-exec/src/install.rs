@@ -282,6 +282,9 @@ enum Done {
         before: Option<Vec<u8>>,
         before_mode: Option<u32>,
         after: String,
+        /// Directories the write made to hold it, outermost first (M4-27): a rollback takes
+        /// them away again while they are empty.
+        made_dirs: Vec<PathBuf>,
     },
     /// A stale file was deleted.
     Deleted {
@@ -377,12 +380,19 @@ impl<'a> Tx<'a> {
         if let Some(before) = &step.before {
             self.backup(&step.path, before)?;
         }
-        fsx::write_atomic(&step.path, &step.after, step.mode)?;
+        let made_dirs = store::missing_dirs(&step.path);
+        let written = fsx::write_atomic(&step.path, &step.after, step.mode);
+        if written.is_err() {
+            // A write that fails half way may still have made the directories.
+            store::remove_empty_dirs(&made_dirs);
+        }
+        written?;
         self.done.push(Done::File {
             path: step.path.clone(),
             before: step.before.clone(),
             before_mode: step.before_mode,
             after: store::hash_bytes(&step.after),
+            made_dirs,
         });
         Ok(())
     }
@@ -550,9 +560,15 @@ impl<'a> Tx<'a> {
                     before,
                     before_mode,
                     after,
+                    made_dirs,
                 } => {
                     let result =
                         self.restore(&path, Expect::Hash(after), before.as_deref(), before_mode);
+                    // Only once the file is gone: a directory that still holds anything is
+                    // somebody's now.
+                    if result.is_ok() && before.is_none() {
+                        store::remove_empty_dirs(&made_dirs);
+                    }
                     (Some(path), result)
                 }
                 Done::Rewrote {

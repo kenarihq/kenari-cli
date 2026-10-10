@@ -490,3 +490,33 @@ fn a_re_apply_keeps_the_record_of_the_directories_the_first_install_made() {
     install::remove("app", &f.paths, &opts()).unwrap();
     assert!(!f.file("fresh").exists());
 }
+
+// M4-27: a failed install leaves no directory it made. Kenari records the directories a
+// write creates so that `remove` takes them away; the rollback of a failed apply must do
+// the same, or HOME keeps an empty directory that no later setup claims.
+#[cfg(unix)]
+#[test]
+fn a_failed_install_removes_the_directories_it_made_and_keeps_the_ones_that_were_there() {
+    let f = fx();
+    let kept = f.file(".junie");
+    std::fs::create_dir_all(&kept).unwrap();
+    let made_file = f.file(".junie/models/kenari-a.json");
+    let also_made = f.file(".other/deeper/kenari-b.json");
+    let p = plan(vec![
+        owned(&made_file, "a"),
+        owned(&also_made, "b"),
+        super::sh("echo nope >&2; exit 1", &[], vec![], None),
+    ]);
+    let err = f.install("junie", &p).unwrap_err().to_string();
+    assert!(err.contains("nope"), "{err}");
+    assert!(!made_file.exists());
+    assert!(
+        !f.file(".junie/models").exists(),
+        "the directory the install made is gone"
+    );
+    assert!(kept.exists(), "a directory that was there stays");
+    assert!(
+        !f.file(".other").exists(),
+        "every directory above the file it made, down to the first that was there"
+    );
+}
