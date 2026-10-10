@@ -1,0 +1,30 @@
+---
+source: crates/kenari-harnesses/src/junie/tests.rs
+expression: "shown(&plan, &c.home)"
+---
+{
+  "ops": [
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.junie/models/kenari-claude-fable-5.json",
+      "contents": "{\n  \"id\": \"claude-fable-5\",\n  \"displayName\": \"Kenari Claude Fable 5\",\n  \"providerName\": \"Kenari\",\n  \"baseUrl\": \"https://kenari.id/v1/messages\",\n  \"apiType\": \"Anthropic\",\n  \"apiKey\": \"${KENARI_JUNIE_KEY}\",\n  \"maxContextLength\": 1000000\n}\n",
+      "mode": null
+    },
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.junie/models/kenari-agnes-2-0-flash-free.json",
+      "contents": "{\n  \"id\": \"agnes-2-0-flash:free\",\n  \"displayName\": \"Kenari Agnes 2.0 Flash (free)\",\n  \"providerName\": \"Kenari\",\n  \"baseUrl\": \"https://kenari.id/v1/chat/completions\",\n  \"apiType\": \"OpenAICompletion\",\n  \"apiKey\": \"${KENARI_JUNIE_KEY}\",\n  \"maxContextLength\": 256000\n}\n",
+      "mode": null
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "info",
+      "text": "choose a Kenari model in Junie with: junie --model custom:kenari-claude-fable-5 (or /model, Custom tab)"
+    }
+  ],
+  "env_key": {
+    "variable": "KENARI_JUNIE_KEY"
+  }
+}

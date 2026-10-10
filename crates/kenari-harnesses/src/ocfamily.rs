@@ -102,7 +102,7 @@ use std::path::{Path, PathBuf};
 use kenari_core::{Modality, ModelSpec, Protocol, UrlStyle};
 use kenari_plan::{
     Depth, Detection, EnvValue, LaunchCx, LaunchPlan, NoticeLevel, OptionSchema, OptionSpec,
-    OptionValueKind, PlanError, Probe,
+    OptionValueKind, PlanError, Probe, SharedCx,
 };
 use serde_json::{json, Map, Value};
 
@@ -462,6 +462,18 @@ pub(crate) fn render_model(spec: &ModelSpec) -> Value {
 
 /// [`render_model`], with the variant names the user's configs gave this model.
 pub(crate) fn render_model_with(spec: &ModelSpec, inherited: &[String]) -> Value {
+    render_model_at(spec, inherited, &|wire| {
+        router_url_in(wire.protocol(), UrlStyle::V1)
+    })
+}
+
+/// [`render_model_with`] for a persistent config: `address` says where each wire is
+/// reached, the gateway itself instead of a launch's router.
+pub(crate) fn render_model_at(
+    spec: &ModelSpec,
+    inherited: &[String],
+    address: &dyn Fn(Wire) -> String,
+) -> Value {
     let wire = wire_for(spec);
     let mut model = Map::new();
     // Routing is written for every model, whatever the wire (R60). Both tools deep-merge
@@ -472,7 +484,7 @@ pub(crate) fn render_model_with(spec: &ModelSpec, inherited: &[String]) -> Value
         "provider".into(),
         json!({
             "npm": wire.npm(),
-            "api": router_url_in(wire.protocol(), UrlStyle::V1),
+            "api": address(wire),
         }),
     );
     if let Some(name) = inert_for("opencode").name(spec) {
@@ -523,7 +535,14 @@ pub(crate) fn selection<'a>(
     cx: &LaunchCx<'a>,
     flavor: &Flavor,
 ) -> Result<Selection<'a>, PlanError> {
-    let shared = &cx.shared;
+    selection_of(&cx.shared, flavor)
+}
+
+/// [`selection`] from the shared context alone, which is all a persistent plan has.
+pub(crate) fn selection_of<'a>(
+    shared: &SharedCx<'a>,
+    flavor: &Flavor,
+) -> Result<Selection<'a>, PlanError> {
     select(
         shared,
         flavor.name,

@@ -162,6 +162,16 @@ impl Paths {
     pub fn credentials_file(&self) -> PathBuf {
         self.config.join("credentials")
     }
+    /// Where the per-tool child keys live when the OS keychain is not used (mode 0600).
+    pub fn child_keys_file(&self) -> PathBuf {
+        self.config.join("child-keys.json")
+    }
+    /// The directory of the shims `kenari shim install` writes, `<legacy home>/bin`
+    /// (`~/.kenari/bin`, or `$KENARI_HOME/bin`). The launcher never resolves a harness
+    /// there, so a shim cannot find itself.
+    pub fn shim_dir(&self) -> PathBuf {
+        self.legacy_home.join("bin")
+    }
     pub fn catalog_cache(&self) -> PathBuf {
         self.cache.join("catalog.json")
     }

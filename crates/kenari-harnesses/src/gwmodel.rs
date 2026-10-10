@@ -127,6 +127,14 @@ pub(crate) fn detect_binary(
 
 // ---- small renderers every module repeats ----------------------------------------
 
+/// A context or output limit the catalog published and that a tool can use (M4-19). The catalog
+/// keeps a published 0 (no limit is known) and the engine publishes whatever its feed or an
+/// operator override says, so a 0 is not a limit: it is left unwritten, like a missing one, and a
+/// target that must have one uses its documented default and says so.
+pub(crate) fn published(limit: Option<u64>) -> Option<u64> {
+    limit.filter(|n| *n > 0)
+}
+
 /// A JSON document as the file a harness reads: indented, one trailing newline.
 pub(crate) fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).expect("a JSON value always serializes") + "\n"

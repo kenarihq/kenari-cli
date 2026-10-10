@@ -23,6 +23,7 @@ use super::*;
 use crate::manifest::{LockedManifest, ProgramRecord};
 use crate::store::test_paths;
 
+mod m4;
 mod real;
 
 pub(crate) const KEY: &str = "kn-abcdef1234567890abcd";
@@ -133,6 +134,7 @@ impl Editor for FakeEditor {
         format: Format,
         text: &str,
         applied: &Applied,
+        _volatile: &[String],
     ) -> std::result::Result<Vec<Drift>, EditError> {
         let doc = parse_doc(format, text)?;
         Ok(applied
@@ -169,16 +171,16 @@ pub(crate) fn fx() -> Fx {
 }
 
 impl Fx {
-    fn file(&self, rel: &str) -> PathBuf {
+    pub(crate) fn file(&self, rel: &str) -> PathBuf {
         self.dir.path().join("home").join(rel)
     }
-    fn write(&self, rel: &str, text: &str) -> PathBuf {
+    pub(crate) fn write(&self, rel: &str, text: &str) -> PathBuf {
         let p = self.file(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, text).unwrap();
         p
     }
-    fn manifest(&self) -> Manifest {
+    pub(crate) fn manifest(&self) -> Manifest {
         Manifest::read(&self.paths).unwrap()
     }
     fn install(&self, id: &str, plan: &InstallPlan) -> Result<Report> {
@@ -249,6 +251,7 @@ fn patch(path: &Path, pointer: &str, value: Value) -> Op {
             value,
         }],
         create_if_missing: true,
+        volatile: Vec::new(),
     }
 }
 
@@ -295,6 +298,7 @@ fn backups(fx: &Fx, path: &Path) -> usize {
 fn install_writes_an_owned_file_and_records_it() {
     let f = fx();
     let target = f.file(".config/goose/kenari.json");
+    let made = store::missing_dirs(&target);
     let report = f
         .install("goose", &plan(vec![owned(&target, "{\"a\":1}\n")]))
         .unwrap();
@@ -308,7 +312,8 @@ fn install_writes_an_owned_file_and_records_it() {
         vec![OpRecord::OwnedFile {
             path: target.clone(),
             sha256: store::hash_bytes(b"{\"a\":1}\n"),
-            mode: None
+            mode: None,
+            dirs: made,
         }]
     );
     assert_eq!(m.owner_of_file(&target), Some("goose"));
@@ -611,6 +616,7 @@ fn patch_of_a_file_the_harness_must_not_create_says_what_to_do() {
             value: json!(1),
         }],
         create_if_missing: false,
+        volatile: Vec::new(),
     };
     let err = f.install("zed", &plan(vec![op])).unwrap_err().to_string();
     assert!(err.contains("does not exist"), "{err}");
@@ -1502,7 +1508,9 @@ fn a_file_changed_between_prepare_and_write_aborts_the_install() {
             path: target.clone(),
             sha256: String::new(),
             mode: None,
+            dirs: vec![],
         },
+        held: vec![],
     };
     let o = opts();
     let err = Tx::new(&f.paths, &o, &f.machine, KEY)

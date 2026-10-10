@@ -1,0 +1,30 @@
+---
+source: crates/kenari-harnesses/src/continue_ide/tests.rs
+expression: shown
+---
+{
+  "ops": [
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.continue/models/kenari-cli.yaml",
+      "contents": "name: Kenari\nversion: 1.0.0\nschema: v1\nmodels:\n- name: glm-5-2\n  provider: openai\n  apiBase: https://kenari.id/v1\n  model: glm-5-2\n  apiKey: '{{kenari:api-key}}'\n  roles:\n  - chat\n  - edit\n  - apply\n  capabilities:\n  - tool_use\n",
+      "mode": null
+    }
+  ],
+  "secret_copies": [
+    {
+      "path": "<home>/.continue/models/kenari-cli.yaml",
+      "description": "the Kenari key for Continue, in its models block"
+    }
+  ],
+  "notices": [
+    {
+      "level": "info",
+      "text": "Continue is no longer maintained (its repository is read-only); this works with its final release and will not be extended"
+    },
+    {
+      "level": "info",
+      "text": "the Continue CLI (`cn`) does not load ~/.continue/models; to use Kenari there, add the models to its config.yaml by hand (https://github.com/continuedev/continue/blob/main/docs/reference.mdx)"
+    }
+  ]
+}

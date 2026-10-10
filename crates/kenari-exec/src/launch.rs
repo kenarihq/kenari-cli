@@ -77,7 +77,7 @@ pub fn launch(
     router: &RouterInputs<'_>,
 ) -> Result<i32> {
     let env = process_env();
-    let exclude = own_exclusions(&[paths.legacy_home.join("bin")]);
+    let exclude = own_exclusions(&[paths.shim_dir()]);
     let protected = Protected::of(paths, host_os());
     let recovery = paths.state.join("recovery");
     let locks = paths.locks_dir();
@@ -93,6 +93,36 @@ pub fn launch(
         protected: &protected,
     };
     launch_with(plan, key.map(ApiKey::expose), &host, &mut io::stderr())
+}
+
+/// D5: the launcher never runs a kenari shim. The PATH lookup skips the shim directory, so
+/// finding one anyway (a copy of the shims somewhere else, a path spelled another way, a
+/// program given by path) is a loop in the making: the shim would run `kenari run`, which
+/// would find the shim again. With `KENARI_SHIM` already set, the shim has been through
+/// here once and this is the loop itself.
+fn check_not_a_shim(program: &Path, host: &Host<'_>) -> Result<()> {
+    if !crate::shim::is_shim_file(program) {
+        return Ok(());
+    }
+    let set = host
+        .env
+        .get(std::ffi::OsStr::new(crate::shim::SHIM_ENV))
+        .is_some_and(|v| !v.is_empty());
+    let name = program.file_stem().map_or_else(
+        || "the program".to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    if set {
+        Err(Error::msg(format!(
+            "{} is a kenari shim and was started by a kenari shim: that is a loop, so kenari stopped. kenari looks for the real {name} on PATH without the shim directory and found none. Install {name}, or remove the shim with: kenari shim remove",
+            program.display()
+        )))
+    } else {
+        Err(Error::msg(format!(
+            "{} is a kenari shim, not {name} itself, so kenari will not start it (it would run kenari again). Install the real {name}, or remove the shim with: kenari shim remove",
+            program.display()
+        )))
+    }
 }
 
 /// Everything a launch reads from the machine, injected so tests do not touch the
@@ -146,6 +176,7 @@ pub(crate) fn launch_with(
     check_shadow_ids(plan)?;
     check_key_slots(plan)?;
     let program = resolve_program(&plan.program, host.env, host.os, host.exclude)?;
+    check_not_a_shim(&program, host)?;
     // One stand-in per launch (R90), made before the router so the router can demand it
     // and shared by every variable, part and file that carries it.
     let stand_in = kenari_core::endpoint::new_stand_in()?;
@@ -249,6 +280,8 @@ pub(crate) fn launch_with(
     for name in kenari_core::endpoint::LEGACY_KEY_ENVS {
         command.env_remove(name);
     }
+    // D5: the shim's guard is for the launcher; the harness never sees it.
+    command.env_remove(crate::shim::SHIM_ENV);
 
     for name in &dropped {
         // R92: the name, never the value.

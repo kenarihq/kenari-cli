@@ -15,6 +15,13 @@ use serde_json::json;
 use super::*;
 use crate::testkit::{catalog, FakeProbe, World};
 
+/// The harnesses `kenari <id>` can start. A target that is only set up in place (an IDE
+/// extension, an editor) has no launch plan, so the properties of launch plans below hold
+/// the ones that have one; ids, meta, detection and tested ranges hold every harness.
+fn launchers() -> impl Iterator<Item = &'static &'static dyn Harness> {
+    all().iter().filter(|h| h.can_launch())
+}
+
 /// The environment variables each harness's plan sets to the launch's stand-in (R90), by
 /// name. The default is the per-launch variable every harness shares; the others are the
 /// documented exceptions. Nothing in a launch plan is ever set to the Kenari key.
@@ -211,7 +218,7 @@ fn detection_is_quiet_about_a_machine_without_the_tool() {
 
 #[test]
 fn a_launch_on_every_fixture_succeeds_or_says_what_to_do() {
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         for name in CATALOGS {
             for choose in [true, false] {
@@ -260,7 +267,7 @@ fn a_launch_on_every_fixture_succeeds_or_says_what_to_do() {
 #[test]
 fn a_harness_that_cannot_start_without_a_model_returns_the_typed_error() {
     let mut needing = Vec::new();
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         match plan(*h, "rich", false) {
             Err(PlanError::NeedsModel { id: named, .. }) => {
@@ -283,7 +290,7 @@ fn a_harness_that_cannot_start_without_a_model_returns_the_typed_error() {
 // gateway and the rich fixture describe, and a chat model chosen, every launch succeeds.
 #[test]
 fn every_harness_launches_on_the_rich_and_live_catalogs_with_a_model() {
-    for h in all() {
+    for h in launchers() {
         for name in ["rich", "live"] {
             if let Err(e) = plan(*h, name, true) {
                 panic!("{} on {name}: {e}", h.meta().id);
@@ -441,7 +448,7 @@ fn part_temp(part: &kenari_plan::Part) -> Option<&'static str> {
 // removed from it.
 #[test]
 fn the_documented_stand_in_names_are_each_used() {
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         if is_router_harness(id) {
             continue;
@@ -466,7 +473,7 @@ fn the_documented_stand_in_names_are_each_used() {
 /// Every plan a harness can make: each fixture catalog, with and without a chosen model.
 fn every_plan() -> Vec<(String, LaunchPlan)> {
     let mut plans = Vec::new();
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         for name in ["rich", "sparse", "live"] {
             for choose in [true, false] {
@@ -600,7 +607,7 @@ fn every_launch_plan_has_a_router_and_the_third_party_ones_hand_over_the_stand_i
 // `--trace` turns on the router's trace on the plan that already has a router (R90 item 7).
 #[test]
 fn trace_turns_on_the_trace_of_the_router_every_plan_already_has() {
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         let mut w = world(id, "rich", true);
         w.trace = true;
@@ -622,8 +629,7 @@ use serde_json::Value;
 /// The harnesses a person gives a model to (the three with router slots take theirs
 /// through `roles`).
 fn model_harnesses() -> Vec<&'static dyn Harness> {
-    all()
-        .iter()
+    launchers()
         .copied()
         .filter(|h| h.options().specs.iter().any(|s| s.key == "model"))
         .collect()
@@ -1041,7 +1047,7 @@ fn an_owned_dotenv_that_exists_and_was_not_read_refuses_the_launch_for_every_own
 fn native_locks_are_declared_by_the_harnesses_that_have_them_and_name_a_file_of_the_plan() {
     use kenari_plan::LockConvention;
     let mut declared: Vec<(&str, String, LockConvention)> = Vec::new();
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         let Ok(plan) = self::plan(*h, "rich", true) else {
             continue;
@@ -1174,7 +1180,7 @@ fn live_syntax(id: &str) -> Vec<&'static str> {
 #[test]
 fn catalog_text_reaches_every_harnesss_config_as_inert_text() {
     let mut wrong = Vec::new();
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         for payload in HOSTILE {
             let models = hostile_catalog(payload);
@@ -1334,7 +1340,7 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
 fn a_planted_routing_override_is_refused_by_every_harness() {
     let mut wrong = Vec::new();
     let mut with_a_list = BTreeSet::new();
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         for args in planted(id) {
             with_a_list.insert(id);
@@ -1413,7 +1419,7 @@ fn declared(id: &str) -> Vec<Strategy> {
 #[test]
 fn every_part_of_a_plan_implies_a_declared_strategy() {
     let mut wrong = Vec::new();
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         let plan = plan(*h, "rich", true).unwrap_or_else(|e| panic!("{id}: {e}"));
         let strategies = declared(id);
@@ -1452,7 +1458,7 @@ fn every_part_of_a_plan_implies_a_declared_strategy() {
 #[test]
 fn every_url_in_a_router_harnesss_plan_starts_with_the_gateway_origin() {
     let mut wrong = Vec::new();
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         if !is_router_harness(id) {
             continue;
@@ -1501,7 +1507,7 @@ fn every_endpoint_a_harness_is_pointed_at_is_the_router() {
             .replace(kenari_plan::STAND_IN_PLACEHOLDER, crate::testkit::STAND_IN)
     };
     let mut wrong = Vec::new();
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         if is_router_harness(id) {
             continue;
@@ -1613,7 +1619,11 @@ fn the_bound_check_reads_comparators_not_sampled_versions() {
 fn every_tested_range_is_bounded_below_the_next_minor() {
     // The newest release a module was run against where that is not the range's lowest
     // (docs/smoke/<harness>.md): the range may stop below the next minor of that one.
-    let smoked_newest = |id: &str| (id == "droid").then_some((0, 236, 0));
+    let smoked_newest = |id: &str| match id {
+        "droid" => Some((0, 236, 0)),
+        "goose" => Some((1, 54, 0)),
+        _ => None,
+    };
     for h in all() {
         if let Some(req) = h.tested() {
             if let Some(why) = unbounded_from(&req, smoked_newest(h.meta().id)) {
@@ -1629,7 +1639,7 @@ fn every_tested_range_is_bounded_below_the_next_minor() {
 #[test]
 fn every_declared_guard_flag_is_refused_in_every_spelling() {
     let mut wrong = Vec::new();
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         let guard = guard_of(id);
         assert!(
@@ -1681,7 +1691,7 @@ fn every_declared_guard_flag_is_refused_in_every_spelling() {
 // the guard does not list would still be refused only by luck.
 #[test]
 fn the_guard_of_each_harness_lists_every_flag_the_review_planted() {
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         let guard = guard_of(id);
         let planted_any = !planted(id).is_empty();
@@ -1911,7 +1921,7 @@ fn literals_with_the_placeholder(plan: &LaunchPlan) -> Vec<String> {
 fn a_placeholder_planted_in_anything_inherited_never_becomes_a_second_key_slot() {
     let mut refused = Vec::new();
     let mut checked = 0;
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         for catalog_name in ["rich", "live"] {
             let models: Vec<String> = catalog(catalog_name).iter().map(|m| m.id.clone()).collect();
@@ -1993,7 +2003,7 @@ fn the_planted_machines_really_hold_the_placeholder_where_each_harness_reads() {
     // sees it, so the test above has something to strip.
     let models: Vec<String> = catalog("rich").iter().map(|m| m.id.clone()).collect();
     let mut seen = BTreeSet::new();
-    for h in all() {
+    for h in launchers() {
         let probe = planted_probe(*h, &models, Some(PLANT));
         let found = h.detect(&probe, Depth::Full);
         if found.extra.to_string().contains(PLANT) {
@@ -2025,7 +2035,7 @@ fn r98_a_planted_placeholder_of_any_kind_adds_none_to_the_text_a_plan_writes() {
     let mut checked = 0;
     let mut wrong = Vec::new();
     for plant in ALL_PLACEHOLDERS {
-        for h in all() {
+        for h in launchers() {
             let id = h.meta().id;
             let run = |plant: Option<&str>| -> Option<String> {
                 let probe = planted_probe(*h, &models, plant);
@@ -2165,7 +2175,7 @@ fn r91_no_plan_names_a_directory_of_kenari() {
     let mut problems = Vec::new();
     let mut checked = 0;
     for os in [Os::Linux, Os::MacOs, Os::Windows] {
-        for h in all() {
+        for h in launchers() {
             for catalog_name in ["rich", "live"] {
                 for choose in [true, false] {
                     let Ok(plan) = plan(*h, catalog_name, choose) else {
@@ -2334,7 +2344,7 @@ fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
     ];
     let mut refused = Vec::new();
     let mut checked = 0;
-    for h in all() {
+    for h in launchers() {
         let id = h.meta().id;
         let models: Vec<String> = catalog("rich").iter().map(|m| m.id.clone()).collect();
         let run = |plant: Option<&str>| -> (World, Result<LaunchPlan, PlanError>) {
@@ -2433,4 +2443,110 @@ fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
             || line.starts_with("aider") && line.contains("set-env");
         assert!(expected, "unexpected refusal: {line}");
     }
+}
+
+// ---- M4-18: a persistent target is never sent to the login key ----
+
+/// Every harness with a persistent setup, and the text of its guide.
+fn persistent_guides() -> Vec<(&'static str, String)> {
+    let w = World::new(catalog("rich"));
+    all()
+        .iter()
+        .filter(|h| h.can_persist())
+        .map(|h| {
+            let guide = h.guide(&w.shared());
+            (h.meta().id, guide.steps.join("\n"))
+        })
+        .collect()
+}
+
+#[test]
+fn no_persistent_guide_sends_the_person_to_put_the_login_key_into_a_tool() {
+    // KENARI_API_KEY is the variable kenari itself uses for the login key (a whole-account
+    // key). A guide may name it only to say a tool must not read it ("not KENARI_API_KEY",
+    // "Do not name the provider kenari"), and "your Kenari key" is how a person reads the
+    // login key: a persistent target holds a key made for it, which the guide says so.
+    for (id, text) in persistent_guides() {
+        for (at, _) in text.match_indices("KENARI_API_KEY") {
+            let before = &text[at.saturating_sub(90)..at];
+            assert!(
+                before.contains("not ") || before.contains("never") || before.contains("Do not"),
+                "{id}: the guide uses the login variable: ...{before}KENARI_API_KEY..."
+            );
+        }
+        assert!(
+            !text.contains("your Kenari key"),
+            "{id}: the guide says \"your Kenari key\" (the login key to a reader): name a key made for the tool"
+        );
+        assert!(
+            !text.contains("login key") || text.contains("not ") || text.contains("never"),
+            "{id}: the guide mentions the login key without refusing it"
+        );
+    }
+}
+
+// ---- M4-19: a limit is written only when published and positive ----
+
+/// Every key any persistent target spells a context or output limit with.
+const LIMIT_KEYS: [&str; 8] = [
+    "maxContextLength",
+    "max_tokens",
+    "max_output_tokens",
+    "contextWindow",
+    "maxTokens",
+    "maxOutputTokens",
+    "context_limit",
+    "contextLength",
+];
+
+/// A limit key of `value` (or a JSON document inside one of its strings, as an owned file's
+/// contents) that holds a zero.
+fn zero_limits(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map {
+                if LIMIT_KEYS.contains(&key.as_str()) && v.as_u64() == Some(0) {
+                    found.push(key.clone());
+                }
+                zero_limits(v, found);
+            }
+        }
+        Value::Array(list) => list.iter().for_each(|v| zero_limits(v, found)),
+        Value::String(text) if text.trim_start().starts_with('{') => {
+            if let Ok(inner) = serde_json::from_str::<Value>(text) {
+                zero_limits(&inner, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn a_published_zero_limit_is_written_by_no_persistent_target() {
+    // The catalog keeps a published 0 (it means no limit is known), and the engine publishes
+    // whatever the feed or an operator override says. A zero context window gives Zed and
+    // Copilot a model with no room, and OpenClaw's strict schema may refuse the whole config.
+    let mut zero = crate::testkit::model("zero-limits", None);
+    zero.context = Some(0);
+    zero.max_output = Some(0);
+    let mut checked = 0;
+    for h in all().iter().filter(|h| h.can_persist()) {
+        let mut w = World::new(vec![zero.clone()]);
+        w.choices.preset = kenari_core::Preset::Ids(vec!["zero-limits".into()]);
+        w.choices.model = Some("zero-limits".into());
+        for placement in h.key_placements() {
+            let Ok(plan) = w.install(*h, *placement) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            zero_limits(&serde_json::to_value(&plan).unwrap(), &mut found);
+            assert!(
+                found.is_empty(),
+                "{} writes a zero limit ({found:?}) with {placement:?}",
+                h.meta().id
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 10, "{checked} plans were checked");
 }

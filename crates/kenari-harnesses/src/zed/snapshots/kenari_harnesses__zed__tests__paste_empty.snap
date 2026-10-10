@@ -1,0 +1,14 @@
+---
+source: crates/kenari-harnesses/src/zed/tests.rs
+expression: "shown(&plan_for(&c, name), &c.home)"
+---
+{
+  "ops": [],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "warning",
+      "text": "the Kenari catalog has no model Zed can use, so its Kenari model list is empty. Run `kenari sync` once the catalog has models"
+    }
+  ]
+}

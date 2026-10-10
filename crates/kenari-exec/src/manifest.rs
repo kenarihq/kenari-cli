@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use kenari_core::childkeys::{ChildRecord, KeyKind, PendingRevoke};
 use kenari_core::fsx::{self, Mode};
 use kenari_core::paths::Paths;
 use kenari_core::{Error, Result};
@@ -31,7 +32,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{self, file_err, FileLock};
 
-pub const MANIFEST_VERSION: u32 = 1;
+/// 2: the registry of per-tool children, the pending revokes, the kind and placement of the
+/// key a target holds and the volatile keys (M4). A build that understands only 1 refuses
+/// to read it, instead of saving it back without them.
+pub const MANIFEST_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -44,6 +48,21 @@ pub struct Manifest {
     /// them: `remove` and `logout` retry them until they are gone (R20).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_purge: Vec<SecretCopyRecord>,
+    /// The per-tool child key minted for each harness (docs/m4-spec.md D1), by harness id:
+    /// the server's id and a shortened prefix, never the key (that is in the credential
+    /// store). One child per (harness, host).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub children: BTreeMap<String, ChildRecord>,
+    /// Children a `remove` could not revoke. Retried by every later command that has a
+    /// connection; `doctor` lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_revoke: Vec<PendingRevoke>,
+    /// Held keys (M4-13) that no record refers to any more and whose copy in the credential
+    /// store could not be deleted. They are written here before the delete is tried, so a
+    /// copy of the person's key is never in the store without a record of it: retried by
+    /// later commands, listed by `doctor` (M4-36).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_pending_release: Vec<HeldKey>,
 }
 
 impl Default for Manifest {
@@ -52,6 +71,9 @@ impl Default for Manifest {
             version: MANIFEST_VERSION,
             harnesses: BTreeMap::new(),
             pending_purge: Vec::new(),
+            children: BTreeMap::new(),
+            pending_revoke: Vec::new(),
+            held_pending_release: Vec::new(),
         }
     }
 }
@@ -78,6 +100,40 @@ pub struct HarnessRecord {
     /// failed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub undo_started: bool,
+    /// Whose key the target holds: a per-tool child or, after `--use-login-key`, the login
+    /// key itself (which `doctor` keeps flagging). `None`: the target holds no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_kind: Option<KeyKind>,
+    /// How the target holds it: `literal`, `paste` or `env:<VARIABLE>`. What `sync` renders
+    /// again, so a target does not change how it holds the key behind the person's back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
+    /// The fingerprint (12 hex characters of the SHA-256) of the key kenari last wrote into
+    /// the plain-text copies, never the key (M4-14). It tells a rotation, where the file
+    /// holds the key kenari wrote before, from a key the person pasted into kenari's slot,
+    /// which is theirs: drift. `None` when no copy was written, or the record is older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_fp: Option<String>,
+    /// The person's own Kenari keys this setup replaced, kept in the credential store and
+    /// referred to from the record by id (M4-13). `remove` puts them back and lets go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldKey>,
+}
+
+/// A key the person had where kenari wrote its own. The key is in the credential store
+/// under `held-<id>`; this is what `doctor` and `logout` can say about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldKey {
+    /// The first 12 hex characters of the SHA-256 of the key.
+    pub id: String,
+    /// The file it was in.
+    pub path: PathBuf,
+    /// `kn-abcd…`: enough to tell it from another, too short to be a key.
+    pub prefix: String,
+    /// The store that holds the copy, so an unreachable keychain is not taken for a
+    /// deleted one (M4-40). `None` in a record made before that was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<kenari_core::childkeys::ChildStore>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -133,12 +189,20 @@ pub enum OpRecord {
         path: PathBuf,
         sha256: String,
         mode: Option<u32>,
+        /// Directories kenari made to hold it, outermost first. `remove` takes the empty
+        /// ones away, so HOME is as it was.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dirs: Vec<PathBuf>,
     },
     /// Keys kenari set inside a shared file.
     Patch {
         path: PathBuf,
         format: Format,
         applied: Applied,
+        /// Keys of `applied` the app rewrites in normal use (the plan's `volatile`): a
+        /// change to one is not drift (M4-1).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        volatile: Vec<String>,
         /// Hash of the file before kenari touched it (`None`: it did not exist).
         pre_sha256: Option<String>,
         /// Hash of the file right after kenari wrote it. Equal to the current hash means
@@ -146,6 +210,16 @@ pub enum OpRecord {
         post_sha256: String,
         /// kenari created the file, so it is deleted again when nothing else is in it.
         created: bool,
+        /// The file's mode before kenari first wrote it, and the mode it wrote (a key
+        /// copy is private). `remove` gives the first back while the file still has the
+        /// second: a mode the person changed since is theirs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pre_mode: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post_mode: Option<u32>,
+        /// As for an owned file.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dirs: Vec<PathBuf>,
     },
     /// The harness's own CLI ran. `command` is the redacted display form.
     Run {
@@ -216,8 +290,8 @@ impl Manifest {
     }
 
     /// Read without locking, for `status` and `doctor`. A missing file is an empty
-    /// manifest. A corrupt or newer one is an error: silently starting over would
-    /// orphan every file kenari owns.
+    /// manifest. A corrupt one is an error: silently starting over would orphan every file
+    /// kenari owns. A newer one is returned as it is and cannot be written ([`Manifest::ensure_writable`]).
     pub fn read(paths: &Paths) -> Result<Manifest> {
         let file = paths.manifest_file();
         let Some(raw) = store::read_optional_string(&file)? else {
@@ -229,16 +303,22 @@ impl Manifest {
                 "is not a valid kenari manifest ({e}). kenari will not guess what it owns: restore it from a backup or move it aside"
             ),
         })?;
-        if manifest.version > MANIFEST_VERSION {
+        Ok(manifest)
+    }
+
+    /// Whether this build may change the manifest. One written by a newer kenari is
+    /// read-only to it: saving would drop whatever the newer build added.
+    pub fn ensure_writable(&self, paths: &Paths) -> Result<()> {
+        if self.version > MANIFEST_VERSION {
             return Err(Error::File {
-                path: file,
+                path: paths.manifest_file(),
                 message: format!(
-                    "was written by a newer kenari (manifest version {}, this build understands {MANIFEST_VERSION}). Upgrade kenari",
-                    manifest.version
+                    "was written by a newer kenari (manifest version {}, this build understands {MANIFEST_VERSION}), so this build only reads it and will not change it. Update kenari: kenari update",
+                    self.version
                 ),
             });
         }
-        Ok(manifest)
+        Ok(())
     }
 
     /// Whether a save would be refused, found out before anything is changed: a
@@ -290,7 +370,10 @@ impl LockedManifest {
         // Before the first change, not at the last one.
         Manifest::check_destination(paths)?;
         // Read after locking, or another process's write between the two is lost.
-        let manifest = Manifest::read(paths)?;
+        let mut manifest = Manifest::read(paths)?;
+        manifest.ensure_writable(paths)?;
+        // Whatever it was, what this build saves is read as this version from now on.
+        manifest.version = MANIFEST_VERSION;
         Ok(LockedManifest {
             manifest,
             _lock: lock,
@@ -356,6 +439,7 @@ mod tests {
                         path: "/h/.config/a.json".into(),
                         sha256: "ab".into(),
                         mode: Some(0o600),
+                        dirs: vec![],
                     },
                     OpRecord::Patch {
                         path: "/h/.config/zed/settings.json".into(),
@@ -371,9 +455,13 @@ mod tests {
                                 parent_raw: None,
                             }],
                         },
+                        volatile: vec!["/x/a".into()],
                         pre_sha256: None,
                         post_sha256: "cd".into(),
                         created: true,
+                        pre_mode: Some(0o644),
+                        post_mode: Some(0o600),
+                        dirs: vec!["/h/.config/zed".into()],
                     },
                     OpRecord::Run {
                         command: "cline auth kenari -k ***".into(),
@@ -404,6 +492,10 @@ mod tests {
                 ],
                 removing: false,
                 undo_started: false,
+                key_kind: None,
+                placement: None,
+                key_fp: None,
+                held: vec![],
             },
         );
         m
@@ -441,16 +533,51 @@ mod tests {
         );
     }
 
+    // M4-28: a manifest newer than this build is read-only to it. Reading is safe (every
+    // field this build knows is still there); writing would drop what a newer build added.
     #[test]
-    fn newer_manifest_version_is_refused() {
+    fn a_manifest_newer_than_this_build_can_be_read_but_never_written() {
         let dir = tempfile::tempdir().unwrap();
         let paths = test_paths(dir.path());
         std::fs::create_dir_all(&paths.state).unwrap();
-        std::fs::write(paths.manifest_file(), r#"{"version":99,"harnesses":{}}"#).unwrap();
-        assert!(Manifest::read(&paths)
-            .unwrap_err()
-            .to_string()
-            .contains("newer kenari"));
+        let text = r#"{"version":99,"harnesses":{},"from_the_future":true}"#;
+        std::fs::write(paths.manifest_file(), text).unwrap();
+        let manifest = Manifest::read(&paths).unwrap();
+        assert_eq!(manifest.version, 99);
+        let refused = |e: kenari_core::Error| {
+            let e = e.to_string();
+            assert!(e.contains("newer kenari"), "{e}");
+            assert!(e.contains("Update kenari"), "{e}");
+        };
+        refused(manifest.ensure_writable(&paths).unwrap_err());
+        refused(LockedManifest::open(&paths, Duration::from_secs(1)).unwrap_err());
+        assert_eq!(
+            std::fs::read_to_string(paths.manifest_file()).unwrap(),
+            text,
+            "never rewritten"
+        );
+    }
+
+    #[test]
+    fn the_version_is_bumped_for_the_records_an_older_kenari_would_drop() {
+        assert_eq!(MANIFEST_VERSION, 2);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        Manifest::default().write(&paths).unwrap();
+        let on_disk = std::fs::read_to_string(paths.manifest_file()).unwrap();
+        assert!(on_disk.contains("\"version\": 2"), "{on_disk}");
+        // An M3 build understands version 1 only, so it refuses this one instead of
+        // saving it back without the children and pending revokes.
+        std::fs::write(paths.manifest_file(), r#"{"version":1,"harnesses":{}}"#).unwrap();
+        assert_eq!(Manifest::read(&paths).unwrap().version, 1);
+        let locked = LockedManifest::open(&paths, Duration::from_secs(1)).unwrap();
+        locked.save(&paths).unwrap();
+        drop(locked);
+        assert_eq!(
+            Manifest::read(&paths).unwrap().version,
+            2,
+            "what this build saves is marked as this build's"
+        );
     }
 
     #[cfg(unix)]

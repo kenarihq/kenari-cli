@@ -1,0 +1,49 @@
+---
+source: crates/kenari-harnesses/src/fake_target/tests.rs
+expression: shown(&literal)
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.config/fake-literal/settings.jsonc",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "merge",
+          "pointer": "/providers/kenari",
+          "value": {
+            "name": "Kenari",
+            "api_url": "https://kenari.id/v1",
+            "models": {
+              "glm-5-2": {
+                "name": "glm-5-2",
+                "image": false
+              }
+            },
+            "api_key": "{{kenari:api-key}}"
+          }
+        },
+        {
+          "op": "set",
+          "pointer": "/default_provider",
+          "value": "kenari"
+        }
+      ],
+      "create_if_missing": true
+    },
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.config/fake-literal/kenari-models.json",
+      "contents": "{\n  \"models\": {\n    \"glm-5-2\": {\n      \"name\": \"glm-5-2\",\n      \"image\": false\n    }\n  }\n}\n",
+      "mode": null
+    }
+  ],
+  "secret_copies": [
+    {
+      "path": "<home>/.config/fake-literal/settings.jsonc",
+      "description": "the Kenari key for Fake Literal, in its settings"
+    }
+  ],
+  "notices": []
+}

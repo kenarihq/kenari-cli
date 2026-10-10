@@ -92,6 +92,27 @@ impl FakeProbe {
         }
     }
 
+    /// A probe whose HOME is the directory `home` (a canary's) and whose files are the small
+    /// text files found under it, read from the disk now. What `detect` sees on a machine
+    /// that a test will then apply a plan to.
+    #[allow(dead_code)]
+    pub fn over_home(home: &Path) -> FakeProbe {
+        fn walk(dir: &Path, files: &mut BTreeMap<PathBuf, String>) {
+            for item in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = item.path();
+                if path.is_dir() {
+                    walk(&path, files);
+                } else if let Ok(text) = std::fs::read_to_string(&path) {
+                    files.insert(path, text);
+                }
+            }
+        }
+        let mut probe = FakeProbe::new();
+        probe.home = home.to_path_buf();
+        walk(home, &mut probe.files);
+        probe
+    }
+
     pub fn with_binary(mut self, name: &str) -> FakeProbe {
         self.binaries
             .insert(name.to_string(), PathBuf::from(format!("/usr/bin/{name}")));
@@ -181,7 +202,10 @@ impl Probe for FakeProbe {
         self.asked
             .borrow_mut()
             .push(format!("exists {}", path.display()));
-        self.files.contains_key(path) || self.unread.contains_key(path)
+        // A directory exists when something is in it, as on a disk.
+        self.files.contains_key(path)
+            || self.unread.contains_key(path)
+            || self.files.keys().any(|file| file.starts_with(path))
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {
@@ -244,6 +268,8 @@ pub struct World {
     pub choices: Choices,
     pub detection: Detection,
     pub trace: bool,
+    /// `[defaults] attribution`: on unless a test turns it off.
+    pub attribution: bool,
 }
 
 impl World {
@@ -261,6 +287,7 @@ impl World {
                 ..Detection::default()
             },
             trace: false,
+            attribution: true,
         }
     }
 
@@ -296,9 +323,30 @@ impl World {
             env: &self.env,
             choices: &self.choices,
             client: "kenari/0.1.0",
-            attribution: true,
+            attribution: self.attribution,
             key_env: TEST_KEY_ENV,
         }
+    }
+
+    /// The persistent install plan of `harness` holding the key the way `placement` says.
+    #[allow(dead_code)] // for the persistent targets (docs/m4-platform.md)
+    pub fn install(
+        &self,
+        harness: &dyn Harness,
+        placement: kenari_plan::KeyPlacement,
+    ) -> Result<kenari_plan::InstallPlan, PlanError> {
+        harness.install(&kenari_plan::InstallCx {
+            shared: self.shared(),
+            detection: &self.detection,
+            placement,
+        })
+    }
+
+    /// This world at a different HOME, for a plan that will really be applied to one.
+    #[allow(dead_code)]
+    pub fn at_home(mut self, home: &Path) -> World {
+        self.home = home.to_path_buf();
+        self
     }
 
     pub fn launch(&self, harness: &dyn Harness, args: &[&str]) -> Result<LaunchPlan, PlanError> {

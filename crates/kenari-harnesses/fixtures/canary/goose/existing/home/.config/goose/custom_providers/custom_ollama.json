@@ -1,0 +1,11 @@
+{
+  "name": "custom_ollama",
+  "engine": "openai",
+  "display_name": "My Ollama",
+  "description": "Custom My Ollama provider",
+  "api_key_env": "CUSTOM_OLLAMA_API_KEY",
+  "base_url": "http://localhost:11434/v1/chat/completions",
+  "models": [{ "name": "qwen3-coder:latest", "context_limit": 32768 }],
+  "supports_streaming": true,
+  "requires_auth": true
+}

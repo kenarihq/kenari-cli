@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use crate::engine::{self, Backend};
+use crate::engine::{self, Backend, Batch};
 use crate::syntax::{self, Kind, Node};
 use crate::{pointer, Applied, Drift, EditError};
 use kenari_plan::{Edit, Format};
@@ -50,8 +50,9 @@ pub(crate) fn drifted(
     format: Format,
     text: &str,
     applied: &Applied,
+    volatile: &[String],
 ) -> Result<Vec<Drift>, EditError> {
-    engine::drifted(&parse_value(format, text)?, applied)
+    engine::drifted(&parse_value(format, text)?, applied, volatile)
 }
 
 // ---- the backend --------------------------------------------------------------------
@@ -182,12 +183,75 @@ impl Backend for Ed {
         let splices = insert_splices(
             view.text,
             container,
-            is_object.then_some(key),
-            value,
-            raw,
+            &[Member {
+                key: is_object.then_some(key),
+                value,
+                raw,
+            }],
             &view.style,
             self.format == Format::Json,
         );
+        self.splice(splices);
+        Ok(())
+    }
+
+    fn batches_merges(&self) -> bool {
+        true
+    }
+
+    fn removes_whole_subtrees(&self) -> bool {
+        true
+    }
+
+    fn raws(&self, paths: &[Vec<String>]) -> Result<Vec<Option<String>>, EditError> {
+        let view = self.view()?;
+        let Some(root) = &view.root else {
+            return Ok(vec![None; paths.len()]);
+        };
+        Ok(paths
+            .iter()
+            .map(|segs| {
+                find_path(root, segs).map(|p| {
+                    let n = node_at(root, &p);
+                    view.text[n.start..n.end].to_string()
+                })
+            })
+            .collect())
+    }
+
+    /// One reading of the text, every splice planned against it, one write.
+    fn apply_batch(&mut self, batch: Batch) -> Result<(), EditError> {
+        let view = self.view()?;
+        let root = view.root.as_ref().ok_or_else(|| missing(&[]))?;
+        let mut splices = Vec::new();
+        for (segs, value) in &batch.replaces {
+            let path = find_path(root, segs).ok_or_else(|| missing(segs))?;
+            let node = node_at(root, &path);
+            splices.push(Splice {
+                start: node.start,
+                end: node.end,
+                text: view.render_at(segs, value),
+            });
+        }
+        for (parent, members) in &batch.inserts {
+            let path = find_path(root, parent).ok_or_else(|| missing(parent))?;
+            let container = node_at(root, &path);
+            let members: Vec<Member<'_>> = members
+                .iter()
+                .map(|(key, value)| Member {
+                    key: Some(key.as_str()),
+                    value,
+                    raw: None,
+                })
+                .collect();
+            splices.extend(insert_splices(
+                view.text,
+                container,
+                &members,
+                &view.style,
+                self.format == Format::Json,
+            ));
+        }
         self.splice(splices);
         Ok(())
     }
@@ -429,13 +493,21 @@ fn render_value(value: &Value, base: &str, style: &Style, tc: bool) -> String {
     }
 }
 
-/// Plan the text to add one item at the end of `container`.
+/// One item to add to a container: an object member (`key`), or an array element (none).
+struct Member<'a> {
+    key: Option<&'a str>,
+    value: &'a Value,
+    /// Source text to use instead of rendering `value`.
+    raw: Option<&'a str>,
+}
+
+/// Plan the text to add `members`, in order, at the end of `container`. Adding several is
+/// exactly adding them one after another (each new last item is laid out like the one before
+/// it), worked out against one reading of the text.
 fn insert_splices(
     text: &str,
     container: &Node,
-    key: Option<&str>,
-    value: &Value,
-    raw: Option<&str>,
+    members: &[Member<'_>],
     style: &Style,
     strict: bool,
 ) -> Vec<Splice> {
@@ -443,9 +515,11 @@ fn insert_splices(
     let open = container.start;
     let close = container.end - 1;
     let eol = style.eol;
-    let body = |base: &str, tc: bool| -> String {
-        let v = raw.map_or_else(|| render_value(value, base, style, tc), str::to_string);
-        match key {
+    let body = |m: &Member<'_>, base: &str, tc: bool| -> String {
+        let v = m
+            .raw
+            .map_or_else(|| render_value(m.value, base, style, tc), str::to_string);
+        match m.key {
             Some(k) => format!("{}: {v}", json_str(k)),
             None => v,
         }
@@ -456,23 +530,28 @@ fn insert_splices(
         if text[open..last.start].contains('\n') {
             let indent = syntax::line_indent(text, last.start);
             let tc = last.comma.is_some();
-            let line = format!("{eol}{indent}{}", body(indent, tc));
+            let lines: Vec<String> = members
+                .iter()
+                .map(|m| format!("{eol}{indent}{}", body(m, indent, tc)))
+                .collect();
             return match last.comma {
                 Some(c) => {
                     let at = syntax::line_end_after(text, c + 1);
+                    let text: String = lines.iter().map(|line| format!("{line},")).collect();
                     vec![Splice {
                         start: at,
                         end: at,
-                        text: format!("{line},"),
+                        text,
                     }]
                 }
                 None => {
                     let at = syntax::line_end_after(text, end);
+                    let lines = lines.join(",");
                     if at == end {
                         vec![Splice {
                             start: end,
                             end,
-                            text: format!(",{line}"),
+                            text: format!(",{lines}"),
                         }]
                     } else {
                         vec![
@@ -484,7 +563,7 @@ fn insert_splices(
                             Splice {
                                 start: at,
                                 end: at,
-                                text: line,
+                                text: lines,
                             },
                         ]
                     }
@@ -497,12 +576,18 @@ fn insert_splices(
             Some(c) => vec![Splice {
                 start: c + 1,
                 end: c + 1,
-                text: format!(" {},", body(base, false)),
+                text: members
+                    .iter()
+                    .map(|m| format!(" {},", body(m, base, false)))
+                    .collect(),
             }],
             None => vec![Splice {
                 start: end,
                 end,
-                text: format!(", {}", body(base, false)),
+                text: members
+                    .iter()
+                    .map(|m| format!(", {}", body(m, base, false)))
+                    .collect(),
             }],
         };
     }
@@ -511,12 +596,22 @@ fn insert_splices(
     let indent = format!("{outer}{}", style.unit);
     let tc = style.tc && !strict;
     let comma = if tc { "," } else { "" };
+    // Each member on its own line; without trailing commas the ones after the first are
+    // joined to the one before by a comma.
+    let list: String = members
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let join = if i > 0 && !tc { "," } else { "" };
+            format!("{join}{eol}{indent}{}{comma}", body(m, &indent, tc))
+        })
+        .collect();
     let interior = &text[open + 1..close];
     if interior.trim().is_empty() {
         vec![Splice {
             start: open + 1,
             end: close,
-            text: format!("{eol}{indent}{}{comma}{eol}{outer}", body(&indent, tc)),
+            text: format!("{list}{eol}{outer}"),
         }]
     } else {
         // Only comments inside: keep them where they are, add ours before them.
@@ -524,7 +619,7 @@ fn insert_splices(
         vec![Splice {
             start: at,
             end: at,
-            text: format!("{eol}{indent}{}{comma}", body(&indent, tc)),
+            text: list,
         }]
     }
 }
@@ -597,5 +692,220 @@ fn del(start: usize, end: usize) -> Splice {
         start,
         end,
         text: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Adding members one at a time, each against the text the one before left.
+    fn one_at_a_time(format: Format, text: &str, members: &[(&str, Value)]) -> String {
+        let mut ed = Ed::new(format, text).unwrap();
+        for (key, value) in members {
+            ed.insert_child(&[], key, value, None).unwrap();
+        }
+        ed.text
+    }
+
+    /// The same members, planned against one reading of the text.
+    fn in_one_pass(format: Format, text: &str, members: &[(&str, Value)]) -> String {
+        let mut ed = Ed::new(format, text).unwrap();
+        let batch = Batch {
+            replaces: Vec::new(),
+            inserts: vec![(
+                Vec::new(),
+                members
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.clone()))
+                    .collect(),
+            )],
+        };
+        ed.apply_batch(batch).unwrap();
+        ed.text
+    }
+
+    // Several members added at the end of an object are exactly those members added one
+    // after another (M4-6), in every layout a container has, apart from a compact object
+    // that receives a multi-line value (the one pass keeps it compact).
+    #[test]
+    fn adding_members_in_one_pass_is_adding_them_one_at_a_time() {
+        let containers = [
+            "{}",
+            "{\n}",
+            "{\r\n}\r\n",
+            "{ }",
+            "{\n  // only a comment\n}",
+            "{\n  \"a\": 1\n}",
+            "{\n  \"a\": 1,\n}",
+            "{\n  \"a\": 1, // trailing comment\n  \"b\": 2\n}",
+            "{\n  \"a\": 1, // trailing comment\n}",
+            "{\n    \"a\": 1,\n    \"b\": { \"c\": 2 }\n}\n",
+            "{\r\n\t\"a\": 1,\r\n\t\"b\": 2\r\n}\r\n",
+            "{\"a\": 1}",
+            "{\"a\": 1,}",
+            "{ \"a\": 1, \"b\": 2 }",
+            "// head\n{\n  \"a\": 1\n}\n// tail\n",
+        ];
+        let sets: [Vec<(&str, Value)>; 4] = [
+            vec![("n", json!(1))],
+            vec![
+                ("n", json!(1)),
+                ("o", json!({"x": [1, 2], "y": {"z": null}})),
+            ],
+            vec![
+                ("p", json!({"k": {"deep": 1}})),
+                ("q", json!("s")),
+                ("r", json!([{"a": 1}, {"b": 2}])),
+                ("t", json!({})),
+            ],
+            vec![
+                ("a2", json!(true)),
+                ("b2", json!(false)),
+                ("c2", json!(null)),
+            ],
+        ];
+        let mut compared = 0;
+        for format in [Format::Jsonc, Format::Json] {
+            for text in containers {
+                // Strict JSON has no comments and no trailing commas.
+                if format == Format::Json
+                    && (text.contains("//") || text.contains(",\n}") || text.contains(",}"))
+                {
+                    continue;
+                }
+                for members in &sets {
+                    let compact = text.starts_with("{\"") || text.starts_with("{ \"");
+                    let multi_line = members.iter().any(|(_, v)| match v {
+                        Value::Object(m) => !m.is_empty(),
+                        Value::Array(a) => a.iter().any(|x| x.is_object()),
+                        _ => false,
+                    });
+                    if compact && multi_line {
+                        continue;
+                    }
+                    assert_eq!(
+                        in_one_pass(format, text, members),
+                        one_at_a_time(format, text, members),
+                        "{format:?} {text:?} + {members:?}"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 80, "{compared}");
+    }
+
+    /// An `Ed` that reverts leaf by leaf, as every revert did before M4-6.
+    struct LeafByLeaf(Ed);
+
+    impl Backend for LeafByLeaf {
+        fn snapshot(&self) -> Result<Option<Value>, EditError> {
+            self.0.snapshot()
+        }
+        fn raw(&self, segs: &[String]) -> Result<Option<String>, EditError> {
+            self.0.raw(segs)
+        }
+        fn insert_root(&mut self, value: &Value) -> Result<(), EditError> {
+            self.0.insert_root(value)
+        }
+        fn remove_root(&mut self) -> Result<(), EditError> {
+            self.0.remove_root()
+        }
+        fn insert_child(
+            &mut self,
+            parent: &[String],
+            key: &str,
+            value: &Value,
+            raw: Option<&str>,
+        ) -> Result<(), EditError> {
+            self.0.insert_child(parent, key, value, raw)
+        }
+        fn replace(
+            &mut self,
+            segs: &[String],
+            value: &Value,
+            raw: Option<&str>,
+        ) -> Result<(), EditError> {
+            self.0.replace(segs, value, raw)
+        }
+        fn remove(&mut self, segs: &[String]) -> Result<(), EditError> {
+            self.0.remove(segs)
+        }
+        fn empty_container_raw(&self, segs: &[String]) -> Result<Option<String>, EditError> {
+            self.0.empty_container_raw(segs)
+        }
+        fn restore_empty_container(&mut self, segs: &[String], raw: &str) -> Result<(), EditError> {
+            self.0.restore_empty_container(segs, raw)
+        }
+    }
+
+    // M4-6: taking a subtree kenari made out in one remove is the same text as taking its
+    // leaves out one by one and then the empty containers, whatever the person did to it.
+    #[test]
+    fn reverting_a_subtree_in_one_remove_is_reverting_it_leaf_by_leaf() {
+        let theirs = [
+            "{}",
+            "{\n}\n",
+            "// c\n{\n  \"theme\": \"dark\",\n  \"provider\": {\n    \"mine\": { \"a\": 1 },\n  },\n}\n",
+            "{\r\n\t\"theme\": \"dark\"\r\n}\r\n",
+            "{\"theme\": \"dark\"}",
+        ];
+        let edits = [Edit::Merge {
+            pointer: "/provider/kenari".into(),
+            value: json!({
+                "name": "K",
+                "models": {
+                    "m0": {"id": "m0", "limit": {"context": 1, "output": 2}, "tags": ["a", "b"]},
+                    "m1": {"id": "m1", "limit": {"context": 3, "output": 4}},
+                    "m2": {},
+                },
+                "options": {"baseURL": "u"},
+            }),
+        }];
+        // What the person does to the file afterwards.
+        type Change = (&'static str, fn(&str) -> String);
+        let after: [Change; 8] = [
+            ("nothing", |t| t.to_string()),
+            ("changes a leaf", |t| t.replace("\"u\"", "\"v\"")),
+            ("adds a key in a created object", |t| {
+                t.replace("\"id\": \"m1\"", "\"id\": \"m1\", \"mine\": true")
+            }),
+            ("adds a key in a created object that holds an array", |t| {
+                t.replace("\"tags\"", "\"mine\": 1, \"tags\"")
+            }),
+            ("adds a comment inside", |t| {
+                t.replace("\"name\": \"K\"", "// mine\n\"name\": \"K\"")
+            }),
+            ("deletes a leaf", |t| t.replace("\"name\": \"K\",", "")),
+            ("adds a sibling of the provider", |t| {
+                t.replacen("\"provider\"", "\"zz\": 1, \"provider\"", 1)
+            }),
+            ("adds a key to the top", |t| {
+                t.replacen('{', "{\"top\": 1,", 1)
+            }),
+        ];
+        for text in theirs {
+            for format in [Format::Jsonc] {
+                let (out, applied) = apply(format, text, &edits).unwrap();
+                for (what, change) in after {
+                    let edited = change(&out);
+                    if parse_syntax(format, &edited).is_err() {
+                        continue;
+                    }
+                    let fast = revert(format, &edited, &applied);
+                    let slow = {
+                        let mut ed = LeafByLeaf(Ed::new(format, &edited).unwrap());
+                        engine::revert(&mut ed, &applied).map(|()| ed.0.text)
+                    };
+                    match (fast, slow) {
+                        (Ok(fast), Ok(slow)) => assert_eq!(fast, slow, "{text:?}, {what}"),
+                        (Err(_), Err(_)) => {}
+                        (fast, slow) => panic!("{text:?}, {what}: {fast:?} vs {slow:?}"),
+                    }
+                }
+            }
+        }
     }
 }

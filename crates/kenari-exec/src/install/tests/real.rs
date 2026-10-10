@@ -30,6 +30,7 @@ fn jsonc(path: &Path, edits: Vec<Edit>) -> Op {
         format: Format::Jsonc,
         edits,
         create_if_missing: true,
+        volatile: Vec::new(),
     }
 }
 
@@ -265,6 +266,7 @@ fn a_toml_config_is_edited_in_place_and_restored_byte_for_byte() {
             },
         ],
         create_if_missing: true,
+        volatile: Vec::new(),
     };
     install_real(&f, "codex", &plan(vec![op]), &opts()).unwrap();
     let text = read(&target);
@@ -293,6 +295,7 @@ fn an_error_from_a_file_with_a_key_in_it_never_echoes_the_key() {
             value: json!(1),
         }],
         create_if_missing: false,
+        volatile: Vec::new(),
     };
     let err = install_real(&f, "codex", &plan(vec![op]), &opts())
         .unwrap_err()
@@ -362,9 +365,18 @@ fn a_rotated_key_is_not_drift_for_sync_or_remove_but_an_edit_still_is() {
         .unwrap()
         .contains(new_key));
 
-    // The key is rotated by hand in the file, as `kenari login` plus an editor would.
+    // A key that kenari did not write, put there by hand, is the person's own (M4-14): drift
+    // for sync, which stops. Our own previous key (the sync above) was a rotation.
     fs::write(&target, text.replace(new_key, "kn-0123456789abcdef0123")).unwrap();
-    install::sync("cline", &key_plan(&target), KEY, &f.paths, &key_opts()).unwrap();
+    let err = install::sync("cline", &key_plan(&target), KEY, &f.paths, &key_opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is yours"), "{err}");
+    let force = InstallOpts {
+        force: true,
+        ..key_opts()
+    };
+    install::sync("cline", &key_plan(&target), KEY, &f.paths, &force).unwrap();
 
     // A real edit of a neighbouring kenari value is drift.
     let edited = read(&target).replace("https://kenari.id/v1", "https://elsewhere.example/v1");
@@ -628,6 +640,7 @@ fn a_stale_deletion_is_put_back_by_rollback_unless_something_new_took_its_place(
     let cleanup = super::super::prepare::Cleanup::Delete {
         path: dropped.clone(),
         before: before.clone(),
+        dirs: vec![],
     };
     tx.perform_cleanup(&cleanup, &mut report).unwrap();
     assert!(!dropped.exists());
@@ -659,6 +672,7 @@ fn a_stale_rewrite_is_put_back_by_rollback_only_while_it_is_our_output() {
         path: target.clone(),
         before: b"old contents".to_vec(),
         after: b"reverted".to_vec(),
+        restore_mode: None,
     };
     let mut tx = Tx::new(&f.paths, &o, &f.machine, KEY);
     tx.perform_cleanup(&cleanup, &mut report).unwrap();
@@ -1072,8 +1086,14 @@ fn key_shaped_data_outside_the_placeholder_is_real_drift_but_a_rotated_key_is_no
     assert!(err.contains("/model"), "{err}");
     assert_eq!(read(&target), edited, "nothing was overwritten");
 
-    // Put the id back and rotate the key by hand: that is not drift.
+    // Put the id back. A key of the person's own in the slot is theirs (M4-14), and remove
+    // stops on it; the key kenari wrote is not.
     fs::write(&target, installed.replace(KEY, "kn-0123456789abcdef0123")).unwrap();
+    let err = install::remove("cline", &f.paths, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is yours"), "{err}");
+    fs::write(&target, &installed).unwrap();
     install::remove("cline", &f.paths, &opts()).unwrap();
     assert_eq!(read(&target), "{}\n");
 }
@@ -1689,4 +1709,171 @@ fn syncing_under_a_new_key_keeps_the_users_before_image_that_held_the_old_one() 
         original,
         "the value the user had held the old key, not the new one"
     );
+}
+
+// ---- volatile keys: the app rewrites them in normal use (M4-1) ----
+
+const STAMPED: &str = "{\n  \"theme\": \"dark\",\n  \"provider\": {\n    \"kenari\": {\n      \"note\": \"mine\",\n      \"updatedAt\": \"u0\"\n    }\n  }\n}\n";
+
+fn stamped_plan(target: &Path, volatile: &[&str]) -> InstallPlan {
+    plan(vec![Op::Patch {
+        path: target.to_path_buf(),
+        format: Format::Jsonc,
+        edits: vec![
+            Edit::Merge {
+                pointer: "/provider/kenari".into(),
+                value: json!({"name": "Kenari", "updatedAt": "t0"}),
+            },
+            Edit::Set {
+                pointer: "/provider/other".into(),
+                value: json!({"model": "m", "updatedAt": "t0"}),
+            },
+        ],
+        create_if_missing: true,
+        volatile: volatile.iter().map(|s| s.to_string()).collect(),
+    }])
+}
+
+const BOTH: [&str; 2] = ["/provider/kenari/updatedAt", "/provider/other/updatedAt"];
+
+fn restamp(target: &Path, to: &str) {
+    let text = read(target);
+    let re = |s: &str| {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(i) = rest.find("\"updatedAt\": \"") {
+            let (head, tail) = rest.split_at(i + "\"updatedAt\": \"".len());
+            out.push_str(head);
+            let end = tail.find('"').unwrap();
+            out.push_str(to);
+            rest = &tail[end..];
+        }
+        out.push_str(rest);
+        out
+    };
+    fs::write(target, re(&text)).unwrap();
+}
+
+#[test]
+fn a_key_the_app_rewrites_does_not_stop_sync_or_remove() {
+    let f = fx();
+    let target = f.write("settings.jsonc", STAMPED);
+    let p = stamped_plan(&target, &BOTH);
+    install_real(&f, "cline", &p, &opts()).unwrap();
+    restamp(&target, "2026-10-10T10:52:52Z");
+    // sync writes the key it owns again, with the rest of its keys.
+    let again = install::sync("cline", &p, KEY, &f.paths, &opts()).unwrap();
+    assert!(again.changed());
+    assert_eq!(
+        parse(&read(&target))["provider"]["kenari"]["updatedAt"],
+        "t0"
+    );
+    assert_eq!(
+        parse(&read(&target))["provider"]["other"]["updatedAt"],
+        "t0"
+    );
+    restamp(&target, "2026-10-11T00:00:00Z");
+    install::remove("cline", &f.paths, &opts()).unwrap();
+    assert_eq!(
+        read(&target),
+        STAMPED,
+        "byte for byte, the user's own stamp too"
+    );
+    assert!(Manifest::read(&f.paths).unwrap().harnesses.is_empty());
+}
+
+#[test]
+fn without_the_mark_the_same_restamp_stops_and_a_real_edit_next_to_it_always_does() {
+    let f = fx();
+    let target = f.write("settings.jsonc", STAMPED);
+    let unmarked = stamped_plan(&target, &[]);
+    install_real(&f, "cline", &unmarked, &opts()).unwrap();
+    restamp(&target, "2026-10-10T10:52:52Z");
+    let err = install::remove("cline", &f.paths, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("updatedAt"), "{err}");
+    // Marked, a restamp plus a real edit still stops, naming only the real edit.
+    install::remove(
+        "cline",
+        &f.paths,
+        &InstallOpts {
+            force: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    let marked = stamped_plan(&target, &BOTH);
+    install_real(&f, "cline", &marked, &opts()).unwrap();
+    restamp(&target, "2026-10-10T10:52:52Z");
+    fs::write(&target, read(&target).replace("\"Kenari\"", "\"Mine now\"")).unwrap();
+    let before = read(&target);
+    let err = install::sync("cline", &marked, KEY, &f.paths, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("/provider/kenari/name") && err.contains("Mine now"),
+        "{err}"
+    );
+    assert!(!err.contains("updatedAt"), "{err}");
+    assert_eq!(read(&target), before, "nothing was written");
+}
+
+#[test]
+fn a_volatile_pointer_that_is_empty_or_not_a_pointer_is_a_bug_in_the_module() {
+    let f = fx();
+    let target = f.write("settings.jsonc", STAMPED);
+    for bad in ["", "no-slash", "/a/~2"] {
+        let err = install_real(&f, "cline", &stamped_plan(&target, &[bad]), &opts())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bug in the harness module"), "{bad:?}: {err}");
+    }
+    assert_eq!(read(&target), STAMPED);
+}
+
+// M4-33: a volatile pointer must address a scalar in the value kenari writes. One that names
+// an object hides every edit inside it, so a module marking `/provider/kenari` whole "because
+// the app rewrites it" would switch drift detection off for its whole entry.
+#[test]
+fn a_volatile_pointer_must_address_a_scalar_kenari_writes_not_an_object() {
+    let f = fx();
+    let target = f.write("settings.jsonc", STAMPED);
+    for object in ["/provider/kenari", "/provider", "/provider/other"] {
+        let err = install_real(&f, "cline", &stamped_plan(&target, &[object]), &opts())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("bug in the harness module") && err.contains("scalar"),
+            "{object}: {err}"
+        );
+    }
+    assert_eq!(read(&target), STAMPED, "nothing was written");
+    // A scalar kenari wrote is the intended use.
+    install_real(&f, "cline", &stamped_plan(&target, &BOTH), &opts()).unwrap();
+}
+
+// M4-42: a pointer that is not there is refused like an object: it names nothing kenari wrote,
+// and a scalar the person had (`/theme`, `/provider/kenari/note`) is theirs, not the app's
+// stamp.
+#[test]
+fn a_volatile_pointer_must_exist_in_what_kenari_writes() {
+    let f = fx();
+    let target = f.write("settings.jsonc", STAMPED);
+    for missing in [
+        "/provider/kenari/missing",
+        "/missing",
+        "/provider/other/updatedAtt",
+        "/theme",
+        "/provider/kenari/note",
+    ] {
+        let err = install_real(&f, "cline", &stamped_plan(&target, &[missing]), &opts())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("bug in the harness module") && err.contains("kenari writes"),
+            "{missing}: {err}"
+        );
+    }
+    assert_eq!(read(&target), STAMPED, "nothing was written");
 }

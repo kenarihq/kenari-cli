@@ -180,6 +180,12 @@ impl Ctx {
         credentials::default_store(&RealEnv, &self.paths)
     }
 
+    /// Where the per-tool child keys are kept: the keychain when there is one, else a
+    /// private file.
+    pub fn child_secrets(&self) -> kenari_core::childkeys::ChildSecrets {
+        kenari_core::childkeys::ChildSecrets::open(&RealEnv, &self.paths)
+    }
+
     /// `KENARI_CREDENTIAL_STORE=file`: login writes the file and resolution skips the
     /// keychain. Logout still clears both stores.
     pub fn file_store_forced(&self) -> bool {

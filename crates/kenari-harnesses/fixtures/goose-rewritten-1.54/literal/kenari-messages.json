@@ -1,0 +1,101 @@
+{
+  "name": "kenari-messages",
+  "engine": "anthropic",
+  "display_name": "Kenari (Messages)",
+  "description": null,
+  "api_key_env": "",
+  "base_url": "https://kenari.id",
+  "models": [
+    {
+      "name": "claude-fable-5",
+      "context_limit": 1000000,
+      "input_token_cost": null,
+      "output_token_cost": null,
+      "currency": null,
+      "supports_cache_control": null,
+      "reasoning": true
+    },
+    {
+      "name": "claude-opus-4-7",
+      "context_limit": 1000000,
+      "input_token_cost": null,
+      "output_token_cost": null,
+      "currency": null,
+      "supports_cache_control": null,
+      "reasoning": true
+    },
+    {
+      "name": "claude-opus-4-8",
+      "context_limit": 1000000,
+      "input_token_cost": null,
+      "output_token_cost": null,
+      "currency": null,
+      "supports_cache_control": null,
+      "reasoning": true
+    },
+    {
+      "name": "claude-opus-5",
+      "context_limit": 1000000,
+      "input_token_cost": null,
+      "output_token_cost": null,
+      "currency": null,
+      "supports_cache_control": null,
+      "reasoning": true
+    },
+    {
+      "name": "claude-opus-5-5",
+      "context_limit": 1000000,
+      "input_token_cost": null,
+      "output_token_cost": null,
+      "currency": null,
+      "supports_cache_control": null,
+      "reasoning": true
+    },
+    {
+      "name": "claude-sonnet-4-6",
+      "context_limit": 1000000,
+      "input_token_cost": null,
+      "output_token_cost": null,
+      "currency": null,
+      "supports_cache_control": null,
+      "reasoning": true
+    },
+    {
+      "name": "claude-sonnet-5",
+      "context_limit": 1000000,
+      "input_token_cost": null,
+      "output_token_cost": null,
+      "currency": null,
+      "supports_cache_control": null,
+      "reasoning": true
+    },
+    {
+      "name": "claude-sonnet-5-5",
+      "context_limit": 1000000,
+      "input_token_cost": null,
+      "output_token_cost": null,
+      "currency": null,
+      "supports_cache_control": null,
+      "reasoning": true
+    }
+  ],
+  "headers": {
+    "Authorization": "Bearer {{kenari:api-key}}"
+  },
+  "session_id_header_override": null,
+  "timeout_seconds": null,
+  "supports_streaming": true,
+  "requires_auth": false,
+  "catalog_provider_id": null,
+  "base_path": null,
+  "env_vars": null,
+  "auth": null,
+  "dynamic_models": false,
+  "skip_canonical_filtering": false,
+  "model_doc_link": null,
+  "setup_steps": [],
+  "toolshim": false,
+  "preserves_thinking": false,
+  "emit_clear_thinking": false,
+  "setup": null
+}

@@ -25,7 +25,6 @@ pub const STORE_ENV: &str = "KENARI_CREDENTIAL_STORE";
 /// Test-only override of the keychain service name.
 pub const KEYCHAIN_SERVICE_ENV: &str = "KENARI_KEYCHAIN_SERVICE";
 const KEYCHAIN_SERVICE: &str = "kenari";
-const KEYCHAIN_ACCOUNT: &str = "default";
 /// Keys at least this long show their first and last four characters when masked.
 /// Below it, four plus four would give away half the secret or more.
 const MASK_REVEAL_MIN: usize = 16;
@@ -136,6 +135,9 @@ pub struct KeychainStore {
     vault: Result<Box<dyn Vault>, String>,
 }
 
+/// The keychain account of the login key.
+const LOGIN_ACCOUNT: &str = "default";
+
 impl KeychainStore {
     pub fn new() -> KeychainStore {
         KeychainStore::with_service(KEYCHAIN_SERVICE)
@@ -146,7 +148,17 @@ impl KeychainStore {
         KeychainStore::with_service(&keychain_service(env))
     }
 
+    /// The entry for the child key of `harness` (account `child/<harness id>`) in the
+    /// service named by `env`.
+    pub fn for_child(env: &dyn EnvSource, harness: &str) -> KeychainStore {
+        KeychainStore::with_account(&keychain_service(env), &format!("child/{harness}"))
+    }
+
     fn with_service(service: &str) -> KeychainStore {
+        KeychainStore::with_account(service, LOGIN_ACCOUNT)
+    }
+
+    fn with_account(service: &str, account: &str) -> KeychainStore {
         // Unit tests plant an in-memory vault under a unique service name, so the
         // public entry points (`clear_all`, `resolve_key`) can be driven end to end
         // without a Secret Service. Not compiled into the product.
@@ -154,7 +166,7 @@ impl KeychainStore {
         if let Some(vault) = tests::planted_vault(service) {
             return KeychainStore { vault: Ok(vault) };
         }
-        let vault = keyring::Entry::new(service, KEYCHAIN_ACCOUNT)
+        let vault = keyring::Entry::new(service, account)
             .map(|entry| Box::new(KeyringVault(entry)) as Box<dyn Vault>)
             .map_err(|e| e.to_string());
         KeychainStore { vault }
@@ -434,6 +446,20 @@ pub(crate) fn resolve_key_with(
         })?;
         return Ok(Some((key, KeySource::Env)));
     }
+    stored_key_with(env, paths, keychain)
+}
+
+/// The key `kenari login` stored (keychain, then file), whatever `KENARI_API_KEY` says.
+/// What `logout` revokes the per-tool keys with: the parent is the stored login (M4-26).
+pub fn stored_key(env: &dyn EnvSource, paths: &Paths) -> Result<Option<(ApiKey, KeySource)>> {
+    stored_key_with(env, paths, &KeychainStore::from_env(env))
+}
+
+fn stored_key_with(
+    env: &dyn EnvSource,
+    paths: &Paths,
+    keychain: &dyn CredentialStore,
+) -> Result<Option<(ApiKey, KeySource)>> {
     if !file_store_forced(env) {
         match keychain.get() {
             Ok(Some(key)) => return Ok(Some((key, KeySource::Keychain))),

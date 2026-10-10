@@ -11,12 +11,14 @@ use kenari_edit::{Applied, Drift};
 use kenari_plan::{Arg, Edit, Format, InstallPlan, Op, Program, KEY_PLACEHOLDER};
 use serde_json::Value;
 
+use super::held::{self, Found};
 use super::run::program_name;
 use super::secret::{
-    holds_key, key_from_identity, key_from_pointers, op_has_placeholder, placeholderize, redact,
-    restorable, rotation, same_up_to_key, substitute, substitute_edit, KEY_MASK,
+    holds_key, key_fingerprint, key_from_identity, key_from_pointers, op_has_placeholder,
+    placeholderize, redact, restorable, rotation, same_up_to_key, substitute, substitute_edit,
+    KEY_MASK,
 };
-use super::{edit_err, Editor, InstallOpts};
+use super::{edit_err, Editor, Held, InstallOpts};
 use crate::manifest::{
     HarnessRecord, Manifest, OpRecord, ProgramRecord, SecretCopyRecord, SecretKind, UndoRecord,
 };
@@ -41,6 +43,9 @@ pub(super) struct FileStep {
     /// already right.
     pub secret: bool,
     pub record: OpRecord,
+    /// Keys the person already had in the values this write replaces, to be put in the
+    /// credential store before the record that refers to them is saved (M4-13).
+    pub held: Vec<Found>,
 }
 
 pub(super) struct RunStep {
@@ -78,11 +83,16 @@ pub(super) enum Cleanup {
     Delete {
         path: PathBuf,
         before: Vec<u8>,
+        /// Directories kenari made for it, to take away when empty.
+        dirs: Vec<PathBuf>,
     },
     Rewrite {
         path: PathBuf,
         before: Vec<u8>,
         after: Vec<u8>,
+        /// `(mode kenari left, mode to give back)`: applied only while the file still has
+        /// the first.
+        restore_mode: Option<(u32, u32)>,
     },
     Undo {
         command: UndoRecord,
@@ -113,6 +123,8 @@ pub(super) struct Prep<'a> {
     /// A `remove` that stopped half way is being finished (R26): an undo that already
     /// happened is not drift.
     pub resuming: bool,
+    /// The keys held for restore (M4-13).
+    pub held: &'a Held,
 }
 
 impl Prep<'_> {
@@ -127,6 +139,31 @@ impl Prep<'_> {
             _ => false,
         })
     }
+}
+
+/// The directories this write may take away again on `remove`: the ones it creates, and the
+/// ones another setup of kenari's created above it, so whichever setup is removed last
+/// leaves nothing behind. Outermost first.
+fn dirs_to_claim(manifest: &Manifest, path: &Path) -> Vec<PathBuf> {
+    let mut dirs = store::missing_dirs(path);
+    let others: HashSet<&PathBuf> = manifest
+        .harnesses
+        .values()
+        .flat_map(|record| record.ops.iter())
+        .flat_map(|op| match op {
+            OpRecord::OwnedFile { dirs, .. } | OpRecord::Patch { dirs, .. } => dirs.iter(),
+            _ => [].iter(),
+        })
+        .collect();
+    let mut shared: Vec<PathBuf> = path
+        .ancestors()
+        .skip(1)
+        .filter(|a| others.contains(&a.to_path_buf()) && !dirs.contains(&a.to_path_buf()))
+        .map(Path::to_path_buf)
+        .collect();
+    shared.reverse();
+    shared.append(&mut dirs);
+    shared
 }
 
 /// The places the key goes: every declared copy of this plan and every file copy the
@@ -199,6 +236,11 @@ pub(super) fn validate_plan(
     key: &str,
     opts: &InstallOpts,
 ) -> Result<Vec<String>> {
+    if plan.delivery_is_ambiguous() {
+        return Err(Error::msg(
+            "the plan declares more than one way to hold the key (a plain-text copy, a paste step, a variable). A target holds the key one way. This is a bug in the harness module",
+        ));
+    }
     let mut seen = HashSet::new();
     let declared: HashSet<&Path> = plan
         .secret_copies
@@ -316,7 +358,8 @@ pub(super) fn prepare_step(prep: &Prep<'_>, op: &Op) -> Result<Step> {
             format,
             edits,
             create_if_missing,
-        } => prepare_patch(prep, path, *format, edits, *create_if_missing),
+            volatile,
+        } => prepare_patch(prep, path, *format, edits, volatile, *create_if_missing),
         Op::Run {
             program,
             args,
@@ -386,10 +429,16 @@ fn prepare_owned(prep: &Prep<'_>, path: &Path, contents: &str, mode: Option<u32>
             }
         }
     }
+    // Directories kenari made on an earlier install stay its to remove.
+    let dirs = match prep.previous_op_for(path, false) {
+        Some(OpRecord::OwnedFile { dirs, .. }) => dirs.clone(),
+        _ => dirs_to_claim(prep.manifest, path),
+    };
     let record = OpRecord::OwnedFile {
         path: path.to_path_buf(),
         sha256: store::hash_bytes(&after),
         mode,
+        dirs,
     };
     Ok(Step::File(FileStep {
         path: path.to_path_buf(),
@@ -399,6 +448,7 @@ fn prepare_owned(prep: &Prep<'_>, path: &Path, contents: &str, mode: Option<u32>
         mode: write_mode(prep, path, mode),
         secret: prep.secret_paths.contains(path),
         record,
+        held: Vec::new(),
     }))
 }
 
@@ -407,8 +457,10 @@ fn prepare_patch(
     path: &Path,
     format: Format,
     edits: &[Edit],
+    volatile: &[String],
     create_if_missing: bool,
 ) -> Result<Step> {
+    check_volatile(path, volatile)?;
     let current_bytes = store::read_optional(path)?;
     let current = store::read_optional_string(path)?;
     if prep.enforce_ownership {
@@ -421,6 +473,10 @@ fn prepare_patch(
     }
     // Where the edits start from: the user's original file, rebuilt from our old record
     // when this is a re-apply.
+    let (previous_mode, previous_dirs) = match prep.previous_op_for(path, true) {
+        Some(OpRecord::Patch { pre_mode, dirs, .. }) => (Some(*pre_mode), Some(dirs.clone())),
+        _ => (None, None),
+    };
     let (base, created, pre_sha256) = match (prep.previous_op_for(path, true), &current) {
         (
             Some(OpRecord::Patch {
@@ -428,11 +484,12 @@ fn prepare_patch(
                 created,
                 pre_sha256,
                 format: recorded,
+                volatile: recorded_volatile,
                 ..
             }),
             Some(text),
         ) => {
-            let scan = scan_drifts(prep, *recorded, text, applied, path)?;
+            let scan = scan_drifts(prep, *recorded, text, applied, recorded_volatile, path)?;
             if !scan.drifts.is_empty() && !prep.force {
                 return Err(drift_error(path, applied, &scan.drifts));
             }
@@ -465,27 +522,105 @@ fn prepare_patch(
         .editor
         .apply(format, &base, &edits)
         .map_err(|e| edit_err(path, e))?;
+    check_volatile_leaves(prep, path, format, &edits, &after, volatile)?;
     let post_sha256 = store::hash_bytes(after.as_bytes());
+    let before_mode = current_bytes
+        .as_ref()
+        .and_then(|_| store::existing_mode(path));
+    let mode = write_mode(prep, path, None);
+    let post_mode = match mode {
+        Mode::Exact(m) => Some(m),
+        Mode::Keep { new } => Some(before_mode.unwrap_or(new)),
+        Mode::Private => Some(PRIVATE_FILE_MODE),
+    };
+    // R2: what is recorded never holds the key. M4-13: nor one the person already had.
+    let (recorded, held) = held::hold(&placeholderize(&applied, prep.key));
     let record = OpRecord::Patch {
         path: path.to_path_buf(),
         format,
-        // R2: what is recorded never holds the key.
-        applied: placeholderize(&applied, prep.key),
+        applied: recorded,
+        volatile: volatile.to_vec(),
         pre_sha256,
         post_sha256,
         created,
+        // The first install's modes are the person's; a re-apply keeps them.
+        pre_mode: previous_mode.unwrap_or(before_mode),
+        post_mode,
+        dirs: previous_dirs.unwrap_or_else(|| dirs_to_claim(prep.manifest, path)),
     };
     Ok(Step::File(FileStep {
         path: path.to_path_buf(),
-        before_mode: current_bytes
-            .as_ref()
-            .and_then(|_| store::existing_mode(path)),
+        before_mode,
         before: current_bytes,
         after: after.into_bytes(),
-        mode: write_mode(prep, path, None),
+        mode,
         secret: prep.secret_paths.contains(path),
         record,
+        held,
     }))
+}
+
+/// A volatile pointer is a key inside the file: an empty one would name the whole document
+/// and hide every drift, and one that does not parse could never match anything.
+fn check_volatile(path: &Path, volatile: &[String]) -> Result<()> {
+    for pointer in volatile {
+        let valid = !pointer.is_empty() && kenari_edit::pointer::parse(pointer).is_ok();
+        if !valid {
+            return Err(file_err(
+                path,
+                format!("lists {pointer:?} as a key the app rewrites, which is not a key of the file. This is a bug in the harness module"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// M4-33, M4-42: a volatile pointer addresses a scalar in the value kenari writes. One that
+/// names an object or an array hides every edit inside it, so marking a whole entry "because
+/// the app rewrites it" would turn drift detection off for it. One that names nothing kenari
+/// writes (a typo, or a scalar the person had there) would hide a change that is theirs.
+/// "What kenari writes" is what the plan's own edits make of an empty file.
+fn check_volatile_leaves(
+    prep: &Prep<'_>,
+    path: &Path,
+    format: Format,
+    edits: &[Edit],
+    written: &str,
+    volatile: &[String],
+) -> Result<()> {
+    if volatile.is_empty() {
+        return Ok(());
+    }
+    let doc = prep
+        .editor
+        .parse(format, written)
+        .map_err(|e| edit_err(path, e))?;
+    // The edits alone, on nothing. If they cannot be made on an empty file the file itself
+    // is looked at, which still catches an object and a pointer that is not there.
+    let mine = prep
+        .editor
+        .apply(format, "", edits)
+        .ok()
+        .and_then(|(text, _)| prep.editor.parse(format, &text).ok());
+    let looked_at = mine.as_ref().unwrap_or(&doc);
+    for pointer in volatile {
+        match looked_at.pointer(pointer) {
+            Some(Value::Object(_) | Value::Array(_)) => {
+                return Err(file_err(
+                    path,
+                    format!("lists {pointer:?} as a key the app rewrites, but it is an object or a list, which would hide every change inside it from the drift check; a volatile pointer must address a scalar kenari writes. This is a bug in the harness module"),
+                ));
+            }
+            None => {
+                return Err(file_err(
+                    path,
+                    format!("lists {pointer:?} as a key the app rewrites, but kenari writes nothing there; a volatile pointer must address a scalar kenari writes. This is a bug in the harness module"),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// What looking at a patched file against its record found.
@@ -509,12 +644,23 @@ pub(super) fn scan_drifts(
     format: Format,
     text: &str,
     applied: &Applied,
+    volatile: &[String],
     path: &Path,
 ) -> Result<Scan> {
     let drifted = |applied: &Applied| {
         prep.editor
-            .drifted(format, text, applied)
+            .drifted(format, text, applied, volatile)
             .map_err(|e| edit_err(path, e))
+    };
+    // M4-14: a key in kenari's slot is a rotation only when it is the one kenari wrote
+    // before. Any other is the person's own, and a change to it is drift. A record without
+    // the fingerprint (an older one) takes any key for a rotation, as it always did.
+    let known = prep.previous().and_then(|p| p.key_fp.as_deref());
+    let ours = |key: &str| known.is_none_or(|fp| key_fingerprint(key) == fp);
+    let is_rotation = |d: &Drift| match rotation(d) {
+        None => false,
+        Some(None) => true,
+        Some(Some(key)) => ours(&key),
     };
     let mut found = drifted(applied)?;
     let from_file = found
@@ -523,18 +669,22 @@ pub(super) fn scan_drifts(
         .or_else(|| {
             let doc = prep.editor.parse(format, text).ok()?;
             key_from_identity(applied, &doc).or_else(|| key_from_pointers(applied, &doc))
-        });
+        })
+        .filter(|key| ours(key));
     // A sync under a new key must not put the new key into what the user had: their
     // value held the key that was current when kenari installed.
     let key = from_file
         .as_deref()
         .or(Some(prep.key).filter(|k| !k.is_empty()));
-    let restorable = restorable(applied, key);
+    // The user's own keys come back from the credential store; one that is not there stops a
+    // revert, because a placeholder must never be written into their file.
+    let restorable = restorable(applied, key)
+        .and_then(|usable| held::hydrate(&usable, &|id| prep.held.get(id)).ok());
     // An element's identity may itself be the key: look it up under the real one.
     if let Some(usable) = restorable.as_ref().filter(|u| *u != applied) {
         found = drifted(usable)?;
     }
-    found.retain(|d| rotation(d).is_none());
+    found.retain(|d| !is_rotation(d));
     // Drifts were found under the real key, and are named and matched against the record
     // under the placeholder (R48), so a key in a member name is never shown either.
     if let Some(key) = key.filter(|k| !k.is_empty()) {
@@ -643,7 +793,10 @@ fn change_name(change: &kenari_edit::Change) -> String {
 pub(super) fn drift_error(path: &Path, applied: &Applied, drifts: &[Drift]) -> Error {
     let show = |v: &Option<Value>| match v {
         // The record holds a placeholder where the key was: show it as the mask.
-        Some(v) => redact(&v.to_string().replace(KEY_PLACEHOLDER, KEY_MASK), ""),
+        Some(v) => redact(
+            &held::masked(&v.to_string().replace(KEY_PLACEHOLDER, KEY_MASK)),
+            "",
+        ),
         None => "(not set)".to_string(),
     };
     let mut text = format!(
@@ -663,6 +816,11 @@ pub(super) fn drift_error(path: &Path, applied: &Applied, drifts: &[Drift]) -> E
             show(&Some(drift.written.clone())),
             show(&drift.current),
         ));
+        if rotation(drift).flatten().is_some() {
+            text.push_str(
+                "    the key there is not the one kenari made for this setup, so it is yours: kenari does not replace or delete it\n",
+            );
+        }
     }
     text.push_str("Put your changes elsewhere, or run again with --force to overwrite them (a backup is kept).");
     Error::Message(text)
@@ -699,12 +857,12 @@ fn already_reverted(applied: &Applied, drifts: &[Drift]) -> bool {
 /// dropped by a new plan).
 pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> Result<Cleanup> {
     match record {
-        OpRecord::OwnedFile { path, sha256, .. } => {
+        OpRecord::OwnedFile { path, sha256, dirs, .. } => {
             let Some(current) = store::read_optional(path)? else {
                 return Ok(Cleanup::Forget { warning: Some(format!("{} was already gone", path.display())) });
             };
             if store::hash_bytes(&current) == *sha256 || prep.force {
-                return Ok(Cleanup::Delete { path: path.clone(), before: current });
+                return Ok(Cleanup::Delete { path: path.clone(), before: current, dirs: dirs.clone() });
             }
             let message = format!(
                 "{} was edited after kenari wrote it, so kenari will not delete it",
@@ -718,7 +876,7 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
                 Ok(Cleanup::Keep { record: record.clone(), warning: format!("{message}; it is yours now") })
             }
         }
-        OpRecord::Patch { path, format, applied, pre_sha256, post_sha256, created } => {
+        OpRecord::Patch { path, format, applied, volatile, pre_sha256, post_sha256, created, pre_mode, post_mode, dirs } => {
             let Some(current) = store::read_optional_string(path)? else {
                 return Ok(Cleanup::Forget { warning: Some(format!("{} was already gone", path.display())) });
             };
@@ -726,10 +884,11 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
             if prep.resuming && pre_sha256.as_deref() == Some(store::hash_bytes(current.as_bytes()).as_str()) {
                 return Ok(Cleanup::Forget { warning: None });
             }
-            let scan = scan_drifts(prep, *format, &current, applied, path)?;
+            let scan = scan_drifts(prep, *format, &current, applied, volatile, path)?;
             // The same, when the file was edited since (a key kenari does not own): what
             // is left of kenari's keys is the user's own values, or nothing.
-            if prep.resuming && already_reverted(applied, &scan.drifts) {
+            let hydrated = held::hydrate(applied, &|id| prep.held.get(id)).ok();
+            if prep.resuming && already_reverted(hydrated.as_ref().unwrap_or(applied), &scan.drifts) {
                 return Ok(Cleanup::Forget { warning: None });
             }
             if store::hash_bytes(current.as_bytes()) != *post_sha256 && !scan.drifts.is_empty() && !prep.force {
@@ -759,9 +918,13 @@ pub(super) fn prepare_undo(prep: &Prep<'_>, record: &OpRecord, strict: bool) -> 
                 _ => false,
             };
             if *created && nothing_left {
-                Ok(Cleanup::Delete { path: path.clone(), before: current.into_bytes() })
+                Ok(Cleanup::Delete { path: path.clone(), before: current.into_bytes(), dirs: dirs.clone() })
             } else {
-                Ok(Cleanup::Rewrite { path: path.clone(), before: current.into_bytes(), after: reverted.into_bytes() })
+                let restore_mode = match (pre_mode, post_mode) {
+                    (Some(pre), Some(post)) if pre != post => Some((*post, *pre)),
+                    _ => None,
+                };
+                Ok(Cleanup::Rewrite { path: path.clone(), before: current.into_bytes(), after: reverted.into_bytes(), restore_mode })
             }
         }
         OpRecord::Run { command, undo } => Ok(match undo {

@@ -30,7 +30,7 @@ pub enum Command {
     /// Log in with the browser, or with an API key from a prompt or stdin.
     Login(LoginArgs),
     /// Remove the stored key from the keychain and the credentials file.
-    Logout,
+    Logout(LogoutArgs),
     /// Show the account behind the key: plan, balance and quota.
     Whoami {
         /// Machine-readable output.
@@ -58,12 +58,28 @@ pub enum Command {
         #[arg(long)]
         refresh: bool,
     },
-    /// Print shell exports that are safe to eval (never the key).
+    /// Print shell exports. Without --harness: never a key. With one: the export of that
+    /// target's own key, for a target that reads it from a variable.
     Env {
         /// Output syntax (default: detected from your shell).
         #[arg(long, value_enum)]
         shell: Option<EnvShell>,
+        /// A persistent target that reads its key from a variable (see `kenari setup`).
+        #[arg(long)]
+        harness: Option<String>,
     },
+    /// Log in if needed, find what is installed, show what will change, then apply it.
+    Setup(SetupArgs),
+    /// Render the persistent setups again from the live catalog, and replace keys that were
+    /// revoked or belong to an earlier login.
+    Sync(SyncArgs),
+    /// Undo persistent setups and revoke their keys.
+    Remove(RemoveArgs),
+    /// Check the login, the gateway, the setups, the shims and this machine.
+    Doctor(DoctorArgs),
+    /// Make a plain `opencode` go through kenari.
+    #[command(subcommand)]
+    Shim(ShimCommand),
     /// List the supported harnesses and whether each is installed.
     Harnesses {
         /// Machine-readable output.
@@ -93,6 +109,101 @@ pub enum Command {
     /// `kenari <harness> [args...]`: launch a harness.
     #[command(external_subcommand)]
     External(Vec<String>),
+}
+
+#[derive(Debug, Args, Default)]
+pub struct SetupArgs {
+    /// The harnesses to set up (default: every one that is installed).
+    pub harnesses: Vec<String>,
+    /// Install the persistent setup where one exists, instead of running through kenari.
+    #[arg(long)]
+    pub persist: bool,
+    /// Never ask: agree to what the plan shows, plain-text key copies included.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Show the plan and stop. Nothing is changed, minted or asked.
+    #[arg(long = "plan")]
+    pub plan: bool,
+    /// Store your login key itself in the target instead of a per-tool key. Only for when
+    /// no per-tool key can be made (a dashboard key, no connection).
+    #[arg(long = "use-login-key")]
+    pub use_login_key: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct LogoutArgs {
+    /// Drop the login key at once, even when per-tool keys are still waiting to be revoked
+    /// with it. They are listed by label, to revoke from the dashboard (revoking the login
+    /// key there revokes them too).
+    #[arg(long = "forget-now")]
+    pub forget_now: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// The setups to sync (default: all of them).
+    pub harnesses: Vec<String>,
+    /// Every setup kenari recorded.
+    #[arg(long, conflicts_with = "harnesses")]
+    pub all: bool,
+    /// Show what would change and stop.
+    #[arg(long = "plan")]
+    pub plan: bool,
+    /// Overwrite values you changed inside kenari's keys (a backup is kept).
+    #[arg(long)]
+    pub force: bool,
+    /// Agree to a plain-text copy of the key for a setup that recorded no answer to that
+    /// question. Never needed for a setup that did.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct RemoveArgs {
+    /// The setups to undo.
+    #[arg(required_unless_present = "all")]
+    pub harnesses: Vec<String>,
+    /// Every setup kenari recorded, shims included.
+    #[arg(long, conflicts_with = "harnesses")]
+    pub all: bool,
+    /// Show what would change and stop.
+    #[arg(long = "plan")]
+    pub plan: bool,
+    /// Delete or overwrite things you changed after kenari wrote them (a backup is kept).
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Limit the per-harness checks to this one.
+    pub harness: Option<String>,
+    /// Machine-readable output.
+    #[arg(long)]
+    pub json: bool,
+    /// Also send one tiny request per protocol, to a free model.
+    #[arg(long)]
+    pub probe: bool,
+    /// Revoke the per-tool keys the server lists for this machine that kenari has no record
+    /// of, after a confirmation that lists their labels. Needs a terminal.
+    #[arg(long = "revoke-unrecorded", conflicts_with = "json")]
+    pub revoke_unrecorded: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ShimCommand {
+    /// Write `~/.kenari/bin/<program>` for each harness and show the line that puts it on PATH.
+    Install {
+        #[arg(required = true)]
+        harnesses: Vec<String>,
+    },
+    /// Delete the shims.
+    Remove {
+        #[arg(required_unless_present = "all")]
+        harnesses: Vec<String>,
+        #[arg(long, conflicts_with = "harnesses")]
+        all: bool,
+    },
 }
 
 #[derive(Debug, Args)]

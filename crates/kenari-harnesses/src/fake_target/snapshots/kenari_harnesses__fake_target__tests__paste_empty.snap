@@ -1,0 +1,52 @@
+---
+source: crates/kenari-harnesses/src/fake_target/tests.rs
+expression: shown(&paste)
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.config/fake-literal/settings.jsonc",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "merge",
+          "pointer": "/providers/kenari",
+          "value": {
+            "name": "Kenari",
+            "api_url": "https://kenari.id/v1",
+            "models": {}
+          }
+        },
+        {
+          "op": "set",
+          "pointer": "/default_provider",
+          "value": "kenari"
+        }
+      ],
+      "create_if_missing": true
+    },
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.config/fake-literal/kenari-models.json",
+      "contents": "{\n  \"models\": {}\n}\n",
+      "mode": null
+    },
+    {
+      "kind": "instruct",
+      "steps": [
+        "Paste the Kenari key into: Fake Literal > Settings > Providers > Kenari > API key"
+      ]
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "warning",
+      "text": "the Kenari catalog has no model this app can use, so its model list is empty"
+    }
+  ],
+  "paste": {
+    "into": "Fake Literal > Settings > Providers > Kenari > API key"
+  }
+}

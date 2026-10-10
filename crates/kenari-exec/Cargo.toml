@@ -21,6 +21,12 @@ getrandom.workspace = true
 similar.workspace = true
 sha2.workspace = true
 time.workspace = true
+tempfile = { workspace = true, optional = true }
+
+[features]
+# `kenari_exec::targetkit`: the helpers a persistent target's tests use (docs/m4-platform.md).
+# Off in every build that ships.
+targetkit = ["dep:tempfile"]
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

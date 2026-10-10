@@ -1,0 +1,26 @@
+---
+source: crates/kenari-harnesses/src/junie/tests.rs
+expression: "shown(&plan, &c.home)"
+---
+{
+  "ops": [
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.junie/models/kenari-glm-5-2.json",
+      "contents": "{\n  \"id\": \"glm-5-2\",\n  \"displayName\": \"Kenari glm-5-2\",\n  \"providerName\": \"Kenari\",\n  \"baseUrl\": \"https://kenari.id/v1/chat/completions\",\n  \"apiType\": \"OpenAICompletion\",\n  \"apiKey\": \"{{kenari:api-key}}\"\n}\n",
+      "mode": null
+    }
+  ],
+  "secret_copies": [
+    {
+      "path": "<home>/.junie/models/kenari-glm-5-2.json",
+      "description": "the Kenari key for Junie, in its profile for glm-5-2"
+    }
+  ],
+  "notices": [
+    {
+      "level": "info",
+      "text": "choose a Kenari model in Junie with: junie --model custom:kenari-glm-5-2 (or /model, Custom tab)"
+    }
+  ]
+}

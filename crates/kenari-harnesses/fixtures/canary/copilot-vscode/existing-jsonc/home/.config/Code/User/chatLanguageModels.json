@@ -1,0 +1,11 @@
+// My language models. The key of the first one is in the keychain.
+[
+	{
+		"name": "Local Ollama", // for the laptop
+		"vendor": "customendpoint",
+		"apiKey": "${input:chat.lm.secret.77be0d41}",
+		"models": [
+			{ "id": "qwen3-coder", "name": "Qwen3 Coder", "url": "http://localhost:11434/v1", "toolCalling": true, "vision": false, "maxInputTokens": 32768, "maxOutputTokens": 8192, },
+		],
+	},
+]

@@ -1,0 +1,73 @@
+---
+source: crates/kenari-harnesses/src/kilo/persist_tests.rs
+expression: "shown(&install_plan(&w, KeyPlacement::Paste))"
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.config/kilo/kilo.jsonc",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "merge",
+          "pointer": "/provider/kenari",
+          "value": {
+            "name": "Kenari",
+            "npm": "@ai-sdk/openai-compatible",
+            "api": "https://kenari.id/v1",
+            "env": []
+          }
+        },
+        {
+          "op": "merge",
+          "pointer": "/provider/kenari/options",
+          "value": {
+            "baseURL": "https://kenari.id/v1"
+          }
+        },
+        {
+          "op": "set",
+          "pointer": "/provider/kenari/whitelist",
+          "value": [
+            "glm-5-2"
+          ]
+        },
+        {
+          "op": "set",
+          "pointer": "/provider/kenari/models",
+          "value": {
+            "glm-5-2": {
+              "id": "glm-5-2",
+              "provider": {
+                "npm": "@ai-sdk/openai-compatible",
+                "api": "https://kenari.id/v1"
+              }
+            }
+          }
+        }
+      ],
+      "create_if_missing": true
+    },
+    {
+      "kind": "instruct",
+      "steps": [
+        "Paste the Kenari key into: Kilo > Settings > Providers > Kenari (or run: kilo providers login -p kenari)"
+      ]
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "info",
+      "text": "Kilo keeps the key you paste in its own auth.json, which kenari did not write and cannot take back: `kenari remove kilo` revokes the key, and `kilo providers logout -p kenari` deletes Kilo's entry"
+    },
+    {
+      "level": "info",
+      "text": "Kilo keeps its own default model; choose a Kenari one in Kilo with /models, or run: kenari configure kilo"
+    }
+  ],
+  "paste": {
+    "into": "Kilo > Settings > Providers > Kenari (or run: kilo providers login -p kenari)"
+  }
+}

@@ -1,0 +1,66 @@
+---
+source: crates/kenari-harnesses/src/cline_vscode/tests.rs
+expression: shown
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.cline/data/settings/providers.json",
+      "format": "json",
+      "edits": [
+        {
+          "op": "set",
+          "pointer": "/version",
+          "value": 1
+        },
+        {
+          "op": "set",
+          "pointer": "/lastUsedProvider",
+          "value": "kenari"
+        },
+        {
+          "op": "merge",
+          "pointer": "/providers/kenari",
+          "value": {
+            "updatedAt": "1970-01-01T00:00:00.000Z",
+            "tokenSource": "manual"
+          }
+        },
+        {
+          "op": "set",
+          "pointer": "/providers/kenari/settings",
+          "value": {
+            "provider": "kenari",
+            "apiKey": "{{kenari:api-key}}",
+            "baseUrl": "https://kenari.id/v1",
+            "model": "claude-fable-5",
+            "maxTokens": 128000,
+            "contextWindow": 1000000,
+            "capabilities": [
+              "tools",
+              "reasoning",
+              "vision"
+            ]
+          }
+        }
+      ],
+      "create_if_missing": true,
+      "volatile": [
+        "/providers/kenari/updatedAt"
+      ]
+    }
+  ],
+  "secret_copies": [
+    {
+      "path": "<home>/.cline/data/settings/providers.json",
+      "description": "the Kenari key for Cline, in providers.json (shared with the Cline CLI)"
+    }
+  ],
+  "notices": [
+    {
+      "level": "info",
+      "text": "Cline's active provider becomes Kenari; `kenari remove cline-vscode` puts back the one it had"
+    }
+  ]
+}

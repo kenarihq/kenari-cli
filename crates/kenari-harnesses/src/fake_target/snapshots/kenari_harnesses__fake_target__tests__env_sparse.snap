@@ -1,0 +1,25 @@
+---
+source: crates/kenari-harnesses/src/fake_target/tests.rs
+expression: shown(&env)
+---
+{
+  "ops": [
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.config/fake-env/kenari.toml",
+      "contents": "[provider.kenari]\napi_url = \"https://kenari.id/v1\"\napi_key_env = \"FAKE_ENV_KENARI_KEY\"\n",
+      "mode": null
+    },
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.config/fake-env/kenari-models.json",
+      "contents": "{\n  \"models\": {\n    \"glm-5-2\": {\n      \"name\": \"glm-5-2\",\n      \"image\": false\n    }\n  }\n}\n",
+      "mode": null
+    }
+  ],
+  "secret_copies": [],
+  "notices": [],
+  "env_key": {
+    "variable": "FAKE_ENV_KENARI_KEY"
+  }
+}

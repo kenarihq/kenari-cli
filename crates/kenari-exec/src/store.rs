@@ -189,6 +189,33 @@ pub fn lock_in(state: &Path, target: &Path, timeout: Duration) -> Result<FileLoc
     }
 }
 
+/// The directories above `path` that do not exist yet, outermost first: what a write of
+/// `path` would create. Recorded with the file, so `remove` can take them away again.
+pub fn missing_dirs(path: &Path) -> Vec<PathBuf> {
+    let mut missing = Vec::new();
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if d.as_os_str().is_empty() || std::fs::symlink_metadata(d).is_ok() {
+            break;
+        }
+        missing.push(d.to_path_buf());
+        dir = d.parent();
+    }
+    missing.reverse();
+    missing
+}
+
+/// Remove `dirs` (outermost first, as [`missing_dirs`] lists them), innermost first, each
+/// only while it is empty. One that holds anything stays, and so do its parents: it is
+/// somebody's now.
+pub fn remove_empty_dirs(dirs: &[PathBuf]) {
+    for dir in dirs.iter().rev() {
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+    }
+}
+
 fn now_millis() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

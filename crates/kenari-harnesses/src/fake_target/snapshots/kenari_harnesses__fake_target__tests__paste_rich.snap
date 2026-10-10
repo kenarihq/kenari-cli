@@ -1,0 +1,60 @@
+---
+source: crates/kenari-harnesses/src/fake_target/tests.rs
+expression: shown(&paste)
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.config/fake-literal/settings.jsonc",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "merge",
+          "pointer": "/providers/kenari",
+          "value": {
+            "name": "Kenari",
+            "api_url": "https://kenari.id/v1",
+            "models": {
+              "claude-fable-5": {
+                "name": "Claude Fable 5",
+                "context": 1000000,
+                "max_output": 128000,
+                "image": true
+              },
+              "agnes-2-0-flash:free": {
+                "name": "Agnes 2.0 Flash (free)",
+                "context": 256000,
+                "max_output": 16384,
+                "image": true
+              }
+            }
+          }
+        },
+        {
+          "op": "set",
+          "pointer": "/default_provider",
+          "value": "kenari"
+        }
+      ],
+      "create_if_missing": true
+    },
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.config/fake-literal/kenari-models.json",
+      "contents": "{\n  \"models\": {\n    \"claude-fable-5\": {\n      \"name\": \"Claude Fable 5\",\n      \"context\": 1000000,\n      \"max_output\": 128000,\n      \"image\": true\n    },\n    \"agnes-2-0-flash:free\": {\n      \"name\": \"Agnes 2.0 Flash (free)\",\n      \"context\": 256000,\n      \"max_output\": 16384,\n      \"image\": true\n    }\n  }\n}\n",
+      "mode": null
+    },
+    {
+      "kind": "instruct",
+      "steps": [
+        "Paste the Kenari key into: Fake Literal > Settings > Providers > Kenari > API key"
+      ]
+    }
+  ],
+  "secret_copies": [],
+  "notices": [],
+  "paste": {
+    "into": "Fake Literal > Settings > Providers > Kenari > API key"
+  }
+}

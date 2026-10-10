@@ -70,8 +70,12 @@ pub(crate) fn revert(text: &str, applied: &Applied) -> Result<String, EditError>
     Ok(restore(text, &norm, ed.doc.to_string()))
 }
 
-pub(crate) fn drifted(text: &str, applied: &Applied) -> Result<Vec<Drift>, EditError> {
-    engine::drifted(&parse(text)?, applied)
+pub(crate) fn drifted(
+    text: &str,
+    applied: &Applied,
+    volatile: &[String],
+) -> Result<Vec<Drift>, EditError> {
+    engine::drifted(&parse(text)?, applied, volatile)
 }
 
 // ---- line endings ---------------------------------------------------------------------

@@ -308,7 +308,9 @@ fn reject_model_flags(id: &str, opts: &Options) -> Result<()> {
 }
 
 /// The variables that are valid Unicode, as the harness modules see the environment.
-fn text_env(vars: impl Iterator<Item = (OsString, OsString)>) -> BTreeMap<String, String> {
+pub(crate) fn text_env(
+    vars: impl Iterator<Item = (OsString, OsString)>,
+) -> BTreeMap<String, String> {
     vars.filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect()
 }
@@ -336,6 +338,24 @@ fn reject_undeclared_flags(harness: &dyn Harness, opts: &Options) -> Result<()> 
             format!("takes only {}", takes.join(", "))
         }
     )))
+}
+
+/// The choices a persistent install renders with: what `kenari configure` saved, and no
+/// flags.
+pub fn saved_choices(config: &Config, harness: &dyn Harness) -> Result<Choices> {
+    resolve_choices(
+        config,
+        harness,
+        &Options {
+            harness: harness.meta().id.to_string(),
+            model: None,
+            small_model: None,
+            effort: None,
+            trace: false,
+            dry_run: false,
+            args: Vec::new(),
+        },
+    )
 }
 
 /// Flags win over `[harness.<id>]`, which wins over `[defaults]`. Only what the harness

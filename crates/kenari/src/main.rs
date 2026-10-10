@@ -46,11 +46,25 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
 
     let ctx = Ctx::load(out)?;
     migrate::run(&ctx);
+    // What an earlier command could not finish (a revoke it could not make, a key it could
+    // not delete) is tried again by the commands that may use the network, and by no launch
+    // and no shim: those must not wait on a connection (M4-30). `login` and `logout` do it
+    // themselves, at the point where the right key is in hand.
+    if matches!(
+        cli.command,
+        None | Some(Command::Setup(_))
+            | Some(Command::Sync(_))
+            | Some(Command::Remove(_))
+            | Some(Command::Doctor(_))
+            | Some(Command::Status { .. })
+    ) {
+        cmd::persist::retry_pending_revokes(&ctx);
+    }
 
     match cli.command {
         None => cmd::status::bare(&ctx),
         Some(Command::Login(args)) => cmd::account::login(&ctx, &args),
-        Some(Command::Logout) => cmd::account::logout(&ctx),
+        Some(Command::Logout(args)) => cmd::account::logout(&ctx, &args),
         Some(Command::Whoami { json }) => cmd::account::whoami(&ctx, json),
         Some(Command::Status { check, json }) => cmd::status::status(&ctx, check, json),
         Some(Command::Models {
@@ -58,7 +72,12 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
             preset,
             refresh,
         }) => cmd::models::models(&ctx, json, preset, refresh),
-        Some(Command::Env { shell }) => cmd::env::env(&ctx, shell),
+        Some(Command::Env { shell, harness }) => cmd::env::env(&ctx, shell, harness.as_deref()),
+        Some(Command::Setup(args)) => cmd::setup::setup(&ctx, &args),
+        Some(Command::Sync(args)) => cmd::sync::sync(&ctx, &args),
+        Some(Command::Remove(args)) => cmd::remove::remove(&ctx, &args),
+        Some(Command::Doctor(args)) => cmd::doctor::doctor(&ctx, &args),
+        Some(Command::Shim(command)) => cmd::shim::shim(&ctx, &command),
         Some(Command::Harnesses { json }) => cmd::harnesses::harnesses(&ctx, json),
         Some(Command::Run(args)) => cmd::run::run(&ctx, &args),
         Some(Command::Configure(args)) => cmd::configure::configure(&ctx, &args),

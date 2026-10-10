@@ -3,10 +3,16 @@
 
 pub mod account;
 pub mod configure;
+pub mod doctor;
 pub mod env;
 pub mod harnesses;
 pub mod models;
+pub mod persist;
+pub mod remove;
 pub mod routing;
 pub mod run;
+pub mod setup;
+pub mod shim;
 pub mod status;
+pub mod sync;
 pub mod update;

@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "lastUsedProvider": "anthropic",
+  "modes": {
+    "voiceInput": {
+      "providerId": "openai-native",
+      "modelId": "gpt-5-4-mini"
+    }
+  },
+  "providers": {
+    "anthropic": {
+      "settings": {
+        "provider": "anthropic",
+        "apiKey": "sk-ant-not-a-kenari-key",
+        "model": "claude-sonnet-5"
+      },
+      "updatedAt": "2026-10-01T09:30:00.000Z",
+      "tokenSource": "manual"
+    },
+    "kenari": {
+      "settings": {
+        "provider": "kenari",
+        "apiKey": "kn-0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0wn0",
+        "model": "glm-5-2",
+        "baseUrl": "https://kenari.id/v1",
+        "maxTokens": 32000,
+        "contextWindow": 128000,
+        "capabilities": [
+          "tools",
+          "reasoning"
+        ],
+        "reasoning": {
+          "enabled": true,
+          "effort": "high"
+        },
+        "timeout": 60000
+      },
+      "updatedAt": "2026-10-02T11:00:00.000Z",
+      "tokenSource": "manual"
+    }
+  }
+}

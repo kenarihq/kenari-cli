@@ -5,31 +5,55 @@ use kenari_plan::Harness;
 
 pub mod aider;
 pub mod claude;
+pub mod claude_code_router;
 pub mod cline;
+pub mod cline_vscode;
 pub mod codex;
+pub mod continue_ide;
+pub mod copilot;
 pub mod crush;
 pub mod droid;
 pub mod goose;
 pub mod grok;
 pub mod hermes;
+pub mod junie;
 pub mod kilo;
 pub mod kimi;
+pub mod openclaw;
 pub mod opencode;
 pub mod pi;
 pub mod qwen;
 pub mod vibe;
+pub mod zed;
+pub mod zoo_code;
 
 mod common;
+#[cfg(feature = "fake-target")]
+pub mod fake_target;
 mod gwmodel;
 mod ocfamily;
+mod persist;
+#[cfg(test)]
+mod persist_testkit;
+#[cfg(test)]
+mod registry_persist_tests;
 #[cfg(test)]
 mod registry_tests;
 mod roles;
 #[cfg(test)]
 mod testkit;
+mod vscode;
 
 /// All harnesses, in the order `kenari harnesses` lists them.
 pub fn all() -> &'static [&'static dyn Harness] {
+    #[cfg(feature = "fake-target")]
+    if fake_target::enabled() {
+        return fake_target::registry();
+    }
+    builtin()
+}
+
+fn builtin() -> &'static [&'static dyn Harness] {
     &[
         &claude::Claude,
         &codex::Codex,
@@ -46,6 +70,14 @@ pub fn all() -> &'static [&'static dyn Harness] {
         &aider::Aider,
         &hermes::Hermes,
         &cline::Cline,
+        &cline_vscode::ClineVsCode,
+        &zoo_code::ZooCode,
+        &continue_ide::Continue,
+        &claude_code_router::ClaudeCodeRouter,
+        &junie::Junie,
+        &openclaw::OpenClaw,
+        &zed::Zed,
+        &copilot::Copilot,
     ]
 }
 

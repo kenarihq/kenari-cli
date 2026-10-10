@@ -1,0 +1,4318 @@
+{
+  "empty file": {
+    "text": "{\n  \"provider\": {\n    \"kenari\": {\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\"\n      },\n      \"whitelist\": [\"model-0\", \"model-1\", \"model-2\"],\n      \"models\": {\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200000,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-1\": {\n          \"id\": \"model-1\",\n          \"name\": \"Model 1\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-2\": {\n          \"id\": \"model-2\",\n          \"name\": \"Model 2\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200002,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        }\n      }\n    }\n  }\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1",
+            "model-2"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/id",
+          "written": "model-2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/name",
+          "written": "Model 2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/context",
+          "written": 200002
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "empty object": {
+    "text": "{\n  \"provider\": {\n    \"kenari\": {\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\"\n      },\n      \"whitelist\": [\"model-0\", \"model-1\", \"model-2\"],\n      \"models\": {\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200000,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-1\": {\n          \"id\": \"model-1\",\n          \"name\": \"Model 1\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-2\": {\n          \"id\": \"model-2\",\n          \"name\": \"Model 2\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200002,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        }\n      }\n    }\n  }\n}",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider",
+          "written": {},
+          "created_parent": true,
+          "parent_raw": "{}"
+        },
+        {
+          "pointer": "/provider/kenari",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1",
+            "model-2"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/id",
+          "written": "model-2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/name",
+          "written": "Model 2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/context",
+          "written": 200002
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "empty object over two lines": {
+    "text": "{\n  \"provider\": {\n    \"kenari\": {\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\"\n      },\n      \"whitelist\": [\"model-0\", \"model-1\"],\n      \"models\": {\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200000,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-1\": {\n          \"id\": \"model-1\",\n          \"name\": \"Model 1\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        }\n      }\n    }\n  }\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider",
+          "written": {},
+          "created_parent": true,
+          "parent_raw": "{\n}"
+        },
+        {
+          "pointer": "/provider/kenari",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "two space indent": {
+    "text": "{\n  \"provider\": {\n    \"mine\": { \"name\": \"Mine\" },\n    \"kenari\": {\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\"\n      },\n      \"whitelist\": [\"model-0\", \"model-1\", \"model-2\"],\n      \"models\": {\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200000,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-1\": {\n          \"id\": \"model-1\",\n          \"name\": \"Model 1\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-2\": {\n          \"id\": \"model-2\",\n          \"name\": \"Model 2\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200002,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        }\n      }\n    }\n  },\n  \"theme\": \"dark\"\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1",
+            "model-2"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/id",
+          "written": "model-2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/name",
+          "written": "Model 2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/context",
+          "written": 200002
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "four space indent": {
+    "text": "{\n    \"provider\": {\n        \"mine\": { \"name\": \"Mine\" },\n        \"kenari\": {\n            \"name\": \"Kenari\",\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"options\": {\n                \"baseURL\": \"https://kenari.id/v1\"\n            },\n            \"whitelist\": [\"model-0\", \"model-1\", \"model-2\"],\n            \"models\": {\n                \"model-0\": {\n                    \"id\": \"model-0\",\n                    \"name\": \"Model 0\",\n                    \"provider\": {\n                        \"npm\": \"@ai-sdk/openai-compatible\",\n                        \"api\": \"https://kenari.id/v1\"\n                    },\n                    \"attachment\": true,\n                    \"modalities\": {\n                        \"input\": [\"text\", \"image\"],\n                        \"output\": [\"text\"]\n                    },\n                    \"reasoning\": true,\n                    \"tool_call\": true,\n                    \"limit\": {\n                        \"context\": 200000,\n                        \"output\": 16384\n                    },\n                    \"variants\": {\n                        \"low\": {\n                            \"reasoningEffort\": \"low\"\n                        },\n                        \"high\": {\n                            \"reasoningEffort\": \"high\"\n                        }\n                    }\n                },\n                \"model-1\": {\n                    \"id\": \"model-1\",\n                    \"name\": \"Model 1\",\n                    \"provider\": {\n                        \"npm\": \"@ai-sdk/openai-compatible\",\n                        \"api\": \"https://kenari.id/v1\"\n                    },\n                    \"attachment\": false,\n                    \"modalities\": {\n                        \"input\": [\"text\", \"image\"],\n                        \"output\": [\"text\"]\n                    },\n                    \"reasoning\": false,\n                    \"tool_call\": true,\n                    \"limit\": {\n                        \"context\": 200001,\n                        \"output\": 16384\n                    },\n                    \"variants\": {\n                        \"low\": {\n                            \"reasoningEffort\": \"low\"\n                        },\n                        \"high\": {\n                            \"reasoningEffort\": \"high\"\n                        }\n                    }\n                },\n                \"model-2\": {\n                    \"id\": \"model-2\",\n                    \"name\": \"Model 2\",\n                    \"provider\": {\n                        \"npm\": \"@ai-sdk/openai-compatible\",\n                        \"api\": \"https://kenari.id/v1\"\n                    },\n                    \"attachment\": true,\n                    \"modalities\": {\n                        \"input\": [\"text\", \"image\"],\n                        \"output\": [\"text\"]\n                    },\n                    \"reasoning\": false,\n                    \"tool_call\": true,\n                    \"limit\": {\n                        \"context\": 200002,\n                        \"output\": 16384\n                    },\n                    \"variants\": {\n                        \"low\": {\n                            \"reasoningEffort\": \"low\"\n                        },\n                        \"high\": {\n                            \"reasoningEffort\": \"high\"\n                        }\n                    }\n                }\n            }\n        }\n    },\n    \"theme\": \"dark\"\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1",
+            "model-2"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/id",
+          "written": "model-2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/name",
+          "written": "Model 2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/context",
+          "written": 200002
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "text": "{\n\t\"provider\": {\n\t\t\"mine\": { \"name\": \"Mine\" },\n\t\t\"kenari\": {\n\t\t\t\"name\": \"Kenari\",\n\t\t\t\"npm\": \"@ai-sdk/openai-compatible\",\n\t\t\t\"options\": {\n\t\t\t\t\"baseURL\": \"https://kenari.id/v1\"\n\t\t\t},\n\t\t\t\"whitelist\": [\"model-0\", \"model-1\", \"model-2\"],\n\t\t\t\"models\": {\n\t\t\t\t\"model-0\": {\n\t\t\t\t\t\"id\": \"model-0\",\n\t\t\t\t\t\"name\": \"Model 0\",\n\t\t\t\t\t\"provider\": {\n\t\t\t\t\t\t\"npm\": \"@ai-sdk/openai-compatible\",\n\t\t\t\t\t\t\"api\": \"https://kenari.id/v1\"\n\t\t\t\t\t},\n\t\t\t\t\t\"attachment\": true,\n\t\t\t\t\t\"modalities\": {\n\t\t\t\t\t\t\"input\": [\"text\", \"image\"],\n\t\t\t\t\t\t\"output\": [\"text\"]\n\t\t\t\t\t},\n\t\t\t\t\t\"reasoning\": true,\n\t\t\t\t\t\"tool_call\": true,\n\t\t\t\t\t\"limit\": {\n\t\t\t\t\t\t\"context\": 200000,\n\t\t\t\t\t\t\"output\": 16384\n\t\t\t\t\t},\n\t\t\t\t\t\"variants\": {\n\t\t\t\t\t\t\"low\": {\n\t\t\t\t\t\t\t\"reasoningEffort\": \"low\"\n\t\t\t\t\t\t},\n\t\t\t\t\t\t\"high\": {\n\t\t\t\t\t\t\t\"reasoningEffort\": \"high\"\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t},\n\t\t\t\t\"model-1\": {\n\t\t\t\t\t\"id\": \"model-1\",\n\t\t\t\t\t\"name\": \"Model 1\",\n\t\t\t\t\t\"provider\": {\n\t\t\t\t\t\t\"npm\": \"@ai-sdk/openai-compatible\",\n\t\t\t\t\t\t\"api\": \"https://kenari.id/v1\"\n\t\t\t\t\t},\n\t\t\t\t\t\"attachment\": false,\n\t\t\t\t\t\"modalities\": {\n\t\t\t\t\t\t\"input\": [\"text\", \"image\"],\n\t\t\t\t\t\t\"output\": [\"text\"]\n\t\t\t\t\t},\n\t\t\t\t\t\"reasoning\": false,\n\t\t\t\t\t\"tool_call\": true,\n\t\t\t\t\t\"limit\": {\n\t\t\t\t\t\t\"context\": 200001,\n\t\t\t\t\t\t\"output\": 16384\n\t\t\t\t\t},\n\t\t\t\t\t\"variants\": {\n\t\t\t\t\t\t\"low\": {\n\t\t\t\t\t\t\t\"reasoningEffort\": \"low\"\n\t\t\t\t\t\t},\n\t\t\t\t\t\t\"high\": {\n\t\t\t\t\t\t\t\"reasoningEffort\": \"high\"\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t},\n\t\t\t\t\"model-2\": {\n\t\t\t\t\t\"id\": \"model-2\",\n\t\t\t\t\t\"name\": \"Model 2\",\n\t\t\t\t\t\"provider\": {\n\t\t\t\t\t\t\"npm\": \"@ai-sdk/openai-compatible\",\n\t\t\t\t\t\t\"api\": \"https://kenari.id/v1\"\n\t\t\t\t\t},\n\t\t\t\t\t\"attachment\": true,\n\t\t\t\t\t\"modalities\": {\n\t\t\t\t\t\t\"input\": [\"text\", \"image\"],\n\t\t\t\t\t\t\"output\": [\"text\"]\n\t\t\t\t\t},\n\t\t\t\t\t\"reasoning\": false,\n\t\t\t\t\t\"tool_call\": true,\n\t\t\t\t\t\"limit\": {\n\t\t\t\t\t\t\"context\": 200002,\n\t\t\t\t\t\t\"output\": 16384\n\t\t\t\t\t},\n\t\t\t\t\t\"variants\": {\n\t\t\t\t\t\t\"low\": {\n\t\t\t\t\t\t\t\"reasoningEffort\": \"low\"\n\t\t\t\t\t\t},\n\t\t\t\t\t\t\"high\": {\n\t\t\t\t\t\t\t\"reasoningEffort\": \"high\"\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t},\n\t\"theme\": \"dark\"\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1",
+            "model-2"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/id",
+          "written": "model-2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/name",
+          "written": "Model 2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/context",
+          "written": 200002
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "crlf": {
+    "text": "{\r\n  \"provider\": {\r\n    \"mine\": { \"name\": \"Mine\" },\r\n    \"kenari\": {\r\n      \"name\": \"Kenari\",\r\n      \"npm\": \"@ai-sdk/openai-compatible\",\r\n      \"options\": {\r\n        \"baseURL\": \"https://kenari.id/v1\"\r\n      },\r\n      \"whitelist\": [\"model-0\", \"model-1\", \"model-2\"],\r\n      \"models\": {\r\n        \"model-0\": {\r\n          \"id\": \"model-0\",\r\n          \"name\": \"Model 0\",\r\n          \"provider\": {\r\n            \"npm\": \"@ai-sdk/openai-compatible\",\r\n            \"api\": \"https://kenari.id/v1\"\r\n          },\r\n          \"attachment\": true,\r\n          \"modalities\": {\r\n            \"input\": [\"text\", \"image\"],\r\n            \"output\": [\"text\"]\r\n          },\r\n          \"reasoning\": true,\r\n          \"tool_call\": true,\r\n          \"limit\": {\r\n            \"context\": 200000,\r\n            \"output\": 16384\r\n          },\r\n          \"variants\": {\r\n            \"low\": {\r\n              \"reasoningEffort\": \"low\"\r\n            },\r\n            \"high\": {\r\n              \"reasoningEffort\": \"high\"\r\n            }\r\n          }\r\n        },\r\n        \"model-1\": {\r\n          \"id\": \"model-1\",\r\n          \"name\": \"Model 1\",\r\n          \"provider\": {\r\n            \"npm\": \"@ai-sdk/openai-compatible\",\r\n            \"api\": \"https://kenari.id/v1\"\r\n          },\r\n          \"attachment\": false,\r\n          \"modalities\": {\r\n            \"input\": [\"text\", \"image\"],\r\n            \"output\": [\"text\"]\r\n          },\r\n          \"reasoning\": false,\r\n          \"tool_call\": true,\r\n          \"limit\": {\r\n            \"context\": 200001,\r\n            \"output\": 16384\r\n          },\r\n          \"variants\": {\r\n            \"low\": {\r\n              \"reasoningEffort\": \"low\"\r\n            },\r\n            \"high\": {\r\n              \"reasoningEffort\": \"high\"\r\n            }\r\n          }\r\n        },\r\n        \"model-2\": {\r\n          \"id\": \"model-2\",\r\n          \"name\": \"Model 2\",\r\n          \"provider\": {\r\n            \"npm\": \"@ai-sdk/openai-compatible\",\r\n            \"api\": \"https://kenari.id/v1\"\r\n          },\r\n          \"attachment\": true,\r\n          \"modalities\": {\r\n            \"input\": [\"text\", \"image\"],\r\n            \"output\": [\"text\"]\r\n          },\r\n          \"reasoning\": false,\r\n          \"tool_call\": true,\r\n          \"limit\": {\r\n            \"context\": 200002,\r\n            \"output\": 16384\r\n          },\r\n          \"variants\": {\r\n            \"low\": {\r\n              \"reasoningEffort\": \"low\"\r\n            },\r\n            \"high\": {\r\n              \"reasoningEffort\": \"high\"\r\n            }\r\n          }\r\n        }\r\n      }\r\n    }\r\n  },\r\n  \"theme\": \"dark\"\r\n}\r\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1",
+            "model-2"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/id",
+          "written": "model-2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/name",
+          "written": "Model 2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/context",
+          "written": 200002
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "trailing commas and comments": {
+    "text": "// my kilo config\n{\n  \"$schema\": \"https://app.kilo.ai/config.json\",\n  \"provider\": {\n    // my own\n    \"mine\": { \"name\": \"Mine\", \"models\": { \"m1\": { \"name\": \"M1\" } } },\n    \"kenari\": {\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\",\n      },\n      \"whitelist\": [\"model-0\", \"model-1\", \"model-2\"],\n      \"models\": {\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\",\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"],\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200000,\n            \"output\": 16384,\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\",\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\",\n            },\n          },\n        },\n        \"model-1\": {\n          \"id\": \"model-1\",\n          \"name\": \"Model 1\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\",\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"],\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384,\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\",\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\",\n            },\n          },\n        },\n        \"model-2\": {\n          \"id\": \"model-2\",\n          \"name\": \"Model 2\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\",\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"],\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200002,\n            \"output\": 16384,\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\",\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\",\n            },\n          },\n        },\n      },\n    },\n  },\n  \"theme\": \"dark\",\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1",
+            "model-2"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/id",
+          "written": "model-2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/name",
+          "written": "Model 2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/context",
+          "written": 200002
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "a document on one line": {
+    "text": "{\"provider\": {\"mine\": {\"name\": \"Mine\"}, \"kenari\": {\n  \"name\": \"Kenari\",\n  \"npm\": \"@ai-sdk/openai-compatible\",\n  \"options\": {\n    \"baseURL\": \"https://kenari.id/v1\"\n  },\n  \"whitelist\": [\"model-0\", \"model-1\"],\n  \"models\": {\n    \"model-0\": {\n      \"id\": \"model-0\",\n      \"name\": \"Model 0\",\n      \"provider\": {\n        \"npm\": \"@ai-sdk/openai-compatible\",\n        \"api\": \"https://kenari.id/v1\"\n      },\n      \"attachment\": true,\n      \"modalities\": {\n        \"input\": [\"text\", \"image\"],\n        \"output\": [\"text\"]\n      },\n      \"reasoning\": true,\n      \"tool_call\": true,\n      \"limit\": {\n        \"context\": 200000,\n        \"output\": 16384\n      },\n      \"variants\": {\n        \"low\": {\n          \"reasoningEffort\": \"low\"\n        },\n        \"high\": {\n          \"reasoningEffort\": \"high\"\n        }\n      }\n    },\n    \"model-1\": {\n      \"id\": \"model-1\",\n      \"name\": \"Model 1\",\n      \"provider\": {\n        \"npm\": \"@ai-sdk/openai-compatible\",\n        \"api\": \"https://kenari.id/v1\"\n      },\n      \"attachment\": false,\n      \"modalities\": {\n        \"input\": [\"text\", \"image\"],\n        \"output\": [\"text\"]\n      },\n      \"reasoning\": false,\n      \"tool_call\": true,\n      \"limit\": {\n        \"context\": 200001,\n        \"output\": 16384\n      },\n      \"variants\": {\n        \"low\": {\n          \"reasoningEffort\": \"low\"\n        },\n        \"high\": {\n          \"reasoningEffort\": \"high\"\n        }\n      }\n    }\n  }\n}}, \"theme\": \"dark\"}",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "the provider is there and empty": {
+    "text": "{\n  \"provider\": {\n    \"kenari\": {\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\"\n      },\n      \"whitelist\": [\"model-0\", \"model-1\"],\n      \"models\": {\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200000,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-1\": {\n          \"id\": \"model-1\",\n          \"name\": \"Model 1\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        }\n      }\n    }\n  }\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari",
+          "parent_raw": "{}"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "the provider is there and empty over two lines": {
+    "text": "{\n  \"provider\": {\n    \"kenari\": {\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\"\n      },\n      \"whitelist\": [\"model-0\", \"model-1\"],\n      \"models\": {\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200000,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-1\": {\n          \"id\": \"model-1\",\n          \"name\": \"Model 1\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        }\n      }\n    }\n  }\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari",
+          "parent_raw": "{\n    }"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "the provider is there with a comment only": {
+    "text": "{\n  \"provider\": {\n    \"kenari\": {\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\"\n      },\n      \"whitelist\": [\"model-0\", \"model-1\"],\n      \"models\": {\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200000,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-1\": {\n          \"id\": \"model-1\",\n          \"name\": \"Model 1\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        }\n      }\n      // mine\n    }\n  }\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "the provider has some models and the user's own keys": {
+    "text": "{\n  \"provider\": {\n    \"kenari\": {\n      \"timeout\": 60000,\n      \"models\": {\n        \"model-1\": { \"name\": \"Model 1\", \"extra\": true, \"id\": \"model-1\", \"provider\": {\n          \"npm\": \"@ai-sdk/openai-compatible\",\n          \"api\": \"https://kenari.id/v1\"\n        }, \"attachment\": false, \"modalities\": {\n          \"input\": [\"text\", \"image\"],\n          \"output\": [\"text\"]\n        }, \"reasoning\": false, \"tool_call\": true, \"limit\": {\n          \"context\": 200002,\n          \"output\": 16384\n        }, \"variants\": {\n          \"low\": {\n            \"reasoningEffort\": \"low\"\n          },\n          \"high\": {\n            \"reasoningEffort\": \"high\"\n          }\n        } },\n        \"theirs\": { \"id\": \"theirs\" },\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-2\": {\n          \"id\": \"model-2\",\n          \"name\": \"Model 2\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200003,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-3\": {\n          \"id\": \"model-3\",\n          \"name\": \"Model 3\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200004,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        }\n      },\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\"\n      },\n      \"whitelist\": [\"model-0\", \"model-1\", \"model-2\", \"model-3\"]\n    }\n  }\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1",
+            "model-2",
+            "model-3"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "previous": "Mine",
+          "previous_raw": "\"Mine\"",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200002
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/id",
+          "written": "model-2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/name",
+          "written": "Model 2"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/context",
+          "written": 200003
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-2/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/id",
+          "written": "model-3"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/name",
+          "written": "Model 3"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/limit/context",
+          "written": 200004
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-3/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "a scalar is in the way of an object, and an object of a scalar": {
+    "text": "{\n  \"provider\": {\n    \"kenari\": {\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\"\n      },\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"whitelist\": [\"model-0\", \"model-1\"],\n      \"models\": {\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200000,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-1\": {\n          \"id\": \"model-1\",\n          \"name\": \"Model 1\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        }\n      }\n    }\n  }\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari/name",
+          "previous": {
+            "x": 1
+          },
+          "previous_raw": "{ \"x\": 1 }",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "previous": 5,
+          "previous_raw": "5",
+          "written": {
+            "baseURL": "https://kenari.id/v1"
+          }
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        }
+      ]
+    }
+  },
+  "the target path is made, deeper than the file has": {
+    "text": "{\n  \"a\": 1,\n  \"x\": {\n    \"y\": {\n      \"z\": {\n        \"k\": {\n          \"deep\": {\n            \"er\": [1, 2]\n          }\n        },\n        \"s\": \"t\",\n        \"e\": {}\n      }\n    }\n  }\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/x",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/x/y",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/x/y/z",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/x/y/z/k",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/x/y/z/k/deep",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/x/y/z/k/deep/er",
+          "written": [
+            1,
+            2
+          ]
+        },
+        {
+          "pointer": "/x/y/z/s",
+          "written": "t"
+        },
+        {
+          "pointer": "/x/y/z/e",
+          "written": {},
+          "created_parent": true
+        }
+      ]
+    }
+  },
+  "several edits in a row": {
+    "text": "{\n  \"provider\": {\n    \"mine\": { \"name\": \"Mine\" },\n    \"kenari\": {\n      \"name\": \"Kenari\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://kenari.id/v1\",\n        \"timeout\": 5,\n        \"headers\": {\n          \"a\": \"b\"\n        }\n      },\n      \"whitelist\": [\"model-0\", \"model-1\"],\n      \"models\": {\n        \"model-0\": {\n          \"id\": \"model-0\",\n          \"name\": \"Model 0\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": true,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": true,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200000,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        },\n        \"model-1\": {\n          \"id\": \"model-1\",\n          \"name\": \"Model 1\",\n          \"provider\": {\n            \"npm\": \"@ai-sdk/openai-compatible\",\n            \"api\": \"https://kenari.id/v1\"\n          },\n          \"attachment\": false,\n          \"modalities\": {\n            \"input\": [\"text\", \"image\"],\n            \"output\": [\"text\"]\n          },\n          \"reasoning\": false,\n          \"tool_call\": true,\n          \"limit\": {\n            \"context\": 200001,\n            \"output\": 16384\n          },\n          \"variants\": {\n            \"low\": {\n              \"reasoningEffort\": \"low\"\n            },\n            \"high\": {\n              \"reasoningEffort\": \"high\"\n            }\n          }\n        }\n      }\n    }\n  },\n  \"theme\": \"dark\",\n  \"theme2\": {\n    \"light\": {\n      \"x\": 1\n    }\n  }\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/provider/kenari",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/name",
+          "written": "Kenari"
+        },
+        {
+          "pointer": "/provider/kenari/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/options",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/baseURL",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/whitelist",
+          "written": [
+            "model-0",
+            "model-1"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/id",
+          "written": "model-0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/name",
+          "written": "Model 0"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/attachment",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/reasoning",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/context",
+          "written": 200000
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-0/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/id",
+          "written": "model-1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/name",
+          "written": "Model 1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/npm",
+          "written": "@ai-sdk/openai-compatible"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/provider/api",
+          "written": "https://kenari.id/v1"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/attachment",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/input",
+          "written": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/modalities/output",
+          "written": [
+            "text"
+          ]
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/reasoning",
+          "written": false
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/tool_call",
+          "written": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/context",
+          "written": 200001
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/limit/output",
+          "written": 16384
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/low/reasoningEffort",
+          "written": "low"
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/models/model-1/variants/high/reasoningEffort",
+          "written": "high"
+        },
+        {
+          "pointer": "/provider/kenari/options/timeout",
+          "written": 5
+        },
+        {
+          "pointer": "/provider/kenari/options/headers",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/provider/kenari/options/headers/a",
+          "written": "b"
+        },
+        {
+          "pointer": "/theme2",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/theme2/light",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/theme2/light/x",
+          "written": 1
+        }
+      ]
+    }
+  },
+  "an empty object and an array value": {
+    "text": "{\n  \"p\": {\n    \"a\": 1,\n    \"empty\": {},\n    \"list\": [\n      {\n        \"a\": 1\n      },\n      2\n    ],\n    \"n\": null,\n    \"o\": {\n      \"p\": {}\n    }\n  }\n}\n",
+    "applied": {
+      "changes": [
+        {
+          "pointer": "/p/empty",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/p/list",
+          "written": [
+            {
+              "a": 1
+            },
+            2
+          ]
+        },
+        {
+          "pointer": "/p/n",
+          "written": null
+        },
+        {
+          "pointer": "/p/o",
+          "written": {},
+          "created_parent": true
+        },
+        {
+          "pointer": "/p/o/p",
+          "written": {},
+          "created_parent": true
+        }
+      ]
+    }
+  }
+}

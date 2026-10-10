@@ -1,0 +1,9 @@
+# goose config, edited by hand and by the app
+GOOSE_PROVIDER: anthropic   # my default
+GOOSE_MODEL: claude-sonnet-4-5
+GOOSE_MODE: smart_approve
+extensions:
+  developer:
+    enabled: true
+    type: builtin
+    name: developer

@@ -28,6 +28,14 @@ use crate::endpoint::Gateway;
 use crate::redact::redact_capped;
 use crate::{Error, Result};
 
+/// The verbs the account endpoints use.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Verb {
+    Get,
+    Post,
+    Delete,
+}
+
 /// Most characters of a gateway's own message that reach an error.
 const DETAIL_CAP: usize = 200;
 const LOGIN_AGAIN: &str = "Run: kenari login to start over";
@@ -85,6 +93,17 @@ impl Client {
                 total: TOTAL_TIMEOUT,
             },
         )
+    }
+
+    /// [`Client::new`] with the limits the caller chooses. For the quiet retries every
+    /// command makes (a pending revoke): they must not hold a command up for ten seconds.
+    pub fn with_timeouts(
+        gateway: Gateway,
+        key: Option<ApiKey>,
+        connect: Duration,
+        total: Duration,
+    ) -> Client {
+        Client::build(gateway, key, true, Timeouts { connect, total })
     }
 
     fn build(
@@ -145,6 +164,55 @@ impl Client {
         check(status, &body, what)?;
         serde_json::from_str(&body)
             .map_err(|_| Error::msg(format!("Kenari {what} response is not valid JSON")))
+    }
+
+    /// Whether this client sends a key.
+    pub(crate) fn has_key(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// One authenticated request to an account path, answered as `(status, body)` whatever
+    /// the status is. `Err` is the cause when the gateway could not be reached or the body
+    /// could not be read. A redirect is not followed (the key would go with it).
+    pub(crate) fn account_call(
+        &self,
+        verb: Verb,
+        path: &str,
+        body: Option<&Value>,
+    ) -> std::result::Result<(u16, String), String> {
+        let Some(key) = self.key.as_ref() else {
+            return Err("no login key".to_string());
+        };
+        let url = self.url(path);
+        let auth = format!("Bearer {}", key.expose());
+        let cause = |e: ureq::Error| match e {
+            ureq::Error::Timeout(_) => "timed out".to_string(),
+            other => other.to_string(),
+        };
+        let result = match verb {
+            Verb::Get => self
+                .agent
+                .get(&url)
+                .header("accept", "application/json")
+                .header("authorization", &auth)
+                .call(),
+            Verb::Delete => self
+                .agent
+                .delete(&url)
+                .header("accept", "application/json")
+                .header("authorization", &auth)
+                .call(),
+            Verb::Post => self
+                .agent
+                .post(&url)
+                .header("accept", "application/json")
+                .header("authorization", &auth)
+                .send_json(body.unwrap_or(&Value::Null)),
+        };
+        let mut response = result.map_err(cause)?;
+        let status = response.status().as_u16();
+        let text = response.body_mut().read_to_string().map_err(cause)?;
+        Ok((status, text))
     }
 
     /// The raw `GET /v1/models` body. Public: the key is sent when we have one so the

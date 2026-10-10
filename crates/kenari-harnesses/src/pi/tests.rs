@@ -116,7 +116,7 @@ fn pi_is_a_launch_only_harness() {
         .install(&kenari_plan::InstallCx {
             shared: world("rich").shared(),
             detection: &Detection::default(),
-            allow_literal_key: false,
+            placement: kenari_plan::KeyPlacement::Paste,
         })
         .is_err());
 }

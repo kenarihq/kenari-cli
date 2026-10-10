@@ -1032,8 +1032,15 @@ fn quick_detection_reads_no_config_and_the_plan_keeps_the_fixed_list() {
         let probe = lived_in_probe(id, "quiet");
         let found = harness.detect(&probe, Depth::Quick);
         assert!(found.extra.is_null());
+        // Kilo's persistent setup (M4-15) reads the one config file it would patch, at any depth,
+        // for an `options.apiKey` of the person's; a launch never uses what it finds.
+        let allowed = |q: &str| id == "kilo" && q.starts_with("read ") && q.contains("/kilo/");
         assert!(
-            probe.asked.borrow().iter().all(|q| !q.starts_with("read ")),
+            probe
+                .asked
+                .borrow()
+                .iter()
+                .all(|q| !q.starts_with("read ") || allowed(q)),
             "{:?}",
             probe.asked.borrow()
         );

@@ -1,0 +1,12 @@
+// Fake Literal settings. My own providers, and my own comments.
+{
+  "theme": "solarized", // do not touch
+  "providers": {
+    "mine": {
+      "name": "My local model",
+      "api_url": "http://localhost:11434/v1",
+      "api_key": "sk-not-a-kenari-key" // for the local proxy
+    }
+  },
+  "default_provider": "mine",
+}

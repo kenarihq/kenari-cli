@@ -1,0 +1,184 @@
+---
+source: crates/kenari-harnesses/src/kilo/persist_tests.rs
+expression: "shown(&install_plan(&w, KeyPlacement::Paste))"
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.config/kilo/kilo.jsonc",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "merge",
+          "pointer": "/provider/kenari",
+          "value": {
+            "name": "Kenari",
+            "npm": "@ai-sdk/openai-compatible",
+            "api": "https://kenari.id/v1",
+            "env": []
+          }
+        },
+        {
+          "op": "merge",
+          "pointer": "/provider/kenari/options",
+          "value": {
+            "baseURL": "https://kenari.id/v1"
+          }
+        },
+        {
+          "op": "set",
+          "pointer": "/provider/kenari/whitelist",
+          "value": [
+            "claude-fable-5",
+            "agnes-2-0-flash:free"
+          ]
+        },
+        {
+          "op": "set",
+          "pointer": "/provider/kenari/models",
+          "value": {
+            "claude-fable-5": {
+              "id": "claude-fable-5",
+              "provider": {
+                "npm": "@ai-sdk/anthropic",
+                "api": "https://kenari.id/v1"
+              },
+              "name": "Claude Fable 5",
+              "attachment": true,
+              "modalities": {
+                "input": [
+                  "text",
+                  "image",
+                  "pdf"
+                ],
+                "output": [
+                  "text"
+                ]
+              },
+              "reasoning": true,
+              "tool_call": true,
+              "limit": {
+                "context": 1000000,
+                "output": 128000
+              },
+              "variants": {
+                "low": {
+                  "thinking": {
+                    "type": "adaptive"
+                  },
+                  "effort": "low"
+                },
+                "medium": {
+                  "thinking": {
+                    "type": "adaptive"
+                  },
+                  "effort": "medium"
+                },
+                "high": {
+                  "thinking": {
+                    "type": "adaptive"
+                  },
+                  "effort": "high"
+                },
+                "xhigh": {
+                  "thinking": {
+                    "type": "adaptive"
+                  },
+                  "effort": "xhigh"
+                },
+                "max": {
+                  "thinking": {
+                    "type": "adaptive"
+                  },
+                  "effort": "max"
+                },
+                "none": {
+                  "disabled": true
+                },
+                "minimal": {
+                  "disabled": true
+                },
+                "thinking": {
+                  "disabled": true
+                }
+              }
+            },
+            "agnes-2-0-flash:free": {
+              "id": "agnes-2-0-flash:free",
+              "provider": {
+                "npm": "@ai-sdk/openai-compatible",
+                "api": "https://kenari.id/v1"
+              },
+              "name": "Agnes 2.0 Flash (free)",
+              "attachment": true,
+              "modalities": {
+                "input": [
+                  "text",
+                  "image",
+                  "pdf"
+                ],
+                "output": [
+                  "text"
+                ]
+              },
+              "reasoning": false,
+              "tool_call": true,
+              "limit": {
+                "context": 256000,
+                "output": 16384
+              },
+              "variants": {
+                "none": {
+                  "disabled": true
+                },
+                "minimal": {
+                  "disabled": true
+                },
+                "low": {
+                  "disabled": true
+                },
+                "medium": {
+                  "disabled": true
+                },
+                "high": {
+                  "disabled": true
+                },
+                "xhigh": {
+                  "disabled": true
+                },
+                "max": {
+                  "disabled": true
+                },
+                "thinking": {
+                  "disabled": true
+                }
+              }
+            }
+          }
+        }
+      ],
+      "create_if_missing": true
+    },
+    {
+      "kind": "instruct",
+      "steps": [
+        "Paste the Kenari key into: Kilo > Settings > Providers > Kenari (or run: kilo providers login -p kenari)"
+      ]
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "info",
+      "text": "Kilo keeps the key you paste in its own auth.json, which kenari did not write and cannot take back: `kenari remove kilo` revokes the key, and `kilo providers logout -p kenari` deletes Kilo's entry"
+    },
+    {
+      "level": "info",
+      "text": "Kilo keeps its own default model; choose a Kenari one in Kilo with /models, or run: kenari configure kilo"
+    }
+  ],
+  "paste": {
+    "into": "Kilo > Settings > Providers > Kenari (or run: kilo providers login -p kenari)"
+  }
+}

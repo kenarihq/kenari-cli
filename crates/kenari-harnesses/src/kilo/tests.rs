@@ -29,11 +29,16 @@ fn launch(w: &World, args: &[&str]) -> LaunchPlan {
 #[test]
 fn the_module_identifies_itself() {
     let meta = Kilo.meta();
-    assert_eq!((meta.id, meta.name), ("kilo", "Kilo CLI"));
+    assert_eq!((meta.id, meta.name), ("kilo", "Kilo"));
     assert_eq!(meta.aliases, ["kilocode"]);
     assert_eq!(
         Kilo.strategies(None),
-        &[Strategy::Env, Strategy::Overlay, Strategy::Router]
+        &[
+            Strategy::Env,
+            Strategy::Overlay,
+            Strategy::Router,
+            Strategy::PatchedFile
+        ]
     );
 }
 

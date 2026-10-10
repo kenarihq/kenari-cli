@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,6 +16,7 @@ use axum::Router;
 use futures_util::stream;
 use serde_json::{json, Value};
 
+use crate::accounts::{self, Accounts, Caller, LoginKind, MintError};
 use crate::inspect::{inspect, Seen};
 use crate::record::{redact_header, redact_json, redact_path, Recorded, Sink};
 use crate::wire::{self, Ctx, Rendered, Reply, Usage, Wire};
@@ -25,15 +26,24 @@ use crate::{Options, Script};
 const MAX_BODY: usize = 32 * 1024 * 1024;
 
 pub struct Shared {
+    accounts: Mutex<Accounts>,
     options: Options,
     model_ids: HashSet<String>,
     counter: AtomicU64,
     log: Mutex<Vec<Recorded>>,
     sink: Mutex<Option<Sink>>,
+    /// Test levers for the account endpoints: a status every `DELETE /v1/account/keys/:id`
+    /// answers with instead of revoking (0: none), and a pause before a mint is handled.
+    revoke_failure: AtomicU16,
+    mint_delay_ms: AtomicU64,
 }
 
 impl Shared {
-    pub fn new(options: Options, record_to: Option<PathBuf>) -> io::Result<Self> {
+    pub fn new(
+        options: Options,
+        record_to: Option<PathBuf>,
+        accounts: crate::accounts::Config,
+    ) -> io::Result<Self> {
         let model_ids = options
             .models_fixture
             .get("data")
@@ -47,16 +57,40 @@ impl Shared {
             .unwrap_or_default();
         let sink = record_to.as_deref().map(Sink::create).transpose()?;
         Ok(Self {
+            accounts: Mutex::new(Accounts::new(accounts)),
             options,
             model_ids,
             counter: AtomicU64::new(1),
             log: Mutex::new(Vec::new()),
             sink: Mutex::new(sink),
+            revoke_failure: AtomicU16::new(0),
+            mint_delay_ms: AtomicU64::new(0),
         })
+    }
+
+    pub fn fail_revokes_with(&self, status: Option<u16>) {
+        self.revoke_failure
+            .store(status.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    pub fn delay_mints(&self, millis: u64) {
+        self.mint_delay_ms.store(millis, Ordering::Relaxed);
     }
 
     pub fn requests(&self) -> Vec<Recorded> {
         lock(&self.log).clone()
+    }
+
+    pub fn children(&self) -> Vec<crate::ChildKey> {
+        lock(&self.accounts).all()
+    }
+
+    pub fn revoke_login_key(&self, key: &str) {
+        lock(&self.accounts).revoke_login(key);
+    }
+
+    pub fn revoke_child(&self, id: &str) -> bool {
+        lock(&self.accounts).revoke_child(id)
     }
 
     fn next_id(&self) -> String {
@@ -96,15 +130,21 @@ async fn handler(State(shared): State<Arc<Shared>>, req: Request) -> Response {
         })
         .collect();
 
+    let mut key_id = None;
     let (status, response, body_json) = match axum::body::to_bytes(body, MAX_BODY).await {
         Ok(bytes) => {
             let json = serde_json::from_slice::<Value>(&bytes).ok();
+            let pause = shared.mint_delay_ms.load(Ordering::Relaxed);
+            if pause > 0 && parts.method == Method::POST && parts.uri.path() == "/v1/account/keys" {
+                tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+            }
             let (status, response) = route(
                 &shared,
                 &parts.method,
                 parts.uri.path(),
                 &parts.headers,
                 json.as_ref(),
+                &mut key_id,
             );
             (status, response, json.unwrap_or(Value::Null))
         }
@@ -123,6 +163,7 @@ async fn handler(State(shared): State<Arc<Shared>>, req: Request) -> Response {
         headers,
         body_json: redact_json(&body_json),
         status: status.as_u16(),
+        key_id,
     });
     response
 }
@@ -133,7 +174,14 @@ fn route(
     path: &str,
     headers: &HeaderMap,
     body: Option<&Value>,
+    key_id: &mut Option<String>,
 ) -> (StatusCode, Response) {
+    if path == "/v1/account/keys" || path.starts_with("/v1/account/keys/") {
+        return account_keys(shared, method, path, headers, body);
+    }
+    if method == Method::GET && matches!(path, "/v1/account/balance" | "/v1/account/quota") {
+        return account_read(shared, path, headers, key_id);
+    }
     let wire = match (method, path) {
         // The catalog is public on the real gateway; clients fetch it before login.
         (&Method::GET, "/v1/models") => {
@@ -152,11 +200,30 @@ fn route(
         }
     };
 
-    if let Err(why) = check_auth(headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            plain(StatusCode::UNAUTHORIZED, why),
-        );
+    let key = match check_auth(headers) {
+        Ok(key) => key,
+        Err(why) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                plain(StatusCode::UNAUTHORIZED, why),
+            )
+        }
+    };
+    {
+        let mut accounts = lock(&shared.accounts);
+        match accounts.classify(&key) {
+            Caller::Revoked => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    plain(StatusCode::UNAUTHORIZED, "invalid key"),
+                )
+            }
+            Caller::Child { id } => {
+                *key_id = Some(id);
+                accounts.used(&key, unix_now());
+            }
+            Caller::Login(_) => {}
+        }
     }
     let Some(body) = body else {
         return error(
@@ -243,8 +310,195 @@ fn decide(script: &Script, seen: &Seen, model: &str) -> Reply {
     }
 }
 
-/// `Err` carries the plain-text body the real gateway sends with its 401.
-fn check_auth(headers: &HeaderMap) -> Result<(), &'static str> {
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+/// `GET /v1/account/balance` and `/v1/account/quota`: what `kenari whoami` and `kenari
+/// doctor` use to find out whether a key is still accepted. Any live key may read them.
+fn account_read(
+    shared: &Shared,
+    path: &str,
+    headers: &HeaderMap,
+    key_id: &mut Option<String>,
+) -> (StatusCode, Response) {
+    let key = match check_auth(headers) {
+        Ok(key) => key,
+        Err(why) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                plain(StatusCode::UNAUTHORIZED, why),
+            )
+        }
+    };
+    match lock(&shared.accounts).classify(&key) {
+        Caller::Revoked => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                plain(StatusCode::UNAUTHORIZED, "invalid key"),
+            )
+        }
+        Caller::Child { id } => *key_id = Some(id),
+        Caller::Login(_) => {}
+    }
+    if path.ends_with("/balance") {
+        ok_json(&json!({
+            "balance_micro_idr": 50_000_000_000_i64,
+            "reserved_micro_idr": 0,
+            "available_micro_idr": 50_000_000_000_i64,
+            "currency": "IDR",
+        }))
+    } else {
+        ok_json(&json!({"plan": null, "coupon": null}))
+    }
+}
+
+/// `/v1/account/keys` and `/v1/account/keys/:id`.
+fn account_keys(
+    shared: &Shared,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    body: Option<&Value>,
+) -> (StatusCode, Response) {
+    let id = path.strip_prefix("/v1/account/keys/");
+    let allowed = match (method, id) {
+        (&Method::POST | &Method::GET, None) => true,
+        (&Method::DELETE, Some(id)) => !id.is_empty() && !id.contains('/'),
+        _ => false,
+    };
+    if !allowed {
+        return error(
+            Wire::Chat,
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such route on the fake gateway",
+        );
+    }
+    let key = match check_auth(headers) {
+        Ok(key) => key,
+        Err(why) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                plain(StatusCode::UNAUTHORIZED, why),
+            )
+        }
+    };
+    let mut accounts = lock(&shared.accounts);
+    match accounts.classify(&key) {
+        Caller::Revoked => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                plain(StatusCode::UNAUTHORIZED, "invalid key"),
+            )
+        }
+        Caller::Child { .. } | Caller::Login(LoginKind::Dashboard) => {
+            return error(
+                Wire::Chat,
+                StatusCode::FORBIDDEN,
+                "cli_login_key_required",
+                "only the key from kenari login can manage per-tool keys",
+            )
+        }
+        Caller::Login(LoginKind::CliLogin) => {}
+    }
+    let now = unix_now();
+    match (method, id) {
+        (&Method::POST, None) => {
+            let tool = body.and_then(|b| b.get("tool")).and_then(Value::as_str);
+            let host = body.and_then(|b| b.get("host")).and_then(Value::as_str);
+            let (Some(tool), Some(host)) = (tool, host) else {
+                return error(
+                    Wire::Chat,
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "body must be JSON with string fields tool and host",
+                );
+            };
+            if !accounts::valid_tool(tool) {
+                return error(
+                    Wire::Chat,
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "tool must be 1 to 40 characters of a-z, 0-9, dot and dash",
+                );
+            }
+            if !accounts::valid_host(host) {
+                return error(
+                    Wire::Chat,
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "host must be 1 to 64 characters of A-Z, a-z, 0-9, dot, underscore and dash",
+                );
+            }
+            match accounts.mint(&key, tool, host, now) {
+                Ok(child) => {
+                    let (_, mut response) = ok_json(&json!({
+                        "id": child.id,
+                        "key": child.key,
+                        "prefix": child.prefix,
+                        "label": child.label,
+                        "created_at": child.created_at,
+                    }));
+                    *response.status_mut() = StatusCode::CREATED;
+                    (StatusCode::CREATED, response)
+                }
+                Err(MintError::Cap) => error(
+                    Wire::Chat,
+                    StatusCode::CONFLICT,
+                    "child_key_cap",
+                    "this login key already has the maximum number of per-tool keys, revoke one first",
+                ),
+                Err(MintError::RateLimited) => error(
+                    Wire::Chat,
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "rate_limited",
+                    "too many requests",
+                ),
+            }
+        }
+        (&Method::GET, None) => {
+            let data: Vec<Value> = accounts
+                .list(&key)
+                .into_iter()
+                .map(|c| {
+                    json!({
+                        "id": c.id, "prefix": c.prefix, "label": c.label,
+                        "created_at": c.created_at, "last_used_at": c.last_used_at,
+                    })
+                })
+                .collect();
+            ok_json(&json!({"object": "list", "data": data}))
+        }
+        (&Method::DELETE, Some(id)) => {
+            let injected = shared.revoke_failure.load(Ordering::Relaxed);
+            if injected != 0 {
+                return error(
+                    Wire::Chat,
+                    StatusCode::from_u16(injected).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    "server_error",
+                    "injected failure",
+                );
+            }
+            if accounts.revoke(&key, id) {
+                ok_json(&json!({"id": id, "revoked": true}))
+            } else {
+                error(
+                    Wire::Chat,
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "key not found",
+                )
+            }
+        }
+        _ => unreachable!("filtered above"),
+    }
+}
+
+/// `Err` carries the plain-text body the real gateway sends with its 401. `Ok` is the key.
+fn check_auth(headers: &HeaderMap) -> Result<String, &'static str> {
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -269,7 +523,7 @@ fn check_auth(headers: &HeaderMap) -> Result<(), &'static str> {
                 Err("missing authorization")
             }
         }
-        Some(key) if key.len() > 3 && key.starts_with("kn-") => Ok(()),
+        Some(key) if key.len() > 3 && key.starts_with("kn-") => Ok(key.to_string()),
         // Bearer wins when both are sent; a bad Bearer must not be rescued by x-api-key.
         Some(_) => Err("invalid key"),
     }

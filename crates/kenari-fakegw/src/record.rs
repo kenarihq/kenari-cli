@@ -30,6 +30,11 @@ pub struct Recorded {
     /// The status the gateway answered with, so assertions can tell a rejected
     /// request from an accepted one.
     pub status: u16,
+    /// The id of the child key that authenticated the request, when it was one the
+    /// gateway minted (`POST /v1/account/keys`). The login key and keys the gateway never
+    /// saw record none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
 }
 
 impl Recorded {

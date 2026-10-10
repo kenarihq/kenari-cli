@@ -118,3 +118,19 @@ qwen   error: qwen cannot express --effort turbo: qwen accepts low, medium, high
 ```
 
 The same level saved with `kenari configure droid --model claude-opus-5 --effort turbo` and a plain `kenari run droid`: `warning: ignoring effort "turbo": droid accepts ...` and the program starts. (Mistral Vibe and Hermes Agent were run against the real programs: [vibe.md](vibe.md) section 8, [hermes.md](hermes.md).)
+
+## M4 targets A (2026-10-10, branch `m4/targets-a`)
+
+Persistent setups against the real programs, `setup` through `remove`, the fake gateway recording the child key's id on a plain invocation.
+
+| Target | Page | Driver | Release |
+|---|---|---|---|
+| Kilo (CLI and extensions) | [kilo-persistent.md](kilo-persistent.md) | [`m4a-kilo.sh`](m4a-kilo.sh), [`m4a-kilo-paste.py`](m4a-kilo-paste.py) | npm `@kilocode/cli` 7.8.8 |
+| Cline (VS Code) | [cline-vscode.md](cline-vscode.md) | [`m4a-cline.sh`](m4a-cline.sh) | npm `cline` 3.0.70 (the extension shares its settings code) |
+| Zoo Code | [zoo-code.md](zoo-code.md) | [`m4a-zoo.sh`](m4a-zoo.sh), [`spy/zoo-import-check.cjs`](spy/zoo-import-check.cjs) | source 3.88.0, the import file run through its own schemas (the extension cannot run here) |
+| Continue | [continue.md](continue.md) | [`m4a-continue.sh`](m4a-continue.sh), [`spy/continue-block-check.cjs`](spy/continue-block-check.cjs) | extension 2.0.0 via its `config-yaml`; CLI `cn` 1.5.47 |
+| Claude Code Router | [claude-code-router.md](claude-code-router.md) | [`m4a-ccr.sh`](m4a-ccr.sh), [`spy/ccr-check.cjs`](spy/ccr-check.cjs) | source 3.1.3: the app's own deep-link parser and manifest fetcher |
+
+## Key searches cover the apps' own files (M4-23, `m4/fix-targ`)
+
+Every "no other file holds the key" check in the persistent-target drivers (`m4a-*.sh`, `m4b-*.sh`) is `grep -rla` over HOME: binary files (databases) included, and nothing excluded but kenari's own credential store. They used `grep -rIl` or skipped `.local`, `logs`, `sessions`, `agents` and `state`, which are exactly where the apps write. Searching them found one thing the claims had missed: Kilo's own database `~/.local/share/kilo/kilo.db` keeps the key in its `credential` table once Kilo has used it (`m4a-kilo.sh`; the Kilo plan now says so). Goose (1.54.0), Junie (26.10.5), OpenClaw (2026.9.9), Cline (3.0.70) and Kilo (7.8.8) were rerun with the real programs; Zed, Copilot in VS Code, Continue, Zoo Code and Claude Code Router are GUI applications that were not run, so their pages claim only the files kenari touched and the home directory it built.
