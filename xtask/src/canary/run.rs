@@ -527,9 +527,10 @@ pub fn run_harness(ctx: &Ctx<'_>, recipe: &Recipe, installed: Option<Installed>)
     let harness = kenari_harnesses::find(recipe.id);
     let mut report = HarnessReport::new(recipe.id, harness.map_or(recipe.id, |h| h.meta().name));
     report.tested_range = harness.and_then(|h| h.tested()).map(|r| r.to_string());
-    let guard = Outside::snapshot(
+    let mut guard = Outside::snapshot(
         outside::declared(recipe.id, ctx.real_home.as_deref()),
         outside::watched_dirs(ctx.real_home.as_deref()),
+        ctx.prefix.join("quarantine").join(recipe.id),
     );
 
     let installed = match installed {
@@ -541,6 +542,7 @@ pub fn run_harness(ctx: &Ctx<'_>, recipe: &Recipe, installed: Option<Installed>)
             };
             match cx.install(recipe.id, &recipe.install) {
                 Ok(i) => {
+                    guard.observe();
                     let dirs: Vec<String> =
                         i.bin_dirs.iter().map(|d| d.display().to_string()).collect();
                     report.steps.push(Step::pass(
@@ -550,6 +552,7 @@ pub fn run_harness(ctx: &Ctx<'_>, recipe: &Recipe, installed: Option<Installed>)
                     Some(i)
                 }
                 Err(e) => {
+                    guard.observe();
                     report.steps.push(Step::fail("install", e));
                     None
                 }
@@ -559,9 +562,11 @@ pub fn run_harness(ctx: &Ctx<'_>, recipe: &Recipe, installed: Option<Installed>)
     if let Some(installed) = &installed {
         if let Some(launch) = &recipe.launch {
             launch_phase(ctx, recipe, launch, installed, &mut report);
+            guard.observe();
         }
         if let Some(persist) = &recipe.persist {
             persist_phase(ctx, recipe, persist, installed, &mut report);
+            guard.observe();
         }
     }
     report.notes.extend(guard.finish());
