@@ -213,7 +213,11 @@ fn status_when_logged_out_points_at_login() {
         &text,
         &format!(
             "{} supported, none installed",
-            kenari_harnesses::all().len()
+            // The tools kenari knows by name and cannot route are not "supported".
+            kenari_harnesses::all()
+                .iter()
+                .filter(|h| h.meta().tier != kenari_plan::Tier::Unsupported)
+                .count()
         ),
     );
     contains(&text, "config.toml (not created yet)");

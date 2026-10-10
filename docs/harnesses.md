@@ -29,3 +29,13 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `openclaw` | OpenClaw | daemon | active | 2 | owned-file, patched-file | chat, responses, messages | `>=2026.9.0, <2026.10.0` |
 | `zed` | Zed | app | active | 2 | patched-file | chat, responses, messages | `>=1.23.0, <1.24.0` |
 | `copilot-vscode` | GitHub Copilot in VS Code | extension | active | 2 | patched-file | chat, responses, messages | `>=1.141.0, <1.142.0` |
+| `cursor` | Cursor | app | active | 3 | manual | chat | `>=3.17.0, <3.18.0` |
+| `jetbrains-ai` | JetBrains AI Assistant | extension | active | 3 | manual | chat | `>=2026.2.0, <2026.3.0` |
+| `warp` | Warp | app | active | 3 | manual | chat | not yet verified |
+| `amp` | Amp | cli | active | 3 | manual | chat, responses, messages | not yet verified |
+| `gemini` | Gemini CLI | cli | active | unsupported | - | - | not yet verified |
+| `cursor-cli` | Cursor CLI | cli | active | unsupported | - | - | not yet verified |
+| `windsurf` | Windsurf / Devin Desktop | app | active | unsupported | - | - | not yet verified |
+| `roo-code` | Roo Code | extension | dead | unsupported | - | - | not yet verified |
+| `iflow` | iFlow CLI | cli | dead | unsupported | - | - | not yet verified |
+| `openhands` | OpenHands CLI | cli | archived | unsupported | - | - | not yet verified |

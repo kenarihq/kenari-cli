@@ -10,7 +10,7 @@ use kenari_plan::KeyPlacement;
 
 use crate::cli::EnvShell;
 use crate::cmd::persist::{placement_name, Keys};
-use crate::cmd::run::unknown_harness;
+use crate::cmd::run::{refuse_unsupported, unknown_harness};
 use crate::ctx::{say, Ctx};
 
 /// Variables we pass on when they are set: where the gateway is. Never a credential.
@@ -34,6 +34,7 @@ pub fn env(ctx: &Ctx, shell: Option<EnvShell>, harness: Option<&str>) -> Result<
 /// gets the export of its own key, which `kenari setup` made and the person agreed to then.
 fn harness_env(ctx: &Ctx, shell: EnvShell, name: &str) -> Result<i32> {
     let harness = kenari_harnesses::find(name).ok_or_else(|| unknown_harness(name))?;
+    refuse_unsupported(harness)?;
     let meta = harness.meta();
     if harness.can_launch() {
         return Err(Error::msg(format!(

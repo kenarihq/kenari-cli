@@ -83,6 +83,13 @@ pub fn lifecycle_label(lifecycle: Lifecycle) -> &'static str {
 }
 
 fn status_label(row: &Row) -> String {
+    if row.meta.tier == Tier::Unsupported {
+        return if row.detection.installed {
+            "installed, unsupported".to_string()
+        } else {
+            "unsupported".to_string()
+        };
+    }
     if !row.detection.installed {
         return "not installed".to_string();
     }
@@ -125,7 +132,11 @@ pub fn harnesses(ctx: &Ctx, json: bool) -> Result<i32> {
     }
     say!("{}", fmt::table(&table, &[]).trim_end());
     for row in &rows {
-        if let Some(alternative) = row.meta.alternative {
+        // A tool kenari cannot route says why and what to use instead, in one line. The other
+        // tools that name an alternative (a shut-down one) keep the short form.
+        if let Some(line) = crate::cmd::run::unsupported_line(row.meta) {
+            say!("{}: {line}", row.meta.id);
+        } else if let Some(alternative) = row.meta.alternative {
             say!("{}: use {alternative} instead", row.meta.id);
         }
     }

@@ -153,9 +153,24 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
         }
     }
     for row in detect_all(ctx) {
-        if row.detection.installed && in_scope(row.meta.id) {
-            checks.push(version_check(&row));
+        if !row.detection.installed || !in_scope(row.meta.id) {
+            continue;
         }
+        // A tool kenari cannot route has no tested range to compare with.
+        if row.meta.tier == kenari_plan::Tier::Unsupported {
+            continue;
+        }
+        let manual = kenari_harnesses::find(row.meta.id)
+            .is_some_and(|h| h.strategies(None) == [kenari_plan::Strategy::Manual]);
+        if manual {
+            checks.push(manual_check(&row));
+            // An app kenari never runs often has no version it can read, and saying so on
+            // every doctor would only repeat the line above.
+            if row.detection.version.is_none() {
+                continue;
+            }
+        }
+        checks.push(version_check(&row));
     }
 
     let count = |status| checks.iter().filter(|c| c.status == status).count();
@@ -949,6 +964,22 @@ fn path_advice(ctx: &Ctx) -> String {
     format!(
         "add this to your shell profile: {}",
         shim::path_line(shell, &ctx.paths.shim_dir(), RealEnv.home_dir().as_deref())
+    )
+}
+
+// ---- tools kenari only explains ----
+
+/// Cursor, JetBrains AI Assistant, Warp and Amp keep their model settings in their own storage
+/// or in the person's account (docs/m5-spec.md D1). Kenari wrote nothing there and reads
+/// nothing, so it cannot say whether they are set up, and says so instead of an `ok` that
+/// would claim otherwise.
+fn manual_check(row: &crate::cmd::harnesses::Row) -> Check {
+    let (id, name) = (row.meta.id, row.meta.name);
+    Check::ok(
+        format!("manual:{id}"),
+        format!(
+            "{name} is installed. kenari cannot see inside it, so it cannot check whether Kenari is set up there; `kenari setup {id} --plan` shows the steps to check by hand"
+        ),
     )
 }
 

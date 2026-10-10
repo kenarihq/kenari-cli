@@ -79,10 +79,54 @@ pub fn unknown_harness(id: &str) -> Error {
     ))
 }
 
+/// The line for a tool kenari knows by name and cannot route (docs/m5-spec.md D1): what it
+/// is, why, and what to use instead. `None` for every supported tool.
+pub(crate) fn unsupported_line(meta: &kenari_plan::Meta) -> Option<String> {
+    let reason = meta.unsupported_reason?;
+    let instead = meta
+        .alternative
+        .map(|alternative| format!(" Use {alternative} instead."))
+        .unwrap_or_default();
+    Some(format!(
+        "{} cannot be used with kenari: {reason}.{instead}",
+        meta.name
+    ))
+}
+
+/// Refuse a tool kenari cannot route, before anything is detected, asked, made or written:
+/// no program is started for it, nothing is installed, and no key is ever made for it.
+pub(crate) fn refuse_unsupported(harness: &dyn Harness) -> Result<()> {
+    match unsupported_line(harness.meta()) {
+        Some(line) => Err(Error::msg(line)),
+        None => Ok(()),
+    }
+}
+
+/// Refuse `kenari <tool>` for a tool kenari cannot start: an app or editor whose settings no
+/// launch can set (Cursor, JetBrains AI Assistant, Warp, Amp, and the IDE targets of M4).
+fn refuse_unlaunchable(harness: &dyn Harness) -> Result<()> {
+    if harness.can_launch() {
+        return Ok(());
+    }
+    let meta = harness.meta();
+    let how = if harness.can_persist() {
+        "configures it in place"
+    } else {
+        "shows how to point it at Kenari"
+    };
+    Err(Error::msg(format!(
+        "{name} is not a program kenari can start with the Kenari settings, so there is nothing to run through kenari. `kenari setup {id}` {how}",
+        name = meta.name,
+        id = meta.id
+    )))
+}
+
 fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     let harness: &'static dyn Harness =
         kenari_harnesses::find(&opts.harness).ok_or_else(|| unknown_harness(&opts.harness))?;
     let meta = harness.meta();
+    refuse_unsupported(harness)?;
+    refuse_unlaunchable(harness)?;
 
     // Resolved first only so the probe commands can be kept from inheriting it (R35); a
     // malformed key is reported where it always was, after detection.

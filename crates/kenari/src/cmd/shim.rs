@@ -13,7 +13,7 @@ use crate::cli::{EnvShell, ShimCommand};
 use crate::cmd::env::detect_shell;
 use crate::cmd::harnesses::real_probe;
 use crate::cmd::persist::print_report;
-use crate::cmd::run::unknown_harness;
+use crate::cmd::run::{refuse_unsupported, unknown_harness};
 use crate::ctx::{say, Ctx};
 
 pub fn shim(ctx: &Ctx, command: &ShimCommand) -> Result<i32> {
@@ -24,7 +24,9 @@ pub fn shim(ctx: &Ctx, command: &ShimCommand) -> Result<i32> {
 }
 
 fn find(name: &str) -> Result<&'static dyn Harness> {
-    kenari_harnesses::find(name).ok_or_else(|| unknown_harness(name))
+    let harness = kenari_harnesses::find(name).ok_or_else(|| unknown_harness(name))?;
+    refuse_unsupported(harness)?;
+    Ok(harness)
 }
 
 fn install_shims(ctx: &Ctx, names: &[String]) -> Result<i32> {

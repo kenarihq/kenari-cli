@@ -17,7 +17,9 @@ use kenari_core::{Error, Result};
 use kenari_exec::describe::{describe_install_opts, DescribeOpts};
 use kenari_exec::install::{self, InstallOpts};
 use kenari_exec::shim;
-use kenari_plan::{Detection, Harness, InstallPlan, KeyDelivery, KeyPlacement, Lifecycle, Tier};
+use kenari_plan::{
+    Detection, Harness, InstallPlan, KeyDelivery, KeyPlacement, Lifecycle, Strategy, Tier,
+};
 
 use crate::cli::{LoginArgs, SetupArgs};
 use crate::cmd::account;
@@ -29,7 +31,7 @@ use crate::cmd::persist::{
     print_report, say_revoked, show_paste_key, Consent, Keys, Render, DRY_RUN_KEY, HELD_KEYS,
 };
 use crate::cmd::routing;
-use crate::cmd::run::unknown_harness;
+use crate::cmd::run::{refuse_unsupported, unknown_harness};
 use crate::ctx::{say, stdin_is_tty, stdout_is_tty, Ctx};
 use crate::prompt::{ask_yes_no, Prompt, Stdio};
 
@@ -65,6 +67,15 @@ impl Candidate {
             group: Group::InPlace,
             note: None,
         }
+    }
+
+    /// A manual target that holds a key (Cursor, JetBrains AI Assistant, Warp, Amp): kenari
+    /// writes nothing for it, but makes it a key of its own and shows it once (docs/m5-spec.md
+    /// D1). A manual target that needs no key (a fake) has nothing to make.
+    fn keyed_manual(&self) -> bool {
+        self.group == Group::Manual
+            && !self.harness.key_placements().is_empty()
+            && self.harness.strategies(None).contains(&Strategy::Manual)
     }
 
     fn id(&self) -> &'static str {
@@ -125,7 +136,13 @@ fn candidates(rows: Vec<Row>, names: &[String], persist: bool) -> Result<Vec<Can
         if chosen.iter().any(|c| c.id() == row.meta.id) {
             return;
         }
-        let (group, note) = group_of(harness, &row.detection, persist);
+        let (group, mut note) = group_of(harness, &row.detection, persist);
+        if group == Group::Manual && !row.detection.installed && note.is_none() {
+            note = Some(format!(
+                "{} was not found on this machine; these steps are for when it is installed",
+                harness.meta().name
+            ));
+        }
         chosen.push(Candidate {
             harness,
             detection: row.detection,
@@ -146,6 +163,7 @@ fn candidates(rows: Vec<Row>, names: &[String], persist: bool) -> Result<Vec<Can
     } else {
         for name in names {
             let harness = kenari_harnesses::find(name).ok_or_else(|| unknown_harness(name))?;
+            refuse_unsupported(harness)?;
             let id = harness.meta().id;
             let at = rows
                 .iter()
@@ -293,12 +311,22 @@ pub(crate) fn run(
     let mut skips = Skips::default();
     let mut previews: Vec<(usize, KeyPlacement, InstallPlan)> = Vec::new();
     for (i, c) in found.iter_mut().enumerate() {
-        if c.group != Group::InPlace {
+        // A manual target with a key is planned when it was asked for by name, or on a
+        // terminal where the person can say no: a plain setup never makes a key for a tool the
+        // person did not ask about (docs/m5-spec.md D1).
+        let keyed_manual = c.keyed_manual() && (named || interactive);
+        if c.group != Group::InPlace && !keyed_manual {
             continue;
         }
         let placement = first_placement(c.harness);
         match render.plan(ctx, c.harness, &c.detection, placement) {
             Ok(plan) => previews.push((i, placement, plan)),
+            // Only a tool the person did not name: its steps are printed and no key is made.
+            Err(e) if !named && keyed_manual => ctx.out.note(&format!(
+                "no key was made for {}: {}",
+                c.name(),
+                e.to_string().trim()
+            )),
             Err(e) if !named => skips.error(ctx, c, &e.to_string()),
             Err(e) => return Err(e),
         }
@@ -355,7 +383,7 @@ pub(crate) fn run(
     }
     if persistent && !interactive && !args.yes {
         return Err(Error::msg(
-            "setup would change files of the targets above. Nothing was changed. Run it on a terminal to be asked, or pass --yes to agree, or --plan to only look".to_string(),
+            "setup would change files or make keys for the targets above. Nothing was changed. Run it on a terminal to be asked, or pass --yes to agree, or --plan to only look".to_string(),
         ));
     }
     if persistent && interactive && !ask_yes_no(prompt, "Apply this?", true)? {
@@ -496,6 +524,9 @@ fn print_plan(
         );
         for (i, _, plan) in previews {
             let c = &found[*i];
+            if c.group != Group::InPlace {
+                continue;
+            }
             say!("  {}", c.label());
             for line in describe_install_opts(plan, view).lines() {
                 say!("    {line}");
@@ -513,13 +544,39 @@ fn print_plan(
             ctx.out
                 .label(&format!("needs a manual step: {}", manual.join(", ")))
         );
-        for c in found.iter().filter(|c| c.group == Group::Manual) {
+        for (i, c) in found
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.group == Group::Manual)
+        {
             say!("  {}", c.name());
             if let Some(note) = &c.note {
                 say!("    {note}");
             }
-            for step in render.guide(ctx, c.harness)?.steps {
-                say!("    - {step}");
+            // A tool that will get a key of its own shows the plan (its steps name that key
+            // and where it goes) and the key line; otherwise the guide, which says how to
+            // make a key by hand and how to have kenari make one.
+            match previews.iter().find(|(at, _, _)| *at == i) {
+                Some((_, _, plan)) => {
+                    for line in describe_install_opts(plan, view).lines() {
+                        say!("    {line}");
+                    }
+                    for line in key_lines(c.name(), c.id(), plan, args.use_login_key, view) {
+                        say!("    {line}");
+                    }
+                }
+                None => {
+                    for step in render.guide(ctx, c.harness)?.steps {
+                        say!("    - {step}");
+                    }
+                    if c.keyed_manual() {
+                        say!(
+                            "    To have kenari make a key for {} alone and show it once, run on a terminal: kenari setup {}",
+                            c.name(),
+                            c.id()
+                        );
+                    }
+                }
             }
         }
         say!();

@@ -488,9 +488,14 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
     if rows.is_empty() {
         row("harnesses", harnesses::NO_MODULES.to_string());
     } else {
+        // The tools kenari cannot route are listed by `kenari harnesses`, not counted here.
+        let supported = rows
+            .iter()
+            .filter(|r| r.meta.tier != kenari_plan::Tier::Unsupported)
+            .count();
         let installed: Vec<String> = rows
             .iter()
-            .filter(|r| r.detection.installed)
+            .filter(|r| r.detection.installed && r.meta.tier != kenari_plan::Tier::Unsupported)
             .map(|r| match &r.detection.version {
                 Some(v) => format!("{} {v}", r.meta.id),
                 None => r.meta.id.to_string(),
@@ -499,12 +504,12 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
         row(
             "harnesses",
             if installed.is_empty() {
-                format!("{} supported, none installed", rows.len())
+                format!("{supported} supported, none installed")
             } else {
                 format!(
                     "{} of {} installed: {}",
                     installed.len(),
-                    rows.len(),
+                    supported,
                     installed.join(", ")
                 )
             },

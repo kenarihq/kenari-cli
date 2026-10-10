@@ -75,6 +75,9 @@ fn tool_ids() -> Vec<&'static str> {
 
 /// A harness by id or alias that `configure` can set up.
 pub fn find_tool(name: &str) -> Result<&'static dyn Harness> {
+    if let Some(harness) = kenari_harnesses::find(name) {
+        crate::cmd::run::refuse_unsupported(harness)?;
+    }
     kenari_harnesses::find(name)
         .filter(|h| is_configurable(*h))
         .ok_or_else(|| {
