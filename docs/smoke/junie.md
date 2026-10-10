@@ -11,7 +11,7 @@ SMOKE=/root/wt/m4-tb-smoke; mkdir -p $SMOKE/home-junie
 HOME=$SMOKE/home-junie TMPDIR=$SMOKE/tmp nice -n 19 ionice -c3 bash install.sh      # curl -fsSL https://junie.jetbrains.com/install.sh
 ```
 
-**Gotcha found while doing it.** Junie is a JVM program and takes `~/.junie` from the account database (`user.home`), not from `$HOME`: with `HOME` set to a throwaway directory the first `junie --version` still created `/root/.junie/logs`. That directory was removed again (it did not exist before), and every later run sets `JUNIE_HOME`. The module follows the same rule: `JUNIE_HOME` from the environment, else `<home>/.junie`.
+**Gotcha found while doing it.** Junie is a JVM program and takes `~/.junie` from the account database (`user.home`), not from `$HOME`: with `HOME` set to a throwaway directory the first `junie --version` still created `/root/.junie/logs`. That directory was removed again (it did not exist before), and every later run sets `JUNIE_HOME`. Even so, every run also creates an empty `/root/.junie/instances/` in the account's home (Junie's instance registry ignores `JUNIE_HOME`); that was removed again at the end of this work too. The module follows the same rule: `JUNIE_HOME` from the environment, else `<home>/.junie`.
 
 ## What was verified against the real program
 

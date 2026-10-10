@@ -10,7 +10,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 SM_HOME=$SMOKE/h-zed; SM_PORT=33452
 rm -rf "$SM_HOME"; mkdir -p "$SM_HOME" "$SMOKE/bin-zed"
 cp -a "$ROOT/crates/kenari-harnesses/fixtures/canary/zed/${SCENARIO:-existing}/home/." "$SM_HOME/"
-printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "Zed 1.23.2 – /usr/lib/zed.app"; exit 0; fi\nexit 1\n' >"$SMOKE/bin-zed/zed"; chmod +x "$SMOKE/bin-zed/zed"
+printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "Zed 1.23.2 - /usr/lib/zed.app"; exit 0; fi\nexit 1\n' >"$SMOKE/bin-zed/zed"; chmod +x "$SMOKE/bin-zed/zed"
 SM_PATH="$SMOKE/bin-zed:/usr/local/bin:/usr/bin:/bin"
 SM_SKIP='^\./\.kenari-home/'
 

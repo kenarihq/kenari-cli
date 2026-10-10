@@ -31,7 +31,7 @@ fn detect_finds_the_binary_reads_the_version_and_names_the_settings_file() {
     let probe = FakeProbe::new().with_binary("zed").with_output(
         "zed",
         "--version",
-        "Zed 1.23.2 – /usr/lib/zed.app\n",
+        "Zed 1.23.2 - /usr/lib/zed.app\n",
     );
     let found = Zed.detect(&probe, Depth::Quick);
     assert!(found.installed);
