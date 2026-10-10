@@ -181,8 +181,7 @@ impl Harness for Continue {
             }
         }
 
-        let headers = shared.attribution_headers(META.id, cx.detection);
-        let entries: Vec<Value> = picked.iter().map(|m| entry(shared, m, &headers)).collect();
+        let entries: Vec<Value> = picked.iter().map(|m| entry(shared, m)).collect();
         let document = json!({
             "name": "Kenari",
             "version": "1.0.0",
@@ -258,7 +257,7 @@ impl Harness for Continue {
 }
 
 /// One model as a `models:` entry.
-fn entry(shared: &SharedCx<'_>, spec: &ModelSpec, headers: &[(String, String)]) -> Value {
+fn entry(shared: &SharedCx<'_>, spec: &ModelSpec) -> Value {
     let mut model = Map::new();
     model.insert("name".into(), json!(inert_for(META.id).display(spec)));
     model.insert("provider".into(), json!("openai"));
@@ -288,10 +287,6 @@ fn entry(shared: &SharedCx<'_>, spec: &ModelSpec, headers: &[(String, String)]) 
     }
     if !options.is_empty() {
         model.insert("defaultCompletionOptions".into(), Value::Object(options));
-    }
-    if !headers.is_empty() {
-        let map: Map<String, Value> = headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-        model.insert("requestOptions".into(), json!({ "headers": map }));
     }
     Value::Object(model)
 }

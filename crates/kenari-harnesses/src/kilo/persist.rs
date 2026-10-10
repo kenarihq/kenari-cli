@@ -38,7 +38,8 @@
 //! `model` and `small_model` are set only when the person chose them. Variants the person's
 //! other config files define for Kenari's models are not disabled here (a launch does that
 //! with a session-only overlay, R79): in a file they own, a variant of theirs is theirs.
-//! `X-Kenari-Client` is a header of the provider when attribution is on, since no router adds it.
+//! No `X-Kenari-Client` header is written (M4-5): the child key's label already names the tool and
+//! host, and a version in the file would make every kenari upgrade rewrite it.
 //!
 //! Not done: a `provider.kenari` in `opencode.json` or `opencode.jsonc` loads after
 //! `kilo.jsonc` and would win over it. Only the one file Kilo writes is patched.
@@ -130,21 +131,11 @@ pub(crate) fn extend_detection(detection: &mut Detection, probe: &dyn Probe) {
 /// they are the catalog rendered at install time, kenari's to replace on `sync` and to give
 /// back on `remove`, and the structural editor re-reads the document for every leaf a merge
 /// touches (a merge of 100 models took half a minute), where a set is one write.
-fn provider_edits(
-    shared: &SharedCx<'_>,
-    detection: &Detection,
-    models: &[&kenari_core::ModelSpec],
-    gateway: &Gateway,
-) -> Vec<Edit> {
+fn provider_edits(models: &[&kenari_core::ModelSpec], gateway: &Gateway) -> Vec<Edit> {
     let base = gateway.base_url(Protocol::OpenAiChat, UrlStyle::V1);
     let at = format!("/provider/{PROVIDER}");
     let mut options = Map::new();
     options.insert("baseURL".into(), json!(base));
-    let headers = shared.attribution_headers(super::META.id, detection);
-    if !headers.is_empty() {
-        let map: Map<String, Value> = headers.into_iter().map(|(k, v)| (k, json!(v))).collect();
-        options.insert("headers".into(), Value::Object(map));
-    }
     let mut edits = vec![
         Edit::Merge {
             pointer: at.clone(),
@@ -192,7 +183,7 @@ pub(crate) fn install(cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
     let mut plan = InstallPlan::default();
     let config = config_file(cx);
 
-    let mut edits = provider_edits(shared, cx.detection, &models, shared.gateway);
+    let mut edits = provider_edits(&models, shared.gateway);
     if let Some(id) = &shared.choices.model {
         edits.push(Edit::Set {
             pointer: "/model".into(),

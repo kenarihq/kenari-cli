@@ -326,27 +326,23 @@ fn a_preset_that_selects_nothing_from_a_catalog_with_models_is_refused() {
     assert!(err.contains("preset selects no Kenari model"), "{err}");
 }
 
+// M4-5: a persistent file carries no attribution header, attribution on or off.
 #[test]
-fn attribution_is_a_header_of_the_provider_unless_it_is_off() {
-    let c = Canary::empty();
-    let mut w = world(&c, "rich");
-    w.detection.version = Some("7.8.8".parse().unwrap());
-    let plan = install_plan(&w, KeyPlacement::Literal);
-    targetkit::install(&c, ID, &plan, KEY);
-    let doc = jsonc(&c.read(".config/kilo/kilo.jsonc"));
-    assert_eq!(
-        doc["provider"]["kenari"]["options"]["headers"]["X-Kenari-Client"],
-        "kenari/0.1.0 kilo/7.8.8"
-    );
-    let c = Canary::empty();
-    let mut off = world(&c, "rich");
-    off.attribution = false;
-    let plan = install_plan(&off, KeyPlacement::Literal);
-    targetkit::install(&c, ID, &plan, KEY);
-    let doc = jsonc(&c.read(".config/kilo/kilo.jsonc"));
-    assert!(doc["provider"]["kenari"]["options"]
-        .get("headers")
-        .is_none());
+fn a_persistent_file_carries_no_attribution_header_whatever_the_setting() {
+    for attribution in [true, false] {
+        let c = Canary::empty();
+        let mut w = world(&c, "rich");
+        w.detection.version = Some("7.8.8".parse().unwrap());
+        w.attribution = attribution;
+        let plan = install_plan(&w, KeyPlacement::Literal);
+        targetkit::install(&c, ID, &plan, KEY);
+        let text = c.read(".config/kilo/kilo.jsonc");
+        assert!(!text.contains("X-Kenari-Client"), "{text}");
+        let doc = jsonc(&text);
+        assert!(doc["provider"]["kenari"]["options"]
+            .get("headers")
+            .is_none());
+    }
 }
 
 // ---- the wire and the address of every model ----

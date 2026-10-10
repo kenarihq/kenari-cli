@@ -94,6 +94,25 @@ fn touched(plan: &kenari_plan::InstallPlan) -> Vec<PathBuf> {
         .collect()
 }
 
+// ---- attribution ----
+
+// M4-5: a persistent file carries no attribution header, attribution on or off.
+#[test]
+fn a_persistent_file_carries_no_attribution_header_whatever_the_setting() {
+    for attribution in [true, false] {
+        let c = Canary::empty();
+        let mut w = with_model(world(&c, "rich"), "claude-fable-5");
+        // The built-in provider takes no header; the OpenAI-compatible profile (another
+        // gateway) is where the header used to go.
+        w.gateway = Gateway::parse("http://127.0.0.1:4455", true).unwrap();
+        w.attribution = attribution;
+        targetkit::install(&c, ID, &plan_for(&w), KEY);
+        let text = c.read(IMPORT);
+        assert!(!text.contains("X-Kenari-Client"), "{text}");
+        assert!(!text.contains("openAiHeaders"), "{text}");
+    }
+}
+
 // ---- detection ----
 
 #[test]

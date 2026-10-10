@@ -22,10 +22,7 @@ expression: "shown(&install_plan(&w, KeyPlacement::Literal))"
           "op": "merge",
           "pointer": "/provider/kenari/options",
           "value": {
-            "baseURL": "https://kenari.id/v1",
-            "headers": {
-              "X-Kenari-Client": "kenari/0.1.0 kilo/7.8.8"
-            }
+            "baseURL": "https://kenari.id/v1"
           }
         },
         {

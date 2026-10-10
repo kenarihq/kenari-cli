@@ -24,8 +24,8 @@
 //!   in (`KENARI_BASE_URL = https://kenari.id/v1`, `api/providers/kenari.ts`) and its model list
 //!   is fetched live from `/v1/models`, so there is no catalog to render. With kenari pointed
 //!   at another gateway the generic provider is used instead (`apiProvider: "openai"` with
-//!   `openAiBaseUrl`, `openAiApiKey`, `openAiModelId`, `openAiCustomModelInfo`,
-//!   `openAiHeaders`), which needs a model.
+//!   `openAiBaseUrl`, `openAiApiKey`, `openAiModelId`, `openAiCustomModelInfo`),
+//!   which needs a model. No attribution header is written to it (M4-5).
 //! - Why only a literal key: with the import file set, a key pasted into the profile in the UI
 //!   is replaced at the next start by the file's profile, so a paste placement cannot work.
 //!
@@ -196,7 +196,7 @@ impl Harness for ZooCode {
                 id: META.id,
                 name: META.name,
             })?;
-            openai_profile(shared, cx.detection, spec)
+            openai_profile(shared, spec)
         };
         if model.is_none() {
             plan.notices.push(notice(
@@ -339,7 +339,7 @@ fn kenari_profile(model: Option<&ModelSpec>) -> Value {
 
 /// The profile for the generic OpenAI-compatible provider, for a gateway other than the
 /// production one.
-fn openai_profile(shared: &SharedCx<'_>, detection: &Detection, spec: &ModelSpec) -> Value {
+fn openai_profile(shared: &SharedCx<'_>, spec: &ModelSpec) -> Value {
     let mut profile = Map::new();
     profile.insert("id".into(), json!(PROFILE_ID));
     profile.insert("apiProvider".into(), json!("openai"));
@@ -363,11 +363,6 @@ fn openai_profile(shared: &SharedCx<'_>, detection: &Detection, spec: &ModelSpec
         );
         info.insert("supportsPromptCache".into(), json!(false));
         profile.insert("openAiCustomModelInfo".into(), Value::Object(info));
-    }
-    let headers = shared.attribution_headers(META.id, detection);
-    if !headers.is_empty() {
-        let map: Map<String, Value> = headers.into_iter().map(|(k, v)| (k, json!(v))).collect();
-        profile.insert("openAiHeaders".into(), Value::Object(map));
     }
     Value::Object(profile)
 }

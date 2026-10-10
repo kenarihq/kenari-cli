@@ -34,7 +34,8 @@
 //! theirs that kenari has no opinion on stays (`timeout`), and the key, the model, the limits
 //! and the capabilities are replaced and given back on `remove`. `updatedAt` is the epoch:
 //! Cline only displays it, and a clock value would make every `sync` rewrite the file.
-//! `X-Kenari-Client` is a header of the entry when attribution is on, since no router adds it.
+//! The entry carries no `X-Kenari-Client` header (M4-5): the child key's label already names the tool
+//! and host, and a version in the file would make every kenari upgrade rewrite it.
 //! When no model is chosen the entry names none, and Cline starts on its own default for the
 //! provider, which a notice says; `kenari configure cline-vscode` chooses one.
 
@@ -171,11 +172,6 @@ impl Harness for ClineVsCode {
             "baseUrl".into(),
             json!(base_url(shared.gateway, Protocol::OpenAiChat)),
         );
-        let headers = shared.attribution_headers(META.id, cx.detection);
-        if !headers.is_empty() {
-            let map: Map<String, Value> = headers.into_iter().map(|(k, v)| (k, json!(v))).collect();
-            settings.insert("headers".into(), Value::Object(map));
-        }
         match shared.choices.model.as_deref() {
             Some(id) => {
                 // The model must be one the catalog has and Cline can speak to.

@@ -268,10 +268,6 @@ fn the_entry_is_a_provider_cline_accepts_with_the_chosen_model_and_the_gateway()
     assert_eq!(s["baseUrl"], "https://kenari.id/v1");
     assert_eq!(s["contextWindow"], 1_000_000);
     assert_eq!(s["maxTokens"], 128_000);
-    assert_eq!(
-        s["headers"]["X-Kenari-Client"],
-        "kenari/0.1.0 cline-vscode/4.1.22"
-    );
     // Every capability name is one Cline's schema knows; anything else discards the whole file.
     for cap in s["capabilities"].as_array().unwrap() {
         assert!(
@@ -298,15 +294,20 @@ fn without_a_chosen_model_the_entry_names_none_and_carries_no_model_fields() {
     assert_eq!(s["baseUrl"], "https://kenari.id/v1");
 }
 
+// M4-5: a persistent file carries no attribution header, attribution on or off.
 #[test]
-fn attribution_off_writes_no_header() {
-    let c = Canary::empty();
-    let mut w = with_model(world(&c, "rich"), "claude-fable-5");
-    w.attribution = false;
-    targetkit::install(&c, ID, &plan_for(&w), KEY);
-    assert!(providers(&c)["providers"]["kenari"]["settings"]
-        .get("headers")
-        .is_none());
+fn a_persistent_file_carries_no_attribution_header_whatever_the_setting() {
+    for attribution in [true, false] {
+        let c = Canary::empty();
+        let mut w = with_model(world(&c, "rich"), "claude-fable-5");
+        w.attribution = attribution;
+        targetkit::install(&c, ID, &plan_for(&w), KEY);
+        let text = c.read(".cline/data/settings/providers.json");
+        assert!(!text.contains("X-Kenari-Client"), "{text}");
+        assert!(providers(&c)["providers"]["kenari"]["settings"]
+            .get("headers")
+            .is_none());
+    }
 }
 
 #[test]

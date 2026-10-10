@@ -222,10 +222,6 @@ fn every_model_is_an_openai_chat_entry_with_the_capabilities_continue_cannot_gue
         1_000_000
     );
     assert_eq!(first["defaultCompletionOptions"]["maxTokens"], 128_000);
-    assert_eq!(
-        first["requestOptions"]["headers"]["X-Kenari-Client"],
-        "kenari/0.1.0 continue/2.0.0"
-    );
     // Every entry carries the key and the gateway: nothing is left to Continue's defaults.
     for model in list {
         assert_eq!(model["apiKey"], KEY, "{model}");
@@ -237,16 +233,26 @@ fn every_model_is_an_openai_chat_entry_with_the_capabilities_continue_cannot_gue
     assert_eq!(c.files_holding(KEY), vec![c.at(BLOCK)]);
 }
 
+// M4-5: a persistent file carries no attribution header, attribution on or off; and a model
+// without published limits gets none.
 #[test]
-fn attribution_off_writes_no_header_and_a_model_without_published_limits_gets_none() {
-    let c = Canary::empty();
-    let mut w = with_model(world(&c, "sparse"), "glm-5-2");
-    w.attribution = false;
-    targetkit::install(&c, ID, &plan_for(&w), KEY);
-    let doc = block(&c);
-    let entry = &models(&doc)[0];
-    assert!(entry.get("requestOptions").is_none(), "{entry}");
-    assert!(entry.get("defaultCompletionOptions").is_none(), "{entry}");
+fn a_persistent_file_carries_no_attribution_header_and_a_model_without_published_limits_gets_none()
+{
+    for attribution in [true, false] {
+        let c = Canary::empty();
+        let mut w = with_model(world(&c, "sparse"), "glm-5-2");
+        w.attribution = attribution;
+        targetkit::install(&c, ID, &plan_for(&w), KEY);
+        assert!(
+            !c.read(BLOCK).contains("X-Kenari-Client"),
+            "{}",
+            c.read(BLOCK)
+        );
+        let doc = block(&c);
+        let entry = &models(&doc)[0];
+        assert!(entry.get("requestOptions").is_none(), "{entry}");
+        assert!(entry.get("defaultCompletionOptions").is_none(), "{entry}");
+    }
 }
 
 #[test]

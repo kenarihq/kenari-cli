@@ -27,9 +27,6 @@ expression: shown
               "provider": "kenari",
               "apiKey": "{{kenari:api-key}}",
               "baseUrl": "https://kenari.id/v1",
-              "headers": {
-                "X-Kenari-Client": "kenari/0.1.0 cline-vscode/4.1.22"
-              },
               "model": "glm-5-2",
               "capabilities": [
                 "tools"

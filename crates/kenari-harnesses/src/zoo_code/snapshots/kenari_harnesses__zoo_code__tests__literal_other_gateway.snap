@@ -7,7 +7,7 @@ expression: "serde_json::to_string_pretty(&plan).unwrap().replace(&home, \"<home
     {
       "kind": "write-owned-file",
       "path": "<home>/.config/zoo-code/kenari-import.json",
-      "contents": "{\n  \"providerProfiles\": {\n    \"currentApiConfigName\": \"Kenari\",\n    \"apiConfigs\": {\n      \"Kenari\": {\n        \"id\": \"kenari0001\",\n        \"apiProvider\": \"openai\",\n        \"openAiBaseUrl\": \"http://127.0.0.1:4455/v1\",\n        \"openAiApiKey\": \"{{kenari:api-key}}\",\n        \"openAiModelId\": \"claude-fable-5\",\n        \"openAiCustomModelInfo\": {\n          \"maxTokens\": 128000,\n          \"contextWindow\": 1000000,\n          \"supportsImages\": true,\n          \"supportsPromptCache\": false\n        },\n        \"openAiHeaders\": {\n          \"X-Kenari-Client\": \"kenari/0.1.0 zoo-code/3.88.0\"\n        }\n      }\n    }\n  },\n  \"globalSettings\": {}\n}\n",
+      "contents": "{\n  \"providerProfiles\": {\n    \"currentApiConfigName\": \"Kenari\",\n    \"apiConfigs\": {\n      \"Kenari\": {\n        \"id\": \"kenari0001\",\n        \"apiProvider\": \"openai\",\n        \"openAiBaseUrl\": \"http://127.0.0.1:4455/v1\",\n        \"openAiApiKey\": \"{{kenari:api-key}}\",\n        \"openAiModelId\": \"claude-fable-5\",\n        \"openAiCustomModelInfo\": {\n          \"maxTokens\": 128000,\n          \"contextWindow\": 1000000,\n          \"supportsImages\": true,\n          \"supportsPromptCache\": false\n        }\n      }\n    }\n  },\n  \"globalSettings\": {}\n}\n",
       "mode": null
     },
     {
