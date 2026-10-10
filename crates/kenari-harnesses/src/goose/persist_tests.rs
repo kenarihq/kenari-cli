@@ -195,7 +195,10 @@ fn the_providers_are_the_launch_plans_with_the_gateway_as_the_address_and_the_ke
     let messages = &files["kenari-messages.json"];
     assert_eq!(messages["engine"], "anthropic");
     assert_eq!(messages["base_url"], "https://kenari.id");
-    assert!(messages.get("base_path").is_none());
+    assert!(
+        messages["base_path"].is_null(),
+        "Goose writes null for no path"
+    );
     for v in files.values() {
         assert!(
             !v.to_string().contains("kenari:router"),
@@ -211,7 +214,7 @@ fn the_providers_are_the_launch_plans_with_the_gateway_as_the_address_and_the_ke
     let v: Value = serde_json::from_str(contents).unwrap();
     assert_eq!(v["requires_auth"], true);
     assert_eq!(v["api_key_env"], KEY_VARIABLE);
-    assert!(v.get("headers").is_none());
+    assert!(v["headers"].is_null(), "no header in the paste placement");
 }
 
 #[test]
@@ -348,7 +351,8 @@ fn sync_follows_the_catalog_and_drops_the_provider_whose_models_are_gone() {
 fn an_edit_in_a_provider_file_stops_sync_and_remove_and_changes_nothing() {
     let c = canary("goose", "existing");
     let plan = set_up(&c, "live", KeyPlacement::Paste);
-    // What the desktop app does when a person enters the key: it rewrites the file.
+    // A real edit of a value kenari wrote (the form's other fields): Goose's plain save of the
+    // provider is not one (see the M4-17 tests), a changed description is.
     let path = c.at(&format!("{DIR}/kenari.json"));
     let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     v["description"] = Value::from("Custom Kenari provider");
@@ -437,4 +441,102 @@ fn the_launch_plan_does_not_change_because_the_provider_is_also_installed() {
     let w = World::new(catalog("live"));
     let plan = w.launch(&Goose, &[]).unwrap();
     assert!(plan.router.is_some() && plan.shadows.len() == 1);
+}
+
+// ---- M4-17: Goose's paste step leaves sync and remove working ----
+//
+// Goose 1.54.0 (and 1.53.0, identical): a provider of type Custom is configured in the desktop
+// app through its custom-provider form (`ProviderGrid.tsx`: `configureProviderViaModal` opens
+// `CustomProviderForm` for `provider_type === 'Custom'`), and saving it calls
+// `providers/custom/update`, which serializes the whole `DeclarativeProviderConfig` again:
+// every field Goose knows, nulls included, in its own order, each model with its cost fields.
+// docs/smoke/m4f-goose-paste.py ran that on the real CLI (`goose acp`) over the files kenari
+// wrote; the fixtures are what came back, with the fake gateway's address replaced by the real
+// one and the child key by the placeholder. kenari writes its files in that very form, so the
+// save changes nothing, and neither sync nor remove sees an edit.
+
+fn goose_wrote(placement: &str, file: &str) -> String {
+    std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/goose-rewritten-1.54")
+            .join(placement)
+            .join(file),
+    )
+    .expect("a captured file")
+}
+
+fn owned_files(plan: &kenari_plan::InstallPlan) -> Vec<(String, String)> {
+    plan.ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::WriteOwnedFile { path, contents, .. } => Some((
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                contents.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn kenari_writes_each_provider_file_in_the_form_goose_saves_it_back_in() {
+    let c = Canary::empty();
+    for (placement, dir) in [
+        (KeyPlacement::Paste, "paste"),
+        (KeyPlacement::Literal, "literal"),
+    ] {
+        let plan = world(&c, "live").install(&Goose, placement).unwrap();
+        let files = owned_files(&plan);
+        assert_eq!(files.len(), 3, "{dir}");
+        for (name, contents) in files {
+            assert_eq!(contents, goose_wrote(dir, &name), "{dir}/{name}");
+        }
+    }
+}
+
+#[test]
+fn the_paste_step_then_sync_and_remove_succeed_and_remove_revokes() {
+    for (placement, dir) in [
+        (KeyPlacement::Paste, "paste"),
+        (KeyPlacement::Literal, "literal"),
+    ] {
+        let c = canary("goose", "existing");
+        let plan = set_up(&c, "live", placement);
+        let set_up_state = c.snapshot();
+        // The person saves the provider in Goose: it writes the file it read, in its own form.
+        for (name, _) in owned_files(&plan) {
+            let saved = goose_wrote(dir, &name).replace(kenari_plan::KEY_PLACEHOLDER, KEY);
+            std::fs::write(c.at(&format!("{DIR}/{name}")), saved).unwrap();
+        }
+        assert!(
+            set_up_state.diff(&c.snapshot()).is_empty(),
+            "{dir}: Goose's save left the files as kenari wrote them: {:?}",
+            set_up_state.diff(&c.snapshot())
+        );
+        let report = targetkit::sync(&c, "goose", &plan, KEY);
+        assert!(!report.changed(), "{dir}: {:?}", report.changes);
+        let removed = targetkit::remove(&c, "goose");
+        assert!(removed.changed(), "{dir}");
+        assert!(!c.manifest().harnesses.contains_key("goose"), "{dir}");
+        assert!(kenari_files(&c).is_empty(), "{dir}");
+    }
+}
+
+#[test]
+fn the_paste_plan_says_where_goose_keeps_the_pasted_key_and_that_the_files_survive_the_save() {
+    let c = Canary::empty();
+    let paste = world(&c, "live")
+        .install(&Goose, KeyPlacement::Paste)
+        .unwrap();
+    let text: Vec<&str> = paste.notices.iter().map(|n| n.text.as_str()).collect();
+    assert!(
+        text.iter()
+            .any(|t| t.contains("secrets.yaml") && t.contains("keyring") && t.contains("remove")),
+        "{text:?}"
+    );
+    assert!(
+        text.iter()
+            .any(|t| t.contains("saves") && t.contains("sync")),
+        "{text:?}"
+    );
 }

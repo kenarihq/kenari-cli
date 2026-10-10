@@ -14,6 +14,10 @@ expression: "shown(&plan, &c.home)"
   "secret_copies": [],
   "notices": [
     {
+      "level": "info",
+      "text": "Goose keeps the key you paste in its own secret store: the system keyring, or ~/.config/goose/secrets.yaml where there is none (name KENARI_GOOSE_KEY). kenari did not write it and cannot take it back: `kenari remove goose` revokes the key, and Goose's provider settings delete its copy"
+    },
+    {
       "level": "warning",
       "text": "the Kenari catalog has no model Goose can use, so its Kenari model list is empty. Run `kenari sync` once the catalog has models"
     }

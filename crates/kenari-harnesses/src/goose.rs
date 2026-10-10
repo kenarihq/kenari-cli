@@ -494,7 +494,7 @@ impl Harness for Goose {
             }
             plan.ops.push(Op::WriteOwnedFile {
                 path,
-                contents: pretty(&provider),
+                contents: goose_form(&provider),
                 mode: None,
             });
         }
@@ -507,6 +507,18 @@ impl Harness for Goose {
                 )],
             });
             plan.paste = Some(PasteKey { into });
+            plan.notices.push(notice(
+                NoticeLevel::Info,
+                format!(
+                    "Goose keeps the key you paste in its own secret store: the system keyring, or ~/.config/goose/secrets.yaml where there is none (name {KEY_VARIABLE}). kenari did not write it and cannot take it back: `kenari remove goose` revokes the key, and Goose's provider settings delete its copy"
+                ),
+            ));
+        }
+        if !selection.picked.is_empty() {
+            plan.notices.push(notice(
+                NoticeLevel::Info,
+                "when Goose saves a provider (the key you paste, or any edit in its provider form) it writes the file again in its own layout; kenari writes the files in that layout, so a save changes nothing and `kenari sync` and `kenari remove` carry on. An edit of a value kenari wrote is still reported",
+            ));
         }
         if selection.picked.is_empty() {
             plan.notices.push(empty_list_notice(META.name));
@@ -548,6 +560,63 @@ impl Harness for Goose {
             ],
         }
     }
+}
+
+/// The text of a persistent provider file in the form Goose writes it back in
+/// (`serde_json::to_string_pretty` of its `DeclarativeProviderConfig`, no final newline):
+/// all fields in Goose's order, defaults explicit, each model with its cost fields. `provider`
+/// is what [`render_provider`] made plus the persistent fields. Captured from Goose 1.53.0 and
+/// 1.54.0, which wrote the same bytes; `preserves_thinking` is the engine's default (`true` for
+/// `openai`, `false` for `anthropic`).
+fn goose_form(provider: &Value) -> String {
+    let get = |key: &str| provider.get(key).cloned().unwrap_or(Value::Null);
+    let models: Vec<Value> = provider
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|m| {
+                    json!({
+                        "name": m["name"],
+                        "context_limit": m.get("context_limit").cloned().unwrap_or(Value::Null),
+                        "input_token_cost": null,
+                        "output_token_cost": null,
+                        "currency": null,
+                        "supports_cache_control": null,
+                        "reasoning": m.get("reasoning") == Some(&Value::Bool(true)),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let anthropic = provider["engine"] == "anthropic";
+    let form = json!({
+        "name": get("name"),
+        "engine": get("engine"),
+        "display_name": get("display_name"),
+        "description": null,
+        "api_key_env": get("api_key_env"),
+        "base_url": get("base_url"),
+        "models": models,
+        "headers": get("headers"),
+        "session_id_header_override": null,
+        "timeout_seconds": null,
+        "supports_streaming": get("supports_streaming"),
+        "requires_auth": get("requires_auth"),
+        "catalog_provider_id": null,
+        "base_path": get("base_path"),
+        "env_vars": null,
+        "auth": null,
+        "dynamic_models": get("dynamic_models"),
+        "skip_canonical_filtering": false,
+        "model_doc_link": null,
+        "setup_steps": [],
+        "toolshim": false,
+        "preserves_thinking": !anthropic,
+        "emit_clear_thinking": false,
+        "setup": null,
+    });
+    serde_json::to_string_pretty(&form).expect("a JSON value always serializes")
 }
 
 /// One `custom_providers/<name>.json` for `protocol`, listing exactly `models`
