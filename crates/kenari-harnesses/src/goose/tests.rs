@@ -728,10 +728,21 @@ fn the_guide_documents_the_env_only_fallback_and_the_owned_file() {
     let guide = Goose.guide(&w.shared());
     let text = guide.steps.join("\n");
     assert!(
-        text.contains("GOOSE_PROVIDER=openai GOOSE_MODEL=<id> OPENAI_BASE_URL=https://kenari.id/v1 OPENAI_API_KEY=\"$KENARI_API_KEY\" goose session"),
+        text.contains("GOOSE_PROVIDER=openai GOOSE_MODEL=<id> OPENAI_BASE_URL=https://kenari.id/v1 OPENAI_API_KEY=\"$KENARI_GOOSE_KEY\" goose session"),
         "{text}"
     );
-    assert!(text.contains("custom_providers/kenari.json"));
+    // M4-18: the persistent route is the setup, which makes a key for Goose; a file made by hand
+    // does not take the name the setup owns, and names the Goose variable, not the login one.
+    assert!(text.contains("kenari setup --persist goose"), "{text}");
+    assert!(text.contains("custom_providers/kenari-manual.json"));
+    assert!(
+        text.contains("\"api_key_env\": \"KENARI_GOOSE_KEY\""),
+        "{text}"
+    );
+    assert!(
+        !text.contains("\"api_key_env\": \"KENARI_API_KEY\""),
+        "{text}"
+    );
     // The file fixes the wire with `base_path`, which replaces the URL's path.
     assert!(
         text.contains(

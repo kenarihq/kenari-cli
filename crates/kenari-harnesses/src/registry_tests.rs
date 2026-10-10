@@ -2444,3 +2444,43 @@ fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
         assert!(expected, "unexpected refusal: {line}");
     }
 }
+
+// ---- M4-18: a persistent target is never sent to the login key ----
+
+/// Every harness with a persistent setup, and the text of its guide.
+fn persistent_guides() -> Vec<(&'static str, String)> {
+    let w = World::new(catalog("rich"));
+    all()
+        .iter()
+        .filter(|h| h.can_persist())
+        .map(|h| {
+            let guide = h.guide(&w.shared());
+            (h.meta().id, guide.steps.join("\n"))
+        })
+        .collect()
+}
+
+#[test]
+fn no_persistent_guide_sends_the_person_to_put_the_login_key_into_a_tool() {
+    // KENARI_API_KEY is the variable kenari itself uses for the login key (a whole-account
+    // key). A guide may name it only to say a tool must not read it ("not KENARI_API_KEY",
+    // "Do not name the provider kenari"), and "your Kenari key" is how a person reads the
+    // login key: a persistent target holds a key made for it, which the guide says so.
+    for (id, text) in persistent_guides() {
+        for (at, _) in text.match_indices("KENARI_API_KEY") {
+            let before = &text[at.saturating_sub(90)..at];
+            assert!(
+                before.contains("not ") || before.contains("never") || before.contains("Do not"),
+                "{id}: the guide uses the login variable: ...{before}KENARI_API_KEY..."
+            );
+        }
+        assert!(
+            !text.contains("your Kenari key"),
+            "{id}: the guide says \"your Kenari key\" (the login key to a reader): name a key made for the tool"
+        );
+        assert!(
+            !text.contains("login key") || text.contains("not ") || text.contains("never"),
+            "{id}: the guide mentions the login key without refusing it"
+        );
+    }
+}

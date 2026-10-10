@@ -540,15 +540,20 @@ impl Harness for Goose {
         let chat = base_url(cx.gateway, Protocol::OpenAiChat);
         let origin = cx.gateway.origin();
         let steps = vec![
-            "Run Goose through kenari: kenari run goose. It adds custom provider files (kenari for Chat Completions, kenari-responses for the models served over Responses, kenari-messages for Claude models) to a mirror of your Goose config directory, pointed at a local router, with the credential by reference (api_key_env naming a variable made for that run, not KENARI_API_KEY, that holds a stand-in: your Kenari key never enters Goose, the router attaches it), and starts Goose with GOOSE_PROVIDER and GOOSE_MODEL set. Your own config, sessions and extensions are unchanged.".to_string(),
+            "Run Goose through kenari: kenari run goose. It adds custom provider files (kenari for Chat Completions, kenari-responses for the models served over Responses, kenari-messages for Claude models) to a mirror of your Goose config directory, pointed at a local router, with the credential by reference (api_key_env naming a variable made for that run, not KENARI_API_KEY, that holds a stand-in: the Kenari key never enters Goose, the router attaches it), and starts Goose with GOOSE_PROVIDER and GOOSE_MODEL set. Your own config, sessions and extensions are unchanged.".to_string(),
             "Goose runs one provider at a time. kenari starts on the provider of the default model, so /model lists the models of that provider; the others are available through goose configure.".to_string(),
-            "Without kenari, per process and with no files (no model list, no context or reasoning metadata, Chat Completions only):".to_string(),
             format!(
-                "  GOOSE_PROVIDER=openai GOOSE_MODEL=<id> OPENAI_BASE_URL={chat} OPENAI_API_KEY=\"$KENARI_API_KEY\" goose session"
+                "Without kenari, per process and with no files (no model list, no context or reasoning metadata, Chat Completions only), with {KEY_VARIABLE} holding a key made for Goose alone (the one `kenari setup --persist goose` makes, or one from API Keys in the Kenari dashboard), never your login key:"
+            ),
+            format!(
+                "  GOOSE_PROVIDER=openai GOOSE_MODEL=<id> OPENAI_BASE_URL={chat} OPENAI_API_KEY=\"${KEY_VARIABLE}\" goose session"
             ),
             "Goose's openai engine chooses Responses by itself for the o-series and gpt-5 and later model names, whatever the gateway serves them over; a model Kenari only serves over Chat Completions needs the provider file below, whose base_path fixes the wire.".to_string(),
             format!(
-                "Persistently, save the provider file as custom_providers/kenari.json in Goose's config directory: {{\"name\": \"kenari\", \"engine\": \"openai\", \"display_name\": \"Kenari\", \"api_key_env\": \"KENARI_API_KEY\", \"base_url\": \"{origin}\", \"base_path\": \"{CHAT_PATH}\", \"dynamic_models\": false, \"models\": [{{\"name\": \"<id>\", \"context_limit\": 200000}}]}}. A base_path replaces the path of base_url; for Responses use base_path \"{RESPONSES_PATH}\". The desktop app lists it under Custom Providers."
+                "Persistently, `kenari setup --persist goose` writes the provider files (custom_providers/kenari.json, kenari-responses.json and kenari-messages.json in Goose's config directory) and makes a key for Goose alone: it is stored in those files after you agree, or shown once for you to paste into Goose, which keeps it as the secret {KEY_VARIABLE}. `kenari sync goose` refreshes them and `kenari remove goose` takes them away and revokes the key."
+            ),
+            format!(
+                "By hand, save a provider file of your own as custom_providers/kenari-manual.json (not kenari.json, which setup owns): {{\"name\": \"kenari-manual\", \"engine\": \"openai\", \"display_name\": \"Kenari (manual)\", \"api_key_env\": \"{KEY_VARIABLE}\", \"base_url\": \"{origin}\", \"base_path\": \"{CHAT_PATH}\", \"dynamic_models\": false, \"models\": [{{\"name\": \"<id>\", \"context_limit\": 200000}}]}}, with {KEY_VARIABLE} holding a key made for Goose alone, never your login key or KENARI_API_KEY. A base_path replaces the path of base_url; for Responses use base_path \"{RESPONSES_PATH}\". The desktop app lists it under Custom Providers."
             ),
             "Goose has no field for image or document support, so it decides images from its own model catalog by name.".to_string(),
         ];

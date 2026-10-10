@@ -285,7 +285,7 @@ impl Harness for Zed {
             ),
             "Claude models can use Zed's Anthropic route: language_models.anthropic_compatible.<name> with api_url https://kenari.id (Zed adds /v1/messages) and capabilities { tools, images, prompt_caching }.".to_string(),
             format!(
-                "Enter your Kenari key in Settings > AI > LLM Providers > {OPENAI_ID} > API key. Zed keeps it in the system keychain; there is no key in settings.json. Or start Zed from a shell that exports {} (the variable is the provider name in upper case plus _API_KEY, and beats the keychain). Do not name the provider kenari: Zed would read KENARI_API_KEY, which is the variable kenari itself uses for your login key.",
+                "Enter the key made for Zed (`kenari setup zed --persist` shows one, or use API Keys in the Kenari dashboard) in Settings > AI > LLM Providers > {OPENAI_ID} > API key. Zed keeps it in the system keychain; there is no key in settings.json. Or start Zed from a shell that exports {} (the variable is the provider name in upper case plus _API_KEY, and beats the keychain). Do not name the provider kenari: Zed would read KENARI_API_KEY, which is the variable kenari itself uses for your login key.",
                 format!("{}_API_KEY", OPENAI_ID.replace('-', "_").to_uppercase())
             ),
             "kenari setup zed --persist writes the settings for you and shows a separate per-tool key once, for you to paste.".to_string(),

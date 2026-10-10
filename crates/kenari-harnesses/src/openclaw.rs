@@ -276,7 +276,7 @@ impl Harness for OpenClaw {
             format!(
                 "  {{ models: {{ providers: {{ kenari: {{ baseUrl: \"{origin}/v1\", apiKey: \"${{{KEY_VARIABLE}}}\", api: \"openai-completions\", models: [{{ id: \"glm-5-2\", name: \"GLM 5.2\", contextWindow: 200000 }}] }} }} }} }} }}"
             ),
-            format!("Put {KEY_VARIABLE}=<your Kenari key> in ~/.openclaw/.env (or the gateway service's environment: a service does not see a shell's exports), then run: openclaw models set kenari/glm-5-2"),
+            format!("Put {KEY_VARIABLE}=<a key made for OpenClaw> in ~/.openclaw/.env (or the gateway service's environment: a service does not see a shell's exports), then run: openclaw models set kenari/glm-5-2"),
             "With a long model list, keep the provider in its own file and include it: { models: { providers: { kenari: { $include: \"./kenari-provider.json\" } } } }. The file must sit in the same directory as openclaw.json. kenari setup openclaw --persist does exactly that, and holds a separate per-tool key you can revoke at any time.".to_string(),
         ];
         Guide {
