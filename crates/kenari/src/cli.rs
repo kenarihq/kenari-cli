@@ -184,6 +184,10 @@ pub struct DoctorArgs {
     /// Also send one tiny request per protocol, to a free model.
     #[arg(long)]
     pub probe: bool,
+    /// Revoke the per-tool keys the server lists for this machine that kenari has no record
+    /// of, after a confirmation that lists their labels. Needs a terminal.
+    #[arg(long = "revoke-unrecorded", conflicts_with = "json")]
+    pub revoke_unrecorded: bool,
 }
 
 #[derive(Debug, Subcommand)]

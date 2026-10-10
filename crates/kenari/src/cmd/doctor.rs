@@ -27,8 +27,9 @@ use crate::cmd::models::load_catalog;
 use crate::cmd::persist::{describe_child, Keys};
 use crate::cmd::run::unknown_harness;
 use crate::cmd::status::probe_gateway;
-use crate::ctx::{now, say, Ctx};
+use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 use crate::fmt;
+use crate::prompt::{ask_yes_no, Prompt, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -130,6 +131,13 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
     }
     checks.push(pending_check(ctx, &manifest, login.as_ref()));
     checks.push(forget_check(&manifest));
+    let unrecorded: Option<Vec<childkeys::ChildInfo>> = match &listed {
+        Some(Ok(list)) => Some(unrecorded_children(&manifest, list)),
+        _ => None,
+    };
+    if let Some(list) = &unrecorded {
+        checks.push(unrecorded_check(list));
+    }
     for id in manifest.harnesses.keys() {
         if let Some(harness) = shim::harness_of_record(id) {
             if in_scope(harness) {
@@ -172,6 +180,10 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
         }
         say!();
         say!("{ok} ok, {warn} to look at, {fail} failed");
+    }
+    if args.revoke_unrecorded {
+        let failed = revoke_unrecorded(ctx, login.as_ref(), unrecorded.as_deref())?;
+        return Ok(i32::from(fail > 0 || failed));
     }
     Ok(i32::from(fail > 0))
 }
@@ -607,6 +619,115 @@ fn pending_check(ctx: &Ctx, manifest: &Manifest, login: Option<&ApiKey>) -> Chec
         "any kenari command with a connection, logged in with the login that made them, retries; or revoke them in the dashboard ({}), where revoking the login key revokes them too",
         kenari_core::credentials::KEYS_URL
     ))
+}
+
+/// The tool and host a child's label names: `kenari-cli · <tool> · <host>`.
+fn label_parts(label: &str) -> Option<(&str, &str)> {
+    label
+        .strip_prefix("kenari-cli \u{b7} ")?
+        .split_once(" \u{b7} ")
+}
+
+/// The server's children labelled for this machine that no record knows (M4-24): not a
+/// child of any setup, not waiting to be revoked.
+fn unrecorded_children(
+    manifest: &Manifest,
+    listed: &[childkeys::ChildInfo],
+) -> Vec<childkeys::ChildInfo> {
+    let host = childkeys::host_name();
+    listed
+        .iter()
+        .filter(|c| label_parts(&c.label).is_some_and(|(_, h)| h == host))
+        .filter(|c| !manifest.children.values().any(|r| r.id == c.id))
+        .filter(|c| !manifest.pending_revoke.iter().any(|p| p.id == c.id))
+        .cloned()
+        .collect()
+}
+
+fn unrecorded_check(unrecorded: &[childkeys::ChildInfo]) -> Check {
+    if unrecorded.is_empty() {
+        return Check::ok(
+            "unrecorded-keys",
+            "every key the server lists for this machine is one kenari knows",
+        );
+    }
+    let labels: Vec<String> = unrecorded
+        .iter()
+        .map(|c| format!("{} {}", short_prefix(&c.prefix), c.label))
+        .collect();
+    Check::warn(
+        "unrecorded-keys",
+        format!(
+            "{} key{} made for this machine {} no record here: {}",
+            labels.len(),
+            if labels.len() == 1 { "" } else { "s" },
+            if labels.len() == 1 { "has" } else { "have" },
+            labels.join("; ")
+        ),
+    )
+    .advise(format!(
+        "if you do not use them, run: kenari doctor --revoke-unrecorded (or revoke them in the dashboard, {})",
+        kenari_core::credentials::KEYS_URL
+    ))
+}
+
+/// `--revoke-unrecorded`: list the labels, ask, revoke. Returns whether any revoke failed.
+fn revoke_unrecorded(
+    ctx: &Ctx,
+    login: Option<&ApiKey>,
+    unrecorded: Option<&[childkeys::ChildInfo]>,
+) -> Result<bool> {
+    let login = login.ok_or(Error::LoginRequired)?;
+    let Some(unrecorded) = unrecorded else {
+        return Err(Error::msg(
+            "could not list the keys on the server, so there is nothing to revoke. Check your connection and run this again",
+        ));
+    };
+    if unrecorded.is_empty() {
+        ctx.out.ok("no unrecorded key to revoke");
+        return Ok(false);
+    }
+    if !(stdin_is_tty() && stdout_is_tty()) {
+        return Err(Error::msg(
+            "--revoke-unrecorded asks for a confirmation, which needs a terminal. Run it on one, or revoke the keys listed above in the dashboard",
+        ));
+    }
+    let mut prompt = Stdio;
+    prompt.say("These keys were made for this machine and kenari has no record of them. Another kenari install here, with its own KENARI_HOME, may still use them:");
+    for c in unrecorded {
+        prompt.say(&format!("  {} {}", short_prefix(&c.prefix), c.label));
+    }
+    if !ask_yes_no(
+        &mut prompt,
+        &format!(
+            "Revoke {} key{}?",
+            unrecorded.len(),
+            if unrecorded.len() == 1 { "" } else { "s" }
+        ),
+        false,
+    )? {
+        ctx.out.ok("nothing was revoked");
+        return Ok(false);
+    }
+    let client = ctx.client(Some(login.clone()));
+    let mut failed = false;
+    for c in unrecorded {
+        match childkeys::revoke(&client, &c.id) {
+            Ok(()) | Err(ChildKeyError::NotFound) => {
+                ctx.out
+                    .ok(&format!("revoked {} {}", short_prefix(&c.prefix), c.label))
+            }
+            Err(e) => {
+                failed = true;
+                ctx.out.warn(&format!(
+                    "could not revoke {} {}: {e}",
+                    short_prefix(&c.prefix),
+                    c.label
+                ));
+            }
+        }
+    }
+    Ok(failed)
 }
 
 /// Children whose key was given up and whose secret could not be deleted (M4-11 c).

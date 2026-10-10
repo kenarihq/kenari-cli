@@ -330,3 +330,81 @@ fn a_declined_copy_stays_declined_when_a_later_sync_has_models_to_write() {
         rig.files_holding("kn-")
     );
 }
+
+// M4-24: a key the server lists for this machine that no record knows (a mint whose reply
+// was lost, a manifest that was deleted) is visible, and can be revoked after a
+// confirmation that lists its label.
+#[test]
+fn doctor_lists_unrecorded_keys_for_this_host_and_revokes_them_after_a_confirmation() {
+    let mut rig = rig();
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    // A key made for another machine under the same login is none of this one's business.
+    rig.use_fixture("fake-env", "existing");
+    rig.extra_env.push(("HOSTNAME".into(), "otherbox".into()));
+    rig.kenari(&["setup", "fake-env", "--yes"])
+        .assert()
+        .success();
+    rig.extra_env.clear();
+    // This machine loses its record of what it made.
+    std::fs::write(
+        rig.kenari_home().join("state/manifest.json"),
+        "{\"version\": 1}\n",
+    )
+    .unwrap();
+
+    let out = rig.kenari(&["doctor", "--json"]).assert();
+    let doctor: serde_json::Value = serde_json::from_str(&common::stdout(&out)).unwrap();
+    let check = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "unrecorded-keys")
+        .unwrap_or_else(|| panic!("no unrecorded-keys check in {doctor}"));
+    assert_eq!(check["status"], "warn");
+    let summary = check["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("fake-literal \u{b7} testhost"),
+        "{summary}"
+    );
+    assert!(!summary.contains("otherbox"), "{summary}");
+    assert!(check["advice"]
+        .as_str()
+        .unwrap()
+        .contains("--revoke-unrecorded"));
+
+    // Without a terminal it will not revoke anything.
+    let out = rig
+        .kenari(&["doctor", "--revoke-unrecorded"])
+        .assert()
+        .code(1);
+    assert!(
+        common::stderr(&out).contains("terminal"),
+        "{}",
+        common::stderr(&out)
+    );
+    assert!(rig.gw.children().iter().all(|c| c.active));
+
+    // Declined: nothing changes.
+    let session = pty::run(
+        rig.std_command(&["doctor", "--revoke-unrecorded"]),
+        &[("Revoke ", "n")],
+    );
+    assert!(
+        session.output.contains("fake-literal \u{b7} testhost"),
+        "{}",
+        session.output
+    );
+    assert!(rig.gw.children().iter().all(|c| c.active));
+
+    // Confirmed: only this host's key goes.
+    let session = pty::run(
+        rig.std_command(&["doctor", "--revoke-unrecorded"]),
+        &[("Revoke ", "y")],
+    );
+    assert!(session.output.contains("revoked"), "{}", session.output);
+    let children = rig.gw.children();
+    assert!(!children[0].active, "{}", children[0].label);
+    assert!(children[1].active, "the other machine's key is untouched");
+}
