@@ -658,3 +658,76 @@ fn every_key_of_both_catalogs_is_in_a_section() {
         assert_eq!(in_sections, parse(text).unwrap().len());
     }
 }
+
+// ---- the one place where a translation is also shell syntax ----
+
+#[test]
+fn the_comment_lines_of_env_are_comments_in_every_language() {
+    // `eval "$(kenari env)"` runs what `kenari env` prints: a translation that lost its `#`
+    // would be a command.
+    for (name, entries) in [("en", en_catalog()), ("id", id_catalog())] {
+        let mut seen = 0;
+        for (key, text) in &entries {
+            if key.starts_with("env.comment.") || key == "env.key_comment" {
+                seen += 1;
+                assert!(text.starts_with("# "), "{name} {key}: {text}");
+                assert!(!text.contains('\n'), "{name} {key}");
+            }
+        }
+        assert_eq!(seen, 4, "{name}");
+    }
+}
+
+#[test]
+fn what_is_in_backticks_is_a_command_or_a_name_and_is_not_translated() {
+    let spans = |text: &str| -> Vec<String> {
+        let mut found: Vec<String> = text
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect();
+        found.sort();
+        found
+    };
+    let (en, id) = (en_catalog(), id_catalog());
+    let mut changed = Vec::new();
+    for (key, english) in &en {
+        let (a, b) = (spans(english), spans(&id[key]));
+        if a != b {
+            changed.push(format!("{key}: en {a:?}, id {b:?}"));
+        }
+    }
+    assert!(changed.is_empty(), "\n{}", changed.join("\n"));
+}
+
+#[test]
+fn flags_and_variable_names_are_the_same_in_both_languages() {
+    // `--yes`, `--plan`, `KENARI_API_KEY`: what a person types or sets is not translated.
+    let tokens = |text: &str| -> Vec<String> {
+        let mut found: Vec<String> = text
+            .split(|c: char| c.is_whitespace() || "(),;:`\"'[]".contains(c))
+            .map(|w| w.trim_end_matches(['.', '?']))
+            .filter(|w| {
+                w.starts_with("--")
+                    || (w.len() > 4
+                        && w.contains('_')
+                        && w.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+            })
+            .map(str::to_string)
+            .collect();
+        found.sort();
+        // A translation may name a flag again where English says "with one".
+        found.dedup();
+        found
+    };
+    let (en, id) = (en_catalog(), id_catalog());
+    let mut changed = Vec::new();
+    for (key, english) in &en {
+        let (a, b) = (tokens(english), tokens(&id[key]));
+        if a != b {
+            changed.push(format!("{key}: en {a:?}, id {b:?}"));
+        }
+    }
+    assert!(changed.is_empty(), "\n{}", changed.join("\n"));
+}
