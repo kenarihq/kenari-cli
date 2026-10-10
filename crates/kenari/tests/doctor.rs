@@ -278,7 +278,7 @@ fn a_harness_version_outside_the_tested_range_warns_and_names_the_range() {
     let c = check(&report, "version:fake-literal");
     assert_eq!(c["status"], "warn");
     contains(c["summary"].as_str().unwrap(), "3.1.0");
-    contains(c["summary"].as_str().unwrap(), "<2.0.0");
+    contains(c["summary"].as_str().unwrap(), "<1.3.0");
 }
 
 #[test]

@@ -156,7 +156,7 @@ impl Harness for Fake {
     }
 
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=1.0.0, <2.0.0").expect("a valid range"))
+        Some(VersionReq::parse(">=1.2.0, <1.3.0").expect("a valid range"))
     }
 
     fn protocols(&self) -> &'static [Protocol] {
@@ -165,7 +165,7 @@ impl Harness for Fake {
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
         match self.id() {
-            "fake-literal" => &[Strategy::PatchedFile, Strategy::OwnedFile],
+            "fake-literal" => &[Strategy::OwnedFile, Strategy::PatchedFile],
             "fake-manual" => &[Strategy::Manual],
             _ => &[Strategy::OwnedFile],
         }
@@ -280,7 +280,7 @@ impl Harness for Fake {
                 "{} is a test double for the M4 platform; it has no real application.",
                 self.meta.name
             )],
-            links: vec![],
+            links: vec![("Documentation".into(), self.meta.homepage.into())],
         }
     }
 }

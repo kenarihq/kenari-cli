@@ -16,8 +16,8 @@ semver.workspace = true
 serde_json.workspace = true
 
 [features]
-# The fake persistent targets of docs/m4-platform.md: `fake-literal`, `fake-paste` and
-# `fake-env`, test doubles that exercise setup, sync, remove and doctor through the real
+# The fake persistent targets of docs/m4-platform.md: `fake-literal`, `fake-paste`,
+# `fake-env` and `fake-manual`, test doubles that exercise setup, sync, remove and doctor through the real
 # binary. Never in a release build; even when compiled in they are registered only when
 # KENARI_FAKE_TARGETS=1 is in the environment.
 fake-target = []
