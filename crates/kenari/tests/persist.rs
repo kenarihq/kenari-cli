@@ -940,7 +940,7 @@ fn a_manifest_from_a_newer_kenari_is_read_but_no_command_changes_it_or_mints_a_k
     let children = rig.gw.children().len();
 
     rig.kenari(&["status"]).assert().success();
-    rig.kenari(&["doctor"]).assert();
+    let _ = rig.kenari(&["doctor"]).assert();
     for args in [
         vec!["sync"],
         vec!["remove", "fake-literal"],

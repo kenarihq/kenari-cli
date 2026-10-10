@@ -17,8 +17,8 @@ use crate::cli::{SetupArgs, SyncArgs};
 use crate::cmd::harnesses::real_probe;
 use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::persist::{
-    describe_child, placement_from, placement_name, print_report, say_revoked, why_new_child, Keys,
-    Render, Why, DRY_RUN_KEY,
+    describe_child, display_paths, placement_from, placement_name, print_report, say_revoked,
+    why_new_child, Keys, Render, Why, DRY_RUN_KEY,
 };
 use crate::cmd::remove::resolve_targets;
 use crate::cmd::setup::{first_placement, resolve_placement, Candidate, Placed};
@@ -98,6 +98,106 @@ pub fn sync(ctx: &Ctx, args: &SyncArgs) -> Result<i32> {
         ctx.out.note("nothing was changed (--plan)");
     }
     Ok(i32::from(failed))
+}
+
+/// What a sync found about plain-text copies the setup's consent did not list (M4-25).
+struct NewCopies {
+    /// New files in a directory a recorded copy is in: the consent named it. Written, and
+    /// said.
+    allowed: Vec<std::path::PathBuf>,
+    /// New files anywhere else (a new install of the app): not written.
+    refused: Vec<std::path::PathBuf>,
+}
+
+impl NewCopies {
+    fn say(&self, ctx: &Ctx, home: &std::path::Path, name: &str, id: &str, plan: bool) {
+        let show = |paths: &[std::path::PathBuf]| {
+            display_paths(paths.iter().cloned(), true, Some(home)).join(", ")
+        };
+        if !self.allowed.is_empty() {
+            let verb = if plan { "would write" } else { "wrote" };
+            ctx.out.note(&format!(
+                "{name}: {verb} {} new plain-text cop{} of the key in a directory your consent at setup named: {}",
+                self.allowed.len(),
+                if self.allowed.len() == 1 { "y" } else { "ies" },
+                show(&self.allowed)
+            ));
+        }
+        if !self.refused.is_empty() {
+            ctx.out.warn(&format!(
+                "{name}: did not write the key into {}, because your consent at setup did not name that place (a new install of the app, for example). Run `kenari setup {id}` to see it and agree to it",
+                show(&self.refused)
+            ));
+        }
+    }
+}
+
+/// Take out of `plan` every plain-text copy that is new since the setup and not in a
+/// directory the setup's copies are in: the consent named those places and no other. A
+/// setup whose every recorded place is gone from the plan has moved as a whole; that is
+/// refused, with nothing changed, instead of undoing the old files and writing none.
+fn split_new_copies(
+    plan: &mut kenari_plan::InstallPlan,
+    record: &kenari_exec::manifest::HarnessRecord,
+    id: &str,
+    name: &str,
+) -> Result<NewCopies> {
+    use kenari_exec::manifest::{OpRecord, SecretKind};
+    let recorded: Vec<&std::path::Path> = record
+        .secret_copies
+        .iter()
+        .filter(|c| c.kind == SecretKind::File)
+        .map(|c| c.path.as_path())
+        .collect();
+    let owned = |path: &std::path::Path| {
+        record.ops.iter().any(|op| match op {
+            OpRecord::OwnedFile { path: p, .. } | OpRecord::Patch { path: p, .. } => p == path,
+            _ => false,
+        })
+    };
+    let named: Vec<&std::path::Path> = recorded.iter().filter_map(|p| p.parent()).collect();
+    let mut found = NewCopies {
+        allowed: Vec::new(),
+        refused: Vec::new(),
+    };
+    for copy in &plan.secret_copies {
+        let path = copy.path.as_path();
+        if recorded.contains(&path) || owned(path) {
+            continue;
+        }
+        if path.parent().is_some_and(|dir| named.contains(&dir)) {
+            found.allowed.push(copy.path.clone());
+        } else {
+            found.refused.push(copy.path.clone());
+        }
+    }
+    if found.refused.is_empty() {
+        return Ok(found);
+    }
+    let still_there = plan
+        .secret_copies
+        .iter()
+        .any(|c| c.path.parent().is_some_and(|dir| named.contains(&dir)));
+    if !recorded.is_empty() && !still_there {
+        let places = found
+            .refused
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(Error::msg(format!(
+            "{name} now keeps its files in {places}, which your consent at setup did not name, and sync would leave the old ones behind. Nothing was changed. Run `kenari setup {id}` to agree to the new place, or `kenari remove {id}`"
+        )));
+    }
+    let refused = found.refused.clone();
+    plan.secret_copies.retain(|c| !refused.contains(&c.path));
+    plan.ops.retain(|op| match op {
+        kenari_plan::Op::WriteOwnedFile { path, .. } | kenari_plan::Op::Patch { path, .. } => {
+            !refused.contains(path)
+        }
+        _ => true,
+    });
+    Ok(found)
 }
 
 /// The setup recorded no placement (it predates M4-9, or it was made for a target that
@@ -182,7 +282,7 @@ fn sync_one(
         }
         _ => listed,
     };
-    let (placement, plan) = match record.placement.as_deref() {
+    let (placement, mut plan) = match record.placement.as_deref() {
         Some(p) => {
             let placement = placement_from(harness, p).ok_or_else(|| {
                 Error::msg(format!(
@@ -193,6 +293,8 @@ fn sync_one(
         }
         None => unrecorded_placement(ctx, render, harness, detection, args)?,
     };
+    // M4-25: a plain-text copy in a place the setup's consent did not name is not written.
+    let spread = split_new_copies(&mut plan, record, id, name)?;
     let needs_key = plan.delivery() != KeyDelivery::None;
     // M4-10: the login key is written by `setup --use-login-key` and by nothing else. A
     // target that holds it is given a key of its own here; what it ends up holding is a child.
@@ -284,6 +386,7 @@ fn sync_one(
             return Err(e);
         }
     };
+    spread.say(ctx, render.home(), name, id, args.plan);
     if let Some(why) = would_mint {
         say!("{label}: would make a new key ({})", why.sentence());
     }
@@ -326,4 +429,112 @@ fn sync_one(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use kenari_exec::manifest::{HarnessRecord, OpRecord, SecretCopyRecord, SecretKind};
+    use kenari_plan::{InstallPlan, Op, SecretCopy};
+
+    use super::*;
+
+    fn record(copies: &[&str]) -> HarnessRecord {
+        HarnessRecord {
+            installed_at: 1,
+            updated_at: 1,
+            ops: copies
+                .iter()
+                .map(|p| OpRecord::OwnedFile {
+                    path: PathBuf::from(p),
+                    sha256: "x".into(),
+                    mode: None,
+                    dirs: vec![],
+                })
+                .collect(),
+            secret_copies: copies
+                .iter()
+                .map(|p| SecretCopyRecord {
+                    path: PathBuf::from(p),
+                    description: "key".into(),
+                    kind: SecretKind::File,
+                })
+                .collect(),
+            removing: false,
+            undo_started: false,
+            key_kind: None,
+            placement: None,
+        }
+    }
+
+    fn plan(paths: &[&str]) -> InstallPlan {
+        InstallPlan {
+            ops: paths
+                .iter()
+                .map(|p| Op::WriteOwnedFile {
+                    path: PathBuf::from(p),
+                    contents: "{{kenari:api-key}}".into(),
+                    mode: None,
+                })
+                .collect(),
+            secret_copies: paths
+                .iter()
+                .map(|p| SecretCopy {
+                    path: PathBuf::from(p),
+                    description: "key".into(),
+                })
+                .collect(),
+            ..InstallPlan::default()
+        }
+    }
+
+    fn paths(plan: &InstallPlan) -> Vec<String> {
+        plan.secret_copies
+            .iter()
+            .map(|c| c.path.display().to_string())
+            .collect()
+    }
+
+    // A new VS Code build is a new place; a new model of the same app is not.
+    #[test]
+    fn a_new_file_beside_a_recorded_copy_is_allowed_and_one_elsewhere_is_taken_out_of_the_plan() {
+        let recorded = record(&["/h/Code/User/a.json"]);
+        let mut p = plan(&[
+            "/h/Code/User/a.json",
+            "/h/Code/User/b.json",
+            "/h/Code - Insiders/User/a.json",
+        ]);
+        let found = split_new_copies(&mut p, &recorded, "copilot-vscode", "Copilot").unwrap();
+        assert_eq!(found.allowed, [PathBuf::from("/h/Code/User/b.json")]);
+        assert_eq!(
+            found.refused,
+            [PathBuf::from("/h/Code - Insiders/User/a.json")]
+        );
+        assert_eq!(
+            paths(&p),
+            ["/h/Code/User/a.json", "/h/Code/User/b.json"],
+            "the refused copy is not in the plan any more"
+        );
+        assert_eq!(p.ops.len(), 2, "nor is the op that would have written it");
+    }
+
+    #[test]
+    fn nothing_new_changes_nothing() {
+        let recorded = record(&["/h/a.json", "/h/b.json"]);
+        let mut p = plan(&["/h/a.json", "/h/b.json"]);
+        let found = split_new_copies(&mut p, &recorded, "x", "X").unwrap();
+        assert!(found.allowed.is_empty() && found.refused.is_empty());
+        assert_eq!(p.ops.len(), 2);
+    }
+
+    #[test]
+    fn a_setup_with_no_recorded_copy_names_no_directory_so_every_new_copy_needs_setup() {
+        // The consent was asked while the plan wrote nothing (an empty catalog): it named no file.
+        let recorded = record(&[]);
+        let mut p = plan(&["/h/a.json"]);
+        let found = split_new_copies(&mut p, &recorded, "x", "X").unwrap();
+        assert_eq!(found.refused, [PathBuf::from("/h/a.json")]);
+        assert!(p.ops.is_empty() && p.secret_copies.is_empty());
+    }
 }
