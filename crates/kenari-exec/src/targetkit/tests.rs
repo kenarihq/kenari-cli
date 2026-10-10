@@ -63,14 +63,30 @@ fn a_snapshot_names_every_kind_of_difference() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(c.at(".config/app/new.txt"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(
+            c.at(".config/app/new.txt"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
     }
     let diff = before.diff(&c.snapshot());
-    assert!(diff.iter().any(|l| l.starts_with("added: .config/app/new.txt")), "{diff:?}");
-    assert!(diff.iter().any(|l| l.starts_with("changed: .config/app/settings.jsonc")), "{diff:?}");
+    assert!(
+        diff.iter()
+            .any(|l| l.starts_with("added: .config/app/new.txt")),
+        "{diff:?}"
+    );
+    assert!(
+        diff.iter()
+            .any(|l| l.starts_with("changed: .config/app/settings.jsonc")),
+        "{diff:?}"
+    );
     std::fs::remove_file(c.at(".config/app/settings.jsonc")).unwrap();
     let diff = before.diff(&c.snapshot());
-    assert!(diff.iter().any(|l| l.starts_with("removed: .config/app/settings.jsonc")), "{diff:?}");
+    assert!(
+        diff.iter()
+            .any(|l| l.starts_with("removed: .config/app/settings.jsonc")),
+        "{diff:?}"
+    );
     assert_eq!(before.diff(&before), Vec::<String>::new());
 }
 
@@ -81,8 +97,15 @@ fn a_mode_change_and_a_link_are_part_of_the_snapshot() {
     let c = canary();
     std::os::unix::fs::symlink("settings.jsonc", c.at(".config/app/alias")).unwrap();
     let before = c.snapshot();
-    assert!(matches!(before.0[Path::new(".config/app/alias")], Entry::Link { .. }));
-    std::fs::set_permissions(c.at(".config/app/settings.jsonc"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(
+        before.0[Path::new(".config/app/alias")],
+        Entry::Link { .. }
+    ));
+    std::fs::set_permissions(
+        c.at(".config/app/settings.jsonc"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
     let diff = before.diff(&c.snapshot());
     assert!(diff.iter().any(|l| l.contains("mode")), "{diff:?}");
 }
@@ -94,7 +117,9 @@ fn the_roundtrip_passes_for_a_plan_that_is_reversible() {
     // A copy of the key in the settings file: declared, 0600, and gone after remove.
     let c = canary();
     let installed = assert_roundtrip(&c, "app", &plan(&c.home, true), KEY);
-    assert!(installed.0.contains_key(Path::new(".config/app/kenari-models.json")));
+    assert!(installed
+        .0
+        .contains_key(Path::new(".config/app/kenari-models.json")));
 }
 
 #[test]
@@ -134,7 +159,18 @@ fn a_declared_copy_that_does_not_hold_the_key_is_found() {
         path: c.at(".config/app/settings.jsonc"),
         description: "key".into(),
     });
-    install::install("app", &p, KEY, &c.paths, &InstallOpts { allow_literal_key: true, open_browser: false, ..InstallOpts::default() }).unwrap();
+    install::install(
+        "app",
+        &p,
+        KEY,
+        &c.paths,
+        &InstallOpts {
+            allow_literal_key: true,
+            open_browser: false,
+            ..InstallOpts::default()
+        },
+    )
+    .unwrap();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         assert_key_only_in_declared_copies(&c, &p, KEY)
     }));

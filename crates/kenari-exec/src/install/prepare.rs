@@ -463,9 +463,7 @@ fn prepare_patch(
     // Where the edits start from: the user's original file, rebuilt from our old record
     // when this is a re-apply.
     let (previous_mode, previous_dirs) = match prep.previous_op_for(path, true) {
-        Some(OpRecord::Patch {
-            pre_mode, dirs, ..
-        }) => (Some(*pre_mode), Some(dirs.clone())),
+        Some(OpRecord::Patch { pre_mode, dirs, .. }) => (Some(*pre_mode), Some(dirs.clone())),
         _ => (None, None),
     };
     let (base, created, pre_sha256) = match (prep.previous_op_for(path, true), &current) {
