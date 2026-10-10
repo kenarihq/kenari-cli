@@ -1831,3 +1831,24 @@ fn a_volatile_pointer_that_is_empty_or_not_a_pointer_is_a_bug_in_the_module() {
     }
     assert_eq!(read(&target), STAMPED);
 }
+
+// M4-33: a volatile pointer must address a scalar in the value kenari writes. One that names
+// an object hides every edit inside it, so a module marking `/provider/kenari` whole "because
+// the app rewrites it" would switch drift detection off for its whole entry.
+#[test]
+fn a_volatile_pointer_must_address_a_scalar_kenari_writes_not_an_object() {
+    let f = fx();
+    let target = f.write("settings.jsonc", STAMPED);
+    for object in ["/provider/kenari", "/provider", "/provider/other"] {
+        let err = install_real(&f, "cline", &stamped_plan(&target, &[object]), &opts())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("bug in the harness module") && err.contains("scalar"),
+            "{object}: {err}"
+        );
+    }
+    assert_eq!(read(&target), STAMPED, "nothing was written");
+    // A scalar kenari wrote is the intended use.
+    install_real(&f, "cline", &stamped_plan(&target, &BOTH), &opts()).unwrap();
+}

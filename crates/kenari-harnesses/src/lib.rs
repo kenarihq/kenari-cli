@@ -36,6 +36,8 @@ mod persist;
 #[cfg(test)]
 mod persist_testkit;
 #[cfg(test)]
+mod registry_persist_tests;
+#[cfg(test)]
 mod registry_tests;
 mod roles;
 #[cfg(test)]

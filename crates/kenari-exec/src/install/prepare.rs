@@ -522,6 +522,7 @@ fn prepare_patch(
         .editor
         .apply(format, &base, &edits)
         .map_err(|e| edit_err(path, e))?;
+    check_volatile_leaves(prep, path, format, &after, volatile)?;
     let post_sha256 = store::hash_bytes(after.as_bytes());
     let before_mode = current_bytes
         .as_ref()
@@ -568,6 +569,37 @@ fn check_volatile(path: &Path, volatile: &[String]) -> Result<()> {
             return Err(file_err(
                 path,
                 format!("lists {pointer:?} as a key the app rewrites, which is not a key of the file. This is a bug in the harness module"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// M4-33: a volatile pointer addresses a scalar in the value kenari writes. One that names an
+/// object or an array hides every edit inside it, so marking a whole entry "because the app
+/// rewrites it" would turn drift detection off for it.
+fn check_volatile_leaves(
+    prep: &Prep<'_>,
+    path: &Path,
+    format: Format,
+    written: &str,
+    volatile: &[String],
+) -> Result<()> {
+    if volatile.is_empty() {
+        return Ok(());
+    }
+    let doc = prep
+        .editor
+        .parse(format, written)
+        .map_err(|e| edit_err(path, e))?;
+    for pointer in volatile {
+        if matches!(
+            doc.pointer(pointer),
+            Some(Value::Object(_) | Value::Array(_))
+        ) {
+            return Err(file_err(
+                path,
+                format!("lists {pointer:?} as a key the app rewrites, but it is an object or a list, which would hide every change inside it from the drift check; a volatile pointer must address a scalar kenari writes. This is a bug in the harness module"),
             ));
         }
     }
