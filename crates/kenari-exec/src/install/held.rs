@@ -302,26 +302,6 @@ impl Held {
     }
 }
 
-/// A test-only way to make the store refuse to delete a held key: the failure a locked
-/// keychain or a read-only file gives only at the moment of the delete (M4-36).
-#[cfg(test)]
-pub(crate) mod fault {
-    use std::cell::Cell;
-
-    thread_local! {
-        static FAIL: Cell<bool> = const { Cell::new(false) };
-    }
-
-    /// Make every `Held::release` on this thread fail (`true`) or work again (`false`).
-    pub(crate) fn fail_releases(on: bool) {
-        FAIL.with(|f| f.set(on));
-    }
-
-    pub(super) fn releases_fail() -> bool {
-        FAIL.with(Cell::get)
-    }
-}
-
 /// Keys newly put in the store by a run that has not finished: let go of them if it fails.
 pub(super) struct Guard<'a> {
     held: &'a Held,
@@ -382,5 +362,25 @@ impl Drop for Guard<'_> {
                 let _ = self.held.release(&key.id, key.store);
             }
         }
+    }
+}
+
+/// A test-only way to make the store refuse to delete a held key: the failure a locked
+/// keychain or a read-only file gives only at the moment of the delete (M4-36).
+#[cfg(test)]
+pub(crate) mod fault {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FAIL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Make every `Held::release` on this thread fail (`true`) or work again (`false`).
+    pub(crate) fn fail_releases(on: bool) {
+        FAIL.with(|f| f.set(on));
+    }
+
+    pub(super) fn releases_fail() -> bool {
+        FAIL.with(Cell::get)
     }
 }

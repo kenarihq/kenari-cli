@@ -420,7 +420,7 @@ impl<'a> Keys<'a> {
                 if let Err(e) = children::record(&self.ctx.paths, harness, old.clone()) {
                     self.ctx.out.warn(&format!(
                         "could not put the record of the key {} back ({e}); run: kenari sync {harness}",
-                        describe_child(&old)
+                        describe_child(old)
                     ));
                 }
             }
@@ -908,12 +908,14 @@ mod tests {
 
     use crate::ctx::Out;
 
+    type Hook = Box<dyn FnOnce() + Send>;
+
     /// An OS keychain that works and holds what was put in it.
     #[derive(Clone, Default)]
     struct Memory {
         items: Arc<Mutex<BTreeMap<String, String>>>,
         /// Run once, the first time a key is put in: something that goes wrong meanwhile.
-        on_first_set: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
+        on_first_set: Arc<Mutex<Option<Hook>>>,
     }
 
     impl ChildVault for Memory {
