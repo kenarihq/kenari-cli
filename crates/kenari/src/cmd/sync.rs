@@ -13,7 +13,7 @@ use kenari_exec::manifest::{HarnessRecord, Manifest};
 use kenari_exec::shim;
 use kenari_plan::{Depth, KeyDelivery, KeyPlacement};
 
-use crate::cli::SyncArgs;
+use crate::cli::{SetupArgs, SyncArgs};
 use crate::cmd::harnesses::real_probe;
 use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::persist::{
@@ -21,7 +21,10 @@ use crate::cmd::persist::{
     Render, Why, DRY_RUN_KEY,
 };
 use crate::cmd::remove::resolve_targets;
-use crate::ctx::{say, stdout_is_tty, Ctx};
+use crate::cmd::setup::{first_placement, resolve_placement, Candidate, Placed};
+use crate::ctx::{say, stdin_is_tty, stdout_is_tty, Ctx};
+use crate::prompt::Stdio;
+use kenari_exec::describe::DescribeOpts;
 
 pub fn sync(ctx: &Ctx, args: &SyncArgs) -> Result<i32> {
     let manifest = Manifest::read(&ctx.paths)?;
@@ -96,6 +99,56 @@ pub fn sync(ctx: &Ctx, args: &SyncArgs) -> Result<i32> {
     Ok(i32::from(failed))
 }
 
+/// The setup recorded no placement (it predates M4-9, or it was made for a target that
+/// holds no key). Nothing defaults to a plain-text copy: when the plan needs a key, a
+/// terminal is asked the same question `setup` asks, and anything else stops with the flag
+/// that answers it. A plan that needs no key has nothing to decide.
+fn unrecorded_placement(
+    ctx: &Ctx,
+    render: &Render,
+    harness: &'static dyn kenari_plan::Harness,
+    detection: &kenari_plan::Detection,
+    args: &SyncArgs,
+) -> Result<(KeyPlacement, kenari_plan::InstallPlan)> {
+    let first = first_placement(harness);
+    let plan = render.plan(ctx, harness, detection, first)?;
+    if harness.key_placements().is_empty() || plan.delivery() == KeyDelivery::None || args.plan {
+        return Ok((first, plan));
+    }
+    let interactive = !args.yes && stdin_is_tty() && stdout_is_tty();
+    let candidate = Candidate::for_sync(harness, detection.clone());
+    let setup_args = SetupArgs {
+        harnesses: Vec::new(),
+        persist: true,
+        yes: args.yes,
+        plan: false,
+        use_login_key: false,
+    };
+    let view = DescribeOpts {
+        collapse: true,
+        home: Some(render.home()),
+    };
+    match resolve_placement(
+        ctx,
+        render,
+        &candidate,
+        first,
+        plan,
+        &setup_args,
+        &view,
+        interactive,
+        &mut Stdio,
+    )? {
+        Placed::Picked(picked) => Ok((picked.placement, picked.plan)),
+        Placed::Unplaced { reasons, .. } => Err(Error::msg(format!(
+            "its setup recorded no answer about how it holds its key, and {reasons}. Run `kenari sync {} --yes` to agree to what is described above, or `kenari remove {}` and `kenari setup {}`",
+            harness.meta().id,
+            harness.meta().id,
+            harness.meta().id
+        ))),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_one(
     ctx: &Ctx,
@@ -112,19 +165,17 @@ fn sync_one(
 ) -> Result<()> {
     let id = harness.meta().id;
     let name = harness.meta().name;
-    let placement = match record.placement.as_deref() {
-        Some(p) => placement_from(harness, p).ok_or_else(|| {
-            Error::msg(format!(
-                "it was set up to hold its key as `{p}`, which this build of kenari no longer offers for it. Run: kenari remove {id}, then kenari setup {id}"
-            ))
-        })?,
-        None => harness
-            .key_placements()
-            .first()
-            .copied()
-            .unwrap_or(KeyPlacement::Paste),
+    let (placement, plan) = match record.placement.as_deref() {
+        Some(p) => {
+            let placement = placement_from(harness, p).ok_or_else(|| {
+                Error::msg(format!(
+                    "it was set up to hold its key as `{p}`, which this build of kenari no longer offers for it. Run: kenari remove {id}, then kenari setup {id}"
+                ))
+            })?;
+            (placement, render.plan(ctx, harness, detection, placement)?)
+        }
+        None => unrecorded_placement(ctx, render, harness, detection, args)?,
     };
-    let plan = render.plan(ctx, harness, detection, placement)?;
     let needs_key = plan.delivery() != KeyDelivery::None;
     let kind = record.key_kind.unwrap_or(KeyKind::Child);
     let literal = placement == KeyPlacement::Literal;
@@ -133,7 +184,10 @@ fn sync_one(
         force: args.force,
         allow_literal_key: literal,
         key_kind: needs_key.then_some(kind),
-        placement: needs_key.then(|| placement_name(placement)),
+        // Kept even when this render needs no key, so the answer is never asked again.
+        placement: (!harness.key_placements().is_empty()
+            && (record.placement.is_some() || needs_key))
+            .then(|| placement_name(placement)),
         ..InstallOpts::default()
     };
 

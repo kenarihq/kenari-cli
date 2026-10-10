@@ -291,6 +291,41 @@ fn a_remove_that_cannot_reach_the_gateway_records_the_revoke_and_the_next_comman
 
 // ---- sync ----
 
+// M4-9: a record with no placement (made before the placement was always kept) is not
+// defaulted to a plain-text copy. A terminal is asked; anything else stops with the flag.
+#[test]
+fn a_record_with_no_placement_asks_instead_of_defaulting_to_a_plain_text_copy() {
+    let rig = rig_with_literal("existing");
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let path = rig.kenari_home().join("state/manifest.json");
+    let mut manifest = rig.manifest();
+    manifest["harnesses"]["fake-literal"]
+        .as_object_mut()
+        .unwrap()
+        .remove("placement");
+    std::fs::write(&path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    let before = rig.snapshot();
+
+    let out = rig.kenari(&["sync", "fake-literal"]).assert().code(1);
+    contains(&stderr(&out), "recorded no answer");
+    contains(&stderr(&out), "--yes");
+    assert!(before.diff(&rig.snapshot()).is_empty());
+    assert!(rig.manifest()["harnesses"]["fake-literal"]
+        .get("placement")
+        .is_none());
+
+    rig.kenari(&["sync", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(
+        rig.manifest()["harnesses"]["fake-literal"]["placement"],
+        "literal",
+        "the answer is kept this time"
+    );
+}
+
 #[test]
 fn sync_of_an_unchanged_setup_changes_nothing_and_mints_nothing() {
     let rig = rig_with_literal("existing");

@@ -143,6 +143,10 @@ pub struct SyncArgs {
     /// Overwrite values you changed inside kenari's keys (a backup is kept).
     #[arg(long)]
     pub force: bool,
+    /// Agree to a plain-text copy of the key for a setup that recorded no answer to that
+    /// question. Never needed for a setup that did.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
 }
 
 #[derive(Debug, Args)]

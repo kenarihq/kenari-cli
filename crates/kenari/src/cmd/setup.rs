@@ -48,15 +48,25 @@ enum Group {
     Skipped,
 }
 
-struct Candidate {
-    harness: &'static dyn Harness,
-    detection: Detection,
+pub(crate) struct Candidate {
+    pub(crate) harness: &'static dyn Harness,
+    pub(crate) detection: Detection,
     group: Group,
     /// Why it is in this group when that is not obvious.
     note: Option<String>,
 }
 
 impl Candidate {
+    /// A target `sync` has to ask about again: the setup recorded no answer (M4-9).
+    pub(crate) fn for_sync(harness: &'static dyn Harness, detection: Detection) -> Candidate {
+        Candidate {
+            harness,
+            detection,
+            group: Group::InPlace,
+            note: None,
+        }
+    }
+
     fn id(&self) -> &'static str {
         self.harness.meta().id
     }
@@ -204,7 +214,7 @@ fn pick(candidates: Vec<Candidate>, prompt: &mut dyn Prompt) -> Result<Vec<Candi
 
 /// The placement `setup` shows the plan for first: the module's most preferred, or a dummy
 /// for a target that needs no key at all.
-fn first_placement(harness: &dyn Harness) -> KeyPlacement {
+pub(crate) fn first_placement(harness: &dyn Harness) -> KeyPlacement {
     harness
         .key_placements()
         .first()
@@ -518,7 +528,7 @@ fn print_plan(
 }
 
 /// What came of walking a target's placements.
-enum Placed {
+pub(crate) enum Placed {
     Picked(Picked),
     /// None could be used. `declined`: every reason is the person saying no to a
     /// plain-text copy, which is not an error for an unnamed setup.
@@ -529,18 +539,18 @@ enum Placed {
 }
 
 /// A placement and the plan that goes with it, once the person has agreed to it.
-struct Picked {
-    placement: KeyPlacement,
-    plan: InstallPlan,
+pub(crate) struct Picked {
+    pub(crate) placement: KeyPlacement,
+    pub(crate) plan: InstallPlan,
     /// A plain-text copy was agreed to.
-    literal: bool,
+    pub(crate) literal: bool,
 }
 
 /// Walk the module's placements in its own order and take the first one that may be used:
 /// a literal copy needs the person's consent (or `--yes`), a paste needs a terminal to show
 /// the key on, a variable needs nothing.
 #[allow(clippy::too_many_arguments)]
-fn resolve_placement(
+pub(crate) fn resolve_placement(
     ctx: &Ctx,
     render: &Render,
     c: &Candidate,
@@ -758,6 +768,7 @@ fn apply(
     dry_run(ctx, c, &picked)?;
 
     let needs_key = plan.delivery() != KeyDelivery::None;
+    let has_placements = !c.harness.key_placements().is_empty();
     let mut obtained = None;
     let (key, kind): (ApiKey, Option<KeyKind>) = if !needs_key {
         (login.clone(), None)
@@ -776,7 +787,9 @@ fn apply(
     let opts = InstallOpts {
         allow_literal_key: picked.literal,
         key_kind: kind,
-        placement: needs_key.then(|| placement_name(picked.placement)),
+        // The answer is kept even when this render wrote no key (an empty catalog): a later
+        // `sync` must not choose again, and never in favour of a plain-text copy (M4-9).
+        placement: has_placements.then(|| placement_name(picked.placement)),
         ..InstallOpts::default()
     };
     let key_text = if needs_key { key.expose() } else { "" };

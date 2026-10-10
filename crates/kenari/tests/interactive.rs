@@ -287,3 +287,46 @@ fn sync_after_logout_and_login_never_prints_a_paste_key_to_a_pipe() {
     let new = rig.gw.children().remove(1);
     assert_eq!(count(&session.output, &new.key), 1, "{}", session.output);
 }
+
+// M4-9: sync never widens consent. A setup that ran while the target needed no key (the
+// catalog gave it nothing to write) still records the placement the person chose, so a
+// later sync, which the setup's own notice tells them to run, does not fall back to the
+// module's first placement and write a plain-text copy the person declined.
+#[test]
+fn a_declined_copy_stays_declined_when_a_later_sync_has_models_to_write() {
+    use kenari_fakegw::{FakeGateway, Options, Script};
+    let empty = FakeGateway::start(Options {
+        models_fixture: serde_json::json!({"object": "list", "data": []}),
+        script: Script::Text("ok".into()),
+    });
+    let mut rig = Rig::with_gateway(empty);
+    rig.use_fixture("copilot-vscode", "existing");
+    rig.login();
+    let session = pty::run(
+        rig.std_command(&["setup", "copilot-vscode"]),
+        &[(CONSENT, "n"), (APPLY, "y")],
+    );
+    assert!(session.status.success(), "{}", session.output);
+    assert_eq!(
+        rig.manifest()["harnesses"]["copilot-vscode"]["placement"],
+        "paste",
+        "the answer is kept even though the plan wrote nothing: {}",
+        session.output
+    );
+
+    // The catalog now has models.
+    let live = common::fake_gateway();
+    rig.extra_env.push(("KENARI_BASE_URL".into(), live.url()));
+    rig.kenari(&["sync", "copilot-vscode"]).assert().code(1);
+    assert!(
+        live.children().is_empty(),
+        "no key was made for a target whose person said no to a copy"
+    );
+    assert!(
+        rig.files_holding("kn-")
+            .iter()
+            .all(|p| !p.starts_with(rig.home())),
+        "a plain-text copy was written after the person declined one: {:?}",
+        rig.files_holding("kn-")
+    );
+}
