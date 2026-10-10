@@ -1,0 +1,933 @@
+//! From the evidence of a run to the steps of the report. Pure: no process, no disk.
+//!
+//! The assertions are the ones of the R90 smokes (`docs/smoke/r90-smoke-a.sh`: the gateway
+//! saw the real key and one attribution header; a harness process held a stand-in and none
+//! held the key; no run-directory file held the key) and of the M4 persistent smokes
+//! (`m4a-*`, `m4b-*`: the plain run reached the gateway with the child key; `remove` left
+//! the files byte-identical; the child was revoked).
+
+use std::collections::BTreeMap;
+
+use kenari_fakegw::Recorded;
+use serde::Serialize;
+
+use super::watch::WatchReport;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Pass,
+    Fail,
+    /// Could not be checked on this machine; says why in the detail.
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Step {
+    pub name: String,
+    pub outcome: Outcome,
+    pub detail: String,
+}
+
+impl Step {
+    pub fn pass(name: &str, detail: impl Into<String>) -> Step {
+        Step {
+            name: name.into(),
+            outcome: Outcome::Pass,
+            detail: detail.into(),
+        }
+    }
+    pub fn fail(name: &str, detail: impl Into<String>) -> Step {
+        Step {
+            name: name.into(),
+            outcome: Outcome::Fail,
+            detail: detail.into(),
+        }
+    }
+    pub fn skipped(name: &str, detail: impl Into<String>) -> Step {
+        Step {
+            name: name.into(),
+            outcome: Outcome::Skipped,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// How a child process ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    Code(i32),
+    /// Killed by a signal, or no code for another reason.
+    NoCode,
+    TimedOut {
+        seconds: u64,
+    },
+}
+
+/// The name of the first step that failed.
+pub fn first_failure(steps: &[Step]) -> Option<&Step> {
+    steps.iter().find(|s| s.outcome == Outcome::Fail)
+}
+
+pub struct LaunchEvidence<'a> {
+    pub exit: Exit,
+    pub records: &'a [Recorded],
+    pub watch: &'a WatchReport,
+    /// Files in the scratch world (outside kenari's own directory) that held the key.
+    pub world_hits: &'a [String],
+    /// Entries left in kenari's run directory after the session ended.
+    pub run_dir_left: usize,
+}
+
+/// The credential headers a request may carry; the fake gateway masks their value.
+const CREDENTIAL_HEADERS: [&str; 4] = ["authorization", "x-api-key", "api-key", "x-goog-api-key"];
+/// What the fake gateway records in place of a credential it accepted.
+const MASK: &str = "kn-****";
+const ATTRIBUTION: &str = "x-kenari-client";
+
+fn exit_step(name: &str, exit: Exit, what: &str) -> Step {
+    match exit {
+        Exit::Code(0) => Step::pass(name, format!("{what} exited 0")),
+        Exit::Code(n) => Step::fail(name, format!("{what} exited with status {n}")),
+        Exit::NoCode => Step::fail(
+            name,
+            format!("{what} ended without an exit status (a signal)"),
+        ),
+        Exit::TimedOut { seconds } => Step::fail(
+            name,
+            format!("{what} did not finish in {seconds} s and was killed"),
+        ),
+    }
+}
+
+fn header_count(r: &Recorded, name: &str) -> usize {
+    r.headers.iter().filter(|(k, _)| k == name).count()
+}
+
+fn carries_masked_credential(r: &Recorded) -> bool {
+    r.headers
+        .iter()
+        .any(|(k, v)| CREDENTIAL_HEADERS.contains(&k.as_str()) && v == MASK)
+}
+
+fn posts(records: &[Recorded]) -> Vec<&Recorded> {
+    records.iter().filter(|r| r.method == "POST").collect()
+}
+
+fn names(set: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    set.into_iter()
+        .map(|s| s.as_ref().to_owned())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
+    let mut steps = vec![exit_step("exit", e.exit, "the session")];
+
+    // The gateway saw the real key (masked by the gateway; a 200 means it accepted it) and
+    // exactly one attribution header, on every POST.
+    let posts = posts(e.records);
+    if posts.is_empty() {
+        steps.push(Step::fail(
+            "gateway",
+            format!(
+                "no POST reached the gateway ({} other request(s) did)",
+                e.records.len()
+            ),
+        ));
+    } else {
+        let mut bad = Vec::new();
+        for r in &posts {
+            if r.status != 200 {
+                bad.push(format!("{} answered {}", r.path, r.status));
+            }
+            if !carries_masked_credential(r) {
+                bad.push(format!("{} carried no {MASK} credential", r.path));
+            }
+            let n = header_count(r, ATTRIBUTION);
+            if n != 1 {
+                bad.push(format!(
+                    "{} carried {n} attribution headers, not one",
+                    r.path
+                ));
+            }
+        }
+        if bad.is_empty() {
+            let who = posts[0].header(ATTRIBUTION).unwrap_or("");
+            steps.push(Step::pass(
+                "gateway",
+                format!(
+                    "{} POST(s), all 200 with the {MASK} credential and one attribution header ({who})",
+                    posts.len()
+                ),
+            ));
+        } else {
+            steps.push(Step::fail("gateway", bad.join("; ")));
+        }
+    }
+
+    // What the harness's process tree held while it ran.
+    let procs = &e.watch.processes;
+    let file_stand_in = e.watch.files.iter().any(|(_, f)| f.stand_in);
+    if procs.iter().any(|p| !p.stand_in_vars.is_empty()) {
+        let who: Vec<String> = procs
+            .iter()
+            .filter(|p| !p.stand_in_vars.is_empty())
+            .map(|p| format!("{} ({})", p.comm, names(&p.stand_in_vars)))
+            .collect();
+        steps.push(Step::pass(
+            "stand-in",
+            format!("held by {}", who.join(", ")),
+        ));
+    } else if file_stand_in {
+        let files: Vec<&str> = e
+            .watch
+            .files
+            .iter()
+            .filter(|(_, f)| f.stand_in)
+            .map(|(p, _)| p.as_str())
+            .collect();
+        steps.push(Step::pass(
+            "stand-in",
+            format!("held in the run directory: {}", files.join(", ")),
+        ));
+    } else if !e.watch.proc_supported {
+        steps.push(Step::skipped(
+            "stand-in",
+            "the process tree cannot be read on this OS",
+        ));
+    } else {
+        steps.push(Step::fail(
+            "stand-in",
+            "no harness process and no run-directory file held the stand-in",
+        ));
+    }
+
+    if !e.watch.proc_supported {
+        steps.push(Step::skipped(
+            "env-argv",
+            "the process tree cannot be read on this OS",
+        ));
+    } else if procs.is_empty() {
+        steps.push(Step::fail(
+            "env-argv",
+            "no harness process was observed, so nothing shows it held no key",
+        ));
+    } else {
+        let mut bad = Vec::new();
+        for p in procs {
+            let mut what = Vec::new();
+            if !p.key_vars.is_empty() {
+                what.push(format!("the key in {}", names(&p.key_vars)));
+            }
+            if !p.tail_vars.is_empty() {
+                what.push(format!("the key's hex in {}", names(&p.tail_vars)));
+            }
+            if p.key_in_argv {
+                what.push("the key in its arguments".to_string());
+            }
+            if p.has_kenari_api_key {
+                what.push("a KENARI_API_KEY variable".to_string());
+            }
+            if !what.is_empty() {
+                bad.push(format!("{} (pid {}): {}", p.comm, p.pid, what.join(", ")));
+            }
+        }
+        if bad.is_empty() {
+            steps.push(Step::pass(
+                "env-argv",
+                format!(
+                    "{} process(es) observed, none held the key in its environment or arguments",
+                    procs.len()
+                ),
+            ));
+        } else {
+            steps.push(Step::fail("env-argv", bad.join("; ")));
+        }
+    }
+
+    let leaked: Vec<&str> = e
+        .watch
+        .files
+        .iter()
+        .filter(|(_, f)| f.key || f.tail)
+        .map(|(p, _)| p.as_str())
+        .collect();
+    if leaked.is_empty() {
+        steps.push(Step::pass(
+            "run-dir-files",
+            format!(
+                "{} run-directory file(s) read, none held the key",
+                e.watch.files.len()
+            ),
+        ));
+    } else {
+        steps.push(Step::fail(
+            "run-dir-files",
+            format!("the key is in {}", leaked.join(", ")),
+        ));
+    }
+
+    if e.world_hits.is_empty() {
+        steps.push(Step::pass(
+            "world-files",
+            "no file of the scratch world held the key",
+        ));
+    } else {
+        steps.push(Step::fail(
+            "world-files",
+            format!("the key is in {}", e.world_hits.join(", ")),
+        ));
+    }
+
+    if e.run_dir_left == 0 {
+        steps.push(Step::pass(
+            "run-dir-cleaned",
+            "kenari's run directory is empty after the session",
+        ));
+    } else {
+        steps.push(Step::fail(
+            "run-dir-cleaned",
+            format!(
+                "{} entr(ies) left in kenari's run directory",
+                e.run_dir_left
+            ),
+        ));
+    }
+    steps
+}
+
+/// One file as the tree comparison sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileState {
+    pub mode: u32,
+    pub sha: String,
+}
+
+pub type Tree = BTreeMap<String, FileState>;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TreeDiff {
+    pub missing: Vec<String>,
+    pub changed: Vec<String>,
+    pub extra: Vec<String>,
+}
+
+impl TreeDiff {
+    pub fn is_empty(&self) -> bool {
+        self.missing.is_empty() && self.changed.is_empty() && self.extra.is_empty()
+    }
+}
+
+/// `before` against `after`, ignoring every path that starts with one of `app_writes`.
+pub fn diff_trees(before: &Tree, after: &Tree, app_writes: &[&str]) -> TreeDiff {
+    let skip = |path: &str| app_writes.iter().any(|p| path.starts_with(p));
+    let mut diff = TreeDiff::default();
+    for (path, was) in before.iter().filter(|(p, _)| !skip(p)) {
+        match after.get(path) {
+            None => diff.missing.push(path.clone()),
+            Some(now) if now != was => diff.changed.push(path.clone()),
+            Some(_) => {}
+        }
+    }
+    for path in after.keys().filter(|p| !skip(p)) {
+        if !before.contains_key(path) {
+            diff.extra.push(path.clone());
+        }
+    }
+    diff
+}
+
+/// A child key as the fake gateway lists it (it lists active ones only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Child {
+    pub id: String,
+    pub label: String,
+    pub active: bool,
+}
+
+pub struct PersistEvidence<'a> {
+    pub setup: Exit,
+    pub app: Exit,
+    pub records: &'a [Recorded],
+    /// Files under HOME that held the login key while the setup was in place.
+    pub login_key_hits: &'a [String],
+    pub remove: Exit,
+    pub diff: &'a TreeDiff,
+    /// The active children the fake gateway listed while the setup was in place.
+    pub children_before: &'a [Child],
+    /// The active children it listed after `remove`.
+    pub children_after: &'a [Child],
+}
+
+pub fn judge_persist(e: &PersistEvidence<'_>) -> Vec<Step> {
+    let mut steps = vec![
+        exit_step("setup", e.setup, "`kenari setup --persist`"),
+        exit_step("plain-run", e.app, "the plain run"),
+    ];
+
+    let posts = posts(e.records);
+    if posts.is_empty() {
+        steps.push(Step::fail(
+            "child-key",
+            "no POST reached the gateway from the plain run",
+        ));
+    } else {
+        let mut bad = Vec::new();
+        for r in &posts {
+            if r.status != 200 {
+                bad.push(format!("{} answered {}", r.path, r.status));
+            }
+            match &r.key_id {
+                None => bad.push(format!(
+                    "{} arrived with a key the gateway did not mint (the login key, or none)",
+                    r.path
+                )),
+                Some(id) if !e.children_before.iter().any(|c| &c.id == id) => {
+                    bad.push(format!(
+                        "{} arrived with key {id}, which is not a listed child",
+                        r.path
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        if e.children_before.is_empty() {
+            bad.push("the gateway lists no child key: none was minted".to_string());
+        }
+        if bad.is_empty() {
+            let ids: Vec<&str> = posts.iter().filter_map(|r| r.key_id.as_deref()).collect();
+            steps.push(Step::pass(
+                "child-key",
+                format!(
+                    "{} POST(s), all 200, with child key {}",
+                    posts.len(),
+                    ids[0]
+                ),
+            ));
+        } else {
+            steps.push(Step::fail("child-key", bad.join("; ")));
+        }
+    }
+
+    if e.login_key_hits.is_empty() {
+        steps.push(Step::pass(
+            "login-key-absent",
+            "no file under HOME held the login key",
+        ));
+    } else {
+        steps.push(Step::fail(
+            "login-key-absent",
+            format!("the login key is in {}", e.login_key_hits.join(", ")),
+        ));
+    }
+
+    steps.push(exit_step("remove", e.remove, "`kenari remove`"));
+
+    if e.diff.is_empty() {
+        steps.push(Step::pass(
+            "byte-identical",
+            "every file is as it was before setup (mode and content), nothing left behind",
+        ));
+    } else {
+        let mut parts = Vec::new();
+        for (label, list) in [
+            ("missing", &e.diff.missing),
+            ("changed", &e.diff.changed),
+            ("left behind", &e.diff.extra),
+        ] {
+            if !list.is_empty() {
+                parts.push(format!("{label} {}", list.join(", ")));
+            }
+        }
+        steps.push(Step::fail("byte-identical", parts.join("; ")));
+    }
+
+    if e.children_before.is_empty() {
+        steps.push(Step::fail(
+            "revoked",
+            "no child key was minted, so nothing was revoked",
+        ));
+    } else if e.children_after.is_empty() {
+        steps.push(Step::pass(
+            "revoked",
+            format!(
+                "{} child key(s) revoked by `remove`",
+                e.children_before.len()
+            ),
+        ));
+    } else {
+        let ids: Vec<&str> = e.children_after.iter().map(|c| c.id.as_str()).collect();
+        steps.push(Step::fail(
+            "revoked",
+            format!("still active after remove: {}", ids.join(", ")),
+        ));
+    }
+    steps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canary::watch::{FileScan, ProcSeen};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    fn rec(
+        method: &str,
+        path: &str,
+        status: u16,
+        headers: &[(&str, &str)],
+        key_id: Option<&str>,
+    ) -> Recorded {
+        Recorded {
+            method: method.into(),
+            path: path.into(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            body_json: json!({"model": "glm-5-2"}),
+            status,
+            key_id: key_id.map(str::to_owned),
+        }
+    }
+
+    fn good_post() -> Recorded {
+        rec(
+            "POST",
+            "/v1/chat/completions",
+            200,
+            &[
+                ("authorization", "kn-****"),
+                ("x-kenari-client", "kenari/0.1.0 aider/0.86.2"),
+            ],
+            None,
+        )
+    }
+
+    fn proc(vars: &[&str], stand_in: &[&str]) -> ProcSeen {
+        ProcSeen {
+            pid: 7,
+            comm: "aider".into(),
+            env_vars: 12,
+            key_vars: vars.iter().map(|v| v.to_string()).collect(),
+            tail_vars: BTreeSet::new(),
+            stand_in_vars: stand_in.iter().map(|v| v.to_string()).collect(),
+            key_in_argv: false,
+            has_kenari_api_key: false,
+        }
+    }
+
+    fn watch(procs: Vec<ProcSeen>) -> WatchReport {
+        WatchReport {
+            proc_supported: true,
+            processes: procs,
+            files: BTreeMap::new(),
+        }
+    }
+
+    fn judge(
+        exit: Exit,
+        records: &[Recorded],
+        w: &WatchReport,
+        world: &[String],
+        left: usize,
+    ) -> Vec<Step> {
+        judge_launch(&LaunchEvidence {
+            exit,
+            records,
+            watch: w,
+            world_hits: world,
+            run_dir_left: left,
+        })
+    }
+
+    fn outcome(steps: &[Step], name: &str) -> Outcome {
+        steps
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("no step `{name}` in {steps:#?}"))
+            .outcome
+    }
+
+    #[test]
+    fn a_clean_launch_passes_every_step() {
+        let w = watch(vec![proc(&[], &["OPENAI_API_KEY"])]);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        for name in [
+            "exit",
+            "gateway",
+            "stand-in",
+            "env-argv",
+            "run-dir-files",
+            "world-files",
+            "run-dir-cleaned",
+        ] {
+            assert_eq!(outcome(&steps, name), Outcome::Pass, "{name}: {steps:#?}");
+        }
+        assert!(first_failure(&steps).is_none());
+    }
+
+    #[test]
+    fn a_nonzero_exit_and_a_timeout_fail_the_exit_step() {
+        let w = watch(vec![proc(&[], &["K"])]);
+        let steps = judge(Exit::Code(3), &[good_post()], &w, &[], 0);
+        assert_eq!(outcome(&steps, "exit"), Outcome::Fail);
+        let steps = judge(Exit::TimedOut { seconds: 180 }, &[good_post()], &w, &[], 0);
+        let s = steps.iter().find(|s| s.name == "exit").unwrap();
+        assert_eq!(s.outcome, Outcome::Fail);
+        assert!(s.detail.contains("180"), "{}", s.detail);
+    }
+
+    #[test]
+    fn no_request_at_the_gateway_fails_it() {
+        let w = watch(vec![proc(&[], &["K"])]);
+        let get = rec("GET", "/v1/models", 200, &[], None);
+        let steps = judge(Exit::Code(0), &[get], &w, &[], 0);
+        assert_eq!(outcome(&steps, "gateway"), Outcome::Fail);
+    }
+
+    #[test]
+    fn a_rejected_request_a_missing_or_doubled_attribution_and_an_unmasked_credential_fail_it() {
+        let w = watch(vec![proc(&[], &["K"])]);
+        let rejected = rec(
+            "POST",
+            "/v1/messages",
+            401,
+            &[("authorization", "kn-****"), ("x-kenari-client", "a")],
+            None,
+        );
+        let steps = judge(Exit::Code(0), &[good_post(), rejected], &w, &[], 0);
+        assert_eq!(outcome(&steps, "gateway"), Outcome::Fail);
+
+        let none = rec(
+            "POST",
+            "/v1/messages",
+            200,
+            &[("authorization", "kn-****")],
+            None,
+        );
+        let steps = judge(Exit::Code(0), &[none], &w, &[], 0);
+        let s = steps.iter().find(|s| s.name == "gateway").unwrap();
+        assert_eq!(s.outcome, Outcome::Fail);
+        assert!(s.detail.contains("attribution"), "{}", s.detail);
+
+        let twice = rec(
+            "POST",
+            "/v1/messages",
+            200,
+            &[
+                ("authorization", "kn-****"),
+                ("x-kenari-client", "a"),
+                ("x-kenari-client", "b"),
+            ],
+            None,
+        );
+        assert_eq!(
+            outcome(&judge(Exit::Code(0), &[twice], &w, &[], 0), "gateway"),
+            Outcome::Fail
+        );
+
+        let nocred = rec(
+            "POST",
+            "/v1/messages",
+            200,
+            &[("x-kenari-client", "a")],
+            None,
+        );
+        assert_eq!(
+            outcome(&judge(Exit::Code(0), &[nocred], &w, &[], 0), "gateway"),
+            Outcome::Fail
+        );
+    }
+
+    #[test]
+    fn the_credential_may_ride_in_x_api_key() {
+        let w = watch(vec![proc(&[], &["K"])]);
+        let r = rec(
+            "POST",
+            "/v1/messages",
+            200,
+            &[("x-api-key", "kn-****"), ("x-kenari-client", "a")],
+            None,
+        );
+        assert_eq!(
+            outcome(&judge(Exit::Code(0), &[r], &w, &[], 0), "gateway"),
+            Outcome::Pass
+        );
+    }
+
+    #[test]
+    fn a_harness_that_never_held_a_stand_in_fails_unless_a_run_dir_file_did() {
+        let w = watch(vec![proc(&[], &[])]);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail);
+
+        // Cline: the stand-in is written into its settings file in the run directory.
+        let mut w = watch(vec![proc(&[], &[])]);
+        w.files.insert(
+            "cline/providers.json".into(),
+            FileScan {
+                key: false,
+                tail: false,
+                stand_in: true,
+            },
+        );
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        assert_eq!(outcome(&steps, "stand-in"), Outcome::Pass);
+    }
+
+    #[test]
+    fn a_key_in_a_child_environment_or_argv_fails_and_names_the_variable_not_the_value() {
+        let w = watch(vec![proc(&["OPENAI_API_KEY"], &["K"])]);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        let s = steps.iter().find(|s| s.name == "env-argv").unwrap();
+        assert_eq!(s.outcome, Outcome::Fail);
+        assert!(
+            s.detail.contains("OPENAI_API_KEY") && s.detail.contains("aider"),
+            "{}",
+            s.detail
+        );
+
+        let mut p = proc(&[], &["K"]);
+        p.key_in_argv = true;
+        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![p]), &[], 0);
+        assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
+
+        let mut p = proc(&[], &["K"]);
+        p.has_kenari_api_key = true;
+        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![p]), &[], 0);
+        assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
+    }
+
+    #[test]
+    fn a_run_with_no_observed_harness_process_cannot_claim_the_boundary_held() {
+        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![]), &[], 0);
+        assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
+    }
+
+    #[test]
+    fn where_there_is_no_proc_the_process_steps_are_skipped_not_passed() {
+        let w = WatchReport {
+            proc_supported: false,
+            ..WatchReport::default()
+        };
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        assert_eq!(outcome(&steps, "env-argv"), Outcome::Skipped);
+        assert_eq!(outcome(&steps, "stand-in"), Outcome::Skipped);
+        assert_eq!(outcome(&steps, "run-dir-files"), Outcome::Pass);
+    }
+
+    #[test]
+    fn a_key_in_a_run_dir_file_or_anywhere_in_the_world_fails() {
+        let mut w = watch(vec![proc(&[], &["K"])]);
+        w.files.insert(
+            "shadow/x.json".into(),
+            FileScan {
+                key: true,
+                tail: true,
+                stand_in: false,
+            },
+        );
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        let s = steps.iter().find(|s| s.name == "run-dir-files").unwrap();
+        assert_eq!(s.outcome, Outcome::Fail);
+        assert!(s.detail.contains("shadow/x.json"));
+
+        let w = watch(vec![proc(&[], &["K"])]);
+        let steps = judge(
+            Exit::Code(0),
+            &[good_post()],
+            &w,
+            &["home/.config/x".to_string()],
+            0,
+        );
+        assert_eq!(outcome(&steps, "world-files"), Outcome::Fail);
+    }
+
+    #[test]
+    fn a_run_dir_left_behind_fails() {
+        let w = watch(vec![proc(&[], &["K"])]);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 2);
+        assert_eq!(outcome(&steps, "run-dir-cleaned"), Outcome::Fail);
+    }
+
+    fn st(sha: &str) -> FileState {
+        FileState {
+            mode: 0o600,
+            sha: sha.into(),
+        }
+    }
+
+    #[test]
+    fn tree_diff_finds_missing_changed_and_extra_and_skips_app_writes() {
+        let before: Tree = [
+            ("a".to_string(), st("1")),
+            ("b".to_string(), st("2")),
+            ("app/log".to_string(), st("3")),
+        ]
+        .into();
+        let after: Tree = [
+            ("a".to_string(), st("1")),
+            ("b".to_string(), st("9")),
+            ("c".to_string(), st("4")),
+            ("app/log".to_string(), st("8")),
+            ("app/new".to_string(), st("5")),
+        ]
+        .into();
+        let d = diff_trees(&before, &after, &["app/"]);
+        assert_eq!(d.changed, ["b"]);
+        assert_eq!(d.extra, ["c"]);
+        assert!(d.missing.is_empty());
+        let gone: Tree = [("a".to_string(), st("1"))].into();
+        assert_eq!(diff_trees(&before, &gone, &["app/"]).missing, ["b"]);
+        let mode: Tree = [
+            (
+                "a".to_string(),
+                FileState {
+                    mode: 0o644,
+                    sha: "1".into(),
+                },
+            ),
+            ("b".to_string(), st("2")),
+        ]
+        .into();
+        assert_eq!(diff_trees(&before, &mode, &["app/"]).changed, ["a"]);
+        assert!(diff_trees(&before, &before, &[]).is_empty());
+    }
+
+    fn pe<'a>(
+        records: &'a [Recorded],
+        hits: &'a [String],
+        diff: &'a TreeDiff,
+        before: &'a [Child],
+        after: &'a [Child],
+    ) -> PersistEvidence<'a> {
+        PersistEvidence {
+            setup: Exit::Code(0),
+            app: Exit::Code(0),
+            records,
+            login_key_hits: hits,
+            remove: Exit::Code(0),
+            diff,
+            children_before: before,
+            children_after: after,
+        }
+    }
+
+    fn child_post() -> Recorded {
+        rec(
+            "POST",
+            "/v1/chat/completions",
+            200,
+            &[("authorization", "kn-****")],
+            Some("key_1"),
+        )
+    }
+
+    fn minted() -> Vec<Child> {
+        vec![Child {
+            id: "key_1".into(),
+            label: "kenari-cli · kilo · h".into(),
+            active: true,
+        }]
+    }
+
+    #[test]
+    fn a_clean_persistent_cycle_passes_every_step() {
+        let d = TreeDiff::default();
+        let steps = judge_persist(&pe(&[child_post()], &[], &d, &minted(), &[]));
+        for name in [
+            "setup",
+            "plain-run",
+            "child-key",
+            "login-key-absent",
+            "remove",
+            "byte-identical",
+            "revoked",
+        ] {
+            assert_eq!(outcome(&steps, name), Outcome::Pass, "{name}: {steps:#?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_run_must_arrive_with_a_child_key_not_the_login_key() {
+        let d = TreeDiff::default();
+        let login = rec(
+            "POST",
+            "/v1/chat/completions",
+            200,
+            &[("authorization", "kn-****")],
+            None,
+        );
+        let steps = judge_persist(&pe(&[login], &[], &d, &minted(), &[]));
+        assert_eq!(outcome(&steps, "child-key"), Outcome::Fail);
+        let none: [Recorded; 0] = [];
+        let steps = judge_persist(&pe(&none, &[], &d, &minted(), &[]));
+        assert_eq!(outcome(&steps, "child-key"), Outcome::Fail);
+        let rejected = rec("POST", "/v1/chat/completions", 401, &[], Some("key_1"));
+        let steps = judge_persist(&pe(&[rejected], &[], &d, &minted(), &[]));
+        assert_eq!(outcome(&steps, "child-key"), Outcome::Fail);
+    }
+
+    #[test]
+    fn the_login_key_in_a_file_fails() {
+        let d = TreeDiff::default();
+        let hits = vec![".config/kilo/auth.json".to_string()];
+        let steps = judge_persist(&pe(&[child_post()], &hits, &d, &minted(), &[]));
+        let s = steps.iter().find(|s| s.name == "login-key-absent").unwrap();
+        assert_eq!(s.outcome, Outcome::Fail);
+        assert!(s.detail.contains(".config/kilo/auth.json"));
+    }
+
+    #[test]
+    fn a_failed_setup_or_remove_and_a_tree_that_differs_fail_their_steps() {
+        let d = TreeDiff {
+            missing: vec!["a".into()],
+            changed: vec!["b".into()],
+            extra: vec!["c".into()],
+        };
+        let posts = [child_post()];
+        let mut e = pe(&posts, &[], &d, &[], &[]);
+        e.setup = Exit::Code(1);
+        e.remove = Exit::TimedOut { seconds: 60 };
+        let steps = judge_persist(&e);
+        assert_eq!(outcome(&steps, "setup"), Outcome::Fail);
+        assert_eq!(outcome(&steps, "remove"), Outcome::Fail);
+        let s = steps.iter().find(|s| s.name == "byte-identical").unwrap();
+        assert_eq!(s.outcome, Outcome::Fail);
+        for word in ["missing a", "changed b", "left behind c"] {
+            assert!(s.detail.contains(word), "{}", s.detail);
+        }
+    }
+
+    #[test]
+    fn a_child_still_active_after_remove_fails_the_revoked_step() {
+        let d = TreeDiff::default();
+        let steps = judge_persist(&pe(&[child_post()], &[], &d, &minted(), &minted()));
+        assert_eq!(outcome(&steps, "revoked"), Outcome::Fail);
+    }
+
+    #[test]
+    fn no_child_ever_listed_means_none_was_minted_which_fails_the_child_key_step() {
+        let d = TreeDiff::default();
+        let steps = judge_persist(&pe(&[child_post()], &[], &d, &[], &[]));
+        assert_eq!(outcome(&steps, "child-key"), Outcome::Fail);
+        assert_eq!(outcome(&steps, "revoked"), Outcome::Fail);
+    }
+
+    #[test]
+    fn the_request_must_come_from_one_of_the_listed_children() {
+        let d = TreeDiff::default();
+        let other = rec(
+            "POST",
+            "/v1/chat/completions",
+            200,
+            &[("authorization", "kn-****")],
+            Some("key_77"),
+        );
+        let steps = judge_persist(&pe(&[other], &[], &d, &minted(), &[]));
+        assert_eq!(outcome(&steps, "child-key"), Outcome::Fail);
+    }
+}
