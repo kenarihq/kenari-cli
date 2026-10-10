@@ -1,0 +1,10 @@
+{
+  "gateway": {
+    "port": 18789
+  },
+  "channels": {
+    "telegram": {
+      "enabled": false
+    }
+  }
+}

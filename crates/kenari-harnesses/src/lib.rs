@@ -15,6 +15,7 @@ pub mod hermes;
 pub mod junie;
 pub mod kilo;
 pub mod kimi;
+pub mod openclaw;
 pub mod opencode;
 pub mod pi;
 pub mod qwen;
@@ -61,6 +62,7 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &hermes::Hermes,
         &cline::Cline,
         &junie::Junie,
+        &openclaw::OpenClaw,
     ]
 }
 

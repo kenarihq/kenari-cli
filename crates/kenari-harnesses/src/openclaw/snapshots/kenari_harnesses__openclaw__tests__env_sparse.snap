@@ -1,0 +1,39 @@
+---
+source: crates/kenari-harnesses/src/openclaw/tests.rs
+expression: "shown(&plan, &c.home)"
+---
+{
+  "ops": [
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.openclaw/kenari-provider.json",
+      "contents": "{\n  \"baseUrl\": \"https://kenari.id/v1\",\n  \"apiKey\": \"${KENARI_OPENCLAW_KEY}\",\n  \"api\": \"openai-completions\",\n  \"models\": [\n    {\n      \"id\": \"glm-5-2\",\n      \"name\": \"glm-5-2\",\n      \"input\": [\n        \"text\"\n      ]\n    }\n  ]\n}\n",
+      "mode": null
+    },
+    {
+      "kind": "patch",
+      "path": "<home>/.openclaw/openclaw.json",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "merge",
+          "pointer": "/models/providers/kenari",
+          "value": {
+            "$include": "./kenari-provider.json"
+          }
+        }
+      ],
+      "create_if_missing": true
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "info",
+      "text": "choose a Kenari model in OpenClaw with: openclaw models set kenari/glm-5-2 (or openclaw agent --model kenari/<id>). A gateway that is already running reads openclaw.json by itself; if the models do not appear, run: openclaw daemon restart"
+    }
+  ],
+  "env_key": {
+    "variable": "KENARI_OPENCLAW_KEY"
+  }
+}
