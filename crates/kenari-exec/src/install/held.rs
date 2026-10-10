@@ -99,7 +99,7 @@ pub(super) fn hold(applied: &Applied) -> (Applied, Vec<Found>) {
             .iter()
             .map(|c| Change {
                 previous: c.previous.as_ref().map(|v| map_strings(v, &hidden)),
-                previous_raw: c.previous_raw.as_deref().map(&hidden),
+                previous_raw: c.previous_raw.as_deref().map(hidden),
                 ..c.clone()
             })
             .collect(),
@@ -194,7 +194,7 @@ pub(super) fn hydrate(
             .iter()
             .map(|c| Change {
                 previous: c.previous.as_ref().map(|v| map_strings(v, &back)),
-                previous_raw: c.previous_raw.as_deref().map(&back),
+                previous_raw: c.previous_raw.as_deref().map(back),
                 ..c.clone()
             })
             .collect(),
