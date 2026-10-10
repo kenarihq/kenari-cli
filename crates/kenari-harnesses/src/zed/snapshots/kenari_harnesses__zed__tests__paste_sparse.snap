@@ -1,0 +1,59 @@
+---
+source: crates/kenari-harnesses/src/zed/tests.rs
+expression: "shown(&plan_for(&c, name), &c.home)"
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.config/zed/settings.json",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "merge",
+          "pointer": "/language_models/openai_compatible/kenari-zed",
+          "value": {
+            "api_url": "https://kenari.id/v1",
+            "available_models": [
+              {
+                "name": "glm-5-2",
+                "display_name": "glm-5-2",
+                "max_tokens": 128000,
+                "capabilities": {
+                  "tools": true,
+                  "images": false,
+                  "parallel_tool_calls": false,
+                  "prompt_cache_key": false,
+                  "chat_completions": true,
+                  "interleaved_reasoning": false,
+                  "max_tokens_parameter": false
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "create_if_missing": true
+    },
+    {
+      "kind": "instruct",
+      "steps": [
+        "Paste the Kenari key into: Zed > Settings > AI > LLM Providers > kenari-zed > API key"
+      ]
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "info",
+      "text": "after the paste, pick a Kenari model in the Agent Panel's model selector, or set agent.default_model in settings.json"
+    },
+    {
+      "level": "info",
+      "text": "Zed needs a context window for every model and Kenari publishes none for glm-5-2, so 128000 was written for it"
+    }
+  ],
+  "paste": {
+    "into": "Zed > Settings > AI > LLM Providers > kenari-zed > API key"
+  }
+}

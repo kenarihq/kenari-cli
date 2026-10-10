@@ -1,0 +1,76 @@
+---
+source: crates/kenari-harnesses/src/zed/tests.rs
+expression: "shown(&plan_for(&c, name), &c.home)"
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.config/zed/settings.json",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "merge",
+          "pointer": "/language_models/openai_compatible/kenari-zed",
+          "value": {
+            "api_url": "https://kenari.id/v1",
+            "available_models": [
+              {
+                "name": "agnes-2-0-flash:free",
+                "display_name": "Agnes 2.0 Flash (free)",
+                "max_tokens": 256000,
+                "max_output_tokens": 16384,
+                "capabilities": {
+                  "tools": true,
+                  "images": true,
+                  "parallel_tool_calls": false,
+                  "prompt_cache_key": false,
+                  "chat_completions": true,
+                  "interleaved_reasoning": false,
+                  "max_tokens_parameter": false
+                }
+              }
+            ]
+          }
+        },
+        {
+          "op": "merge",
+          "pointer": "/language_models/anthropic_compatible/kenari-zed-messages",
+          "value": {
+            "api_url": "https://kenari.id",
+            "available_models": [
+              {
+                "name": "claude-fable-5",
+                "display_name": "Claude Fable 5",
+                "max_tokens": 1000000,
+                "max_output_tokens": 128000,
+                "capabilities": {
+                  "tools": true,
+                  "images": true,
+                  "prompt_caching": false
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "create_if_missing": true
+    },
+    {
+      "kind": "instruct",
+      "steps": [
+        "Paste the Kenari key into: Zed > Settings > AI > LLM Providers > kenari-zed and kenari-zed-messages > API key (the same key in each: Zed keeps one key per provider)"
+      ]
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "info",
+      "text": "after the paste, pick a Kenari model in the Agent Panel's model selector, or set agent.default_model in settings.json"
+    }
+  ],
+  "paste": {
+    "into": "Zed > Settings > AI > LLM Providers > kenari-zed and kenari-zed-messages > API key"
+  }
+}

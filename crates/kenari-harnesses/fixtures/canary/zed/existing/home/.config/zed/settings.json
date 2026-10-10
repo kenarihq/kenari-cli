@@ -1,0 +1,33 @@
+// Zed settings
+//
+// For information on how to configure Zed, see the Zed
+// documentation: https://zed.dev/docs/configuring-zed
+//
+// To see all of Zed's default settings without changing your
+// settings, run `zed: open default settings` from the
+// command palette (cmd-shift-p / ctrl-shift-p)
+{
+  "agent": {
+    "default_model": {
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-5"
+    },
+    "dock": "right",
+  },
+  "language_models": {
+    "anthropic": {
+      "api_url": "https://api.anthropic.com"
+    },
+    "openai_compatible": {
+      // my own gateway
+      "my-proxy": {
+        "api_url": "http://localhost:4000/v1",
+        "available_models": [
+          { "name": "llama", "display_name": "Llama", "max_tokens": 32768 },
+        ],
+      },
+    },
+  },
+  "theme": "One Dark", // my theme
+  "ui_font_size": 16,
+}
