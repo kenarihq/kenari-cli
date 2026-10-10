@@ -181,10 +181,11 @@ fn detection_names_the_config_files_where_crush_looks_for_them() {
 #[test]
 fn the_tested_range_has_an_upper_bound_below_the_next_minor() {
     let range = Crush.tested().unwrap();
-    for ok in ["0.97.1", "0.97.9"] {
+    // M5-8: 0.98.1 passed the canary of 2026-10-10, so the range runs to its next minor.
+    for ok in ["0.97.1", "0.97.9", "0.98.1", "0.98.9"] {
         assert!(range.matches(&ok.parse().unwrap()), "{ok}");
     }
-    for bad in ["0.97.0", "0.98.0", "1.0.0"] {
+    for bad in ["0.97.0", "0.99.0", "1.0.0"] {
         assert!(!range.matches(&bad.parse().unwrap()), "{bad}");
     }
 }

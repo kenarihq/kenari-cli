@@ -169,14 +169,69 @@ fn the_home_follows_hermes_home_the_suffix_and_the_platform() {
     );
 }
 
-// R44
+// R44, M5-7, M5-8: since 0.21 Hermes reports semver, and the range is the minor of the
+// release the canary passed (docs/canary/2026-10-10.md: 0.21.6).
 #[test]
-fn the_tested_range_is_one_calendar_month_from_the_smoked_release() {
+fn the_tested_range_is_the_minor_of_the_release_the_canary_passed() {
     let range = Hermes.tested().unwrap();
-    assert!(range.matches(&"2026.9.24".parse().unwrap()));
-    assert!(range.matches(&"2026.9.30".parse().unwrap()));
-    assert!(!range.matches(&"2026.10.0".parse().unwrap()));
-    assert!(!range.matches(&"2026.9.23".parse().unwrap()));
+    assert!(range.matches(&"0.21.6".parse().unwrap()));
+    assert!(range.matches(&"0.21.9".parse().unwrap()));
+    assert!(!range.matches(&"0.22.0".parse().unwrap()));
+    assert!(!range.matches(&"0.21.5".parse().unwrap()));
+    // The old calendar scheme is a different scale: a dated report is never inside.
+    assert!(!range.matches(&"2026.9.24".parse().unwrap()));
+    assert!(!range.matches(&"2026.9.30".parse().unwrap()));
+}
+
+// M5-7: both schemes are read, the release number wins over the date next to it, and
+// only the first line is looked at (a later `Python: 3.14.8` is not Hermes's version).
+#[test]
+fn the_banner_is_read_in_both_schemes_from_its_first_line_only() {
+    let version = |banner: &str| {
+        let p = FakeProbe::new()
+            .with_binary("hermes")
+            .with_output("hermes", "--version", banner);
+        Hermes.detect(&p, Depth::Quick)
+    };
+    // What 0.21.6 prints (canary of 2026-10-10): the release number, then its date.
+    let new = version(
+        "Hermes Agent v0.21.6 (2026.9.24) · upstream 818c13be
+Install directory: /x
+Python: 3.14.8
+OpenAI SDK: 2.24.0
+",
+    );
+    assert_eq!(new.version.as_ref().unwrap().to_string(), "0.21.6");
+    assert!(Hermes
+        .tested()
+        .unwrap()
+        .matches(new.version.as_ref().unwrap()));
+    // A checkout reports a commit and the date: the date is all there is.
+    let git = version(
+        "Hermes Agent vgit.3569fba (2026.9.24) · upstream 3569fba6
+Python: 3.14.8
+",
+    );
+    assert_eq!(git.version.unwrap().to_string(), "2026.9.24");
+    // The date in the old release form.
+    let dated = version(
+        "Hermes Agent v2026.9.30
+Python: 3.14.8
+",
+    );
+    assert_eq!(dated.version.unwrap().to_string(), "2026.9.30");
+    // No version on the first line: none, and the line comes back as the raw text.
+    let none = version(
+        "Hermes Agent vgit.3569fba
+Install directory: /x
+Python: 3.14.8
+",
+    );
+    assert_eq!(none.version, None);
+    assert_eq!(
+        none.version_raw.as_deref(),
+        Some("Hermes Agent vgit.3569fba")
+    );
 }
 
 #[test]

@@ -1618,13 +1618,42 @@ fn the_bound_check_reads_comparators_not_sampled_versions() {
     assert!(unbounded_from(&req(">=0.235.0, <0.238.0"), Some((0, 236, 0))).is_some());
 }
 
+// M5-8: the ranges follow the canary. These releases passed every step of the canary of
+// 2026-10-10 (docs/canary/2026-10-10.md); each range reaches the next minor of its release
+// (the rule of docs/release.md, item 8) and stops there.
+#[test]
+fn ranges_cover_the_releases_the_canary_passed() {
+    for (id, passed, next_minor) in [
+        ("codex", "0.162.1", "0.163.0"),
+        ("crush", "0.98.1", "0.99.0"),
+        ("pi", "1.1.0", "1.2.0"),
+        ("droid", "0.238.0", "0.239.0"),
+        ("hermes", "0.21.6", "0.22.0"),
+    ] {
+        let range = find(id).unwrap().tested().unwrap();
+        assert!(
+            range.matches(&passed.parse().unwrap()),
+            "{id}: {range} misses {passed}"
+        );
+        assert!(
+            !range.matches(&next_minor.parse().unwrap()),
+            "{id}: {range} reaches {next_minor}"
+        );
+    }
+}
+
 #[test]
 fn every_tested_range_is_bounded_below_the_next_minor() {
     // The newest release a module was run against where that is not the range's lowest
     // (docs/smoke/<harness>.md): the range may stop below the next minor of that one.
     let smoked_newest = |id: &str| match id {
-        "droid" => Some((0, 236, 0)),
+        "droid" => Some((0, 238, 0)),
         "goose" => Some((1, 54, 0)),
+        // The canary of 2026-10-10 (M5-8).
+        "codex" => Some((0, 162, 1)),
+        "crush" => Some((0, 98, 1)),
+        "pi" => Some((1, 1, 0)),
+        "hermes" => Some((0, 21, 6)),
         _ => None,
     };
     for h in all() {

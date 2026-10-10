@@ -169,7 +169,8 @@ mod tests {
         let codex = find("codex").unwrap().tested().unwrap();
         assert!(codex.matches(&"0.144.1".parse().unwrap()));
         assert!(codex.matches(&"0.144.9".parse().unwrap()));
-        assert!(!codex.matches(&"0.145.0".parse().unwrap()));
+        assert!(codex.matches(&"0.162.1".parse().unwrap()));
+        assert!(!codex.matches(&"0.163.0".parse().unwrap()));
         let claude = find("claude").unwrap().tested().unwrap();
         assert!(claude.matches(&"2.1.290".parse().unwrap()));
         assert!(!claude.matches(&"2.2.0".parse().unwrap()));

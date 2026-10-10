@@ -98,10 +98,11 @@ impl Harness for Droid {
     }
 
     /// 0.235.0 and 0.236.0, the releases the module was run against
-    /// (`docs/smoke/droid.md`), bounded below the next minor. Widened by the canary
-    /// (DESIGN.md §10).
+    /// (`docs/smoke/droid.md`). The canary of 2026-10-10 (`docs/canary/2026-10-10.md`) ran
+    /// Droid 0.238.0 through every step, so the range reaches 0.239.0 (the rule of
+    /// `docs/release.md`, item 8).
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=0.235.0, <0.237.0").expect("a valid range"))
+        Some(VersionReq::parse(">=0.235.0, <0.239.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
