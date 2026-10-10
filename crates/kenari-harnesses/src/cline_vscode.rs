@@ -30,9 +30,13 @@
 //! # What the plan does
 //!
 //! `version` and `lastUsedProvider` are set (Kenari becomes the active provider, and `remove`
-//! gives back the one the person had), `providers.kenari` is merged into, so a setting of
-//! theirs that kenari has no opinion on stays (`timeout`), and the key, the model, the limits
-//! and the capabilities are replaced and given back on `remove`. `updatedAt` is the epoch:
+//! gives back the one the person had). `providers.kenari.settings` is set whole (M4-19): Cline
+//! ships `kenari` as a provider, so the person may already have settings for another Kenari
+//! model there, and a merge that writes only what the chosen model publishes would leave that
+//! model's `maxTokens`, `contextWindow` and `reasoning` under the new model's name (a merge
+//! cannot take a key out). The entry is the key, the model, the base URL, the published limits and
+//! the capabilities, plus every other key the person had there (`timeout`, headers), carried over
+//! and volatile (theirs to change); `remove` gives the original settings back. `updatedAt` is the epoch:
 //! Cline only displays it, and a clock value would make every `sync` rewrite the file.
 //! `updatedAt` is also the one volatile key (M4-1): the CLI saves the entry on every run and the
 //! extension whenever the provider or model is changed, each time setting `updatedAt` to the clock
@@ -67,6 +71,22 @@ const EXTENSION: &str = "saoudrizwan.claude-dev";
 
 /// The id the provider is stored and selected under: a provider Cline knows by this name.
 const PROVIDER_ID: &str = "kenari";
+
+/// What `detect` leaves in `Detection::extra`: the person's `providers.kenari.settings`.
+const EARLIER: &str = "earlier_settings";
+
+/// The settings keys kenari owns when it writes the entry: whatever of these it does not write is
+/// not the chosen model's, so an earlier value is dropped, not carried over.
+const OWNED_FIELDS: [&str; 8] = [
+    "provider",
+    "apiKey",
+    "baseUrl",
+    "model",
+    "maxTokens",
+    "contextWindow",
+    "capabilities",
+    "reasoning",
+];
 
 /// Cline only displays `updatedAt`, so kenari does not stamp it (see the module doc).
 const NOT_STAMPED: &str = "1970-01-01T00:00:00.000Z";
@@ -114,12 +134,24 @@ impl Harness for ClineVsCode {
     /// is only patched for a person who has the extension.
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         let found = vscode::find_extension(probe, EXTENSION);
-        Detection {
+        let file = settings_file(&|n| probe.env(n), probe.home());
+        let mut detection = Detection {
             installed: !found.is_empty(),
             version: found.first().and_then(|f| f.version.clone()),
-            config_paths: vec![settings_file(&|n| probe.env(n), probe.home())],
+            config_paths: vec![file.clone()],
             ..Detection::default()
+        };
+        // The settings the person already has for `kenari` (M4-19): a plan that writes only what
+        // the chosen model publishes would leave the limits of the model before it under the new
+        // model's name, so the install has to know what is there.
+        if let Some(text) = detection.read(probe, &file) {
+            if let Ok(doc) = kenari_edit::parse(Format::Json, &text) {
+                if let Some(own) = doc["providers"][PROVIDER_ID]["settings"].as_object() {
+                    detection.extra = json!({ EARLIER: own });
+                }
+            }
         }
+        detection
     }
 
     /// The SDK that reads the file is shared by the extension (4.1.x) and the CLI, whose
@@ -210,6 +242,27 @@ impl Harness for ClineVsCode {
             "Cline's active provider becomes Kenari; `kenari remove cline-vscode` puts back the one it had",
         ));
 
+        // M4-19. A Merge cannot take a key out, so an entry merged over the person's earlier Kenari
+        // settings would keep the limits and the reasoning pin of the model before under the new
+        // model's name. The settings are therefore set whole: kenari's keys, and every other key
+        // the person has there (timeout, headers, ...) carried over and left to them (volatile: an
+        // edit of it is not drift). The shape does not depend on whether the earlier fields are
+        // still in the file, so a sync (which reverts to the person's original and applies the plan
+        // again) writes what the setup wrote. `remove` gives the original settings back.
+        let kenaris: Vec<String> = settings.keys().cloned().collect();
+        let mut carried = Vec::new();
+        let mut whole = settings;
+        if let Some(own) = cx.detection.extra[EARLIER].as_object() {
+            for (key, value) in own {
+                if kenaris.contains(key) || OWNED_FIELDS.contains(&key.as_str()) {
+                    continue;
+                }
+                carried.push(format!("/providers/{PROVIDER_ID}/settings/{key}"));
+                whole.insert(key.clone(), value.clone());
+            }
+        }
+        let mut volatile = vec![format!("/providers/{PROVIDER_ID}/updatedAt")];
+        volatile.extend(carried);
         plan.ops.push(Op::Patch {
             path: file.clone(),
             format: Format::Json,
@@ -225,16 +278,19 @@ impl Harness for ClineVsCode {
                 Edit::Merge {
                     pointer: format!("/providers/{PROVIDER_ID}"),
                     value: json!({
-                        "settings": Value::Object(settings),
                         "updatedAt": NOT_STAMPED,
                         "tokenSource": "manual",
                     }),
+                },
+                Edit::Set {
+                    pointer: format!("/providers/{PROVIDER_ID}/settings"),
+                    value: Value::Object(whole),
                 },
             ],
             create_if_missing: true,
             // Cline saves the entry on every run and sets `updatedAt` to the clock
             // (docs/smoke/cline-vscode.md): the key is the app's, not drift (M4-1).
-            volatile: vec![format!("/providers/{PROVIDER_ID}/updatedAt")],
+            volatile,
         });
         plan.secret_copies.push(SecretCopy {
             path: file,
