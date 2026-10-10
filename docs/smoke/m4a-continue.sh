@@ -64,4 +64,4 @@ kenari remove continue 2>&1 | grep -v '^       [+-]'
 if diff $T/before.sums $T/after.sums; then echo "IDENTICAL: sha256 of each of the $(wc -l < $T/before.sums) files that existed before"; fi
 echo "files Continue's CLI made: $(cd $T/home && find . -type f | wc -l) in all now, $(wc -l < $T/before.sums) before"
 echo "== key-shaped strings left in HOME or kenari's directories (credentials aside)"
-grep -rIl 'kn-[0-9a-f]\{16,\}' $T/home $T/kenari --exclude=credentials 2>/dev/null || echo none
+grep -rla 'kn-[0-9a-f]\{16,\}' $T/home $T/kenari --exclude=credentials 2>/dev/null || echo none   # -a: binary files (databases) too (M4-23)

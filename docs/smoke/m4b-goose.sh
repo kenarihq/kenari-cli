@@ -33,6 +33,8 @@ run_goose() {   # provider model
 run_goose kenari glm-5-2
 run_goose kenari-responses gpt-5-4-mini
 run_goose kenari-messages claude-sonnet-5
+echo "## M4-23: every file under HOME that holds the key while the setup is in place, after three Goose runs (logs, data, state; -a reads binary files too)"
+grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home 2>/dev/null | sed "s#$SM_HOME/##"
 echo "## the server's view of the child"
 curl -s -H "Authorization: Bearer kn-1091a1091a1091a1091a1091a1091a1091a1091a1091a10911" "http://127.0.0.1:$SM_PORT/v1/account/keys" | python3 -I -c "import json,sys; [print(c['id'], c['label'], 'active' if c.get('active', True) else 'revoked') for c in json.load(sys.stdin)['data']]"
 echo "## doctor goose"; k doctor goose 2>&1 | grep -E "goose|failed"
@@ -47,13 +49,14 @@ ls "$SM_HOME/.config/goose/custom_providers/"
 echo "## remove goose"; k remove goose 2>&1 | tail -3
 echo "## after: byte for byte"; tree "$SM_HOME" >"$SMOKE/run/goose.after"; diff "$SMOKE/run/goose.before" "$SMOKE/run/goose.after" && echo IDENTICAL
 echo "## any kn- key left in HOME outside kenari's own directory"
-grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home --exclude-dir=.local 2>/dev/null | head; echo "(end of list)"
+# M4-23: every file under HOME that Goose may write (logs, data, state, sessions), binary ones included (-a)
+grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home 2>/dev/null | sed "s#$SM_HOME/##" | head; echo "(end of list)"
 
 echo; echo "## the paste placement: decline the plain-text copy on a terminal; the key is shown once"
 OUT=$(script -qec "env -i PATH='$SM_PATH' HOME='$SM_HOME' TMPDIR='$SMOKE/tmp' KENARI_HOME='$SM_HOME/.kenari-home' KENARI_CREDENTIAL_STORE=file KENARI_ALLOW_HTTP=1 KENARI_BASE_URL=http://127.0.0.1:$SM_PORT HOSTNAME=smokehost NO_COLOR=1 '$KBIN' setup goose --persist" /dev/null <<<$'n\ny\ny\n' 2>&1)
 echo "$OUT" | sed -E 's/kn-[0-9a-f]{40,}/kn-<THE-NEW-KEY>/' | grep -E "Paste|paste|setup finished" | cut -c1-230 | head -5
 PASTED=$(echo "$OUT" | grep -o -E 'kn-[0-9a-f]{40,}' | head -1)
-grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home --exclude-dir=.local; echo "(no file holds a key)"
+grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home | sed "s#$SM_HOME/##"; echo "(no file holds a key)"
 python3 -I -c "import json; v=json.load(open('$SM_HOME/.config/goose/custom_providers/kenari-messages.json')); print({k: v[k] for k in ('api_key_env','requires_auth')}, 'headers' in v)"
 echo "## the secret the person pastes into the desktop app is, for the CLI, the variable (or the keyring); a run with it set"
 (cd "$SM_HOME/work" && env -i PATH="$SM_PATH" HOME="$SM_HOME" TMPDIR="$SMOKE/tmp" KENARI_GOOSE_KEY="$PASTED" GOOSE_PROVIDER=kenari-messages GOOSE_MODEL=claude-fable-5 \

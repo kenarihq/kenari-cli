@@ -24,9 +24,28 @@ fn fixture(scenario: &str) -> PathBuf {
         .join("home")
 }
 
+/// What detection says of a machine with the CCR 3 release the module was tested on.
+fn ccr3() -> Detection {
+    Detection {
+        installed: true,
+        version: Some("3.1.3".parse().unwrap()),
+        ..Detection::default()
+    }
+}
+
+fn plan_with(
+    w: &World,
+    detection: &Detection,
+) -> Result<kenari_plan::InstallPlan, kenari_plan::PlanError> {
+    ClaudeCodeRouter.install(&kenari_plan::InstallCx {
+        shared: w.shared(),
+        detection,
+        placement: KeyPlacement::Paste,
+    })
+}
+
 fn plan_for(w: &World) -> kenari_plan::InstallPlan {
-    w.install(&ClaudeCodeRouter, KeyPlacement::Paste)
-        .expect("a valid plan")
+    plan_with(w, &ccr3()).expect("a valid plan")
 }
 
 fn link_of(plan: &kenari_plan::InstallPlan) -> String {
@@ -311,4 +330,115 @@ fn the_guide_says_how_to_import_by_hand_and_that_ccr_may_hold_the_key_itself() {
         .links
         .iter()
         .all(|(_, url)| url.starts_with("https://")));
+}
+
+// ---- M4-21: only a CCR that handles the link is sent one ----
+//
+// `ccr://` is registered by the desktop app of CCR 3 (electron-builder `protocols`, present from
+// v3.0.0: `src/shared/deep-link.ts` and `src/main/provider-manifest-service.ts` exist at that tag and
+// not at v2.0.0). The npm package `@musistudio/claude-code-router` is the same version line, but 1.x
+// and 2.x are a CLI with a JSON config and no handler, and `ccr` has no `--version`.
+
+const PACKAGE: &str = "/opt/n/lib/node_modules/@musistudio/claude-code-router/package.json";
+
+fn ccr_cli(version: &str) -> FakeProbe {
+    FakeProbe::new()
+        .with_binary("ccr")
+        .with_link(
+            "/usr/bin/ccr",
+            "/opt/n/lib/node_modules/@musistudio/claude-code-router/dist/main/cli.js",
+        )
+        .with_file(
+            PACKAGE,
+            &format!(r#"{{"name":"@musistudio/claude-code-router","version":"{version}"}}"#),
+        )
+}
+
+#[test]
+fn the_version_is_read_from_the_package_the_ccr_program_belongs_to() {
+    let found = ClaudeCodeRouter.detect(&ccr_cli("3.1.3"), Depth::Quick);
+    assert_eq!(found.version.unwrap().to_string(), "3.1.3");
+    let old = ClaudeCodeRouter.detect(&ccr_cli("1.0.73"), Depth::Quick);
+    assert_eq!(old.version.unwrap().to_string(), "1.0.73");
+    // A package.json of another package on the way up is not CCR's.
+    let other = FakeProbe::new()
+        .with_binary("ccr")
+        .with_link("/usr/bin/ccr", "/opt/n/lib/node_modules/other/cli.js")
+        .with_file(
+            "/opt/n/lib/node_modules/other/package.json",
+            r#"{"name":"other","version":"9.9.9"}"#,
+        );
+    assert!(ClaudeCodeRouter
+        .detect(&other, Depth::Quick)
+        .version
+        .is_none());
+    // The macOS app bundle names its version in Info.plist.
+    let mac = FakeProbe::new().with_file(
+        "/Applications/Claude Code Router.app/Contents/Info.plist",
+        "<plist><dict><key>CFBundleName</key><string>Claude Code Router</string>\n<key>CFBundleShortVersionString</key>\n<string>3.1.2</string></dict></plist>",
+    );
+    let found = ClaudeCodeRouter.detect(&mac, Depth::Quick);
+    assert!(found.installed);
+    assert_eq!(found.version.unwrap().to_string(), "3.1.2");
+    // A database alone (the desktop app on Linux or Windows, or the CLI's own) names no version.
+    let db = FakeProbe::new().with_file("/home/u/.claude-code-router/config.sqlite", "SQLite");
+    assert!(ClaudeCodeRouter.detect(&db, Depth::Quick).version.is_none());
+}
+
+#[test]
+fn an_older_or_unknown_version_gets_a_manual_step_and_no_key() {
+    let w = World::new(catalog("rich"));
+    let mut cases = vec![(None, "could not read the version")];
+    for old in ["1.0.73", "2.0.0"] {
+        cases.push((Some(old), "older than 3.0.0"));
+    }
+    for (version, reason) in cases {
+        let detection = Detection {
+            installed: true,
+            version: version.map(|v| v.parse().unwrap()),
+            ..Detection::default()
+        };
+        let plan = plan_with(&w, &detection).unwrap();
+        assert_eq!(
+            plan.delivery(),
+            KeyDelivery::None,
+            "{version:?}: no key is minted"
+        );
+        assert!(
+            plan.ops.iter().all(|op| !matches!(op, Op::OpenUrl { .. })),
+            "{version:?}: the link goes nowhere on a CCR that cannot take it"
+        );
+        let steps: Vec<String> = plan
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Instruct { steps } => Some(steps.join("\n")),
+                _ => None,
+            })
+            .collect();
+        let steps = steps.join("\n");
+        assert!(
+            steps.contains("3.0.0") && steps.contains("API Keys") && steps.contains(LINK),
+            "{version:?}: {steps}"
+        );
+        assert!(
+            plan.notices.iter().any(|n| n.text.contains(reason)),
+            "{version:?}: {:?}",
+            plan.notices
+        );
+    }
+    // 3.0.0 and later get the link and a key.
+    for good in ["3.0.0", "3.1.3", "3.2.0"] {
+        let detection = Detection {
+            installed: true,
+            version: Some(good.parse().unwrap()),
+            ..Detection::default()
+        };
+        let plan = plan_with(&w, &detection).unwrap();
+        assert!(
+            matches!(plan.delivery(), KeyDelivery::Paste { .. }),
+            "{good}"
+        );
+        assert_eq!(link_of(&plan), LINK);
+    }
 }

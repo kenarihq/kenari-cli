@@ -60,7 +60,24 @@ kenari remove kilo
 if diff $T/before.sums $T/after.sums; then echo "IDENTICAL: sha256 of each of the $(wc -l < $T/before.sums) files that existed before"; else
   echo "DIFFERENT:"; for f in $(awk '{print $2}' $T/before.sums); do cmp -s $T/orig/$f $T/home/$f || { echo "--- $f"; diff $T/orig/$f $T/home/$f; }; done; fi
 echo "== key-shaped strings left in HOME or kenari's directories (credentials aside)"
-grep -rIl 'kn-[0-9a-f]\{16,\}' $T/home $T/kenari --exclude=credentials 2>/dev/null || echo none
+grep -rla 'kn-[0-9a-f]\{16,\}' $T/home $T/kenari --exclude=credentials 2>/dev/null || echo none   # -a: binary files (databases) too (M4-23)
+# M4-23: if Kilo's own database holds a copy, say where (table and column) without printing the key.
+python3 -I - $T/home/.local/share/kilo/kilo.db <<'PY'
+import re, sqlite3, sys
+try:
+    db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+except Exception as e:
+    print("(no kilo.db to look in:", e, ")"); sys.exit()
+for (table,) in db.execute("select name from sqlite_master where type='table'"):
+    cols = [c[1] for c in db.execute('pragma table_info("%s")' % table)]
+    for col in cols:
+        try:
+            n = db.execute('select count(*) from "%s" where cast("%s" as text) like ?' % (table, col), ("%kn-%",)).fetchone()[0]
+        except Exception:
+            continue
+        if n:
+            print("kilo.db: table %s column %s holds a kn- string in %d row(s)" % (table, col, n))
+PY
 echo "== a second cycle on what Kilo left (setup, remove) is byte-identical, whatever Kilo itself changed while it ran"
 (cd $T/home && find . -type f -not -path './.cache/*' -not -path './.local/share/kilo/log/*' -not -name 'kilo.db*' | sort | xargs sha256sum) > $T/cycle1.sums
 kenari setup --persist kilo --yes > /dev/null

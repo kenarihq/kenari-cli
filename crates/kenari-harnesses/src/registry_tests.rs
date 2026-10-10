@@ -2444,3 +2444,109 @@ fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
         assert!(expected, "unexpected refusal: {line}");
     }
 }
+
+// ---- M4-18: a persistent target is never sent to the login key ----
+
+/// Every harness with a persistent setup, and the text of its guide.
+fn persistent_guides() -> Vec<(&'static str, String)> {
+    let w = World::new(catalog("rich"));
+    all()
+        .iter()
+        .filter(|h| h.can_persist())
+        .map(|h| {
+            let guide = h.guide(&w.shared());
+            (h.meta().id, guide.steps.join("\n"))
+        })
+        .collect()
+}
+
+#[test]
+fn no_persistent_guide_sends_the_person_to_put_the_login_key_into_a_tool() {
+    // KENARI_API_KEY is the variable kenari itself uses for the login key (a whole-account
+    // key). A guide may name it only to say a tool must not read it ("not KENARI_API_KEY",
+    // "Do not name the provider kenari"), and "your Kenari key" is how a person reads the
+    // login key: a persistent target holds a key made for it, which the guide says so.
+    for (id, text) in persistent_guides() {
+        for (at, _) in text.match_indices("KENARI_API_KEY") {
+            let before = &text[at.saturating_sub(90)..at];
+            assert!(
+                before.contains("not ") || before.contains("never") || before.contains("Do not"),
+                "{id}: the guide uses the login variable: ...{before}KENARI_API_KEY..."
+            );
+        }
+        assert!(
+            !text.contains("your Kenari key"),
+            "{id}: the guide says \"your Kenari key\" (the login key to a reader): name a key made for the tool"
+        );
+        assert!(
+            !text.contains("login key") || text.contains("not ") || text.contains("never"),
+            "{id}: the guide mentions the login key without refusing it"
+        );
+    }
+}
+
+// ---- M4-19: a limit is written only when published and positive ----
+
+/// Every key any persistent target spells a context or output limit with.
+const LIMIT_KEYS: [&str; 8] = [
+    "maxContextLength",
+    "max_tokens",
+    "max_output_tokens",
+    "contextWindow",
+    "maxTokens",
+    "maxOutputTokens",
+    "context_limit",
+    "contextLength",
+];
+
+/// A limit key of `value` (or a JSON document inside one of its strings, as an owned file's
+/// contents) that holds a zero.
+fn zero_limits(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map {
+                if LIMIT_KEYS.contains(&key.as_str()) && v.as_u64() == Some(0) {
+                    found.push(key.clone());
+                }
+                zero_limits(v, found);
+            }
+        }
+        Value::Array(list) => list.iter().for_each(|v| zero_limits(v, found)),
+        Value::String(text) if text.trim_start().starts_with('{') => {
+            if let Ok(inner) = serde_json::from_str::<Value>(text) {
+                zero_limits(&inner, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn a_published_zero_limit_is_written_by_no_persistent_target() {
+    // The catalog keeps a published 0 (it means no limit is known), and the engine publishes
+    // whatever the feed or an operator override says. A zero context window gives Zed and
+    // Copilot a model with no room, and OpenClaw's strict schema may refuse the whole config.
+    let mut zero = crate::testkit::model("zero-limits", None);
+    zero.context = Some(0);
+    zero.max_output = Some(0);
+    let mut checked = 0;
+    for h in all().iter().filter(|h| h.can_persist()) {
+        let mut w = World::new(vec![zero.clone()]);
+        w.choices.preset = kenari_core::Preset::Ids(vec!["zero-limits".into()]);
+        w.choices.model = Some("zero-limits".into());
+        for placement in h.key_placements() {
+            let Ok(plan) = w.install(*h, *placement) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            zero_limits(&serde_json::to_value(&plan).unwrap(), &mut found);
+            assert!(
+                found.is_empty(),
+                "{} writes a zero limit ({found:?}) with {placement:?}",
+                h.meta().id
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 10, "{checked} plans were checked");
+}

@@ -12,8 +12,14 @@
 //!   {...}, "updatedAt": "<ISO>", "tokenSource": "manual"}}}`, written 0600 by Cline through a
 //!   temp file and rename. `cline auth kenari -k KEY -m MODEL` produced exactly this shape,
 //!   with `"provider": "kenari", "apiKey", "model"` in `settings`.
-//! - The data directory is `CLINE_DATA_DIR`, else `CLINE_DIR/data`, else `~/.cline/data`
-//!   (`resolveDataDirFromEnv`); `CLINE_PROVIDER_SETTINGS_PATH` names the file itself.
+//! - The extension's data directory is `CLINE_DATA_DIR`, else `CLINE_DIR/data`, else
+//!   `~/.cline/data`, from the editor's own environment (`apps/vscode/src/shared/storage/
+//!   storage-context.ts`), and it opens `<data>/settings/providers.json` explicitly
+//!   (`apps/vscode/src/sdk/provider-migration.ts`). `CLINE_PROVIDER_SETTINGS_PATH` is the CLI's
+//!   (`sdk/packages/shared/src/storage/paths.ts`): the extension does not read it, so kenari does
+//!   not follow it (M4-22; it warns when it is set). A shell's `CLINE_DIR` reaches the extension
+//!   only if the editor was started from that shell; kenari follows it when it is absolute and
+//!   says so in a note, and ignores a relative one (the editor's working directory is unknown).
 //! - **Cline discards the whole file when anything in it fails its schema**
 //!   (`ProviderSettingsManager.read` falls back to an empty state, which is the same as being
 //!   logged out of every provider). So nothing is written that the schema may refuse: only the
@@ -30,9 +36,14 @@
 //! # What the plan does
 //!
 //! `version` and `lastUsedProvider` are set (Kenari becomes the active provider, and `remove`
-//! gives back the one the person had), `providers.kenari` is merged into, so a setting of
-//! theirs that kenari has no opinion on stays (`timeout`), and the key, the model, the limits
-//! and the capabilities are replaced and given back on `remove`. `updatedAt` is the epoch:
+//! gives back the one the person had). `providers.kenari.settings` is set whole (M4-19): Cline
+//! ships `kenari` as a provider, so the person may already have settings for another Kenari
+//! model there, and a merge that writes only what the chosen model publishes would leave that
+//! model's `maxTokens`, `contextWindow` and `reasoning` under the new model's name (a merge
+//! cannot take a key out). The entry is the key, the model, the base URL, the published limits and
+//! the capabilities, plus every other key the person had there (`timeout`, headers), carried over
+//! and volatile (theirs to change); `remove` gives the original settings back. With no model chosen
+//! the entry is merged as before (key and base URL only) and the person's model and limits stay. `updatedAt` is the epoch:
 //! Cline only displays it, and a clock value would make every `sync` rewrite the file.
 //! `updatedAt` is also the one volatile key (M4-1): the CLI saves the entry on every run and the
 //! extension whenever the provider or model is changed, each time setting `updatedAt` to the clock
@@ -46,6 +57,7 @@
 
 use std::path::{Path, PathBuf};
 
+use kenari_core::paths::Os;
 use kenari_core::Protocol;
 use kenari_plan::{
     Depth, Detection, Edit, Format, Guide, Harness, InstallCx, InstallPlan, KeyPlacement, Kind,
@@ -58,6 +70,7 @@ use serde_json::{json, Map, Value};
 use crate::cline::{describe_model, resolve_effort};
 use crate::common::notice;
 use crate::gwmodel::{base_url, select, tool_notice};
+use crate::persist::{dir_var, path_notices, record_path_notes, relative_dir_note, DirVar};
 use crate::vscode;
 
 pub struct ClineVsCode;
@@ -67,6 +80,13 @@ const EXTENSION: &str = "saoudrizwan.claude-dev";
 
 /// The id the provider is stored and selected under: a provider Cline knows by this name.
 const PROVIDER_ID: &str = "kenari";
+
+/// What `detect` leaves in `Detection::extra`: the person's `providers.kenari.settings`.
+const EARLIER: &str = "earlier_settings";
+
+/// The settings keys that describe the model: whatever of these kenari does not write for the model
+/// it chooses is not that model's, so an earlier value is dropped, not carried over.
+const MODEL_FIELDS: [&str; 4] = ["maxTokens", "contextWindow", "capabilities", "reasoning"];
 
 /// Cline only displays `updatedAt`, so kenari does not stamp it (see the module doc).
 const NOT_STAMPED: &str = "1970-01-01T00:00:00.000Z";
@@ -84,24 +104,67 @@ static META: Meta = Meta {
     alternative: None,
 };
 
-/// `providers.json` the way Cline resolves it from the environment.
-fn settings_file(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
-    let set = |name: &str| {
-        env(name)
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-    };
-    if let Some(file) = set("CLINE_PROVIDER_SETTINGS_PATH") {
-        return PathBuf::from(file);
+/// `providers.json` the way the **extension** resolves it (M4-22), and what to tell the person
+/// about the environment that moved it, or that kenari left alone.
+///
+/// The extension builds its settings manager with an explicit `<data dir>/settings/providers.json`
+/// (`apps/vscode/src/sdk/provider-migration.ts`), the data directory being `CLINE_DATA_DIR`, else
+/// `CLINE_DIR` + `/data`, else `~/.cline/data` (`apps/vscode/src/shared/storage/storage-context.ts`,
+/// `resolveDataDir`: the editor's own `process.env`). So those two are followed when they are
+/// absolute; `CLINE_PROVIDER_SETTINGS_PATH` is the CLI's (`sdk/packages/shared/src/storage/paths.ts`,
+/// `resolveProviderSettingsPath`) and the extension never reads it, so it is not followed. A
+/// shell's variable reaches the extension only if the editor was started from that shell, which
+/// kenari cannot know, hence the notes. A relative value would be resolved against the editor's
+/// working directory: ignored, with a warning.
+fn settings_file(
+    os: Os,
+    env: &dyn Fn(&str) -> Option<String>,
+    home: &Path,
+) -> (PathBuf, Vec<(NoticeLevel, String)>) {
+    let mut notes = Vec::new();
+    let default = home.join(".cline/data");
+    let mut moved_by = None;
+    let mut data = None;
+    for (name, tail) in [("CLINE_DATA_DIR", ""), ("CLINE_DIR", "data")] {
+        match dir_var(os, env, name) {
+            DirVar::Unset => {}
+            DirVar::Relative(value) => {
+                notes.push(relative_dir_note(name, &value, "~/.cline/data"));
+            }
+            DirVar::Absolute(dir) => {
+                if data.is_none() {
+                    data = Some(if tail.is_empty() { dir } else { dir.join(tail) });
+                    moved_by = Some(name);
+                }
+            }
+        }
     }
-    let data = match set("CLINE_DATA_DIR") {
-        Some(dir) => PathBuf::from(dir),
-        None => set("CLINE_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".cline"))
-            .join("data"),
-    };
-    data.join("settings/providers.json")
+    let data = data.unwrap_or(default);
+    let file = data.join("settings/providers.json");
+    if let Some(name) = moved_by {
+        notes.push((
+            NoticeLevel::Info,
+            format!(
+                "your shell sets {name}, which the Cline extension reads from the environment of the editor, so kenari wrote {}. An editor started from a launcher or the dock without it reads ~/.cline/data/settings/providers.json instead",
+                file.display()
+            ),
+        ));
+    }
+    if let Some(path) = env("CLINE_PROVIDER_SETTINGS_PATH")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        if Path::new(&path) != file {
+            notes.push((
+                NoticeLevel::Warning,
+                format!(
+                    "CLINE_PROVIDER_SETTINGS_PATH ({path}) is the Cline CLI's: the VS Code extension does not read it, so kenari wrote {} instead",
+                    file.display()
+                ),
+            ));
+        }
+    }
+    (file, notes)
 }
 
 impl Harness for ClineVsCode {
@@ -114,12 +177,25 @@ impl Harness for ClineVsCode {
     /// is only patched for a person who has the extension.
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         let found = vscode::find_extension(probe, EXTENSION);
-        Detection {
+        let (file, notes) = settings_file(probe.os(), &|n| probe.env(n), probe.home());
+        let mut detection = Detection {
             installed: !found.is_empty(),
             version: found.first().and_then(|f| f.version.clone()),
-            config_paths: vec![settings_file(&|n| probe.env(n), probe.home())],
+            config_paths: vec![file.clone()],
             ..Detection::default()
+        };
+        record_path_notes(&mut detection, &notes);
+        // The settings the person already has for `kenari` (M4-19): a plan that writes only what
+        // the chosen model publishes would leave the limits of the model before it under the new
+        // model's name, so the install has to know what is there.
+        if let Some(text) = detection.read(probe, &file) {
+            if let Ok(doc) = kenari_edit::parse(Format::Json, &text) {
+                if let Some(own) = doc["providers"][PROVIDER_ID]["settings"].as_object() {
+                    detection.extra[EARLIER] = json!(own);
+                }
+            }
         }
+        detection
     }
 
     /// The SDK that reads the file is shared by the extension (4.1.x) and the CLI, whose
@@ -167,8 +243,16 @@ impl Harness for ClineVsCode {
             .config_paths
             .first()
             .cloned()
-            .unwrap_or_else(|| settings_file(&|n| shared.env(n).map(str::to_string), shared.home));
+            .unwrap_or_else(|| {
+                settings_file(
+                    shared.os,
+                    &|n| shared.env(n).map(str::to_string),
+                    shared.home,
+                )
+                .0
+            });
         let mut plan = InstallPlan::default();
+        plan.notices.extend(path_notices(cx.detection));
 
         let mut settings = Map::new();
         settings.insert("provider".into(), json!(PROVIDER_ID));
@@ -210,31 +294,69 @@ impl Harness for ClineVsCode {
             "Cline's active provider becomes Kenari; `kenari remove cline-vscode` puts back the one it had",
         ));
 
+        // M4-19. With a model chosen, the entry describes that model, and a Merge cannot take a key
+        // out: merged over the person's earlier Kenari settings it would keep the limits and the
+        // reasoning pin of the model before under the new model's name. So the settings are set
+        // whole: kenari's keys, and every other key the person has there (timeout, headers, ...)
+        // carried over and left to them (volatile: an edit of it is not drift). The shape depends on
+        // the choice and not on what the file holds, so a sync (which reverts to the person's
+        // original and applies the plan again) writes what the setup wrote; `remove` gives the
+        // original settings back. With no model chosen kenari describes none: it merges its three
+        // keys and the person's model and limits stay as they are (the Cline CLI changes `model` when
+        // it runs, docs/smoke/m4a-cline.sh).
+        let model_chosen = settings.contains_key("model");
+        let mut volatile = vec![format!("/providers/{PROVIDER_ID}/updatedAt")];
+        let mut edits = vec![
+            Edit::Set {
+                pointer: "/version".into(),
+                value: json!(1),
+            },
+            Edit::Set {
+                pointer: "/lastUsedProvider".into(),
+                value: json!(PROVIDER_ID),
+            },
+        ];
+        if model_chosen {
+            let kenaris: Vec<String> = settings.keys().cloned().collect();
+            let mut whole = settings;
+            if let Some(own) = cx.detection.extra[EARLIER].as_object() {
+                for (key, value) in own {
+                    if kenaris.contains(key) || MODEL_FIELDS.contains(&key.as_str()) {
+                        continue;
+                    }
+                    volatile.push(format!("/providers/{PROVIDER_ID}/settings/{key}"));
+                    whole.insert(key.clone(), value.clone());
+                }
+            }
+            edits.push(Edit::Merge {
+                pointer: format!("/providers/{PROVIDER_ID}"),
+                value: json!({
+                    "updatedAt": NOT_STAMPED,
+                    "tokenSource": "manual",
+                }),
+            });
+            edits.push(Edit::Set {
+                pointer: format!("/providers/{PROVIDER_ID}/settings"),
+                value: Value::Object(whole),
+            });
+        } else {
+            edits.push(Edit::Merge {
+                pointer: format!("/providers/{PROVIDER_ID}"),
+                value: json!({
+                    "settings": Value::Object(settings),
+                    "updatedAt": NOT_STAMPED,
+                    "tokenSource": "manual",
+                }),
+            });
+        }
         plan.ops.push(Op::Patch {
             path: file.clone(),
             format: Format::Json,
-            edits: vec![
-                Edit::Set {
-                    pointer: "/version".into(),
-                    value: json!(1),
-                },
-                Edit::Set {
-                    pointer: "/lastUsedProvider".into(),
-                    value: json!(PROVIDER_ID),
-                },
-                Edit::Merge {
-                    pointer: format!("/providers/{PROVIDER_ID}"),
-                    value: json!({
-                        "settings": Value::Object(settings),
-                        "updatedAt": NOT_STAMPED,
-                        "tokenSource": "manual",
-                    }),
-                },
-            ],
+            edits,
             create_if_missing: true,
             // Cline saves the entry on every run and sets `updatedAt` to the clock
             // (docs/smoke/cline-vscode.md): the key is the app's, not drift (M4-1).
-            volatile: vec![format!("/providers/{PROVIDER_ID}/updatedAt")],
+            volatile,
         });
         plan.secret_copies.push(SecretCopy {
             path: file,

@@ -2,11 +2,101 @@
 //! VS Code, Junie, OpenClaw and Goose's desktop provider. Pure functions over plan data, no
 //! I/O, as everywhere in this crate.
 
+use std::path::PathBuf;
+
+use kenari_core::paths::Os;
 use kenari_plan::{
-    Notice, NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe,
+    Detection, Notice, NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe,
 };
+use serde_json::{json, Value};
 
 use crate::common::notice;
+
+/// Whether `path` is absolute for a program running on `os`. Decided by the text and the OS the
+/// plan is for, not by the host that builds it (`Path::is_absolute` follows the host): on Windows
+/// a drive letter with a separator or a UNC path, elsewhere a leading slash.
+pub(crate) fn is_absolute_for(os: Os, path: &str) -> bool {
+    match os {
+        Os::Windows => {
+            let b = path.as_bytes();
+            let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':';
+            (drive && matches!(b[2], b'\\' | b'/'))
+                || path.starts_with("\\\\")
+                || path.starts_with("//")
+        }
+        Os::Linux | Os::MacOs => path.starts_with('/'),
+    }
+}
+
+/// What a person's environment says about a directory an app may be moved to (M4-22).
+pub(crate) enum DirVar {
+    Unset,
+    /// Set to an absolute path.
+    Absolute(PathBuf),
+    /// Set to a relative path: the XDG spec says to ignore it, and an app that does read it
+    /// resolves it against a working directory kenari does not know (the editor's).
+    Relative(String),
+}
+
+/// `name` from `get`, trimmed, as a directory variable.
+pub(crate) fn dir_var(os: Os, get: &dyn Fn(&str) -> Option<String>, name: &str) -> DirVar {
+    match get(name)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        None => DirVar::Unset,
+        Some(v) if is_absolute_for(os, &v) => DirVar::Absolute(PathBuf::from(v)),
+        Some(v) => DirVar::Relative(v),
+    }
+}
+
+/// The warning for a relative directory variable that was left out.
+pub(crate) fn relative_dir_note(name: &str, value: &str, default: &str) -> (NoticeLevel, String) {
+    (
+        NoticeLevel::Warning,
+        format!(
+            "{name} is {value:?}, a relative path, which kenari ignores: the app would resolve it against the working directory it was started from, which kenari cannot know. The default location, {default}, is used"
+        ),
+    )
+}
+
+/// Remember notes about where a file was found, in `Detection::extra`, for the install plan.
+pub(crate) fn record_path_notes(detection: &mut Detection, notes: &[(NoticeLevel, String)]) {
+    if notes.is_empty() {
+        return;
+    }
+    if !detection.extra.is_object() {
+        detection.extra = json!({});
+    }
+    detection.extra["path_notes"] = Value::Array(
+        notes
+            .iter()
+            .map(|(level, text)| {
+                json!({
+                    "level": if *level == NoticeLevel::Warning { "warning" } else { "info" },
+                    "text": text,
+                })
+            })
+            .collect(),
+    );
+}
+
+/// The notes [`record_path_notes`] left, as notices.
+pub(crate) fn path_notices(detection: &Detection) -> Vec<Notice> {
+    detection.extra["path_notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|note| {
+            let level = if note["level"] == "warning" {
+                NoticeLevel::Warning
+            } else {
+                NoticeLevel::Info
+            };
+            Some(notice(level, note["text"].as_str()?.to_string()))
+        })
+        .collect()
+}
 
 /// The only choice a persistent target takes from `[harness.<id>]`: which Kenari models its
 /// static list holds. There is no "default model" to set (a person picks one inside the

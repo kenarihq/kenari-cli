@@ -104,7 +104,10 @@ pub(crate) fn find_extension(probe: &dyn Probe, id: &str) -> Vec<Found> {
 
 /// The user data directory of the platform: where editors keep `<product>/User`.
 fn user_data(os: Os, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
+    // A relative value is ignored (the XDG spec; and the executor refuses a relative path).
+    let set = |name: &str| {
+        env(name).filter(|v| !v.trim().is_empty() && crate::persist::is_absolute_for(os, v.trim()))
+    };
     match os {
         Os::Linux => set("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -217,6 +220,32 @@ mod tests {
                 &EDITORS[1]
             ),
             Path::new("C:/Users/u/AppData/Roaming/Code - Insiders/User/settings.json")
+        );
+    }
+
+    #[test]
+    fn a_relative_xdg_config_home_or_appdata_is_ignored() {
+        // The XDG spec: a relative value is invalid and ignored. A relative path is also one the
+        // executor refuses, and one that depends on where the editor was started.
+        let home = Path::new("/home/u");
+        let code = &EDITORS[0];
+        assert_eq!(
+            settings_file(
+                Os::Linux,
+                home,
+                &|n| (n == "XDG_CONFIG_HOME").then(|| "cfg".to_string()),
+                code
+            ),
+            Path::new("/home/u/.config/Code/User/settings.json")
+        );
+        assert_eq!(
+            settings_file(
+                Os::Windows,
+                home,
+                &|n| (n == "APPDATA").then(|| "Roaming".to_string()),
+                code
+            ),
+            Path::new("/home/u/AppData/Roaming/Code/User/settings.json")
         );
     }
 

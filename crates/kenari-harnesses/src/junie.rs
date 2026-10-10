@@ -69,7 +69,9 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use crate::common::{notice, parse_version};
-use crate::gwmodel::{expand_home, inert_for, left_out_notice, pretty, select, CHAT_FIRST};
+use crate::gwmodel::{
+    expand_home, inert_for, left_out_notice, pretty, published, select, CHAT_FIRST,
+};
 use crate::persist::{empty_list_notice, env, preset_options, refuse_placement, unique_slugs};
 
 pub struct Junie;
@@ -230,7 +232,7 @@ impl Harness for Junie {
             format!(
                 "Save, for example, ~/.junie/models/kenari-glm-5-2.json: {{\"id\": \"glm-5-2\", \"providerName\": \"Kenari\", \"baseUrl\": \"{chat}\", \"apiType\": \"OpenAICompletion\", \"apiKey\": \"${{{KEY_VARIABLE}}}\"}}. baseUrl is the full endpoint: /v1/chat/completions for OpenAICompletion, /v1/responses for OpenAIResponses, /v1/messages for Anthropic."
             ),
-            format!("Export your Kenari key as {KEY_VARIABLE} (or write the key in apiKey), then run: junie --model custom:kenari-glm-5-2"),
+            format!("Export a key made for Junie as {KEY_VARIABLE} (the one `kenari setup junie --persist` makes, or one from API Keys in the Kenari dashboard; or write it in apiKey), then run: junie --model custom:kenari-glm-5-2"),
             "kenari setup junie --persist writes one profile per Kenari model for you, holding a separate per-tool key you can revoke at any time.".to_string(),
         ];
         Guide {
@@ -267,7 +269,7 @@ pub fn render_profile(
     );
     profile.insert("apiType".into(), json!(api_type(protocol)));
     profile.insert("apiKey".into(), json!(api_key));
-    if let Some(context) = spec.context {
+    if let Some(context) = published(spec.context) {
         profile.insert("maxContextLength".into(), json!(context));
     }
     Value::Object(profile)

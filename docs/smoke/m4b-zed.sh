@@ -45,7 +45,7 @@ for kind in ("openai_compatible", "anthropic_compatible"):
         print(kind, name, p["api_url"], len(m), "models;", "first:", m[0]["name"] if m else None, sorted(m[0]["capabilities"]) if m else None)
 PY
 echo "## any kn- key in HOME outside kenari's own directory (there must be none: the key is pasted, never written)"
-grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home 2>/dev/null; echo "(end of list)"
+grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home 2>/dev/null; echo "(end of list)"
 echo "## the server's view of the child"
 curl -s -H "Authorization: Bearer kn-1091a1091a1091a1091a1091a1091a1091a1091a1091a10911" "http://127.0.0.1:$SM_PORT/v1/account/keys" | python3 -I -c "import json,sys; [print(c['id'], c['label'], 'active' if c.get('active', True) else 'revoked') for c in json.load(sys.stdin)['data']]"
 echo "## doctor zed"; k doctor zed 2>&1 | grep -E "zed|failed"

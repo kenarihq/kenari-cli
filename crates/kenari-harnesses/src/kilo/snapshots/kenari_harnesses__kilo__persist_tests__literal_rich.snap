@@ -15,7 +15,8 @@ expression: "shown(&install_plan(&w, KeyPlacement::Literal))"
           "value": {
             "name": "Kenari",
             "npm": "@ai-sdk/openai-compatible",
-            "api": "https://kenari.id/v1"
+            "api": "https://kenari.id/v1",
+            "env": []
           }
         },
         {
@@ -183,6 +184,10 @@ expression: "shown(&install_plan(&w, KeyPlacement::Literal))"
     }
   ],
   "notices": [
+    {
+      "level": "info",
+      "text": "once Kilo has used the key it also keeps a copy in its own database (~/.local/share/kilo/kilo.db, table credential), which kenari did not write and cannot take back: `kenari remove kilo` revokes the key, so that copy stops working"
+    },
     {
       "level": "info",
       "text": "Kilo keeps its own default model; choose a Kenari one in Kilo with /models, or run: kenari configure kilo"

@@ -41,6 +41,18 @@ try:
     key = re.search(r"(kn-[0-9a-f]{40,})", out).group(1)
     print("== files holding the key after setup:",
           subprocess.run(["grep", "-rl", key, T + "/home", T + "/kenari"], capture_output=True, text=True).stdout.split() or "none")
+    # M4-15: before the person has pasted anything, a shell that exports the login key (kenari's own
+    # variable, which Kilo's built-in `kenari` provider also reads) must not hand it to Kilo.
+    r = subprocess.run(["kilo", "run", "-m", "kenari/glm-5-2", "say hi"], env=dict(base, KENARI_API_KEY=login),
+                       cwd=T + "/work", capture_output=True, text=True, timeout=120)
+    print("== plain kilo before the paste, KENARI_API_KEY=<login key> exported:",
+          re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr).strip().splitlines()[-1:])
+    before = open(T + "/rec.jsonl").read().splitlines()
+    for line in before:
+        rec = json.loads(line)
+        if rec["path"] == "/v1/chat/completions":
+            h = dict(rec["headers"])
+            print("   gateway:", rec["method"], rec["path"], rec["status"], "authorization=" + str(h.get("authorization")))
     out, st, n = run(["kilo", "providers", "login", "-p", "kenari"], base, [(r"Enter your API key", key + "\r")],
                      cwd=T + "/work", timeout=40)
     print("== kilo providers login -p kenari: typed the key at the prompt, exit status", st, "steps", n)
@@ -50,7 +62,7 @@ try:
     r = subprocess.run(["kilo", "run", "-m", "kenari/glm-5-2", "say hi"], env=base, cwd=T + "/work",
                        capture_output=True, text=True, timeout=120)
     print("== plain kilo run:", re.sub(r"\x1b\[[0-9;]*m", "", r.stdout).strip().splitlines()[-1:])
-    for line in open(T + "/rec.jsonl"):
+    for line in open(T + "/rec.jsonl").read().splitlines()[len(before):]:
         rec = json.loads(line)
         if rec["path"] == "/v1/chat/completions":
             print("   gateway:", rec["method"], rec["path"], rec["status"], "key_id=" + str(rec.get("key_id")))

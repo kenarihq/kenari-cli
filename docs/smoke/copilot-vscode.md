@@ -22,7 +22,7 @@ So there are two ways to give VS Code the key, and they behave differently with 
 
 ## The run through kenari
 
-`docs/smoke/m4b-copilot.sh` (needs `SMOKE`, `KBIN`, `GWBIN`, `FIXTURE`; `VSCODE_SRC` for the schema check). The real `kenari` against the fake gateway on `127.0.0.1`, a stand-in `code` that only answers `--version`, HOME from the `copilot-vscode/existing-both` canary (the stable build with the user's own OpenRouter and Ollama groups, and an Insiders build with only a `settings.json`). The pasted output (the first lines of the pasted copy are cut):
+`docs/smoke/m4b-copilot.sh` (needs `SMOKE`, `KBIN`, `GWBIN`, `FIXTURE`; `VSCODE_SRC` for the schema check). The real `kenari` against the fake gateway on `127.0.0.1`, a stand-in `code` that only answers `--version`, HOME from the `copilot-vscode/existing-both` canary (the stable build with the user's own OpenRouter and Ollama groups, and an Insiders build that has run Copilot Chat: a `settings.json` and `globalStorage/github.copilot-chat/`; M4-16). The pasted output (the first lines of the pasted copy are cut):
 
 ```
 ## before
@@ -135,3 +135,21 @@ The group is called `Kenari CLI`, not `Kenari`: Kenari's docs tell a person to c
 - That a running VS Code lists the models and sends the header. The request was made by hand from the file's contents.
 - The path in the paste instruction (Chat: Manage Language Models, the group, Update API Key) is from the source (`updateLanguageModelsProviderGroupApiKey`) and the docs, not clicked.
 - Profiles other than the default one are not edited.
+
+
+## M4-16: only builds that have Copilot Chat (`m4/fix-targ`, 2026-10-10)
+
+The first run created `chatLanguageModels.json` and a key copy for an Insiders build that had only a `settings.json`, a build in which Copilot may never have been used. Now a build counts when Copilot Chat is there: the build has a `chatLanguageModels.json`, or `User/globalStorage/github.copilot-chat/` (the extension creates it when it first runs), or its `extensions.json` lists `github.copilot-chat`, or the application ships it. **VS Code 1.141.0 ships it**: the official Linux tarball (`https://update.code.visualstudio.com/latest/linux-x64/stable`, unpacked on disk, not run) has `resources/app/extensions/copilot/package.json`, and its `product.json` lists `GitHub.copilot-chat` among the built-in extensions. `detect` therefore looks for that file beside the `code` binary (after its links; on macOS `<bundle>/Contents/Resources/app/bin/code` has `extensions` next to `bin`) and in the packages' usual places (`/usr/share/code`, `/opt/visual-studio-code`, the snap, `/Applications/Visual Studio Code.app`, `%LOCALAPPDATA%\Programs\Microsoft VS Code`). VSCodium ships no Copilot Chat.
+
+`m4b-copilot.sh` with `VSCODE_APP` set (the stand-in `code` in `<root>/bin/code` and the tarball's real `copilot/package.json` beside it; the schema check also used that file) gave the output above unchanged for the two builds that have Copilot Chat. Then the Insiders build lost its `globalStorage` directory:
+
+```
+## M4-16: a build with a user directory and no Copilot Chat is skipped (Insiders loses its globalStorage marker)
+    1. Edit .../.config/Code/User/chatLanguageModels.json
+    Your key is stored in plain text at .../.config/Code/User/chatLanguageModels.json: the Kenari key for Copilot, ...
+    note: Code - Insiders has no GitHub Copilot Chat, so nothing was written there. To use Kenari there, install the extension and run kenari setup copilot-vscode again
+files that hold a key:
+.config/Code/User/chatLanguageModels.json
+no chatLanguageModels.json was made for Insiders
+ok: removed GitHub Copilot in VS Code
+```

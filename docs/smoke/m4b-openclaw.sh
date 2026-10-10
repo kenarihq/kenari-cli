@@ -46,7 +46,7 @@ echo "## the server's view of the child"
 curl -s -H "Authorization: Bearer kn-1091a1091a1091a1091a1091a1091a1091a1091a1091a10911" "http://127.0.0.1:$SM_PORT/v1/account/keys" | python3 -I -c "import json,sys; [print(c['id'], c['label'], 'active' if c.get('active', True) else 'revoked') for c in json.load(sys.stdin)['data']]"
 echo "## doctor openclaw"; k doctor openclaw 2>&1 | grep -E "openclaw|failed"
 echo "## the key is in the provider files only"
-grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home 2>/dev/null | sed "s#$SM_HOME/##"
+grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home 2>/dev/null | sed "s#$SM_HOME/##"
 echo "## sync after the catalog shrinks to the rich fixture"
 gw_stop gw; gw_start gw $SM_PORT "$ROOT/crates/kenari-core/fixtures/catalog/rich.json" || exit 1
 curl -s -X POST -H "Authorization: Bearer kn-1091a1091a1091a1091a1091a1091a1091a1091a1091a10911" -H 'content-type: application/json' \
@@ -56,12 +56,12 @@ ls "$SM_HOME/.openclaw/" | grep kenari; grep -c include "$SM_HOME/.openclaw/open
 echo "## remove openclaw"; k remove openclaw 2>&1 | tail -3
 echo "## after: byte for byte"; tree "$SM_HOME" >"$SMOKE/run/openclaw.after"; diff "$SMOKE/run/openclaw.before" "$SMOKE/run/openclaw.after" && echo IDENTICAL
 echo "## any kn- key left in HOME outside kenari's own directory"
-grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home 2>/dev/null | head; echo "(end of list)"
+grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home 2>/dev/null | head; echo "(end of list)"
 
 echo; echo "## the variable placement: decline the plain-text copy on a terminal"
 script -qec "env -i PATH='$SM_PATH' HOME='$SM_HOME' TMPDIR='$SMOKE/tmp' KENARI_HOME='$SM_HOME/.kenari-home' KENARI_CREDENTIAL_STORE=file KENARI_ALLOW_HTTP=1 KENARI_BASE_URL=http://127.0.0.1:$SM_PORT HOSTNAME=smokehost NO_COLOR=1 '$KBIN' setup openclaw --persist" /dev/null <<<$'n\ny\ny\n' 2>&1 |
   grep -E "reads its key|setup finished" | cut -c1-200
-grep -rl "kn-" "$SM_HOME" --exclude-dir=.kenari-home --exclude-dir=agents --exclude-dir=state; echo "(no file holds a key)"
+grep -rla "kn-" "$SM_HOME" --exclude-dir=.kenari-home | sed "s#$SM_HOME/##"; echo "(no file holds a key)"
 grep -o '"apiKey": "[^"]*"' "$SM_HOME/.openclaw/kenari-provider.json"
 KEYV=$(k env --harness openclaw | sed -n "s/^export KENARI_OPENCLAW_KEY='\(.*\)'\$/\1/p")
 echo "## openclaw with the variable in its environment"

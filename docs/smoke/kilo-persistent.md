@@ -24,6 +24,41 @@ Evidence for `crates/kenari-harnesses/src/kilo/persist.rs`: after `kenari setup 
 | a config with a 70-model `provider.kenari` block loads | `kilo providers list` shows `Kenari api`; `kilo models kenari` lists the 70 whitelisted ids |
 | `kilo providers login` has no `--key` flag and asks interactively | prompt `Enter your API key` (hidden), accepted the key typed after it |
 
+## Which key wins (M4-15, `m4/fix-targ`)
+
+Kilo 7.8.8 against a capture spy standing in for the gateway ([`m4f-kilo-precedence.sh`](m4f-kilo-precedence.sh); no gateway of Kenari was called). One `provider.kenari` block in `kilo.jsonc` (the baseURL pointing at the spy) and, as the case says, an `auth.json` entry (`AUTHKEY`), a `provider.kenari.options.apiKey` (`OPTKEY`) and `KENARI_API_KEY=ENVKEY` in the shell; the table is the `Authorization` the spy received. Source: `provider.ts` `mergeProvider` (`options["apiKey"] === undefined && provider.key`).
+
+| present | sent |
+|---|---|
+| env only | `Bearer ENVKEY` (the built-in `kenari` provider reads `KENARI_API_KEY`, the variable kenari uses for the login key) |
+| auth only | `Bearer AUTHKEY` |
+| auth + env | `Bearer AUTHKEY` |
+| options.apiKey + env | `Bearer OPTKEY` |
+| auth + options.apiKey | `Bearer OPTKEY` |
+| auth + options.apiKey + env | `Bearer OPTKEY` |
+| auth + options.apiKey = `{env:KENARI_API_KEY}` + env | `Bearer ENVKEY` (the person's reference to the login key beats the child key) |
+| env + `env: []` | no credential at all |
+| auth + env + `env: []` | `Bearer AUTHKEY` |
+| options.apiKey + env + `env: []` | `Bearer OPTKEY` |
+| auth + options.apiKey = `""` | the request is not even sent (an empty key is used as it is) |
+| auth + options.apiKey = `null` | the request is not sent either |
+| auth + options.apiKey = `""` + env | `NONE`: the empty option is the key, no fallthrough |
+
+So `options.apiKey` > `auth.json` > the `env` list, and nothing but removing `options.apiKey` falls through. The plan therefore writes `"env": []` (switches off `KENARI_API_KEY`) and replaces a `provider.kenari.options.apiKey` the person had with the child key. Before the fix, on the same host, `setup --persist kilo` on a config naming `{env:KENARI_API_KEY}` with the login key exported in the shell left Kilo sending the login key: `POST /v1/chat/completions 200 key_id=None auth=kn-****` (`key_id` is set only for a key the gateway minted as a child).
+
+[`m4f-kilo.sh`](m4f-kilo.sh) with the fix (the same config and shell, Literal placement):
+
+```
+== plain kilo, same shell (KENARI_API_KEY=login exported)
+   gateway: POST /v1/chat/completions 200 key_id=key_00000001 auth=kn-****        <- the child key
+== kenari kilo launch with the persistent files in place (router holds the key; Kilo gets a stand-in)
+   gateway: POST /v1/chat/completions 200 key_id=None auth=kn-****                <- the login key through the router (R90 holds)
+== files that hold the child key: home/.config/kilo/kilo.jsonc                    <- one copy, where the person's key was
+== remove: IDENTICAL on what Kilo left (Kilo itself adds permission.bash to kilo.jsonc when it runs)
+```
+
+Paste placement ([`m4a-kilo-paste.py`](m4a-kilo-paste.py), now with the login key exported before the paste): `plain kilo before the paste: Unauthorized: missing authorization` (`authorization=None`: the login key is not handed to Kilo), then after `kilo providers login -p kenari` the plain run is `key_id=key_00000001`. With an `options.apiKey` in the config the paste placement is refused in the plan (a pasted key could never beat it).
+
 ## Literal placement: `existing` fixture (the user's own providers, comments, `auth.json` with another login)
 
 ```

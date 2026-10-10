@@ -688,3 +688,38 @@ fn the_guide_has_steps_and_a_link_and_shows_the_include() {
     assert!(!guide.steps.is_empty() && !guide.links.is_empty());
     assert!(guide.steps.iter().any(|s| s.contains("$include")));
 }
+
+// ---- M4-20: the advice to choose a model copies no key ----
+
+#[test]
+fn the_advice_is_the_command_that_keeps_the_include_and_no_advice_copies_the_provider_inline() {
+    // `openclaw models set kenari/<id>` was run on OpenClaw 2026.9.9 (docs/smoke/openclaw.md): it
+    // keeps `models.providers.kenari` as the `$include` and adds only OpenClaw's own keys, so the
+    // key stays in kenari-provider.json. A command that writes the resolved provider (and the key)
+    // into openclaw.json would be a copy kenari did not record.
+    let c = Canary::empty();
+    let plan = world(&c, "live")
+        .install(&OpenClaw, KeyPlacement::Literal)
+        .unwrap();
+    let advice: Vec<&str> = plan
+        .notices
+        .iter()
+        .map(|n| n.text.as_str())
+        .filter(|t| t.contains("openclaw"))
+        .collect();
+    assert!(
+        advice
+            .iter()
+            .any(|t| t.contains("openclaw models set kenari/")),
+        "{advice:?}"
+    );
+    for text in &advice {
+        for inline in [
+            "config set models.providers",
+            "openclaw configure",
+            "openclaw onboard",
+        ] {
+            assert!(!text.contains(inline), "{text}");
+        }
+    }
+}

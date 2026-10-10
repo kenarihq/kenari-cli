@@ -29,8 +29,12 @@ fn canary(scenario: &str) -> Canary {
     Canary::from_fixture(&fixture(scenario))
 }
 
+/// A world at the canary's HOME whose detection has read the canary's files, as `setup` and
+/// `sync` see the machine at the time they run.
 fn world(c: &Canary, catalog_name: &str) -> World {
-    World::new(catalog(catalog_name)).at_home(&c.home)
+    let w = World::new(catalog(catalog_name)).at_home(&c.home);
+    let probe = FakeProbe::over_home(&c.home);
+    w.detection(ClineVsCode.detect(&probe, Depth::Quick))
 }
 
 fn with_model(mut w: World, id: &str) -> World {
@@ -98,13 +102,20 @@ fn clines_own_variables_move_the_settings_file_in_its_order() {
         at(&[("CLINE_DIR", "/c"), ("CLINE_DATA_DIR", "/d")]),
         PathBuf::from("/d/settings/providers.json")
     );
+    // M4-22: CLINE_PROVIDER_SETTINGS_PATH names the file for the CLI. The extension builds its
+    // settings manager with an explicit `<data dir>/settings/providers.json` (provider-migration.ts),
+    // so it does not read that variable and kenari does not follow it.
     assert_eq!(
         at(&[
             ("CLINE_DIR", "/c"),
             ("CLINE_DATA_DIR", "/d"),
             ("CLINE_PROVIDER_SETTINGS_PATH", "/p/my.json")
         ]),
-        PathBuf::from("/p/my.json")
+        PathBuf::from("/d/settings/providers.json")
+    );
+    assert_eq!(
+        at(&[("CLINE_PROVIDER_SETTINGS_PATH", "/p/my.json")]),
+        PathBuf::from("/home/u/.cline/data/settings/providers.json")
     );
     // The plan patches the file detection named.
     let probe = FakeProbe::new()
@@ -526,7 +537,8 @@ fn an_edit_inside_kenaris_keys_stops_sync_and_remove_with_a_diff_and_changes_not
     let err = install::sync(ID, &plan, KEY, &c.paths, &opts)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("/providers/kenari/settings/model"), "{err}");
+    // The settings are set whole (M4-19), so the report names them, with the edit in the diff.
+    assert!(err.contains("/providers/kenari/settings"), "{err}");
     assert!(
         err.contains("before kenari:") && err.contains("kenari wrote:") && err.contains("now:"),
         "{err}"
@@ -595,7 +607,8 @@ fn a_restamp_next_to_a_real_edit_still_stops_and_names_only_the_real_edit() {
     let err = install::sync(ID, &plan, KEY, &c.paths, &opts)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("/providers/kenari/settings/model"), "{err}");
+    // The settings are set whole (M4-19), so the report names them, with the edit in the diff.
+    assert!(err.contains("/providers/kenari/settings"), "{err}");
     assert!(!err.contains("updatedAt"), "{err}");
     assert_eq!(std::fs::read(&file).unwrap(), edited, "sync wrote nothing");
     let err = install::remove(ID, &c.paths, &InstallOpts::default())
@@ -689,4 +702,178 @@ fn the_guide_describes_the_file_the_key_and_the_cli_that_shares_it() {
         .links
         .iter()
         .all(|(_, url)| url.starts_with("https://")));
+}
+
+// ---- M4-19: a limit the chosen model does not publish is not left from the previous one ----
+
+/// `w` with the detection of the canary's files, as `setup` and `sync` see the machine.
+fn seen(c: &Canary, w: World) -> World {
+    let probe = FakeProbe::over_home(&c.home);
+    w.detection(ClineVsCode.detect(&probe, Depth::Quick))
+}
+
+fn plain_model_world(c: &Canary) -> World {
+    // A chat model that publishes no limits and no reasoning.
+    let mut w = World::new(vec![crate::testkit::model("plain-chat", None)]).at_home(&c.home);
+    w.choices.model = Some("plain-chat".into());
+    seen(c, w)
+}
+
+#[test]
+fn limits_and_reasoning_of_the_persons_earlier_kenari_model_do_not_outlive_the_switch() {
+    // Cline ships `kenari` as a provider, so the person may already have its settings for another
+    // model: a Merge that writes only what the new model publishes would keep the old model's
+    // maxTokens, contextWindow and reasoning pin under the new model's name (T5).
+    let c = canary("earlier-kenari-model");
+    let w = plain_model_world(&c);
+    let plan = plan_for(&w);
+    targetkit::assert_roundtrip(&c, ID, &plan, KEY);
+    targetkit::install(&c, ID, &plan, KEY);
+    let s = providers(&c)["providers"]["kenari"]["settings"].clone();
+    assert_eq!(s["model"], "plain-chat");
+    for gone in ["maxTokens", "contextWindow", "reasoning"] {
+        assert!(s.get(gone).is_none(), "{gone} of the earlier model in {s}");
+    }
+    assert_eq!(s["capabilities"], json!(["tools"]), "{s}");
+    assert_eq!(
+        s["timeout"], 60000,
+        "a setting kenari has no opinion on stays"
+    );
+    // Sync keeps it quiet, and a later model that does publish them writes them.
+    let again = targetkit::sync(&c, ID, &plan_for(&plain_model_world(&c)), KEY);
+    assert!(!again.changed(), "{:?}", again.changes);
+    let rich = seen(&c, with_model(world(&c, "rich"), "claude-fable-5"));
+    let report = targetkit::sync(&c, ID, &plan_for(&rich), KEY);
+    assert!(report.changed());
+    let s = providers(&c)["providers"]["kenari"]["settings"].clone();
+    assert_eq!(s["model"], "claude-fable-5");
+    assert!(
+        s["contextWindow"].as_u64().unwrap() > 0 && s["timeout"] == 60000,
+        "{s}"
+    );
+    // A key of theirs that was carried over is theirs to change: not drift for sync.
+    let file = c.at(SETTINGS);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replace("\"timeout\": 60000", "\"timeout\": 90000"),
+    )
+    .unwrap();
+    let rich = seen(&c, with_model(world(&c, "rich"), "claude-fable-5"));
+    let again = targetkit::sync(&c, ID, &plan_for(&rich), KEY);
+    assert!(!again.changed(), "{:?}", again.changes);
+    assert_eq!(
+        providers(&c)["providers"]["kenari"]["settings"]["timeout"],
+        90000
+    );
+    targetkit::remove(&c, ID);
+    let s = providers(&c)["providers"]["kenari"]["settings"].clone();
+    assert_eq!(
+        s["maxTokens"], 32000,
+        "remove gives the person's own earlier values back: {s}"
+    );
+    assert_eq!(s["reasoning"]["effort"], "high");
+}
+
+// ---- M4-22: the path of a GUI target does not depend on the shell ----
+
+fn notes(w: &World) -> Vec<String> {
+    plan_for(w)
+        .notices
+        .iter()
+        .map(|n| format!("{:?}: {}", n.level, n.text))
+        .collect()
+}
+
+#[test]
+fn a_relative_override_is_ignored_with_a_warning_and_is_never_a_bug_of_the_module() {
+    // A relative CLINE_DIR would be relative to the editor's working directory, which kenari does not
+    // know, and the executor refuses a relative path as "a bug in the harness module".
+    let c = canary("existing");
+    for var in ["CLINE_DIR", "CLINE_DATA_DIR"] {
+        let probe = FakeProbe::over_home(&c.home)
+            .with_file(".vscode/extensions/extensions.json", LIST)
+            .with_env(var, "relative/dir");
+        let mut probe = probe;
+        probe.files.insert(
+            c.home.join(".vscode/extensions/extensions.json"),
+            LIST.to_string(),
+        );
+        let found = ClineVsCode.detect(&probe, Depth::Quick);
+        assert_eq!(found.config_paths[0], c.at(SETTINGS), "{var}");
+        let w = World::new(catalog("rich"))
+            .at_home(&c.home)
+            .env(var, "relative/dir")
+            .detection(found);
+        let text = notes(&w).join("\n");
+        assert!(
+            text.contains("Warning") && text.contains(var) && text.contains("relative"),
+            "{var}: {text}"
+        );
+        targetkit::assert_roundtrip(&c, ID, &plan_for(&w), KEY);
+    }
+}
+
+#[test]
+fn an_override_the_extension_reads_moves_the_file_and_the_plan_says_the_editor_needs_it() {
+    // storage-context.ts: CLINE_DATA_DIR, else CLINE_DIR + /data, read from the editor's environment.
+    let probe = FakeProbe::new()
+        .with_file("/home/u/.vscode/extensions/extensions.json", LIST)
+        .with_env("CLINE_DIR", "/c");
+    let found = ClineVsCode.detect(&probe, Depth::Quick);
+    assert_eq!(
+        found.config_paths[0],
+        PathBuf::from("/c/data/settings/providers.json")
+    );
+    let w = World::new(catalog("rich"))
+        .env("CLINE_DIR", "/c")
+        .detection(found);
+    let text = notes(&w).join("\n");
+    assert!(
+        text.contains("CLINE_DIR") && text.contains("editor") && text.contains("~/.cline"),
+        "{text}"
+    );
+    // The CLI's own variable is not the extension's: warned about, and not followed.
+    let probe = FakeProbe::new()
+        .with_file("/home/u/.vscode/extensions/extensions.json", LIST)
+        .with_env("CLINE_PROVIDER_SETTINGS_PATH", "/p/my.json");
+    let found = ClineVsCode.detect(&probe, Depth::Quick);
+    let w = World::new(catalog("rich"))
+        .env("CLINE_PROVIDER_SETTINGS_PATH", "/p/my.json")
+        .detection(found);
+    let text = notes(&w).join("\n");
+    assert!(
+        text.contains("Warning")
+            && text.contains("CLINE_PROVIDER_SETTINGS_PATH")
+            && text.contains("CLI"),
+        "{text}"
+    );
+}
+
+#[test]
+fn with_no_model_chosen_the_persons_model_stays_theirs_and_cline_changing_it_is_not_drift() {
+    // The real Cline CLI writes `model` into the entry when it runs (docs/smoke/m4a-cline.sh); with
+    // no model chosen kenari writes none, so the person's (and Cline's) `model` is not kenari's.
+    let c = canary("existing");
+    let plan = set_up(&c, None);
+    let s = providers(&c)["providers"]["kenari"]["settings"].clone();
+    assert_eq!(
+        s["model"], "glm-5-2",
+        "the person's model is left alone: {s}"
+    );
+    let file = c.at(SETTINGS);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replace("\"glm-5-2\"", "\"deepseek-v4-1-flash\""),
+    )
+    .unwrap();
+    let again = targetkit::sync(&c, ID, &plan_for(&world(&c, "rich")), KEY);
+    assert!(!again.changed(), "{:?}", again.changes);
+    let _ = plan;
+    targetkit::remove(&c, ID);
+    assert!(
+        providers(&c)["providers"]["kenari"]["settings"]["apiKey"] == "kn-mine",
+        "the person's own entry comes back"
+    );
 }

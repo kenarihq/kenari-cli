@@ -92,6 +92,27 @@ impl FakeProbe {
         }
     }
 
+    /// A probe whose HOME is the directory `home` (a canary's) and whose files are the small
+    /// text files found under it, read from the disk now. What `detect` sees on a machine
+    /// that a test will then apply a plan to.
+    #[allow(dead_code)]
+    pub fn over_home(home: &Path) -> FakeProbe {
+        fn walk(dir: &Path, files: &mut BTreeMap<PathBuf, String>) {
+            for item in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = item.path();
+                if path.is_dir() {
+                    walk(&path, files);
+                } else if let Ok(text) = std::fs::read_to_string(&path) {
+                    files.insert(path, text);
+                }
+            }
+        }
+        let mut probe = FakeProbe::new();
+        probe.home = home.to_path_buf();
+        walk(home, &mut probe.files);
+        probe
+    }
+
     pub fn with_binary(mut self, name: &str) -> FakeProbe {
         self.binaries
             .insert(name.to_string(), PathBuf::from(format!("/usr/bin/{name}")));
@@ -181,7 +202,10 @@ impl Probe for FakeProbe {
         self.asked
             .borrow_mut()
             .push(format!("exists {}", path.display()));
-        self.files.contains_key(path) || self.unread.contains_key(path)
+        // A directory exists when something is in it, as on a disk.
+        self.files.contains_key(path)
+            || self.unread.contains_key(path)
+            || self.files.keys().any(|file| file.starts_with(path))
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {

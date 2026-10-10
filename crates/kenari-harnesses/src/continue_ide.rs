@@ -43,6 +43,7 @@
 
 use std::path::{Path, PathBuf};
 
+use kenari_core::paths::Os;
 use kenari_core::{Modality, ModelSpec, Protocol};
 use kenari_plan::{
     Depth, Detection, Format, Guide, Harness, InstallCx, InstallPlan, KeyPlacement, Kind,
@@ -54,6 +55,7 @@ use serde_json::{json, Map, Value};
 
 use crate::common::notice;
 use crate::gwmodel::{base_url, inert_for, select, tool_notice, vision};
+use crate::persist::{dir_var, path_notices, record_path_notes, relative_dir_note, DirVar};
 use crate::vscode;
 
 pub struct Continue;
@@ -77,17 +79,36 @@ static META: Meta = Meta {
     alternative: None,
 };
 
-/// `CONTINUE_GLOBAL_DIR` (a relative one is relative to the working directory) or `~/.continue`.
-fn global_dir(env: &dyn Fn(&str) -> Option<String>, home: &Path, cwd: Option<&Path>) -> PathBuf {
-    match env("CONTINUE_GLOBAL_DIR").filter(|v| !v.trim().is_empty()) {
-        Some(dir) => {
-            let dir = PathBuf::from(dir);
-            match cwd.filter(|_| dir.is_relative()) {
-                Some(cwd) => cwd.join(dir),
-                None => dir,
-            }
+/// `CONTINUE_GLOBAL_DIR` or `~/.continue` (M4-22). Continue's own `core/util/paths.ts` reads the
+/// variable from the environment of the editor's extension host, so a shell's value reaches it
+/// only if the editor was started from that shell (said in a note), and resolves a relative one
+/// against that process's working directory, which kenari does not know: a relative value is
+/// ignored, with a warning.
+fn global_dir(
+    os: Os,
+    env: &dyn Fn(&str) -> Option<String>,
+    home: &Path,
+) -> (PathBuf, Vec<(NoticeLevel, String)>) {
+    match dir_var(os, env, "CONTINUE_GLOBAL_DIR") {
+        DirVar::Absolute(dir) => {
+            let note = (
+                NoticeLevel::Info,
+                format!(
+                    "your shell sets CONTINUE_GLOBAL_DIR, which Continue reads from the environment of the editor, so kenari wrote under {}. An editor started from a launcher or the dock without it reads ~/.continue instead",
+                    dir.display()
+                ),
+            );
+            (dir, vec![note])
         }
-        None => home.join(".continue"),
+        DirVar::Relative(value) => (
+            home.join(".continue"),
+            vec![relative_dir_note(
+                "CONTINUE_GLOBAL_DIR",
+                &value,
+                "~/.continue",
+            )],
+        ),
+        DirVar::Unset => (home.join(".continue"), Vec::new()),
     }
 }
 
@@ -100,13 +121,15 @@ impl Harness for Continue {
     /// are not: the CLI does not load the block (module doc).
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         let found = vscode::find_extension(probe, EXTENSION);
-        let dir = global_dir(&|n| probe.env(n), probe.home(), probe.cwd().as_deref());
-        Detection {
+        let (dir, notes) = global_dir(probe.os(), &|n| probe.env(n), probe.home());
+        let mut detection = Detection {
             installed: !found.is_empty(),
             version: found.first().and_then(|f| f.version.clone()),
             config_paths: vec![dir.join("config.yaml"), dir.join("models").join(BLOCK_FILE)],
             ..Detection::default()
-        }
+        };
+        record_path_notes(&mut detection, &notes);
+        detection
     }
 
     /// 2.0.0 is the final stable release; 2.1.0 is a pre-release of the same day.
@@ -152,10 +175,11 @@ impl Harness for Continue {
             .cloned()
             .unwrap_or_else(|| {
                 global_dir(
+                    shared.os,
                     &|n| shared.env(n).map(str::to_string),
                     shared.home,
-                    Some(shared.cwd),
                 )
+                .0
                 .join("models")
                 .join(BLOCK_FILE)
             });
@@ -193,6 +217,7 @@ impl Harness for Continue {
         })?;
 
         let mut plan = InstallPlan::default();
+        plan.notices.extend(path_notices(cx.detection));
         plan.ops.push(Op::WriteOwnedFile {
             path: block.clone(),
             contents,
@@ -237,9 +262,9 @@ impl Harness for Continue {
                 "Continue is no longer maintained; its final release (2.0.0) keeps working.".into(),
                 "`kenari setup continue` makes a key for Continue alone and writes ~/.continue/models/kenari-cli.yaml, a models block Continue adds to your config by itself (plain text, mode 0600, after you agree), with Kenari's models for your preset. `kenari sync continue` refreshes it and `kenari remove continue` deletes it and revokes the key. Your config.yaml and your own blocks are not touched.".into(),
                 format!(
-                    "By hand, in the extensions: create ~/.continue/models/kenari.yaml\n\nname: Kenari\nversion: 1.0.0\nschema: v1\nmodels:\n  - name: GLM 5.2\n    provider: openai\n    apiBase: {base}\n    model: glm-5-2\n    apiKey: ${{{{ secrets.KENARI_API_KEY }}}}\n    roles: [chat, edit, apply]\n    capabilities: [tool_use, image_input]\n    defaultCompletionOptions:\n      contextLength: 200000\n\nand put KENARI_API_KEY=... in ~/.continue/.env (the editors cannot read your shell's variables). capabilities is needed: provider openai only knows tool support and images for model names it has a list of."
+                    "By hand, in the extensions: create ~/.continue/models/kenari.yaml\n\nname: Kenari\nversion: 1.0.0\nschema: v1\nmodels:\n  - name: GLM 5.2\n    provider: openai\n    apiBase: {base}\n    model: glm-5-2\n    apiKey: ${{{{ secrets.KENARI_CONTINUE_KEY }}}}\n    roles: [chat, edit, apply]\n    capabilities: [tool_use, image_input]\n    defaultCompletionOptions:\n      contextLength: 200000\n\nand put KENARI_CONTINUE_KEY=<a key made for Continue> in ~/.continue/.env (the editors cannot read your shell's variables; the key is the one `kenari setup continue` makes, or one from API Keys in the Kenari dashboard, never your login key). capabilities is needed: provider openai only knows tool support and images for model names it has a list of."
                 ),
-                "The Continue CLI (`cn`) does not load ~/.continue/models. Put the same entry under models: in ~/.continue/config.yaml (with `apiKey: ${{ secrets.KENARI_API_KEY }}` it reads the variable from your shell).".into(),
+                "The Continue CLI (`cn`) does not load ~/.continue/models. Put the same entry under models: in ~/.continue/config.yaml (with `apiKey: ${{ secrets.KENARI_CONTINUE_KEY }}` it reads the variable from your shell).".into(),
             ],
             links: vec![
                 (

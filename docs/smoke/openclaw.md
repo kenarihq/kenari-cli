@@ -27,7 +27,7 @@ OpenClaw follows `$HOME` (and `OPENCLAW_HOME`), so nothing is written outside th
 | `api: "anthropic-messages"`, `baseUrl` the origin **or** origin + `/v1` | `POST /v1/messages` with `x-api-key: <key>` (OpenClaw normalizes the URL) |
 | A model that overrides `api` and `baseUrl` inside a provider whose default is Chat | the override wins: that model reached `/v1/messages`, the others `/v1/chat/completions`. Source: `ModelDefinitionSchema` in `dist/zod-schema.core-*.mjs` ("Optional API adapter override for this model", "Optional base URL override for this model"); `openclaw config validate` accepts it. So one provider `kenari` serves all three wires and every model is `kenari/<id>`. |
 | `models.providers.kenari` given as `{ "$include": "./kenari-provider.json" }` in a **JSON5** `openclaw.json` (unquoted keys, a comment, a trailing comma) | works: `openclaw models list --provider kenari` lists the models and the agent runs them |
-| `apiKey` as a literal | works; nothing else on disk holds it (the agent's sqlite state does not copy it) |
+| `apiKey` as a literal | works; after two agent runs and `models list`, `grep -rla` over every file under HOME (the agent's sqlite state and logs included, nothing excluded but kenari's own directory) found the key in `kenari-provider.json` only (M4-23) |
 | `apiKey` as `${KENARI_OPENCLAW_KEY}`, the variable in `~/.openclaw/.env` | works (OpenClaw loads the state directory's `.env`) |
 | Keys written next to the `$include` | They are merged **over** the included file, and the `models` lists are merged: `{ "$include": "./kenari-provider.json", "baseUrl": "https://mine.example/v1", "models": [{ "id": "my-model" }] }` listed `kenari/glm-5-2`, `kenari/glm-5-3` and `kenari/my-model`, and `openclaw config get models.providers.kenari` showed the user's `baseUrl` with the included `apiKey`. A provider of the person's own called `kenari` would send the Kenari key to their address, so the module refuses (at setup and at every sync) while `models.providers.kenari` holds anything besides `$include`. |
 | Does OpenClaw rewrite `openclaw.json` while it runs? | No: the user's file is byte for byte what kenari wrote after two agent runs and `models list`. |
@@ -161,3 +161,25 @@ IDENTICAL
 - `openclaw.json` is documented as JSON5 and kenari's editor reads JSON with comments, not JSON5 proper. Files OpenClaw writes itself are plain JSON; a hand-written JSON5 file gets the refusal above. The spec's fallback (an `OPENCLAW_CONFIG_PATH` profile) is not offered because a plain `openclaw` would not use it.
 - Hot reload of a running gateway was not run (no channels configured, so no gateway to restart); the plan says to restart it if the models do not appear.
 - The key could live in `~/.openclaw/.env` (OpenClaw's recommended place for provider keys), but kenari's persistent editor does not edit dotenv files, so the literal is in the owned provider file and the `Env` placement leaves the dotenv line to the person.
+
+## M4-20: what `openclaw models set kenari/<id>` does to the include (`m4/fix-targ`, 2026-10-10)
+
+The plan tells the person to run it, and the first smoke only checked `openclaw config set` on a file without an include. OpenClaw **2026.9.9** (`bcfc888`), Node 24.21.0 from the official tarball, installed with `npm install --prefix` on disk (nothing global). [`m4f-openclaw-models-set.sh`](m4f-openclaw-models-set.sh), HOME from the `openclaw/existing` canary, after `kenari setup openclaw --persist --yes`:
+
+```
+## openclaw models set kenari/glm-5-2
+Updated config: ~/.openclaw/openclaw.json
+  Backup: ~/.openclaw/openclaw.json.bak
+Default model: kenari/glm-5-2
+## openclaw.json afterwards (diff against the file kenari wrote)
+38c38,52   meta.lastTouchedVersion stays; added meta.migrations {modelPolicyAllowlist, utilityModelSeparation}
+           and agents.defaults { model: { primary: "kenari/glm-5-2" }, models: { "kenari/glm-5-2": {} } }
+           ("kenari": { "$include": "./kenari-provider.json" } is untouched)
+## files holding a kenari key anywhere under HOME (grep -a, binary files included; kenari's own directory aside)
+.openclaw/kenari-provider.json
+## openclaw config set agents.defaults.model.primary kenari/glm-5-2   ->  No change
+## kenari sync -> up to date; kenari remove -> edited openclaw.json (include taken out), removed kenari-provider.json, revoked the key
+## any kn- key left: (end of list)
+```
+
+So OpenClaw's writer keeps the `$include`: the provider and the key are not written into `openclaw.json`, and the `openclaw.json.bak` it leaves is the file as it was (no key). The advice stays as it is; the module doc records it. What stays after `remove` is OpenClaw's own: `agents.defaults`, `meta.migrations` and the `.bak`.

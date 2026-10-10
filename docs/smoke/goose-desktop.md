@@ -23,8 +23,8 @@ Everything with the CLI against `kenari-fakegw` on `127.0.0.1`, `GOOSE_PROVIDER=
 | the same name in `secrets.yaml` (no keyring on this host) | works |
 | Can kenari write the secret store? | No: the keyring is the OS's. So the desktop route for a key that is not in the file is a paste. Goose's docs: "if you want to store the API key in the goose keychain, update the provider in goose Desktop and enter the key"; the provider settings screen is Settings > Models > Configure providers. |
 | Literal key in the provider file: `requires_auth: false` and `headers: {"Authorization": "Bearer <key>"}` | works on all three wires: `/v1/chat/completions` (engine `openai`, `base_path` `v1/chat/completions?`), `/v1/responses` (`base_path` `v1/responses`), `/v1/messages` (engine `anthropic`). The gateway sees one `Authorization` header (Goose adds none of its own when `requires_auth` is false). |
-| Is the key logged by Goose? | No: after the run the key is in the provider file only (`grep -r` over HOME). |
-| Does entering a key in the app rewrite the provider file? | Yes: `update_custom_provider` serializes the whole config again (source), so kenari sees the file as edited and `sync`/`remove` stop until `--force`. With `Paste` that is harmless: the secret is stored by name (`KENARI_GOOSE_KEY`), not in the file. |
+| Is the key logged by Goose? | Not by the CLI: after one run per wire, `grep -rla` (binary files included, nothing excluded but kenari's own directory) over HOME, 16 files under `.local` among them (`state/goose/logs/llm_request.*.jsonl`), found the key in the three provider files only (M4-23, `m4b-goose.sh`: "every file under HOME that holds the key while the setup is in place"). The desktop app was not run. |
+| Does entering a key in the app rewrite the provider file? | **Yes, and since M4-17 that no longer matters.** The desktop app opens the custom-provider form for a Custom provider (`ProviderGrid.tsx`: `configureProviderViaModal`), and its Update calls `providers/custom/update`, which stores the key in the secret store (keyring, or `secrets.yaml` here) and serializes the whole `DeclarativeProviderConfig` again. Run on the real CLI over ACP (`goose acp`, [`m4f-goose-paste.py`](m4f-goose-paste.py)) on the files the first version wrote: no value changed, but 14 default fields were added (`description`, `headers`, `toolshim`, `preserves_thinking`, `setup_steps`, ...), the order changed and every model gained five fields (`input_token_cost`, `output_token_cost`, `currency`, `supports_cache_control`, `reasoning`), so `sync` and `remove` stopped ("edited after kenari wrote it") and `remove` left the child live. Goose 1.53.0 wrote the same bytes as 1.54.0. kenari now writes the files in that form (`goose_form`), pinned by `fixtures/goose-rewritten-1.54/`. Same run with the new files: Goose's save changed nothing but `secrets.yaml`; `sync` said up to date, `remove` deleted the three files and revoked the child. |
 | Does the process environment beat the keyring? | Yes, so the name is `KENARI_GOOSE_KEY` and not `KENARI_API_KEY`: a shell that exports the login key for kenari must not hand it to Goose. |
 
 ## The run through kenari
@@ -116,3 +116,23 @@ Read: the first half is the plain-text copy: one child key (`kenari-cli · goose
 - Goose desktop-only machines have no `goose` on PATH; detection treats a `config.yaml` in the config directory (or `/Applications/Goose.app` on macOS) as an install with no binary and no version. `kenari goose` cannot start such an install (the launcher says the program is missing); `setup --persist goose` can configure it.
 - Goose offers `Literal` and `Paste` and no `Env`: the placements are walked in order and a paste is taken before a variable would be reached, and the desktop app does not see a shell's exports anyway. A CLI session can still export `KENARI_GOOSE_KEY` by hand when the files were written for the paste.
 - The consent sentence lists three paths, as many as there are wires in use.
+
+
+## M4-17 run (`m4/fix-targ`, 2026-10-10)
+
+`python3 -I docs/smoke/m4f-goose-paste.py paste|edit|edit-literal` with `GOOSE` the 1.54.0 musl CLI. `paste` is the generic provider settings call (`providers/config/save`, only the secret); `edit` is what the Custom provider form does (`custom/read`, then `custom/update` with the typed key) for the three providers; `edit-literal` is the same form on the plain-text placement with nothing typed.
+
+```
+## before the fix (the first version of the files), edit
+   what Goose's rewrite changed in kenari.json: added auth, catalog_provider_id, description, emit_clear_thinking, env_vars, headers,
+   model_doc_link, preserves_thinking, session_id_header_override, setup, setup_steps, skip_canonical_filtering, timeout_seconds, toolshim
+   models: same names; keys added per model: currency, input_token_cost, output_token_cost, supports_cache_control
+== kenari sync goose: 1 warning: Goose (goose) was not synced: .../kenari.json: was edited after kenari wrote it. ...
+== kenari remove goose: 1 ... was not removed ... will not delete it.   (the child key stayed live)
+## after the fix, edit (paste placement) and edit-literal
+   files changed by Goose: ['.config/goose/secrets.yaml', '.config/goose/secrets.yaml.lock']        (edit-literal: none)
+== plain goose run with the pasted secret: ('pong', '/v1/chat/completions 200 key_id=key_00000001')
+== kenari sync goose: 0 Goose (goose): up to date
+== kenari remove goose: 0 ... ok: revoked the key of goose: kn-d90f… (kenari-cli · goose · smokehost)   custom_providers left: (directory gone)
+   files still holding the (revoked) key: ['home/.config/goose/secrets.yaml']                        (Goose's own secret store; edit-literal: none)
+```

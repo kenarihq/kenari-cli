@@ -7,13 +7,13 @@ expression: "shown(&plan, &c.home)"
     {
       "kind": "write-owned-file",
       "path": "<home>/.config/goose/custom_providers/kenari.json",
-      "contents": "{\n  \"name\": \"kenari\",\n  \"engine\": \"openai\",\n  \"display_name\": \"Kenari\",\n  \"api_key_env\": \"KENARI_GOOSE_KEY\",\n  \"base_url\": \"https://kenari.id\",\n  \"base_path\": \"v1/chat/completions?\",\n  \"requires_auth\": true,\n  \"supports_streaming\": true,\n  \"dynamic_models\": false,\n  \"models\": [\n    {\n      \"name\": \"agnes-2-0-flash:free\",\n      \"context_limit\": 256000\n    }\n  ]\n}\n",
+      "contents": "{\n  \"name\": \"kenari\",\n  \"engine\": \"openai\",\n  \"display_name\": \"Kenari\",\n  \"description\": null,\n  \"api_key_env\": \"KENARI_GOOSE_KEY\",\n  \"base_url\": \"https://kenari.id\",\n  \"models\": [\n    {\n      \"name\": \"agnes-2-0-flash:free\",\n      \"context_limit\": 256000,\n      \"input_token_cost\": null,\n      \"output_token_cost\": null,\n      \"currency\": null,\n      \"supports_cache_control\": null,\n      \"reasoning\": false\n    }\n  ],\n  \"headers\": null,\n  \"session_id_header_override\": null,\n  \"timeout_seconds\": null,\n  \"supports_streaming\": true,\n  \"requires_auth\": true,\n  \"catalog_provider_id\": null,\n  \"base_path\": \"v1/chat/completions?\",\n  \"env_vars\": null,\n  \"auth\": null,\n  \"dynamic_models\": false,\n  \"skip_canonical_filtering\": false,\n  \"model_doc_link\": null,\n  \"setup_steps\": [],\n  \"toolshim\": false,\n  \"preserves_thinking\": true,\n  \"emit_clear_thinking\": false,\n  \"setup\": null\n}",
       "mode": null
     },
     {
       "kind": "write-owned-file",
       "path": "<home>/.config/goose/custom_providers/kenari-messages.json",
-      "contents": "{\n  \"name\": \"kenari-messages\",\n  \"engine\": \"anthropic\",\n  \"display_name\": \"Kenari (Messages)\",\n  \"api_key_env\": \"KENARI_GOOSE_KEY\",\n  \"base_url\": \"https://kenari.id\",\n  \"requires_auth\": true,\n  \"supports_streaming\": true,\n  \"dynamic_models\": false,\n  \"models\": [\n    {\n      \"name\": \"claude-fable-5\",\n      \"context_limit\": 1000000,\n      \"reasoning\": true\n    }\n  ]\n}\n",
+      "contents": "{\n  \"name\": \"kenari-messages\",\n  \"engine\": \"anthropic\",\n  \"display_name\": \"Kenari (Messages)\",\n  \"description\": null,\n  \"api_key_env\": \"KENARI_GOOSE_KEY\",\n  \"base_url\": \"https://kenari.id\",\n  \"models\": [\n    {\n      \"name\": \"claude-fable-5\",\n      \"context_limit\": 1000000,\n      \"input_token_cost\": null,\n      \"output_token_cost\": null,\n      \"currency\": null,\n      \"supports_cache_control\": null,\n      \"reasoning\": true\n    }\n  ],\n  \"headers\": null,\n  \"session_id_header_override\": null,\n  \"timeout_seconds\": null,\n  \"supports_streaming\": true,\n  \"requires_auth\": true,\n  \"catalog_provider_id\": null,\n  \"base_path\": null,\n  \"env_vars\": null,\n  \"auth\": null,\n  \"dynamic_models\": false,\n  \"skip_canonical_filtering\": false,\n  \"model_doc_link\": null,\n  \"setup_steps\": [],\n  \"toolshim\": false,\n  \"preserves_thinking\": false,\n  \"emit_clear_thinking\": false,\n  \"setup\": null\n}",
       "mode": null
     },
     {
@@ -25,6 +25,14 @@ expression: "shown(&plan, &c.home)"
   ],
   "secret_copies": [],
   "notices": [
+    {
+      "level": "info",
+      "text": "Goose keeps the key you paste in its own secret store: the system keyring, or ~/.config/goose/secrets.yaml where there is none (name KENARI_GOOSE_KEY). kenari did not write it and cannot take it back: `kenari remove goose` revokes the key, and Goose's provider settings delete its copy"
+    },
+    {
+      "level": "info",
+      "text": "when Goose saves a provider (the key you paste, or any edit in its provider form) it writes the file again in its own layout; kenari writes the files in that layout, so a save changes nothing and `kenari sync` and `kenari remove` carry on. An edit of a value kenari wrote is still reported"
+    },
     {
       "level": "info",
       "text": "choose Kenari in Goose under Settings > Models > Configure providers, or start a session with: GOOSE_PROVIDER=kenari GOOSE_MODEL=<id> goose"
