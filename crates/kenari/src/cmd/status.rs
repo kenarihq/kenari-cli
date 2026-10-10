@@ -288,14 +288,14 @@ fn reachable(name: &'static str, url: &str) -> Named {
 }
 
 /// The outcome of the reachability probe.
-struct Check {
-    ok: bool,
-    detail: String,
-    http_status: Option<u16>,
-    millis: Option<u128>,
+pub(crate) struct Check {
+    pub ok: bool,
+    pub detail: String,
+    pub http_status: Option<u16>,
+    pub millis: Option<u128>,
 }
 
-fn probe_gateway(ctx: &Ctx) -> Check {
+pub(crate) fn probe_gateway(ctx: &Ctx) -> Check {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(CHECK_TIMEOUT))
         .http_status_as_error(false)

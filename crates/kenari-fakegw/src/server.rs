@@ -160,6 +160,9 @@ fn route(
     if path == "/v1/account/keys" || path.starts_with("/v1/account/keys/") {
         return account_keys(shared, method, path, headers, body);
     }
+    if method == Method::GET && matches!(path, "/v1/account/balance" | "/v1/account/quota") {
+        return account_read(shared, path, headers, key_id);
+    }
     let wire = match (method, path) {
         // The catalog is public on the real gateway; clients fetch it before login.
         (&Method::GET, "/v1/models") => {
@@ -292,6 +295,45 @@ fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+/// `GET /v1/account/balance` and `/v1/account/quota`: what `kenari whoami` and `kenari
+/// doctor` use to find out whether a key is still accepted. Any live key may read them.
+fn account_read(
+    shared: &Shared,
+    path: &str,
+    headers: &HeaderMap,
+    key_id: &mut Option<String>,
+) -> (StatusCode, Response) {
+    let key = match check_auth(headers) {
+        Ok(key) => key,
+        Err(why) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                plain(StatusCode::UNAUTHORIZED, why),
+            )
+        }
+    };
+    match lock(&shared.accounts).classify(&key) {
+        Caller::Revoked => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                plain(StatusCode::UNAUTHORIZED, "invalid key"),
+            )
+        }
+        Caller::Child { id } => *key_id = Some(id),
+        Caller::Login(_) => {}
+    }
+    if path.ends_with("/balance") {
+        ok_json(&json!({
+            "balance_micro_idr": 50_000_000_000_i64,
+            "reserved_micro_idr": 0,
+            "available_micro_idr": 50_000_000_000_i64,
+            "currency": "IDR",
+        }))
+    } else {
+        ok_json(&json!({"plan": null, "coupon": null}))
+    }
 }
 
 /// `/v1/account/keys` and `/v1/account/keys/:id`.

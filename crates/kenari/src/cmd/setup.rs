@@ -117,7 +117,6 @@ fn candidates(rows: Vec<Row>, names: &[String], persist: bool) -> Result<Vec<Can
             }
         }
     } else {
-        let mut rows = rows;
         for name in names {
             let harness = kenari_harnesses::find(name).ok_or_else(|| unknown_harness(name))?;
             let id = harness.meta().id;

@@ -19,11 +19,10 @@ use std::time::Duration;
 
 use kenari_core::catalog::Catalog;
 use kenari_core::childkeys::{
-    self, fingerprint, short_prefix, ChildInfo, ChildKeyError, ChildRecord, KeyKind, Minted,
-    PendingRevoke,
+    self, fingerprint, short_prefix, ChildInfo, ChildKeyError, ChildRecord, Minted, PendingRevoke,
 };
 use kenari_core::config::Config;
-use kenari_core::credentials::{ApiKey, KeySource};
+use kenari_core::credentials::ApiKey;
 use kenari_core::gateway::Client;
 use kenari_core::paths::{EnvSource, RealEnv};
 use kenari_core::{Error, ModelSpec, Result};
@@ -138,11 +137,6 @@ pub fn placement_from(harness: &dyn Harness, name: &str) -> Option<KeyPlacement>
         .iter()
         .copied()
         .find(|p| placement_name(*p) == name)
-}
-
-/// The login key and where it is kept, or the usual "log in" error.
-pub fn login_key(ctx: &Ctx) -> Result<(ApiKey, KeySource)> {
-    ctx.key()?.ok_or(Error::LoginRequired)
 }
 
 /// Why a target needs a new child instead of the one it has.
@@ -537,19 +531,6 @@ pub fn print_report(ctx: &Ctx, report: &Report, diff: bool) {
 /// `kn-abcd…` for a record, or its label when it has none.
 pub fn describe_child(record: &ChildRecord) -> String {
     format!("{} ({})", short_prefix(&record.prefix), record.label)
-}
-
-/// Whether the login key kept on this machine is the one `record` was minted under.
-pub fn child_matches_login(record: &ChildRecord, login: &ApiKey) -> bool {
-    !record.orphaned && record.parent == fingerprint(login)
-}
-
-/// The key kind a record is stored as in a harness record.
-pub fn kind_name(kind: KeyKind) -> &'static str {
-    match kind {
-        KeyKind::Child => "its own per-tool key",
-        KeyKind::Login => "your login key",
-    }
 }
 
 /// The path of a plain-text copy for people.

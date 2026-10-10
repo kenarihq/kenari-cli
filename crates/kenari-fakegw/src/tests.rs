@@ -1408,6 +1408,49 @@ mod accounts {
     }
 
     #[test]
+    fn balance_and_quota_answer_to_any_live_key_and_to_nobody_else() {
+        let gw = gateway(Script::Text("ok".into()));
+        let child = mint(&gw, LOGIN, "zed", "h").json();
+        let child_key = child["key"].as_str().unwrap();
+        for path in ["/v1/account/balance", "/v1/account/quota"] {
+            assert_eq!(call(&gw, "GET", path, None, None).status, 401, "{path}");
+            assert_eq!(
+                call(&gw, "GET", path, Some("nonsense"), None).status,
+                401,
+                "{path}"
+            );
+            assert_eq!(
+                call(&gw, "GET", path, Some(LOGIN), None).status,
+                200,
+                "{path}"
+            );
+            assert_eq!(
+                call(&gw, "GET", path, Some(child_key), None).status,
+                200,
+                "{path}"
+            );
+        }
+        let balance = call(&gw, "GET", "/v1/account/balance", Some(LOGIN), None).json();
+        assert!(balance["available_micro_idr"].as_i64().unwrap() > 0);
+        assert_eq!(balance["currency"], "IDR");
+        let quota = call(&gw, "GET", "/v1/account/quota", Some(LOGIN), None).json();
+        assert!(quota["plan"].is_null() && quota["coupon"].is_null());
+        gw.revoke_login_key(LOGIN);
+        assert_eq!(
+            call(&gw, "GET", "/v1/account/balance", Some(LOGIN), None).status,
+            401
+        );
+        assert_eq!(
+            call(&gw, "GET", "/v1/account/balance", Some(child_key), None).status,
+            401
+        );
+        assert_eq!(
+            call(&gw, "POST", "/v1/account/balance", Some(LOGIN), None).status,
+            404
+        );
+    }
+
+    #[test]
     fn the_dashboard_can_revoke_one_child_and_the_others_keep_working() {
         let gw = gateway(Script::Text("ok".into()));
         let a = mint(&gw, LOGIN, "a", "h").json();

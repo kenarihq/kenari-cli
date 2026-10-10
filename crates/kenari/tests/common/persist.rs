@@ -124,6 +124,21 @@ impl Rig {
         std::fs::write(dir.join("VERSION"), format!("{version}\n")).unwrap();
     }
 
+    /// A program on the rig's PATH: a shell script that answers `--version` with `version`
+    /// and otherwise runs `body`.
+    #[cfg(unix)]
+    pub fn fake_binary(&self, name: &str, version: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let file = self.bin().join(name);
+        std::fs::write(
+            &file,
+            format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '{version}'; exit 0; fi\n{body}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+
     /// Copy a canary fixture's `home/` into HOME.
     pub fn use_fixture(&self, id: &str, scenario: &str) {
         let from = Path::new(env!("CARGO_MANIFEST_DIR"))
