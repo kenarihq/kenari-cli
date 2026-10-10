@@ -28,6 +28,20 @@
 //!   the key is pasted into the provider in CCR's UI: the one placement, [`KeyPlacement::Paste`],
 //!   with a child key made for CCR alone.
 //!
+//! # Which Claude Code Router gets the link (M4-21)
+//!
+//! The link works in the desktop app of CCR 3, which registers `ccr://` (electron-builder
+//! `protocols`; the deep-link and manifest code is in the source from v3.0.0 and not at v2.0.0).
+//! The npm package `@musistudio/claude-code-router` is the same version line, but 1.x and 2.x are
+//! a CLI with a JSON config and no handler, they put the same `~/.claude-code-router` directory
+//! in place, and `ccr` has no `--version`. So the version is read from what is installed: the
+//! `package.json` of the package the `ccr` program belongs to (found from its real path), or the
+//! `Info.plist` of the macOS app bundle. A database alone (the desktop app on Linux or Windows,
+//! whose install location varies, or the CLI's own) names no version. A version of 3.0.0 or later
+//! gets the link and a key made for CCR; an older or unknown one gets a plan with a manual step and
+//! no link and no key: what to install, and how to add Kenari by hand with a key from the
+//! dashboard.
+//!
 //! # What the plan does
 //!
 //! One `OpenUrl` (opened when the machine has a browser or desktop, else printed) and the manual
@@ -53,6 +67,9 @@ pub struct ClaudeCodeRouter;
 
 /// Where the gateway serves the document CCR imports from.
 const MANIFEST_PATH: &str = "/.well-known/ccr-provider.json";
+
+/// The first release whose app handles `ccr://provider?manifest=...`.
+const FIRST_WITH_LINKS: Version = Version::new(3, 0, 0);
 
 /// Where the person pastes the key.
 const PASTE_INTO: &str = "Claude Code Router > Providers > Kenari > API key";
@@ -89,15 +106,30 @@ impl Harness for ClaudeCodeRouter {
         &META
     }
 
-    /// Installed when its database exists or the `ccr` program (the npm package) is on the
-    /// PATH. There is no version to read: `ccr` has no `--version`, and the desktop app keeps
-    /// none in a file.
+    /// Installed when its database exists, the `ccr` program (the npm package) is on the PATH or
+    /// the macOS app is in place. The version is read from the installed package or app bundle
+    /// (see the module doc); a database alone names none.
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         let database = database_file(probe.os(), probe.home(), &|n| probe.env(n));
         let binary = probe.which("ccr");
+        let mut version = binary.as_deref().and_then(|b| package_version(probe, b));
+        let mut app = false;
+        for dir in [
+            PathBuf::from("/Applications"),
+            probe.home().join("Applications"),
+        ] {
+            let plist = dir.join("Claude Code Router.app/Contents/Info.plist");
+            if let Some(text) = probe.read_to_string(&plist) {
+                app = true;
+                version = version.or_else(|| plist_version(&text));
+            } else if probe.exists(&plist) {
+                app = true;
+            }
+        }
         Detection {
-            installed: binary.is_some() || probe.exists(&database),
+            installed: binary.is_some() || app || probe.exists(&database),
             binary,
+            version,
             config_paths: vec![database],
             ..Detection::default()
         }
@@ -140,6 +172,24 @@ impl Harness for ClaudeCodeRouter {
             )));
         }
         let mut plan = InstallPlan::default();
+        if let Some(why) = cannot_take_the_link(cx.detection.version.as_ref()) {
+            // Nothing to open and no key to make (M4-21): a link a CCR cannot handle goes nowhere,
+            // and a key made for it would sit unused.
+            plan.ops.push(Op::Instruct {
+                steps: vec![
+                    "Install Claude Code Router 3.0.0 or later (the desktop app: https://github.com/musistudio/claude-code-router/releases)".into(),
+                    format!("Import Kenari in it: open this link, or paste it into Claude Code Router's import field: {}", link(&origin)),
+                    "Create an API key under API Keys in the Kenari dashboard and paste it into the Kenari provider's API key field".into(),
+                ],
+            });
+            plan.notices.push(notice(
+                NoticeLevel::Warning,
+                format!(
+                    "{why}, so kenari did not open the link or make a key. Only Claude Code Router 3.0.0 and later handles ccr:// links (1.x and 2.x are a command-line tool with a JSON config), and a key made for it would sit unused"
+                ),
+            ));
+            return Ok(plan);
+        }
         plan.ops.push(Op::OpenUrl { url: link(&origin) });
         plan.ops.push(Op::Instruct {
             steps: vec![
@@ -180,6 +230,47 @@ impl Harness for ClaudeCodeRouter {
             ],
         }
     }
+}
+
+/// Why this Claude Code Router cannot take the link: its version is older than 3.0.0, or kenari
+/// could not read one. `None` when it can.
+fn cannot_take_the_link(version: Option<&Version>) -> Option<String> {
+    match version {
+        Some(v) if *v >= FIRST_WITH_LINKS => None,
+        Some(v) => Some(format!("Claude Code Router {v} is older than 3.0.0")),
+        None => Some(
+            "kenari could not read the version of Claude Code Router (it has no --version, and the desktop app keeps none in a file kenari can read)"
+                .into(),
+        ),
+    }
+}
+
+/// The version in the `package.json` of the package that program `binary` belongs to, found
+/// from the program's real path (`.bin/ccr` is a link into `<package>/dist/main/cli.js`) by
+/// walking up to the first `package.json` and taking it only if it is CCR's.
+fn package_version(probe: &dyn Probe, binary: &Path) -> Option<Version> {
+    let real = probe
+        .canonicalize(binary)
+        .unwrap_or_else(|| binary.to_path_buf());
+    for dir in real.ancestors().skip(1).take(6) {
+        let Some(text) = probe.read_to_string(&dir.join("package.json")) else {
+            continue;
+        };
+        let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+        if doc["name"] != "@musistudio/claude-code-router" {
+            return None;
+        }
+        return doc["version"].as_str().and_then(|v| Version::parse(v).ok());
+    }
+    None
+}
+
+/// `CFBundleShortVersionString` of an `Info.plist` (XML).
+fn plist_version(text: &str) -> Option<Version> {
+    let after = text.split("<key>CFBundleShortVersionString</key>").nth(1)?;
+    let start = after.find("<string>")? + "<string>".len();
+    let end = after[start..].find("</string>")? + start;
+    Version::parse(after[start..end].trim()).ok()
 }
 
 /// `ccr://provider?manifest=<the gateway's manifest, percent-encoded>`.
