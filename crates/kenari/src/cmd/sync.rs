@@ -309,8 +309,16 @@ fn sync_one(
                 let outcome = keys.revoke_or_remember(id, old, Some(login), Some(client));
                 say_revoked(ctx, id, old, &outcome);
             }
-            if let KeyDelivery::Paste { into } = plan.delivery() {
-                keys.show_or_take_back(id, name, &into, o, login, client)?;
+            match plan.delivery() {
+                KeyDelivery::Paste { into } => {
+                    keys.show_or_take_back(id, name, &into, o, login, client)?
+                }
+                // The export in the person's shell, or in a file of theirs, holds the old
+                // key (M4-34).
+                KeyDelivery::Env { variable } => ctx.out.warn(&format!(
+                    "{name} reads its key from {variable}, which still holds the old one wherever you exported it. Export the new one: eval \"$(kenari env --harness {id})\""
+                )),
+                _ => {}
             }
         }
     }

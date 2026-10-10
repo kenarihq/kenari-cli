@@ -137,14 +137,14 @@ pub fn store_key_in(store: &dyn CredentialStore, paths: &Paths, key: &ApiKey) ->
     }
 }
 
-/// Paths of plain-text key copies the manifest knows about, comma separated. With `kind`,
-/// only those of setups that hold the login key itself (a per-tool key is not the login's).
-fn secret_copy_paths(ctx: &Ctx, only_login_key: bool) -> Option<String> {
+/// Paths of plain-text key copies the manifest knows about, comma separated: those of
+/// setups that hold the login key itself, or the rest (a per-tool key is not the login's).
+fn secret_copy_paths(ctx: &Ctx, login_key: bool) -> Option<String> {
     let manifest = Manifest::read(&ctx.paths).ok()?;
     let paths: Vec<String> = manifest
         .harnesses
         .values()
-        .filter(|record| !only_login_key || record.key_kind != Some(KeyKind::Child))
+        .filter(|record| (record.key_kind == Some(KeyKind::Login)) == login_key)
         .flat_map(|record| record.secret_copies.iter())
         // Backups are kenari's own copies, deleted by logout and remove, not places a
         // harness reads the key from.
@@ -210,6 +210,14 @@ pub fn logout(ctx: &Ctx, args: &LogoutArgs) -> Result<i32> {
         );
     }
     purge_backups(ctx);
+    // Copies of the login key itself are not revoked by anything logout does: they are
+    // still keys to the whole account (M4-34).
+    if let Some(copies) = secret_copy_paths(ctx, true) {
+        ctx.out.warn(&format!(
+            "these files still hold your login key, which is still valid after logout and opens your whole account: {copies}. Run `kenari remove --all` before the next logout to take it out, or revoke it in the dashboard ({}), where revoking it also revokes the per-tool keys it made",
+            credentials::KEYS_URL
+        ));
+    }
     if let Some(copies) = secret_copy_paths(ctx, false) {
         let hint = if revoked.is_empty() {
             String::new()

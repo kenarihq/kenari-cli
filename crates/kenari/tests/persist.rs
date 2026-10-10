@@ -640,6 +640,23 @@ fn two_concurrent_setups_of_one_target_end_with_one_live_child_recorded_and_in_t
     assert_eq!(rig.literal_key().as_deref(), Some(children[0].key.as_str()));
 }
 
+// M4-34: a key that was re-made for a target that reads a variable is not the one in the
+// person's shell any more.
+#[test]
+fn sync_after_it_re_makes_a_variable_key_says_to_export_it_again() {
+    let rig = rig_with_literal("existing");
+    rig.use_fixture("fake-env", "existing");
+    rig.kenari(&["setup", "fake-env", "--yes"])
+        .assert()
+        .success();
+    let old = rig.gw.children().remove(0);
+    assert!(rig.gw.revoke_child(&old.id));
+    let out = rig.kenari(&["sync", "fake-env"]).assert().success();
+    let text = stdout(&out) + &stderr(&out);
+    contains(&text, "eval \"$(kenari env --harness fake-env)\"");
+    contains(&text, "FAKE_ENV_KENARI_KEY");
+}
+
 // ---- login rotation and logout ----
 
 #[test]
@@ -873,6 +890,36 @@ fn a_launch_never_retries_a_pending_revoke_but_the_commands_that_may_do_so() {
 
     rig.kenari(&["status"]).assert().success();
     assert_eq!(deletes(&rig), 1);
+}
+
+// M4-34: the copies of the login key are named apart from the copies of revoked children,
+// because they are still valid keys to the whole account.
+#[test]
+fn logout_names_login_key_copies_apart_as_still_valid_whole_account_keys() {
+    let rig = rig_with_literal("existing");
+    rig.use_fixture("cline-vscode", "existing");
+    rig.kenari(&["setup", "fake-literal", "--use-login-key", "--yes"])
+        .assert()
+        .success();
+    rig.kenari(&["setup", "cline-vscode", "--yes"])
+        .assert()
+        .success();
+    let out = rig.kenari(&["logout"]).assert().success();
+    let err = stderr(&out);
+    let login_line = err
+        .lines()
+        .find(|l| l.contains("settings.jsonc"))
+        .unwrap_or_else(|| panic!("no line names the login key copy: {err}"));
+    assert!(login_line.contains("still valid"), "{login_line}");
+    assert!(login_line.contains("whole account"), "{login_line}");
+    assert!(login_line.contains("dashboard"), "{login_line}");
+    assert!(!login_line.contains("providers.json"), "{login_line}");
+    let child_line = err
+        .lines()
+        .find(|l| l.contains("providers.json"))
+        .unwrap_or_else(|| panic!("no line names the child copy: {err}"));
+    assert!(child_line.contains("revoked"), "{child_line}");
+    assert!(!child_line.contains("settings.jsonc"), "{child_line}");
 }
 
 #[test]
