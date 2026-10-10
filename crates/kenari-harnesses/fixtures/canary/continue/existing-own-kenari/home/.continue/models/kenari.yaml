@@ -1,0 +1,9 @@
+name: Kenari by hand
+version: 1.0.0
+schema: v1
+models:
+  - name: Kenari GLM
+    provider: openai
+    model: glm-5-2
+    apiBase: https://kenari.id/v1
+    apiKey: ${{ secrets.KENARI_API_KEY }}

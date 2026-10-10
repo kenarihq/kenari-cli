@@ -8,6 +8,7 @@ pub mod claude;
 pub mod cline;
 pub mod cline_vscode;
 pub mod codex;
+pub mod continue_ide;
 pub mod crush;
 pub mod droid;
 pub mod goose;
@@ -61,6 +62,7 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &cline::Cline,
         &cline_vscode::ClineVsCode,
         &zoo_code::ZooCode,
+        &continue_ide::Continue,
     ]
 }
 

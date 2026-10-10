@@ -1,0 +1,29 @@
+---
+source: crates/kenari-harnesses/src/continue_ide/tests.rs
+expression: shown
+---
+{
+  "ops": [
+    {
+      "kind": "write-owned-file",
+      "path": "<home>/.continue/models/kenari-cli.yaml",
+      "contents": "name: Kenari\nversion: 1.0.0\nschema: v1\nmodels: []\n",
+      "mode": null
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "warning",
+      "text": "the Kenari catalog has no model Continue can use (it is empty), so the block lists none. Run: kenari models"
+    },
+    {
+      "level": "info",
+      "text": "Continue is no longer maintained (its repository is read-only); this works with its final release and will not be extended"
+    },
+    {
+      "level": "info",
+      "text": "the Continue CLI (`cn`) does not load ~/.continue/models; to use Kenari there, add the models to its config.yaml by hand (https://github.com/continuedev/continue/blob/main/docs/reference.mdx)"
+    }
+  ]
+}

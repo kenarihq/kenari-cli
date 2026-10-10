@@ -337,3 +337,73 @@ fn zoo_code_in_two_editors_points_both_at_the_one_file_and_gives_both_back() {
         before.diff(&rig.snapshot())
     );
 }
+
+// ---- Continue ----
+
+const CONTINUE_BLOCK: &str = ".continue/models/kenari-cli.yaml";
+
+#[test]
+fn continue_setup_sync_remove_through_the_binary_restores_home_and_revokes_the_child() {
+    let rig = rig_with("continue", "existing");
+    let before = rig.snapshot();
+    rig.kenari(&["configure", "continue", "--model", "glm-5-2"])
+        .assert()
+        .success();
+    let out = rig
+        .kenari(&["setup", "continue", "--plan"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    contains(&text, "will be configured in place: Continue");
+    contains(&text, "kenari-cli.yaml");
+    assert!(before.diff(&rig.snapshot()).is_empty());
+
+    rig.kenari(&["setup", "continue", "--yes"])
+        .assert()
+        .success();
+    let child = rig.gw.children().remove(0);
+    assert_eq!(child.label, "kenari-cli \u{b7} continue \u{b7} testhost");
+    let block = std::fs::read_to_string(rig.at(CONTINUE_BLOCK)).unwrap();
+    contains(&block, &child.key);
+    contains(&block, "model: glm-5-2");
+    // Nothing of the person's own was touched.
+    let diff = before.diff(&rig.snapshot());
+    assert_eq!(diff.len(), 1, "{diff:?}");
+
+    let after_setup = rig.snapshot();
+    rig.kenari(&["sync", "continue"]).assert().success();
+    assert!(after_setup.diff(&rig.snapshot()).is_empty());
+    rig.gw.revoke_child(&child.id);
+    rig.kenari(&["sync", "continue"]).assert().success();
+    let fresh = rig.gw.children().into_iter().find(|c| c.active).unwrap();
+    contains(
+        &std::fs::read_to_string(rig.at(CONTINUE_BLOCK)).unwrap(),
+        &fresh.key,
+    );
+
+    rig.kenari(&["remove", "continue"]).assert().success();
+    assert!(
+        before.diff(&rig.snapshot()).is_empty(),
+        "{:?}",
+        before.diff(&rig.snapshot())
+    );
+    assert!(rig.gw.children().iter().all(|c| !c.active));
+    assert!(rig.files_holding(&fresh.key).is_empty() && rig.files_holding(&child.key).is_empty());
+}
+
+#[test]
+fn continue_is_not_offered_when_only_the_cli_config_exists() {
+    let rig = Rig::new();
+    rig.login();
+    std::fs::create_dir_all(rig.at(".continue")).unwrap();
+    std::fs::write(
+        rig.at(".continue/config.yaml"),
+        "name: x\nversion: 1.0.0\nschema: v1\n",
+    )
+    .unwrap();
+    let out = rig
+        .kenari(&["setup", "continue", "--plan"])
+        .assert()
+        .failure();
+    contains(&common::stderr(&out), "not installed");
+}
