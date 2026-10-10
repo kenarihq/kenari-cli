@@ -1349,6 +1349,7 @@ dependencies = [
  "kenari-fakegw",
  "kenari-harnesses",
  "kenari-plan",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

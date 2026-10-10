@@ -4,6 +4,8 @@
 #![allow(dead_code)]
 
 pub mod persist;
+#[cfg(unix)]
+pub mod pty;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

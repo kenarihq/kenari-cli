@@ -97,19 +97,22 @@ fn effort_summary(record: &kenari_exec::effort::EffortRecord, now_ms: i64) -> St
     )
 }
 
-/// `kenari` with no arguments: a welcome and the next step on a first run at a
-/// terminal, otherwise the same as `kenari status`.
+/// `kenari` with no arguments: on a terminal, on a machine where nothing was set up yet (no
+/// saved choices and no setup kenari made), the same as `kenari setup`, which logs in first
+/// when it has to. Otherwise, and always without a terminal, the same as `kenari status`.
 pub fn bare(ctx: &Ctx) -> Result<i32> {
-    let logged_in = matches!(ctx.key(), Ok(Some(_)));
-    if !logged_in && stdin_is_tty() && stdout_is_tty() {
-        say!("Welcome to kenari: run every coding agent on Kenari.");
-        say!();
-        say!("Next step: kenari login");
-        say!();
-        say!("Then see what is supported with `kenari harnesses`, or all commands with `kenari --help`.");
-        return Ok(0);
+    if stdin_is_tty() && stdout_is_tty() && nothing_set_up(ctx) {
+        return crate::cmd::setup::setup(ctx, &crate::cli::SetupArgs::default());
     }
     status(ctx, false, false)
+}
+
+/// No config file, and no setup (persistent or shim) recorded.
+fn nothing_set_up(ctx: &Ctx) -> bool {
+    !ctx.paths.config_file().exists()
+        && kenari_exec::manifest::Manifest::read(&ctx.paths)
+            .map(|m| m.harnesses.is_empty())
+            .unwrap_or(false)
 }
 
 /// One named line of `status --check`: the router self-test or one native provider.

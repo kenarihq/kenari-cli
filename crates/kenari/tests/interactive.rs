@@ -1,0 +1,201 @@
+//! The questions kenari asks on a terminal, answered over a pseudo-terminal: the consent
+//! to a plain-text copy, the paste mode, the picker, the final "apply this?", and the bare
+//! `kenari` that starts `setup` on a machine with nothing set up (docs/m4-spec.md D2, D4).
+
+#![cfg(unix)]
+
+mod common;
+
+use common::persist::Rig;
+use common::pty;
+
+const CONSENT: &str = "Store it there? [y/N]: ";
+const APPLY: &str = "Apply this? [Y/n]: ";
+
+fn rig() -> Rig {
+    let rig = Rig::new();
+    rig.use_fixture("fake-literal", "existing");
+    rig.login();
+    rig
+}
+
+fn count(haystack: &str, needle: &str) -> usize {
+    haystack.matches(needle).count()
+}
+
+#[test]
+fn a_plain_text_copy_is_asked_for_by_name_and_agreed_to_on_a_terminal() {
+    let rig = rig();
+    let session = pty::run(
+        rig.std_command(&["setup", "fake-literal"]),
+        &[(CONSENT, "y"), (APPLY, "y")],
+    );
+    assert!(session.status.success(), "{}", session.output);
+    assert!(
+        session.output.contains("plain text at"),
+        "{}",
+        session.output
+    );
+    assert!(session.output.contains("settings.jsonc"));
+    let child = rig.gw.children().remove(0);
+    assert_eq!(rig.literal_key().as_deref(), Some(child.key.as_str()));
+    // The terminal never saw the key: it is in the file and the store, not on screen.
+    assert_eq!(count(&session.output, &child.key), 0, "{}", session.output);
+}
+
+#[test]
+fn declining_the_copy_falls_back_to_a_key_the_person_pastes_and_it_is_shown_once() {
+    let rig = rig();
+    let session = pty::run(
+        rig.std_command(&["setup", "fake-literal"]),
+        &[(CONSENT, "n"), (APPLY, "y")],
+    );
+    assert!(session.status.success(), "{}", session.output);
+    let child = rig.gw.children().remove(0);
+    assert_eq!(count(&session.output, &child.key), 1, "{}", session.output);
+    assert!(session
+        .output
+        .contains("Paste this key for Fake Literal into:"));
+    assert!(session
+        .output
+        .contains("Fake Literal > Settings > Providers > Kenari > API key"));
+    // Nothing of the app's was written with the key; only kenari's own store has it.
+    assert_eq!(rig.literal_key(), None);
+    assert!(rig
+        .files_holding(&child.key)
+        .iter()
+        .all(|p| !p.starts_with(rig.home())));
+    assert_eq!(
+        rig.manifest()["harnesses"]["fake-literal"]["placement"],
+        "paste"
+    );
+    assert_eq!(
+        rig.manifest()["harnesses"]["fake-literal"]["key_kind"],
+        "child"
+    );
+}
+
+#[test]
+fn saying_no_to_apply_changes_nothing_and_mints_nothing() {
+    let rig = rig();
+    let before = rig.snapshot();
+    let session = pty::run(
+        rig.std_command(&["setup", "fake-literal"]),
+        &[(CONSENT, "y"), (APPLY, "n")],
+    );
+    assert!(session.status.success(), "{}", session.output);
+    assert!(session.output.contains("nothing was changed"));
+    assert!(before.diff(&rig.snapshot()).is_empty());
+    assert!(rig.gw.children().is_empty());
+}
+
+#[test]
+fn a_target_that_only_takes_a_paste_shows_the_key_once_and_writes_none_of_it() {
+    let rig = Rig::new();
+    rig.use_fixture("fake-paste", "fresh");
+    rig.login();
+    let session = pty::run(rig.std_command(&["setup", "fake-paste"]), &[(APPLY, "y")]);
+    assert!(session.status.success(), "{}", session.output);
+    let child = rig.gw.children().remove(0);
+    assert_eq!(count(&session.output, &child.key), 1, "{}", session.output);
+    assert!(rig
+        .files_holding(&child.key)
+        .iter()
+        .all(|p| !p.starts_with(rig.home())));
+    assert_eq!(
+        rig.manifest()["harnesses"]["fake-paste"]["placement"],
+        "paste"
+    );
+
+    // Without a terminal the key would go to a log or a pipe: refused, nothing minted.
+    rig.kenari(&["remove", "fake-paste"]).assert().success();
+    let out = rig
+        .kenari(&["setup", "fake-paste", "--yes"])
+        .assert()
+        .code(1);
+    assert!(
+        common::stderr(&out).contains("only shows on a terminal"),
+        "{}",
+        common::stderr(&out)
+    );
+    assert_eq!(rig.gw.children().len(), 1, "no second key was made");
+}
+
+#[test]
+fn a_paste_key_that_has_to_be_replaced_is_shown_again_on_sync() {
+    let rig = Rig::new();
+    rig.use_fixture("fake-paste", "fresh");
+    rig.login();
+    pty::run(rig.std_command(&["setup", "fake-paste"]), &[(APPLY, "y")]);
+    let old = rig.gw.children().remove(0);
+    rig.gw.revoke_child(&old.id);
+
+    // Not on a terminal: it would have to print the new key into a pipe.
+    let out = rig.kenari(&["sync", "fake-paste"]).assert().code(1);
+    assert!(common::stderr(&out).contains("Run `kenari sync` there"));
+    assert_eq!(rig.gw.children().len(), 1);
+
+    let session = pty::run(rig.std_command(&["sync", "fake-paste"]), &[]);
+    assert!(session.status.success(), "{}", session.output);
+    let new = rig.gw.children().remove(1);
+    assert_eq!(count(&session.output, &new.key), 1, "{}", session.output);
+}
+
+#[test]
+fn with_nothing_named_the_picker_lists_what_was_found_and_enter_numbers_choose() {
+    let rig = rig();
+    rig.use_fixture("fake-env", "existing");
+    let session = pty::run(
+        rig.std_command(&["setup"]),
+        &[("Set up which?", "1"), (CONSENT, "y"), (APPLY, "y")],
+    );
+    assert!(session.status.success(), "{}", session.output);
+    assert!(
+        session.output.contains("Found 2 harnesses"),
+        "{}",
+        session.output
+    );
+    let manifest = rig.manifest();
+    assert!(manifest["harnesses"].get("fake-literal").is_some());
+    assert!(
+        manifest["harnesses"].get("fake-env").is_none(),
+        "only the first was chosen"
+    );
+}
+
+#[test]
+fn bare_kenari_on_a_terminal_with_nothing_set_up_starts_setup() {
+    let rig = rig();
+    let session = pty::run(rig.std_command(&[]), &[(CONSENT, "y"), (APPLY, "n")]);
+    assert!(session.status.success(), "{}", session.output);
+    assert!(
+        session
+            .output
+            .contains("will be configured in place: Fake Literal"),
+        "{}",
+        session.output
+    );
+}
+
+#[test]
+fn bare_kenari_once_something_is_set_up_shows_the_status() {
+    let rig = rig();
+    rig.kenari(&["setup", "fake-literal", "--yes"])
+        .assert()
+        .success();
+    let session = pty::run(rig.std_command(&[]), &[]);
+    assert!(session.status.success(), "{}", session.output);
+    assert!(
+        !session.output.contains("Apply this?"),
+        "{}",
+        session.output
+    );
+    assert!(session.output.contains("gateway"), "{}", session.output);
+}
+
+#[test]
+fn bare_kenari_without_a_terminal_prints_the_status_and_never_asks() {
+    let rig = rig();
+    let out = rig.kenari(&[]).assert().success();
+    assert!(!common::stdout(&out).contains("Apply this?"));
+}

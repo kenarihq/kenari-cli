@@ -35,5 +35,10 @@ kenari-fakegw.workspace = true
 kenari-harnesses = { workspace = true, features = ["fake-target"] }
 kenari-exec = { workspace = true, features = ["targetkit"] }
 
+# A pseudo-terminal for the tests of the interactive flows (consent, paste, the picker):
+# `isatty` has to be true on both ends for kenari to ask.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["pty", "event", "fs", "time"] }
+
 [lints]
 workspace = true
