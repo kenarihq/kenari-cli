@@ -878,3 +878,111 @@ fn a_blank_masked_line_is_no_key_entered() {
     assert!(err.starts_with("no API key entered"), "{err}");
     assert_eq!(key_from_input(&format!(" {KEY} ")).unwrap().expose(), KEY);
 }
+
+// ----- the words of login can be replaced (docs/m5-spec.md D3) -----
+
+fn indonesian() -> LoginText {
+    LoginText {
+        open_url: "Buka URL ini untuk menyetujui:".into(),
+        create_key: "Buat key di {url}".into(),
+        paste_prompt: "Tempel API key kenari Anda: ".into(),
+        no_key: "tidak ada API key yang dimasukkan. Buat di {url}".into(),
+        timed_out: "login melewati batas waktu".into(),
+        cancelled: "login dibatalkan".into(),
+        cancelled_key_made: "login dibatalkan. Hapus key di {url}".into(),
+    }
+}
+
+#[test]
+fn the_approval_prompt_and_the_login_errors_use_the_callers_words() {
+    let text = indonesian();
+    let mut out = Vec::new();
+    let err = run_login_with(
+        "https://kenari.id",
+        "h",
+        &mut out,
+        &|_| {},
+        Duration::from_millis(50),
+        &AtomicBool::new(false),
+        &|_, _| unreachable!(),
+        &text,
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), "login melewati batas waktu");
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .starts_with("Buka URL ini untuk menyetujui:\n"));
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let approve = browser_that_approves("the-code");
+    let err = run_login_with(
+        "https://kenari.id",
+        "h",
+        &mut Vec::new(),
+        &approve,
+        Duration::from_secs(10),
+        &cancel,
+        &move |_, _| {
+            flag.store(true, Ordering::SeqCst);
+            Err(Error::msg("cannot reach"))
+        },
+        &text,
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), "login dibatalkan");
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let err = run_login_with(
+        "https://kenari.id",
+        "h",
+        &mut Vec::new(),
+        &browser_that_approves("the-code"),
+        Duration::from_secs(10),
+        &cancel,
+        &move |_, _| {
+            flag.store(true, Ordering::SeqCst);
+            Ok(CliGrant {
+                key: ApiKey::parse(KEY).unwrap(),
+                prefix: None,
+            })
+        },
+        &text,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("login dibatalkan. Hapus key di {KEYS_URL}")
+    );
+}
+
+#[test]
+fn the_key_prompts_use_the_callers_words() {
+    let text = indonesian();
+    let err = read_key_line_with(&mut "".as_bytes(), &text)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        format!("tidak ada API key yang dimasukkan. Buat di {KEYS_URL}")
+    );
+    let mut out = Vec::new();
+    let err = read_masked_with(
+        "Tempel: ",
+        &mut out,
+        typed(vec![Press::Interrupt]),
+        true,
+        &text,
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), "login dibatalkan");
+}
+
+#[test]
+fn the_default_words_are_the_english_the_tests_above_assert() {
+    let text = LoginText::default();
+    assert_eq!(text.open_url, "Open this URL to approve:");
+    assert_eq!(text.cancelled, "login cancelled");
+    assert!(text.no_key.contains("{url}") && text.create_key.contains("{url}"));
+}

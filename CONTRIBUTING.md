@@ -55,6 +55,12 @@ Not open yet: the first harnesses land in milestone M3 (DESIGN.md §14), after t
 4. Add plan snapshot fixtures (rich, sparse and empty catalogs, for launch and install), DESIGN.md §11.1.
 5. Declare the version range it was tested with in `tested()`, so the canary can widen it.
 
+## Strings and languages
+
+Every sentence the `kenari` crate prints is in the catalog, `crates/kenari/src/i18n/en.cat` and `id.cat` (English and Bahasa Indonesia, DESIGN.md §7). One line per entry, `key = text`, with `{name}` placeholders; print it with `t!("key", name = value)` (`tn!` for a singular and a plural: the entries `key.one` and `key.other`). A sentence written in a `say!`, a `warn` or an `Error::msg` instead fails `nothing_the_cli_prints_goes_around_the_catalog`; both files must have the same keys and placeholders; a key nobody uses fails too. The help of a new command or flag goes in as `help.*` entries (the test names the key it wants). A `--json` document and the words of the harness modules are English, always.
+
+After a change to the catalog run `cargo xtask i18n-review` and commit `docs/i18n-review.md`, the two languages side by side: a test fails while it is stale. `KENARI_LANG=id kenari <command>` shows a sentence in context.
+
 ## Releases
 
 Releases are built by [cargo-dist](https://axodotdev.github.io/cargo-dist/) from `dist-workspace.toml`. `.github/workflows/release.yml` is generated: change the config, run `dist generate`, and commit both. CI fails if they drift. Nothing is built or published except when a version tag (`v1.2.3`) is pushed; pull requests only run `dist plan`.

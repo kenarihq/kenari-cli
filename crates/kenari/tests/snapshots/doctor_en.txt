@@ -1,0 +1,16 @@
+ok    login                 logged in with kn-<P>…0911 (<TMP>/kenari/config/credentials (mode 0600)), and the gateway accepts it
+ok    keychain              not used: KENARI_CREDENTIAL_STORE=file keeps keys in <TMP>/kenari/config/credentials
+ok    gateway               GET <GATEWAY>/v1/models: HTTP 200 in <N> ms
+ok    catalog               the cached model list is fresh (3 models, <AGE> old)
+ok    router                the local router starts and answers its self-test
+ok    config                the configuration reads cleanly
+ok    target:fake-literal   unchanged since kenari wrote it
+ok    key:fake-literal      its key kn-<P>… (kenari-cli · fake-literal · testhost) is active on the server (never used)
+ok    pending-revoke        no key is waiting to be revoked
+ok    forget-pending        no key is waiting to be deleted
+ok    held-pending-release  no kept key is waiting to be deleted
+ok    unrecorded-keys       every key the server lists for this machine is one kenari knows
+ok    version:fake-literal  Fake Literal 1.2.3 is inside the tested range (>=1.2.0, <1.3.0)
+
+13 ok, 0 to look at, 0 failed
+--- stderr ---

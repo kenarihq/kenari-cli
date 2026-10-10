@@ -86,6 +86,7 @@ static META: Meta = Meta {
     homepage: "https://junie.jetbrains.com/",
     provider_docs: "https://junie.jetbrains.com/docs/custom-llm-models.html",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// The variable the `Env` placement's profiles name.

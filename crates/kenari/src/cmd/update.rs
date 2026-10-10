@@ -14,6 +14,7 @@ use kenari_core::{Error, Result};
 use semver::Version;
 
 use crate::ctx::{say, Ctx};
+use crate::i18n::t;
 
 const RELEASES_URL: &str = "https://api.github.com/repos/kenarihq/kenari/releases/latest";
 /// Overrides [`RELEASES_URL`]. Exists so tests can serve the release list locally.
@@ -37,12 +38,12 @@ pub enum Method {
 }
 
 impl Method {
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Method::Npm => "npm",
-            Method::Homebrew => "Homebrew",
-            Method::Installer => "the kenari installer",
-            Method::Unmanaged => "a source build or cargo install",
+            Method::Npm => "npm".to_string(),
+            Method::Homebrew => "Homebrew".to_string(),
+            Method::Installer => t!("update.method.installer"),
+            Method::Unmanaged => t!("update.method.unmanaged"),
         }
     }
 }
@@ -113,40 +114,40 @@ fn latest_version() -> Result<Version> {
         .get(&url)
         .header("accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| Error::msg(format!("cannot reach the release list at {url}: {e}")))?;
+        .map_err(|e| Error::msg(t!("update.cannot_reach", url = url, why = e)))?;
     let status = response.status().as_u16();
     if status == 404 {
-        return Err(Error::msg(format!(
-            "no release has been published yet (HTTP 404 from {url})"
-        )));
+        return Err(Error::msg(t!("update.no_release", url = url)));
     }
     if status != 200 {
-        return Err(Error::msg(format!(
-            "cannot read the release list (HTTP {status} from {url})"
+        return Err(Error::msg(t!(
+            "update.bad_status",
+            status = status,
+            url = url
         )));
     }
     let body = response
         .body_mut()
         .read_to_string()
-        .map_err(|e| Error::msg(format!("cannot read the release list: {e}")))?;
+        .map_err(|e| Error::msg(t!("update.cannot_read", why = e)))?;
     parse_latest(&body)
 }
 
 fn parse_latest(body: &str) -> Result<Version> {
     let json: serde_json::Value =
-        serde_json::from_str(body).map_err(|_| Error::msg("the release list is not valid JSON"))?;
+        serde_json::from_str(body).map_err(|_| Error::msg(t!("update.not_json")))?;
     let tag = json
         .get("tag_name")
         .and_then(|t| t.as_str())
-        .ok_or_else(|| Error::msg("the release list names no version"))?;
+        .ok_or_else(|| Error::msg(t!("update.no_version")))?;
     Version::parse(tag.trim_start_matches('v'))
-        .map_err(|_| Error::msg(format!("the latest release tag `{tag}` is not a version")))
+        .map_err(|_| Error::msg(t!("update.bad_tag", tag = tag)))
 }
 
-pub fn update(_ctx: &Ctx, check_only: bool) -> Result<i32> {
+pub fn update(ctx: &Ctx, check_only: bool) -> Result<i32> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
-        .map_err(|e| Error::msg(format!("cannot locate the running kenari: {e}")))?;
+        .map_err(|e| Error::msg(t!("update.cannot_locate", why = e)))?;
     let method = detect_method(&exe, receipt_path().is_some_and(|p| p.is_file()));
 
     // A binary we must not touch fails before any network call, as the Node CLI did.
@@ -156,15 +157,15 @@ pub fn update(_ctx: &Ctx, check_only: bool) -> Result<i32> {
 
     let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("the crate version is semver");
     let latest = latest_version()?;
-    say!("current  {current}");
-    say!("latest   {latest}");
-    say!("install  {}", method.label());
+    say!("{:<9}{current}", t!("update.label.current"));
+    say!("{:<9}{latest}", t!("update.label.latest"));
+    say!("{:<9}{}", t!("update.label.install"), method.label());
     if latest <= current {
-        say!("ok: already up to date");
+        ctx.out.ok(&t!("update.up_to_date"));
         return Ok(0);
     }
     if check_only {
-        say!("update available");
+        say!("{}", t!("update.available"));
         if method == Method::Unmanaged {
             say!("{}", unmanaged_help(&exe));
         }
@@ -177,16 +178,15 @@ pub fn update(_ctx: &Ctx, check_only: bool) -> Result<i32> {
         Method::Installer => run_installer_updater(&exe)?,
         Method::Unmanaged => unreachable!("refused above"),
     }
-    say!("ok: updated to {latest}");
+    ctx.out.ok(&t!("update.updated", latest = latest));
     Ok(0)
 }
 
 fn unmanaged_help(exe: &Path) -> String {
-    format!(
-        "this kenari ({}) was not installed by an installer kenari can update, so it will not \
-         replace it. To update, rebuild from source (git pull, then cargo install --path \
-         crates/kenari --locked --force), or install a release:\n  {INSTALLER_SH}",
-        exe.display()
+    t!(
+        "update.unmanaged_help",
+        exe = exe.display(),
+        installer = INSTALLER_SH
     )
 }
 
@@ -202,13 +202,14 @@ fn delegate(program: &str, args: &[&str]) -> Result<()> {
     let status = Command::new(program)
         .args(args)
         .status()
-        .map_err(|e| Error::msg(format!("cannot run `{program}`: {e}")))?;
+        .map_err(|e| Error::msg(t!("update.cannot_run", program = program, why = e)))?;
     if status.success() {
         Ok(())
     } else {
-        Err(Error::msg(format!(
-            "`{program} {}` failed ({status})",
-            args.join(" ")
+        Err(Error::msg(t!(
+            "update.failed",
+            command = format!("{program} {}", args.join(" ")),
+            status = status
         )))
     }
 }
@@ -226,8 +227,10 @@ fn run_installer_updater(exe: &Path) -> Result<()> {
         .map(|dir| dir.join(name))
         .filter(|p| p.is_file())
         .ok_or_else(|| {
-            Error::msg(format!(
-                "the installer's updater ({name}) is missing next to kenari. Reinstall with:\n  {INSTALLER_SH}"
+            Error::msg(t!(
+                "update.updater_missing",
+                name = name,
+                installer = INSTALLER_SH
             ))
         })?;
     delegate(&updater.to_string_lossy(), &[])

@@ -92,7 +92,10 @@ fn the_tested_range_is_the_releases_the_module_ran_against_and_stops_below_the_n
     // R100: 0.236.0 was smoked (docs/smoke/droid.md, R90 section) and is inside.
     assert!(range.matches(&"0.236.0".parse().unwrap()));
     assert!(range.matches(&"0.236.9".parse().unwrap()));
-    assert!(!range.matches(&"0.237.0".parse().unwrap()));
+    // M5-8: 0.238.0 passed the canary of 2026-10-10, so the range runs to its next minor.
+    assert!(range.matches(&"0.238.0".parse().unwrap()));
+    assert!(range.matches(&"0.238.9".parse().unwrap()));
+    assert!(!range.matches(&"0.239.0".parse().unwrap()));
     assert!(!range.matches(&"0.234.9".parse().unwrap()));
     // Env for the stand-in, Flags for `--settings`, Overlay for the settings file (R68),
     // Router for the key (R90).

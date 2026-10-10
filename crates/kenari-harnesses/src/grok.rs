@@ -77,6 +77,7 @@ static META: Meta = Meta {
     homepage: "https://x.ai",
     provider_docs: "https://kenari.id/en/docs/cli",
     alternative: None,
+    unsupported_reason: None,
 };
 
 pub const CHAT_PROXY_ORIGIN: &str = "https://cli-chat-proxy.grok.com";

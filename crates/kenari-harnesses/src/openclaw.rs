@@ -115,6 +115,7 @@ static META: Meta = Meta {
     homepage: "https://openclaw.ai/",
     provider_docs: "https://docs.openclaw.ai/gateway/config-tools/custom-providers",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// The variable the `Env` placement's provider files name.

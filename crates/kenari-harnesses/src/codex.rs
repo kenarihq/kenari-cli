@@ -92,6 +92,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/openai/codex",
     provider_docs: "https://kenari.id/en/docs/codex",
     alternative: None,
+    unsupported_reason: None,
 };
 
 pub const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
@@ -155,11 +156,12 @@ impl Harness for Codex {
         &[kenari_core::Protocol::OpenAiResponses]
     }
 
-    /// The oldest version tested, bounded below the next minor: an initial range,
-    /// widened by the canary (DESIGN.md §10). A release past it launches with a
-    /// warning instead of claiming it was tested.
+    /// The oldest version tested, bounded below the next minor of the newest. The canary of
+    /// 2026-10-10 (`docs/canary/2026-10-10.md`) ran Codex 0.162.1 through every step, so the
+    /// range reaches 0.163.0 (the rule of `docs/release.md`, item 8). A release past it
+    /// launches with a warning instead of claiming it was tested.
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=0.144.1, <0.145.0").expect("a valid range"))
+        Some(VersionReq::parse(">=0.144.1, <0.163.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {

@@ -89,6 +89,7 @@ static META: Meta = Meta {
     homepage: "https://zoocode.dev",
     provider_docs: "https://docs.zoocode.dev/providers/kenari",
     alternative: None,
+    unsupported_reason: None,
 };
 
 fn import_file(home: &Path) -> PathBuf {

@@ -1,0 +1,79 @@
+will run through kenari: OpenCode 1.2.3
+  OpenCode: nothing is written; start it with `kenari opencode`
+
+will be configured in place: Fake Literal 1.2.3
+  Fake Literal 1.2.3
+    1. Edit <TMP>/home/.config/fake-literal/settings.jsonc
+       --- a/<TMP>/home/.config/fake-literal/settings.jsonc
+       +++ b/<TMP>/home/.config/fake-literal/settings.jsonc
+       @@ -6,7 +6,29 @@
+              "name": "My local model",
+              "api_url": "http://localhost:11434/v1",
+              "api_key": "sk-not-a-kenari-key" // for the local proxy
+       +    },
+       +    "kenari": {
+       +      "name": "Kenari",
+       +      "api_url": "<GATEWAY>/v1",
+       +      "models": {
+       +        "glm-5-2": {
+       +          "name": "glm-5-2",
+       +          "context": 1048576,
+       +          "image": false,
+       +        },
+       +        "claude-opus-4-7": {
+       +          "name": "claude-opus-4-7",
+       +          "context": 1000000,
+       +          "image": true,
+       +        },
+       +        "agnes-2-0-flash:free": {
+       +          "name": "agnes-2-0-flash:free",
+       +          "context": 256000,
+       +          "image": true,
+       +        },
+       +      },
+       +      "api_key": "kn-****",
+            }
+          },
+       -  "default_provider": "mine",
+       +  "default_provider": "kenari",
+        }
+    2. Create <TMP>/home/.config/fake-literal/kenari-models.json
+       --- /dev/null
+       +++ b/<TMP>/home/.config/fake-literal/kenari-models.json
+       @@ -0,0 +1,19 @@
+       +{
+       +  "models": {
+       +    "glm-5-2": {
+       +      "name": "glm-5-2",
+       +      "context": 1048576,
+       +      "image": false
+       +    },
+       +    "claude-opus-4-7": {
+       +      "name": "claude-opus-4-7",
+       +      "context": 1000000,
+       +      "image": true
+       +    },
+       +    "agnes-2-0-flash:free": {
+       +      "name": "agnes-2-0-flash:free",
+       +      "context": 256000,
+       +      "image": true
+       +    }
+       +  }
+       +}
+    Your key is stored in plain text at <TMP>/home/.config/fake-literal/settings.jsonc: the Kenari key for Fake Literal, in its settings
+    This stores a Kenari key for Fake Literal in plain text at <TMP>/home/.config/fake-literal/settings.jsonc; it is a separate key you can revoke at any time.
+
+needs a manual step: JetBrains AI Assistant
+  JetBrains AI Assistant
+    1. Do this yourself:
+       - If you already signed in to JetBrains AI, or chose another provider, clear that first in Settings | Tools | AI Assistant | Providers & API keys (log out of JetBrains AI, revoke agent authorization, or set Provider to None).
+       - Open the AI Chat tool window and click OpenAI-compatible, LM Studio, Ollama (or work in Settings | Tools | AI Assistant | Providers & API keys). In the Provider field choose OpenAI-compatible.
+       - Enter the Base URL of the endpoint (the URL field in the settings): <GATEWAY>/v1
+       - Paste the Kenari key made for AI Assistant into the Key field (API Key in the settings).
+       - Enter the Model: the id of a Kenari model, for example glm-5-2, claude-opus-4-7 and agnes-2-0-flash:free (`kenari models` lists them all). Click Continue.
+       - In Settings | Tools | AI Assistant | Providers & API keys turn on Tool calling for a model that supports tools, and press Test Connection.
+    note: these steps are for AI Assistant 2026.2 (JetBrains' help pages of July and August 2026). A JetBrains IDE keeps the provider and the key in its own settings, which kenari cannot see: `kenari remove jetbrains-ai` revokes the key but cannot clear the IDE's fields
+    kenari will show a new Kenari key for JetBrains AI Assistant once on this terminal, for you to paste into: Settings | Tools | AI Assistant | Providers & API keys > OpenAI-compatible > API Key. It writes no key into any file of JetBrains AI Assistant.
+
+--- stderr ---
+nothing was changed (--plan)

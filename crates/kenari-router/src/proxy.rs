@@ -334,7 +334,8 @@ impl State {
 
     /// One redacted line per request, when the plan asked for `kenari trace`. Bodies
     /// and credentials are never in it; the whole line is redacted again on the way
-    /// out, so a key-shaped string in a path or an error cannot get through either.
+    /// out, so a key, a stand-in or a capability token in a path, a model name or an error
+    /// cannot get through either.
     fn trace(&self, ctx: &Ctx, route: &str, status: u16, extra: Value) {
         if !self.trace {
             return;
@@ -353,7 +354,9 @@ impl State {
         if let (Some(map), Value::Object(extra)) = (line.as_object_mut(), extra) {
             map.extend(extra);
         }
-        self.emit(RouterEvent::Trace(kenari_core::redact::redact(
+        // The stand-in and the capability token are credentials of this session even though
+        // they are not shaped like a key (docs/m5-spec.md D2).
+        self.emit(RouterEvent::Trace(kenari_core::redact::redact_secrets(
             &line.to_string(),
         )));
     }
@@ -419,9 +422,7 @@ impl State {
         };
         json_response(
             502,
-            &format!(
-                "{who} upstream error. {route}; kenari run {harness} --trace records the cause"
-            ),
+            &format!("{who} upstream error. {route}; kenari trace {harness} records the cause"),
         )
     }
 

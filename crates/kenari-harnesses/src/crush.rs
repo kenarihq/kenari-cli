@@ -104,6 +104,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/charmbracelet/crush",
     provider_docs: "https://github.com/charmbracelet/crush/blob/main/docs/config/README.md",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// Provider ids as they appear in `crush models` and the model picker.
@@ -200,9 +201,10 @@ impl Harness for Crush {
     }
 
     /// 0.97.1 is the release the module and its smoke (docs/smoke/crush.md) ran against.
-    /// Initial range, widened by the canary (DESIGN.md §10).
+    /// The canary of 2026-10-10 (`docs/canary/2026-10-10.md`) ran Crush 0.98.1 through every
+    /// step, so the range reaches 0.99.0 (the rule of `docs/release.md`, item 8).
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=0.97.1, <0.98.0").expect("a valid range"))
+        Some(VersionReq::parse(">=0.97.1, <0.99.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {

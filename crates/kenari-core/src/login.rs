@@ -28,6 +28,45 @@ use crate::{Error, Result};
 /// How long a person gets to approve in the browser.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+/// The sentences login prints and the errors it raises for the person's own doing (a timeout,
+/// Ctrl-C, no key typed). English by default; the `kenari` binary passes its language. `{url}`
+/// is replaced by the page where keys are made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginText {
+    /// Printed before the approval URL.
+    pub open_url: String,
+    /// Printed above the hidden key prompt, on a terminal.
+    pub create_key: String,
+    /// The hidden prompt itself (the caller's trailing space included).
+    pub paste_prompt: String,
+    pub no_key: String,
+    pub timed_out: String,
+    pub cancelled: String,
+    /// Ctrl-C after the gateway had already issued a key.
+    pub cancelled_key_made: String,
+}
+
+impl Default for LoginText {
+    fn default() -> LoginText {
+        let s = |text: &str| text.to_string();
+        LoginText {
+            open_url: s("Open this URL to approve:"),
+            create_key: s("Create a key at {url}"),
+            paste_prompt: s("Paste your kenari API key: "),
+            no_key: s("no API key entered. Create one at {url}"),
+            timed_out: s("login timed out, run `kenari login` again"),
+            cancelled: s("login cancelled"),
+            cancelled_key_made: s(
+                "login cancelled. The key that was just created was not stored; delete it at {url} if you do not want it",
+            ),
+        }
+    }
+}
+
+fn with_url(template: &str) -> String {
+    template.replace("{url}", KEYS_URL)
+}
+
 // ---------------------------------------------------------------------------
 // PKCE and URL
 // ---------------------------------------------------------------------------
@@ -416,6 +455,23 @@ pub fn login_loopback(
     open_browser_flag: bool,
     out: &mut dyn Write,
 ) -> Result<ApiKey> {
+    login_loopback_with(
+        gateway,
+        host_label,
+        open_browser_flag,
+        out,
+        &LoginText::default(),
+    )
+}
+
+/// [`login_loopback`] with the sentences in `text`.
+pub fn login_loopback_with(
+    gateway: &Gateway,
+    host_label: &str,
+    open_browser_flag: bool,
+    out: &mut dyn Write,
+    text: &LoginText,
+) -> Result<ApiKey> {
     install_interrupt_handler();
     CANCEL.store(false, Ordering::SeqCst);
     let client = Client::new(gateway.clone(), None);
@@ -424,7 +480,7 @@ pub fn login_loopback(
             open_browser(url);
         }
     };
-    let grant = run_login(
+    let grant = run_login_with(
         &gateway.origin(),
         host_label,
         out,
@@ -432,6 +488,7 @@ pub fn login_loopback(
         LOGIN_TIMEOUT,
         &CANCEL,
         &|code, verifier| client.exchange_cli_code(code, verifier),
+        text,
     )?;
     Ok(grant.key)
 }
@@ -439,6 +496,7 @@ pub fn login_loopback(
 type Exchange<'a> = &'a dyn Fn(&str, &str) -> Result<CliGrant>;
 
 /// [`login_loopback`] with its collaborators injected.
+#[cfg(test)]
 fn run_login(
     base: &str,
     host_label: &str,
@@ -448,18 +506,42 @@ fn run_login(
     cancel: &AtomicBool,
     exchange: Exchange<'_>,
 ) -> Result<CliGrant> {
+    run_login_with(
+        base,
+        host_label,
+        out,
+        opener,
+        timeout,
+        cancel,
+        exchange,
+        &LoginText::default(),
+    )
+}
+
+/// [`run_login`] with the sentences in `text`.
+#[allow(clippy::too_many_arguments)]
+fn run_login_with(
+    base: &str,
+    host_label: &str,
+    out: &mut dyn Write,
+    opener: &dyn Fn(&str),
+    timeout: Duration,
+    cancel: &AtomicBool,
+    exchange: Exchange<'_>,
+    text: &LoginText,
+) -> Result<CliGrant> {
     let pkce = gen_pkce()?;
     let state = gen_state()?;
     let server = CallbackServer::bind(&state)?;
     let url = build_loopback_url(base, &pkce.challenge, &state, server.port(), host_label);
-    let shown = writeln!(out, "Open this URL to approve:")
+    let shown = writeln!(out, "{}", text.open_url)
         .and_then(|()| writeln!(out, "{url}"))
         .and_then(|()| out.flush());
     shown.map_err(io_context("print the approval URL"))?;
     opener(&url);
     match server.wait_for_code(timeout, cancel)? {
-        Waited::TimedOut => Err(Error::msg("login timed out, run `kenari login` again")),
-        Waited::Cancelled => Err(Error::msg("login cancelled")),
+        Waited::TimedOut => Err(Error::msg(&text.timed_out)),
+        Waited::Cancelled => Err(Error::msg(&text.cancelled)),
         Waited::Code(code) => {
             let grant = exchange(&code, &pkce.verifier);
             // Ctrl-C during the exchange is only seen now, because the exchange itself
@@ -467,12 +549,9 @@ fn run_login(
             // so it cannot be stored by accident (Astra core R3).
             if cancel.load(Ordering::SeqCst) {
                 return Err(Error::msg(if grant.is_ok() {
-                    format!(
-                        "login cancelled. The key that was just created was not stored; \
-                         delete it at {KEYS_URL} if you do not want it"
-                    )
+                    with_url(&text.cancelled_key_made)
                 } else {
-                    "login cancelled".to_owned()
+                    text.cancelled.clone()
                 }));
             }
             grant
@@ -484,8 +563,8 @@ fn run_login(
 // --api-key
 // ---------------------------------------------------------------------------
 
-fn no_key_entered() -> Error {
-    Error::msg(format!("no API key entered. Create one at {KEYS_URL}"))
+fn no_key_entered(text: &LoginText) -> Error {
+    Error::msg(with_url(&text.no_key))
 }
 
 /// Hidden prompt on a terminal, one line from stdin when piped, so one flag covers both
@@ -493,31 +572,46 @@ fn no_key_entered() -> Error {
 /// stdout may be redirected while the operator is still typing at a real terminal.
 /// The prompt goes to stderr for the same reason.
 pub fn read_api_key(stdin_is_tty: bool) -> Result<ApiKey> {
-    if !stdin_is_tty {
-        return read_key_line(&mut std::io::stdin().lock());
-    }
-    let mut err = std::io::stderr();
-    writeln!(err, "Create a key at {KEYS_URL}").map_err(io_context("write the key prompt"))?;
-    let line = prompt_masked("Paste your kenari API key: ", &mut err)?;
-    key_from_input(&line)
+    read_api_key_with(stdin_is_tty, &LoginText::default())
 }
 
+/// [`read_api_key`] with the sentences in `text`.
+pub fn read_api_key_with(stdin_is_tty: bool, text: &LoginText) -> Result<ApiKey> {
+    if !stdin_is_tty {
+        return read_key_line_with(&mut std::io::stdin().lock(), text);
+    }
+    let mut err = std::io::stderr();
+    writeln!(err, "{}", with_url(&text.create_key)).map_err(io_context("write the key prompt"))?;
+    let line = prompt_masked(&text.paste_prompt, &mut err, text)?;
+    key_from_input_with(&line, text)
+}
+
+#[cfg(test)]
 fn key_from_input(line: &str) -> Result<ApiKey> {
+    key_from_input_with(line, &LoginText::default())
+}
+
+fn key_from_input_with(line: &str, text: &LoginText) -> Result<ApiKey> {
     let line = line.trim();
     if line.is_empty() {
-        return Err(no_key_entered());
+        return Err(no_key_entered(text));
     }
     ApiKey::parse(line)
 }
 
 /// One line from a pipe. Closed stdin or an empty line is "no key entered", so the
 /// command fails instead of storing nothing and exiting 0.
+#[cfg(test)]
 fn read_key_line(reader: &mut dyn BufRead) -> Result<ApiKey> {
+    read_key_line_with(reader, &LoginText::default())
+}
+
+fn read_key_line_with(reader: &mut dyn BufRead, text: &LoginText) -> Result<ApiKey> {
     let mut line = String::new();
     reader
         .read_line(&mut line)
         .map_err(io_context("read the key from stdin"))?;
-    key_from_input(&line)
+    key_from_input_with(&line, text)
 }
 
 /// A key press, reduced to what the prompt cares about.
@@ -557,11 +651,22 @@ fn render_masked(out: &mut dyn Write, prompt: &str, len: usize) -> std::io::Resu
 }
 
 /// The prompt loop, with key presses injected so it runs without a terminal.
+#[cfg(test)]
 fn read_masked(
+    prompt: &str,
+    out: &mut dyn Write,
+    next: impl FnMut() -> Result<Press>,
+    echo: bool,
+) -> Result<String> {
+    read_masked_with(prompt, out, next, echo, &LoginText::default())
+}
+
+fn read_masked_with(
     prompt: &str,
     out: &mut dyn Write,
     mut next: impl FnMut() -> Result<Press>,
     echo: bool,
+    text: &LoginText,
 ) -> Result<String> {
     let mut line = String::new();
     write!(out, "{prompt}")
@@ -574,7 +679,7 @@ fn read_masked(
             Press::Eof => {}
             Press::Interrupt => {
                 let _ = writeln!(out);
-                return Err(Error::msg("login cancelled"));
+                return Err(Error::msg(&text.cancelled));
             }
             Press::Backspace => {
                 line.pop();
@@ -636,11 +741,11 @@ fn next_terminal_press() -> Result<Press> {
     }
 }
 
-fn prompt_masked(prompt: &str, out: &mut dyn Write) -> Result<String> {
+fn prompt_masked(prompt: &str, out: &mut dyn Write, text: &LoginText) -> Result<String> {
     use std::io::IsTerminal;
     let echo = std::io::stderr().is_terminal();
     let _raw = RawMode::enter()?;
-    read_masked(prompt, out, next_terminal_press, echo)
+    read_masked_with(prompt, out, next_terminal_press, echo, text)
 }
 
 #[cfg(test)]

@@ -67,6 +67,7 @@ const fn meta(id: &'static str, name: &'static str, kind: Kind) -> Meta {
         homepage: "https://example.invalid/fake-target",
         provider_docs: "https://example.invalid/fake-target/providers",
         alternative: None,
+        unsupported_reason: None,
     }
 }
 

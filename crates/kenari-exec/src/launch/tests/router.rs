@@ -368,7 +368,7 @@ fn trace_lines_go_to_a_private_file_and_the_launch_says_where() {
         launched.join().unwrap()
     });
     assert_eq!(result.unwrap(), 0, "{diag}");
-    let dir = sb.state.join("trace");
+    let dir = sb.state.join("traces");
     let files: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -514,7 +514,7 @@ fn a_router_that_cannot_start_leaves_no_trace_file() {
     plan.router = Some(router);
     let result = sb.run(plan, Some(KEY)).0;
     assert!(result.is_err());
-    let dir = sb.state.join("trace");
+    let dir = sb.state.join("traces");
     let left: Vec<_> = match std::fs::read_dir(&dir) {
         Ok(read) => read.map(|e| e.unwrap().path()).collect(),
         Err(_) => Vec::new(),

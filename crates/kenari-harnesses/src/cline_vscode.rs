@@ -126,6 +126,7 @@ static META: Meta = Meta {
     provider_docs:
         "https://github.com/cline/cline/blob/main/docs/provider-config/openai-compatible.mdx",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// `providers.json` the way the **extension** resolves it (M4-22), and what to tell the person

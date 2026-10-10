@@ -103,7 +103,9 @@ fn a_version_outside_the_range_is_outside_it() {
     let range = Pi.tested().unwrap();
     assert!(range.matches(&"1.0.4".parse().unwrap()));
     assert!(range.matches(&"1.0.9".parse().unwrap()));
-    assert!(!range.matches(&"1.1.0".parse().unwrap()));
+    // M5-8: 1.1.0 passed the canary of 2026-10-10, so the range runs to its next minor.
+    assert!(range.matches(&"1.1.0".parse().unwrap()));
+    assert!(!range.matches(&"1.2.0".parse().unwrap()));
     assert!(!range.matches(&"0.73.1".parse().unwrap()));
 }
 

@@ -31,6 +31,34 @@ pub fn write() -> ExitCode {
     }
 }
 
+/// `cargo xtask docs --site <path>`: write the integration pages of the docs repository,
+/// or with `check` only compare them (exit 1 when stale, for a CI job in that repository).
+pub fn site(path: &std::path::Path, check: bool) -> ExitCode {
+    let harnesses = kenari_harnesses::all();
+    let done = if check {
+        crate::site::check_site(path, harnesses).map(|()| "the docs site is current".to_string())
+    } else {
+        crate::site::write_site(path, harnesses).map(|changed| {
+            if changed.is_empty() {
+                "the docs site was already current".to_string()
+            } else {
+                let names: Vec<String> = changed.iter().map(|p| p.display().to_string()).collect();
+                format!("wrote {}", names.join(", "))
+            }
+        })
+    };
+    match done {
+        Ok(what) => {
+            eprintln!("xtask: {what}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("xtask: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub fn check() -> ExitCode {
     match stale() {
         None => ExitCode::SUCCESS,
@@ -129,6 +157,7 @@ pub fn render(harnesses: &[&dyn Harness]) -> String {
         let meta = h.meta();
         let tested = match h.tested() {
             Some(range) => format!("`{range}`"),
+            None if meta.tier == Tier::Unsupported => "n/a".to_string(),
             None => "not yet verified".to_string(),
         };
         let _ = writeln!(
@@ -159,6 +188,28 @@ mod tests {
         if let Some(why) = stale() {
             panic!("{why}");
         }
+    }
+
+    // A tool kenari cannot route has nothing to verify, so its row says "n/a" and not that
+    // verification is still to come.
+    #[test]
+    fn an_unsupported_tool_is_not_waiting_to_be_verified() {
+        let text = render(kenari_harnesses::all());
+        let mut seen = 0;
+        for h in kenari_harnesses::all() {
+            let id = h.meta().id;
+            let row = text
+                .lines()
+                .find(|l| l.starts_with(&format!("| `{id}` |")))
+                .unwrap_or_else(|| panic!("no row for {id}"));
+            if h.meta().tier == Tier::Unsupported {
+                seen += 1;
+                assert!(row.ends_with("| n/a |"), "{id}: {row}");
+            } else {
+                assert!(!row.ends_with("| n/a |"), "{id}: {row}");
+            }
+        }
+        assert!(seen >= 6, "{seen} unsupported entries");
     }
 
     #[test]

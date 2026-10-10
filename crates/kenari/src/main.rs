@@ -6,10 +6,10 @@ mod cli;
 mod cmd;
 mod ctx;
 mod fmt;
+mod i18n;
 mod migrate;
 mod prompt;
 
-use clap::{CommandFactory, Parser};
 use kenari_core::redact::redact;
 use kenari_core::Result;
 
@@ -17,18 +17,21 @@ use crate::cli::{Cli, Command};
 use crate::ctx::{sayerr, Ctx, Out};
 
 fn main() {
-    let cli = match Cli::try_parse() {
+    let cli = match cli::parse() {
         Ok(cli) => cli,
         // Help and version exit 0, a usage error exits 2.
         Err(e) => e.exit(),
     };
+    if cli.wants_json() {
+        i18n::force_english();
+    }
     let out = Out::new(cli.quiet, cli.no_color);
     let code = match run(cli, out) {
         Ok(code) => code,
         Err(e) => {
             // `Error`'s Display already redacts; this is the last line of defence for any
             // text that reached it some other way.
-            sayerr!("{} {}", out.error_label(), redact(&e.to_string()));
+            sayerr!("{} {}", out.error_label(), redact(&i18n::error_text(&e)));
             1
         }
     };
@@ -39,7 +42,7 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
     // Completions need nothing from the machine, so they work with no HOME and never
     // trigger a migration.
     if let Some(Command::Completions { shell }) = &cli.command {
-        let mut command = Cli::command();
+        let mut command = cli::command();
         clap_complete::generate(*shell, &mut command, "kenari", &mut std::io::stdout());
         return Ok(0);
     }
@@ -80,6 +83,7 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
         Some(Command::Shim(command)) => cmd::shim::shim(&ctx, &command),
         Some(Command::Harnesses { json }) => cmd::harnesses::harnesses(&ctx, json),
         Some(Command::Run(args)) => cmd::run::run(&ctx, &args),
+        Some(Command::Trace(args)) => cmd::trace::trace(&ctx, &args),
         Some(Command::Configure(args)) => cmd::configure::configure(&ctx, &args),
         Some(Command::Reset { harness }) => cmd::configure::reset(&ctx, harness.as_deref()),
         Some(Command::Update { check }) => cmd::update::update(&ctx, check),

@@ -59,6 +59,7 @@ static META: Meta = Meta {
     homepage: "https://claude.com/product/claude-code",
     provider_docs: "https://kenari.id/en/docs/claude-code",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// The role slots and the variable that selects each one's model.

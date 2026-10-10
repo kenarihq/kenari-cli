@@ -15,4 +15,5 @@ pub mod setup;
 pub mod shim;
 pub mod status;
 pub mod sync;
+pub mod trace;
 pub mod update;

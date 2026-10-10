@@ -8,6 +8,7 @@ use serde_json::json;
 use crate::cli::PresetArg;
 use crate::ctx::{now, say, Ctx};
 use crate::fmt;
+use crate::i18n::{t, tn};
 
 /// The catalog for a command that needs the list: a fresh cache without touching the
 /// network, otherwise the gateway, and when that fails the best thing we have, with
@@ -31,12 +32,10 @@ pub fn load_catalog(ctx: &Ctx, refresh: bool) -> Result<Catalog> {
 pub fn fallback_notice(source: &CatalogSource) -> Option<String> {
     match source {
         CatalogSource::Live | CatalogSource::Cache { .. } => None,
-        CatalogSource::StaleCache { error, .. } => Some(format!(
-            "using a stale model list (refresh failed: {error})"
-        )),
-        CatalogSource::Embedded { built_at } => Some(format!(
-            "using the model list built into kenari ({built_at}); it may be out of date. Check your connection, then run: kenari models --refresh"
-        )),
+        CatalogSource::StaleCache { error, .. } => Some(t!("models.fallback.stale", error = error)),
+        CatalogSource::Embedded { built_at } => {
+            Some(t!("models.fallback.embedded", built_at = built_at))
+        }
     }
 }
 
@@ -63,12 +62,12 @@ pub fn models(ctx: &Ctx, json: bool, preset: Option<PresetArg>, refresh: bool) -
     let chosen = catalog::select(&catalog.models, &preset, now());
 
     if let Some(source) = &catalog.source {
-        ctx.out.note(&format!(
-            "catalog: {} ({} of {} models, preset {})",
-            fmt::catalog_source(source, &catalog.gateway),
-            chosen.len(),
-            catalog.models.len(),
-            preset_label(&preset)
+        ctx.out.note(&t!(
+            "models.catalog_line",
+            source = fmt::catalog_source(source, &catalog.gateway),
+            chosen = chosen.len(),
+            total = catalog.models.len(),
+            preset = preset_label(&preset)
         ));
     }
 
@@ -85,17 +84,16 @@ pub fn models(ctx: &Ctx, json: bool, preset: Option<PresetArg>, refresh: bool) -
     }
 
     let mut rows = vec![[
-        "ID",
-        "CONTEXT",
-        "MAX OUT",
-        "INPUT",
-        "TOOLS",
-        "REASONING",
-        "IN RP/1M",
-        "OUT RP/1M",
-        "SUNSET",
+        t!("models.header.id"),
+        t!("models.header.context"),
+        t!("models.header.max_out"),
+        t!("models.header.input"),
+        t!("models.header.tools"),
+        t!("models.header.reasoning"),
+        t!("models.header.in_price"),
+        t!("models.header.out_price"),
+        t!("models.header.sunset"),
     ]
-    .map(String::from)
     .to_vec()];
     rows.extend(chosen.iter().map(|m| model_row(m)));
     let right = [false, true, true, false, false, false, true, true, false];
@@ -114,7 +112,7 @@ fn configured_preset(ctx: &Ctx) -> Result<Preset> {
 fn preset_label(preset: &Preset) -> String {
     match preset {
         Preset::Named(name) => name.as_str().to_string(),
-        Preset::Ids(ids) => format!("{} chosen models", ids.len()),
+        Preset::Ids(ids) => tn!("models.preset_ids", ids.len()),
     }
 }
 
@@ -125,8 +123,8 @@ fn model_row(m: &ModelSpec) -> Vec<String> {
         m.max_output.map_or("-".into(), fmt::compact_count),
         input_modalities(m),
         match m.tool_call {
-            Some(true) => "yes".into(),
-            Some(false) => "no".into(),
+            Some(true) => t!("models.tools.yes"),
+            Some(false) => t!("models.tools.no"),
             None => "?".into(),
         },
         reasoning(m),
@@ -168,9 +166,9 @@ fn reasoning(m: &ModelSpec) -> String {
             .map(|e| e.as_str())
             .collect::<Vec<_>>()
             .join(","),
-        Some(_) => "unsupported".into(),
-        None if m.reasoning.supported == Some(false) => "unsupported".into(),
-        None => "unknown".into(),
+        Some(_) => t!("models.reasoning.unsupported"),
+        None if m.reasoning.supported == Some(false) => t!("models.reasoning.unsupported"),
+        None => t!("models.reasoning.unknown"),
     }
 }
 

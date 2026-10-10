@@ -213,7 +213,11 @@ fn status_when_logged_out_points_at_login() {
         &text,
         &format!(
             "{} supported, none installed",
-            kenari_harnesses::all().len()
+            // The tools kenari knows by name and cannot route are not "supported".
+            kenari_harnesses::all()
+                .iter()
+                .filter(|h| h.meta().tier != kenari_plan::Tier::Unsupported)
+                .count()
         ),
     );
     contains(&text, "config.toml (not created yet)");
@@ -964,6 +968,27 @@ fn update_check_says_when_there_is_nothing_newer() {
     contains(&stdout(&out), "ok: already up to date");
 }
 
+/// M5-11: the `ok:` of `kenari update` goes through `Out::ok` like every other, so `--quiet`
+/// silences it and the label is the language's.
+#[test]
+fn the_ok_line_of_update_follows_quiet_and_the_label_of_the_language() {
+    let home = Home::new();
+    let url = release("v0.0.1");
+    let out = home
+        .kenari(&["--quiet", "update", "--check"])
+        .env("KENARI_UPDATE_URL", &url)
+        .assert()
+        .success();
+    lacks(&stdout(&out), "up to date");
+    let out = home
+        .kenari(&["update", "--check"])
+        .env("KENARI_UPDATE_URL", &url)
+        .env("KENARI_LANG", "id")
+        .assert()
+        .success();
+    contains(&stdout(&out), "ok: sudah versi terbaru");
+}
+
 #[test]
 fn update_check_reports_a_release_list_that_cannot_be_read() {
     let home = Home::new();
@@ -1147,7 +1172,7 @@ fn a_launch_warns_when_the_version_is_outside_the_range_or_not_yet_verified() {
     );
 
     let home = Home::new();
-    let bin = home.bin_with_tool("codex", "codex-cli 0.145.0");
+    let bin = home.bin_with_tool("codex", "codex-cli 0.163.0");
     let out = home
         .kenari_with_path(&bin, &["run", "codex", "--dry-run"])
         .env("OPENAI_API_KEY", "sk-test")
@@ -1155,7 +1180,7 @@ fn a_launch_warns_when_the_version_is_outside_the_range_or_not_yet_verified() {
         .success();
     contains(
         &stderr(&out),
-        "Codex CLI 0.145.0 is outside the tested range (>=0.144.1, <0.145.0); continuing",
+        "Codex CLI 0.163.0 is outside the tested range (>=0.144.1, <0.163.0); continuing",
     );
 }
 

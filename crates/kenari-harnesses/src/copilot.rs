@@ -114,6 +114,7 @@ static META: Meta = Meta {
     homepage: "https://code.visualstudio.com/docs/copilot/overview",
     provider_docs: "https://code.visualstudio.com/docs/agent-customization/language-models",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// The name of the provider group kenari owns in `chatLanguageModels.json`, and the identity

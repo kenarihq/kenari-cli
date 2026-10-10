@@ -106,6 +106,7 @@ static META: Meta = Meta {
     provider_docs:
         "https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/",
     alternative: None,
+    unsupported_reason: None,
 };
 
 const SETTINGS: TempId = TempId("qwen-settings");

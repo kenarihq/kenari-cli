@@ -84,6 +84,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/musistudio/claude-code-router",
     provider_docs: "https://github.com/musistudio/claude-code-router/blob/main/docs/src/content/docs/en/configuration/provider-deeplink.md",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// CCR's database: `~/.claude-code-router/config.sqlite`, `%APPDATA%\claude-code-router\` on
@@ -266,7 +267,7 @@ fn package_version(probe: &dyn Probe, binary: &Path) -> Option<Version> {
 }
 
 /// `CFBundleShortVersionString` of an `Info.plist` (XML).
-fn plist_version(text: &str) -> Option<Version> {
+pub(crate) fn plist_version(text: &str) -> Option<Version> {
     let after = text.split("<key>CFBundleShortVersionString</key>").nth(1)?;
     let start = after.find("<string>")? + "<string>".len();
     let end = after[start..].find("</string>")? + start;
@@ -297,7 +298,7 @@ fn percent_encode(text: &str) -> String {
 /// Whether CCR could fetch a manifest from `origin` (`manifest-service.ts`): https, and a host
 /// that is not local, internal or a private or reserved address. A name that resolves to a
 /// private address is CCR's check to make; only what the text shows is judged here.
-fn importable(origin: &str) -> Result<(), String> {
+pub(crate) fn importable(origin: &str) -> Result<(), String> {
     let Some(rest) = origin.strip_prefix("https://") else {
         return Err("it is not https".into());
     };

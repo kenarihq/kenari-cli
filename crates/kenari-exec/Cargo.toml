@@ -21,6 +21,8 @@ getrandom.workspace = true
 similar.workspace = true
 sha2.workspace = true
 time.workspace = true
+# The support bundle of `kenari trace --bundle` (a tar.gz). Already in the lock for ureq.
+flate2 = "1"
 tempfile = { workspace = true, optional = true }
 
 [features]

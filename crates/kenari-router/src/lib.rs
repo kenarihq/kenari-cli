@@ -94,7 +94,7 @@
 //!   gave itself), `method`, `path` (without its query), `model`, `status`, `ms` (to the response head),
 //!   `req_bytes`, and when present `gated_effort`, `request_id` (`x-request-id`) and
 //!   `error`. No header and no body is ever in it, and the whole line goes through
-//!   [`kenari_core::redact::redact`].
+//!   [`kenari_core::redact::redact_secrets`] (a key, a stand-in and a capability token are masked).
 //!
 //! # Hook configuration
 //!

@@ -9,6 +9,18 @@
 //! user's file (parsed) with the Kenari provider and model merged in, so sessions, skills
 //! and MCP config keep working and nothing is written to `~/.hermes` (DESIGN.md §5.4).
 //!
+//! # Versions (M5-7)
+//!
+//! Hermes was first known by date (`2026.9.24`, what the smoke of `docs/smoke/hermes.md` saw
+//! from a checkout). Its tagged releases now report semver: `hermes --version` of release
+//! 0.21.6 prints `Hermes Agent v0.21.6 (2026.9.24) · upstream 818c13be`, a release number and
+//! the date it was cut, and a checkout prints `vgit.<commit> (2026.9.24)`, the date only.
+//! `detect` reads the first line of `--version` in either scheme and prefers the release
+//! number. The two do not compare (`2026.9.24` is far above `0.21.6`), so the tested range
+//! is in the release scheme and a report in the date scheme is outside it. The range rule
+//! is the one of `docs/release.md`: the canary widens it to the next minor of the release
+//! it passed (0.21.6, `docs/canary/2026-10-10.md`, so `>=0.21.6, <0.22.0`).
+//!
 //! # The `.env` (R64)
 //!
 //! Hermes also loads `<HERMES_HOME>/.env` after the process environment and lets it win
@@ -73,9 +85,45 @@ use crate::common::{
     unexpressed_effort, Guard,
 };
 use crate::gwmodel::{
-    base_url, detect_binary, effort_use, guide_model, left_out_notice, reasons, required_model,
-    router_url, select, vision, CHAT_FIRST,
+    base_url, detect_binary_reading, effort_use, guide_model, left_out_notice, reasons,
+    required_model, router_url, select, vision, CHAT_FIRST,
 };
+
+/// The version in the first line of `hermes --version`, in either scheme (see the module
+/// doc, "Versions"). The release number (`v0.21.6`) wins over the date beside it
+/// (`(2026.9.24)`); a line with only a date gives the date; a line with neither gives no
+/// version and the line itself as the raw text. Later lines (`Python: 3.14.8`) are not read:
+/// a number there is not Hermes's.
+fn banner_version(output: &str) -> (Option<Version>, Option<String>) {
+    let first = output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let found: Vec<Version> = first
+        .split_whitespace()
+        .filter_map(|token| {
+            let token = token.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            let token = match token.strip_prefix(['v', 'V']) {
+                Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest,
+                _ => token,
+            };
+            Version::parse(token).ok()
+        })
+        .collect();
+    // A calendar version starts with a year; a release number is far below one.
+    let release = found.iter().find(|v| v.major < CALENDAR_FLOOR);
+    match release.or(found.first()) {
+        Some(version) => (Some(version.clone()), None),
+        None => (
+            None,
+            Some(first.chars().take(200).collect()).filter(|raw: &String| !raw.is_empty()),
+        ),
+    }
+}
+
+/// The first major version read as a year, not as a release number.
+const CALENDAR_FLOOR: u64 = 2000;
 
 pub struct Hermes;
 
@@ -89,6 +137,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/NousResearch/hermes-agent",
     provider_docs: "https://hermes-agent.nousresearch.com/docs/integrations/providers",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// R61. Hermes 2026.9.24 (`hermes_cli/_parser.py`, `main.py`; argparse, abbreviations on):
@@ -221,10 +270,11 @@ impl Harness for Hermes {
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let env = |name: &str| probe.env(name);
         let dir = hermes_home(&env, probe.home(), probe.os());
-        let mut detection = detect_binary(
+        let mut detection = detect_binary_reading(
             probe,
             "hermes",
             vec![dir.join("config.yaml"), dir.join(".env")],
+            banner_version,
         );
         // R74, R82: a launch looks at every dotenv Hermes loads from its home that kenari
         // can see, for the lines that refer to a name the plan removes or sets, in the
@@ -263,11 +313,13 @@ impl Harness for Hermes {
         ]
     }
 
-    /// Hermes releases are dated (`2026.9.24`); the range is one calendar month of them,
-    /// from the release the module was written and smoke-tested against
-    /// (docs/smoke/hermes.md). The canary widens it.
+    /// Hermes reports two version schemes (see the module doc, "Versions"). The range is in
+    /// the release scheme: the release the canary of 2026-10-10
+    /// (`docs/canary/2026-10-10.md`) ran through every step, 0.21.6, up to the next minor
+    /// (the rule of `docs/release.md`, item 8). A report in the old calendar scheme is on
+    /// another scale and is never inside it.
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=2026.9.24, <2026.10.0").expect("a valid range"))
+        Some(VersionReq::parse(">=0.21.6, <0.22.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {

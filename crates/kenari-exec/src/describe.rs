@@ -5,6 +5,8 @@
 mod install_view;
 mod launch_view;
 pub mod paths;
+mod words;
 
 pub use install_view::*;
 pub use launch_view::*;
+pub use words::{fill, Words};

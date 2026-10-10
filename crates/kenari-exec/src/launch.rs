@@ -58,6 +58,30 @@ use forward::{exit_code, Forwarding};
 pub use forward::{forwarded_signals, ForwardedSignal};
 use router::RouterSession;
 pub use router::{router_self_test, RouterInputs};
+
+/// The words of the notes a launch prints on stderr, so a caller can print them in its own
+/// language. English is the default. `{name}`, `{who}` and `{path}` are filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchWords {
+    /// The label of an informational notice, before its colon.
+    pub note: String,
+    pub warning: String,
+    /// An inherited variable that held the key was not passed on.
+    pub dropped_env: String,
+    /// Where the redacted trace of the session is, said last.
+    pub trace_at: String,
+}
+
+impl Default for LaunchWords {
+    fn default() -> LaunchWords {
+        LaunchWords {
+            note: "note".to_string(),
+            warning: "warning".to_string(),
+            dropped_env: "note: not passing {name} to {who}: its value contains your Kenari key. The tool is given a stand-in for this run, not the key".to_string(),
+            trace_at: "note: trace of this session (redacted, private): {path}".to_string(),
+        }
+    }
+}
 pub use rundir::sweep_stale;
 use rundir::RunDir;
 
@@ -283,31 +307,35 @@ pub(crate) fn launch_with(
     // D5: the shim's guard is for the launcher; the harness never sees it.
     command.env_remove(crate::shim::SHIM_ENV);
 
+    let default_words = LaunchWords::default();
+    let words = host.router.words.unwrap_or(&default_words);
     for name in &dropped {
         // R92: the name, never the value.
         let _ = writeln!(
             diag,
-            "note: not passing {} to {who}: its value contains your Kenari key. The tool is given a stand-in for this run, not the key",
-            kenari_core::redact::redact(&name.to_string_lossy())
+            "{}",
+            crate::describe::fill(
+                &words.dropped_env,
+                &[
+                    (
+                        "name",
+                        &kenari_core::redact::redact(&name.to_string_lossy())
+                    ),
+                    ("who", &who.to_string()),
+                ],
+            )
         );
     }
     for notice in &plan.notices {
         let label = match notice.level {
-            NoticeLevel::Info => "note",
-            NoticeLevel::Warning => "warning",
+            NoticeLevel::Info => &words.note,
+            NoticeLevel::Warning => &words.warning,
         };
         // R52: a notice can quote a configured value, and every printed line is redacted.
         let _ = writeln!(
             diag,
             "{label}: {}",
             kenari_core::redact::redact(&notice.text)
-        );
-    }
-    if let Some(trace) = router.as_ref().and_then(|r| r.trace_file()) {
-        let _ = writeln!(
-            diag,
-            "note: tracing requests (redacted) to {}",
-            trace.display()
         );
     }
     let _ = diag.flush();
@@ -324,6 +352,15 @@ pub(crate) fn launch_with(
         // Said now that the harness has the terminal no more, not while it did (R49).
         for line in router.take_warnings() {
             let _ = writeln!(diag, "{line}");
+        }
+        // Where the trace is, last: it is the thing a person came for, and a harness that
+        // takes over the screen would have scrolled it away if it had been said first.
+        if let Some(trace) = router.trace_file() {
+            let _ = writeln!(
+                diag,
+                "{}",
+                crate::describe::fill(&words.trace_at, &[("path", &trace.display().to_string())])
+            );
         }
     }
     let status = waited.map_err(|e| {

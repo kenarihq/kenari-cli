@@ -152,6 +152,44 @@ async fn a_wrong_value_is_refused_with_401_and_never_forwarded() {
     }
 }
 
+// R90 for a trace that a person attaches to a ticket (docs/m5-spec.md D2): a credential a
+// client puts in the path or the model name is not kept. The key-shaped part was already
+// masked; the stand-in and the capability token are not shaped like a key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stand_in_in_the_path_or_the_model_is_not_kept_in_the_trace() {
+    let gateway = upstream(|_| async { json_ok() }).await;
+    let rig = Setup::new("http://unused.invalid", &gateway.url)
+        .stand_in(STAND_IN)
+        .trace()
+        .start();
+    let auth = format!("Bearer {STAND_IN}");
+    let path = format!("/v1/chat/completions/{STAND_IN}?key={STAND_IN}");
+    post(
+        rig.url(),
+        &path,
+        &[("authorization", &auth)],
+        json!({ "model": STAND_IN }),
+    )
+    .await;
+    get(
+        rig.url(),
+        &format!("/v1/models/{KEY}"),
+        &[("authorization", &auth)],
+    )
+    .await;
+    let traces = rig.traces();
+    assert_eq!(traces.len(), 2, "{traces:?}");
+    for line in &traces {
+        assert!(
+            !line.contains(STAND_IN),
+            "the trace keeps the stand-in: {line}"
+        );
+        assert!(!line.contains("0123456789abcdef0123"), "{line}");
+        assert!(!line.contains(KEY), "{line}");
+    }
+    assert!(traces[0].contains("kenari-router-****"), "{}", traces[0]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_without_a_credential_is_refused() {
     let (gateway, rig) = rig().await;

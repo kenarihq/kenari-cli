@@ -7,6 +7,8 @@ use std::io::{BufRead, Write};
 use kenari_core::redact::redact;
 use kenari_core::{Error, Result};
 
+use crate::i18n::t;
+
 /// Where answers come from.
 pub trait Prompt {
     /// Print `question` (no newline added), read one line, return it trimmed. A closed
@@ -30,11 +32,9 @@ impl Prompt for Stdio {
         let n = std::io::stdin()
             .lock()
             .read_line(&mut line)
-            .map_err(|e| Error::msg(format!("cannot read your answer: {e}")))?;
+            .map_err(|e| Error::msg(t!("prompt.read_failed", why = e)))?;
         if n == 0 {
-            return Err(Error::msg(
-                "no answer: the input was closed. Run the command again, or pass every choice as a flag with --yes",
-            ));
+            return Err(Error::msg(t!("prompt.input_closed")));
         }
         Ok(line.trim().to_string())
     }
@@ -56,24 +56,35 @@ pub fn pick_number(
         prompt.say(&format!("  {:>2}) {item}", i + 1));
     }
     loop {
-        let answer = prompt.ask(&format!("pick [Enter = {}]: ", default_index + 1))?;
+        let answer = prompt.ask(&format!(
+            "{} ",
+            t!("prompt.pick", default = default_index + 1)
+        ))?;
         if answer.is_empty() {
             return Ok(default_index);
         }
         match answer.parse::<usize>() {
             Ok(n) if (1..=items.len()).contains(&n) => return Ok(n - 1),
-            _ => prompt.say(&format!("enter a number 1-{}", items.len())),
+            _ => prompt.say(&t!("prompt.enter_number", max = items.len())),
         }
     }
 }
 
 pub fn ask_yes_no(prompt: &mut dyn Prompt, question: &str, default: bool) -> Result<bool> {
-    let hint = if default { "[Y/n]" } else { "[y/N]" };
+    let hint = if default {
+        t!("prompt.yes_no.default_yes")
+    } else {
+        t!("prompt.yes_no.default_no")
+    };
     let answer = prompt.ask(&format!("{question} {hint}: "))?;
     if answer.is_empty() {
         return Ok(default);
     }
-    Ok(matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes"))
+    // "ya" is the Indonesian yes; it is accepted in either language.
+    Ok(matches!(
+        answer.to_ascii_lowercase().as_str(),
+        "y" | "yes" | "ya"
+    ))
 }
 
 /// Answers from a script, and everything printed, for tests.

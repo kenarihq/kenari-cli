@@ -9,16 +9,13 @@ use kenari_core::redact::redact;
 use kenari_core::Result;
 use serde_json::{json, Value};
 
-use crate::cmd::harnesses::{self, detect_all};
+use crate::cmd::harnesses::detect_all;
 use crate::cmd::routing::{self, ModelChoice};
 use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
 use crate::fmt;
+use crate::i18n::t;
 
-const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// What a harness row says when the config file that would hold its choices cannot be
-/// read: the problem is on the `config` row, and "run configure" would not fix it.
-const UNREADABLE: &str = "config unreadable (see the config row)";
+pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// One mixed-routing harness as `status` shows it: its slots and what each one does, or
 /// nothing when it has never been configured.
@@ -83,17 +80,22 @@ fn now_millis() -> i64 {
 /// user sees it.
 fn effort_summary(record: &kenari_exec::effort::EffortRecord, now_ms: i64) -> String {
     let asked = match &record.requested {
-        None => "unset".to_string(),
-        Some(level) if record.pinned => format!("{level} (pinned)"),
+        None => t!("status.effort.unset"),
+        Some(level) if record.pinned => t!("status.effort.pinned", level = level),
         Some(level) => level.clone(),
     };
     let age = u64::try_from((now_ms - record.at).max(0) / 1000).unwrap_or(0);
-    format!(
-        "kenari/{} requested={asked} gated={} {} {} ago",
-        record.model,
-        record.gated.as_deref().unwrap_or("unreported"),
-        record.status,
-        fmt::age(age)
+    let gated = record
+        .gated
+        .clone()
+        .unwrap_or_else(|| t!("status.effort.unreported"));
+    t!(
+        "status.effort.line",
+        model = record.model,
+        asked = asked,
+        gated = gated,
+        status = record.status,
+        age = fmt::age(age)
     )
 }
 
@@ -122,7 +124,23 @@ struct Named {
     status: Option<u16>,
     error: Option<String>,
     /// Why nothing was tried. A skipped check did not fail.
-    skipped: Option<&'static str>,
+    skipped: Option<Skip>,
+}
+
+/// Why a reachability check was not made.
+#[derive(Clone, Copy)]
+enum Skip {
+    InvalidUrl,
+    Credentials,
+}
+
+impl Skip {
+    fn text(self) -> String {
+        match self {
+            Skip::InvalidUrl => t!("status.skip.invalid_url"),
+            Skip::Credentials => t!("status.skip.credentials"),
+        }
+    }
 }
 
 impl Named {
@@ -135,7 +153,7 @@ impl Named {
             value["error"] = json!(error);
         }
         if let Some(why) = self.skipped {
-            value["skipped"] = json!(why);
+            value["skipped"] = json!(why.text());
         }
         value
     }
@@ -143,16 +161,16 @@ impl Named {
     /// `check native_anthropic  ok`, as the Node CLI printed it.
     fn line(&self) -> String {
         let outcome = if let Some(why) = self.skipped {
-            format!("skipped: {why}")
+            t!("status.check.skipped", why = why.text())
         } else if self.ok {
-            "ok".to_string()
+            t!("status.check.ok")
         } else {
             let why = self
                 .error
                 .clone()
                 .or_else(|| self.status.map(|s| format!("HTTP {s}")))
                 .unwrap_or_default();
-            format!("failed: {why}")
+            t!("status.check.failed", why = why)
         };
         format!("{:<17} {outcome}", self.name)
     }
@@ -232,13 +250,13 @@ fn extra_checks(ctx: &Ctx, routes: &[Routing]) -> Vec<Named> {
 /// What a native check may request: the scheme, host and port of `url` and nothing else
 /// (R53). `Err` says why nothing is requested: a query or userinfo may hold a credential,
 /// and the router refuses such a base URL too.
-fn origin_only(url: &str) -> Result<String, &'static str> {
-    let uri: ureq::http::Uri = url.parse().map_err(|_| "the URL is not valid")?;
+fn origin_only(url: &str) -> Result<String, Skip> {
+    let uri: ureq::http::Uri = url.parse().map_err(|_| Skip::InvalidUrl)?;
     let (Some(scheme), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
-        return Err("the URL is not valid");
+        return Err(Skip::InvalidUrl);
     };
     if uri.query().is_some() || authority.as_str().contains('@') {
-        return Err("the URL carries credentials");
+        return Err(Skip::Credentials);
     }
     Ok(format!("{scheme}://{}/", authority.as_str()))
 }
@@ -317,7 +335,7 @@ pub(crate) fn probe_gateway(ctx: &Ctx) -> Check {
             // serving, which is what a person running --check wants to know.
             Check {
                 ok: code < 500,
-                detail: format!("HTTP {code} in {millis} ms"),
+                detail: t!("status.probe.http", code = code, millis = millis),
                 http_status: Some(code),
                 millis: Some(millis),
             }
@@ -325,7 +343,9 @@ pub(crate) fn probe_gateway(ctx: &Ctx) -> Check {
         Err(e) => Check {
             ok: false,
             detail: match e {
-                ureq::Error::Timeout(_) => format!("timed out after {} s", CHECK_TIMEOUT.as_secs()),
+                ureq::Error::Timeout(_) => {
+                    t!("status.probe.timed_out", secs = CHECK_TIMEOUT.as_secs())
+                }
                 other => other.to_string(),
             },
             http_status: None,
@@ -439,24 +459,25 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
 
     let row =
         |label: &str, value: String| say!("{} {value}", ctx.out.label(&format!("{label:<10}")));
-    row("kenari", env!("CARGO_PKG_VERSION").to_string());
     row(
-        "login",
+        &t!("status.label.kenari"),
+        env!("CARGO_PKG_VERSION").to_string(),
+    );
+    row(
+        &t!("status.label.login"),
         match &login {
-            Ok(Some((key, source))) => {
-                format!(
-                    "logged in, {} via {}",
-                    key.masked(),
-                    ctx.describe_source(*source)
-                )
-            }
-            Ok(None) => "not logged in. Run: kenari login".to_string(),
-            Err(e) => format!("problem with the stored key: {e}"),
+            Ok(Some((key, source))) => t!(
+                "status.login.in",
+                key = key.masked(),
+                source = ctx.describe_source(*source)
+            ),
+            Ok(None) => t!("status.login.out"),
+            Err(e) => t!("status.login.problem", why = e),
         },
     );
-    row("gateway", ctx.gateway.origin());
+    row(&t!("status.label.gateway"), ctx.gateway.origin());
     row(
-        "catalog",
+        &t!("status.label.catalog"),
         match &catalog {
             Some(c) => {
                 let source = c
@@ -464,20 +485,32 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
                     .as_ref()
                     .map(|s| fmt::catalog_source(s, &c.gateway))
                     .unwrap_or_default();
-                let note = matches!(c.source, Some(CatalogSource::Embedded { .. }))
-                    .then_some(" Run: kenari models --refresh")
-                    .unwrap_or_default();
-                format!("{} models, {source}.{note}", c.models.len())
+                if matches!(c.source, Some(CatalogSource::Embedded { .. })) {
+                    t!(
+                        "status.catalog.models_refresh",
+                        count = c.models.len(),
+                        source = source
+                    )
+                } else {
+                    t!(
+                        "status.catalog.models",
+                        count = c.models.len(),
+                        source = source
+                    )
+                }
             }
-            None => "not cached yet. Run: kenari models".to_string(),
+            None => t!("status.catalog.none"),
         },
     );
     row(
-        "config",
+        &t!("status.label.config"),
         match &config {
             Ok(Some(_)) => ctx.paths.config_file().display().to_string(),
-            Ok(None) => format!("{} (not created yet)", ctx.paths.config_file().display()),
-            Err(e) => format!("invalid: {e}"),
+            Ok(None) => t!(
+                "status.config.missing",
+                path = ctx.paths.config_file().display()
+            ),
+            Err(e) => t!("status.config.invalid", why = e),
         },
     );
     if let Ok(Some(parsed)) = &config {
@@ -486,26 +519,31 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
         }
     }
     if rows.is_empty() {
-        row("harnesses", harnesses::NO_MODULES.to_string());
+        row(&t!("status.label.harnesses"), t!("harnesses.none"));
     } else {
+        // The tools kenari cannot route are listed by `kenari harnesses`, not counted here.
+        let supported = rows
+            .iter()
+            .filter(|r| r.meta.tier != kenari_plan::Tier::Unsupported)
+            .count();
         let installed: Vec<String> = rows
             .iter()
-            .filter(|r| r.detection.installed)
+            .filter(|r| r.detection.installed && r.meta.tier != kenari_plan::Tier::Unsupported)
             .map(|r| match &r.detection.version {
                 Some(v) => format!("{} {v}", r.meta.id),
                 None => r.meta.id.to_string(),
             })
             .collect();
         row(
-            "harnesses",
+            &t!("status.label.harnesses"),
             if installed.is_empty() {
-                format!("{} supported, none installed", rows.len())
+                t!("status.harnesses.none_installed", supported = supported)
             } else {
-                format!(
-                    "{} of {} installed: {}",
-                    installed.len(),
-                    rows.len(),
-                    installed.join(", ")
+                t!(
+                    "status.harnesses.installed",
+                    installed = installed.len(),
+                    supported = supported,
+                    list = installed.join(", ")
                 )
             },
         );
@@ -514,16 +552,16 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
     // reporting a single global record could not answer what that banner raises.
     let now_ms = now_millis();
     for record in &efforts {
-        row("effort", effort_summary(record, now_ms));
+        row(&t!("status.label.effort"), effort_summary(record, now_ms));
     }
     for r in &routes {
         row(
             r.id,
             match &r.roles {
-                Some(_) => "configured".to_string(),
+                Some(_) => t!("status.configured"),
                 // Advice to configure would be wrong: the file is there and cannot be read.
-                None if config_unreadable => UNREADABLE.to_string(),
-                None => format!("not configured. Run: kenari configure {}", r.id),
+                None if config_unreadable => t!("status.unreadable"),
+                None => t!("status.not_configured", id = r.id),
             },
         );
         for (slot, role) in r.roles.iter().flatten() {
@@ -544,7 +582,7 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
         let harness = kenari_harnesses::find(id);
         match choice {
             Some(c) => {
-                row(id, "configured".to_string());
+                row(id, t!("status.configured"));
                 let name = harness.map_or(*id, |h| h.meta().name);
                 let default = default_small_model
                     .as_deref()
@@ -553,23 +591,23 @@ pub fn status(ctx: &Ctx, check: bool, json: bool) -> Result<i32> {
                     say!("  {label:<12} {value}");
                 }
             }
-            None if installed && config_unreadable => row(id, UNREADABLE.to_string()),
-            None if installed => row(id, format!("no model chosen. Run: kenari configure {id}")),
+            None if installed && config_unreadable => row(id, t!("status.unreadable")),
+            None if installed => row(id, t!("status.no_model", id = id)),
             None => {}
         }
     }
     if let Some(c) = &probe {
         row(
-            "check",
+            &t!("status.label.check"),
             if c.ok {
-                format!("gateway reachable ({})", c.detail)
+                t!("status.check.reachable", detail = c.detail)
             } else {
-                format!("gateway not reachable: {}", c.detail)
+                t!("status.check.unreachable", detail = c.detail)
             },
         );
     }
     for c in &named {
-        say!("check {}", c.line());
+        say!("{}", t!("status.check.line", line = c.line()));
     }
     Ok(i32::from(check_failed))
 }

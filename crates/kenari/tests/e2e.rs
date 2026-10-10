@@ -365,7 +365,7 @@ fn a_pinned_level_reaches_the_gateway_and_kenari_status_reports_it() {
     );
 }
 
-// `kenari run <harness> --trace`: one redacted line per request in a private file the user
+// `kenari trace <harness>` (`run --trace`): one redacted line per request in a private file the user
 // can attach to a support ticket. The image routes have no per-account traces on the
 // server, so this is the only record there is.
 #[test]
@@ -380,19 +380,21 @@ fn trace_writes_one_redacted_line_per_request_to_a_private_file_and_says_where()
     ]}));
     let assert = rig
         .home
-        .kenari_with_path(&rig.bin, &["run", "claude", "--trace"])
+        .kenari_with_path(&rig.bin, &["trace", "claude"])
         .env("KENARI_CLAUDE_NATIVE_BASE_URL", &rig.native.url)
         .env("FAKE_HARNESS_SCENARIO", scenario)
         .env("FAKE_HARNESS_REPORT", rig.home.report_file())
         .env("FAKE_NATIVE_TOKEN", NATIVE_TOKEN)
         .assert()
         .success();
-    let dir = rig.home.path().join("state").join("trace");
+    let dir = rig.home.path().join("state").join("traces");
     let files: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
     assert_eq!(files.len(), 1, "{files:?}");
+    let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.ends_with("Z-claude.jsonl"), "{name}");
     contains(&stderr(&assert), &files[0].display().to_string());
     assert_eq!(
         std::fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777,

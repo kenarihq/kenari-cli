@@ -88,6 +88,8 @@ pub enum Command {
     },
     /// Launch a harness through Kenari (same as `kenari <harness>`).
     Run(RunArgs),
+    /// Run a harness with request logging (redacted) for support, or write a support bundle.
+    Trace(TraceArgs),
     /// Choose which models a harness uses: slots for Claude Code, Codex and Grok Build, a default model for the rest.
     Configure(Box<ConfigureArgs>),
     /// Clear what `kenari configure` saved for a harness.
@@ -229,6 +231,21 @@ pub struct LoginArgs {
     pub stdin: bool,
 }
 
+impl Cli {
+    /// Whether the command prints a JSON document. Those are for programs: every word in them,
+    /// and in the error of a command that fails, is English whatever the language (D3).
+    pub fn wants_json(&self) -> bool {
+        match &self.command {
+            Some(Command::Whoami { json })
+            | Some(Command::Status { json, .. })
+            | Some(Command::Models { json, .. })
+            | Some(Command::Harnesses { json }) => *json,
+            Some(Command::Doctor(args)) => args.json,
+            _ => false,
+        }
+    }
+}
+
 impl LoginArgs {
     /// The removed flag that was given, if any.
     pub fn removed_flag(&self) -> Option<&'static str> {
@@ -263,6 +280,28 @@ pub struct RunArgs {
     pub dry_run: bool,
     /// Arguments passed to the harness untouched (after `--`).
     #[arg(last = true)]
+    pub args: Vec<String>,
+}
+
+/// `kenari trace <harness> [args...]` is `kenari run <harness> --trace -- args...`; with
+/// `--bundle`, nothing is run and the newest trace goes into a support bundle (docs/m5-spec.md
+/// D2).
+#[derive(Debug, Args)]
+pub struct TraceArgs {
+    /// Write a support bundle instead of running a harness: the newest trace, `kenari doctor
+    /// --json`, `kenari harnesses --json`, kenari's version and this OS, redacted again, as one
+    /// private tar.gz. Name the file with `--out`. Nothing is uploaded.
+    #[arg(long)]
+    pub bundle: bool,
+    /// The file of the bundle. Defaults to kenari-support-<UTC time>.tar.gz here. It is never
+    /// replaced.
+    #[arg(long, value_name = "FILE", requires = "bundle")]
+    pub out: Option<String>,
+    /// The harness to run, e.g. one listed by `kenari harnesses`.
+    #[arg(required_unless_present = "bundle")]
+    pub harness: Option<String>,
+    /// Arguments passed to the harness untouched.
+    #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
     pub args: Vec<String>,
 }
 
@@ -382,9 +421,170 @@ pub fn reserved_names() -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+/// The command line as clap sees it, with its help in the language of the process.
+pub fn command() -> clap::Command {
+    use clap::CommandFactory;
+    let command = Cli::command();
+    if crate::i18n::lang() == crate::i18n::Lang::Id {
+        localize(command, "kenari")
+    } else {
+        command
+    }
+}
+
+/// `command` with the help of each command and flag taken from the catalog (the `help.*`
+/// keys, named by [`help_items`]). The names, the shapes and the English `Usage:`, `Options:`
+/// and `Print help` that clap prints itself are left alone.
+fn localize(mut command: clap::Command, path: &str) -> clap::Command {
+    let say = |key: String| crate::i18n::tr(&key, &[]);
+    if command.get_about().is_some() {
+        command = command.about(say(format!("help.cmd.{path}")));
+    }
+    if command.get_after_help().is_some() {
+        command = command.after_help(say(format!("help.after.{path}")));
+    }
+    let flags: Vec<String> = command
+        .get_arguments()
+        .filter(|a| !a.is_hide_set() && a.get_help().is_some())
+        .map(|a| a.get_id().to_string())
+        .collect();
+    for id in flags {
+        let text = say(format!("help.arg.{path}.{id}"));
+        command = command.mut_arg(id, |arg| arg.help(text));
+    }
+    let subcommands: Vec<String> = command
+        .get_subcommands()
+        .filter(|s| !s.is_hide_set())
+        .map(|s| s.get_name().to_string())
+        .collect();
+    for name in subcommands {
+        let below = format!("{path}_{name}");
+        command = command.mut_subcommand(name, |sub| localize(sub, &below));
+    }
+    command
+}
+
+/// Parse `argv` as `Parser::try_parse` does, over [`command`].
+pub fn parse() -> Result<Cli, clap::Error> {
+    use clap::FromArgMatches;
+    let mut matches = command().try_get_matches()?;
+    Cli::from_arg_matches_mut(&mut matches).map_err(|e| e.format(&mut command()))
+}
+
+/// Every command and flag a person can read the help of, with the key its help has in the
+/// catalog and the English text clap has for it: `(key, english)`. Hidden flags and the `help`
+/// and `version` clap adds itself are not in it.
+#[cfg(test)]
+pub fn help_items() -> Vec<(String, String)> {
+    use clap::CommandFactory;
+    fn walk(cmd: &clap::Command, path: &str, items: &mut Vec<(String, String)>) {
+        if let Some(about) = cmd.get_about() {
+            items.push((format!("help.cmd.{path}"), about.to_string()));
+        }
+        if let Some(after) = cmd.get_after_help() {
+            items.push((format!("help.after.{path}"), after.to_string()));
+        }
+        for arg in cmd.get_arguments().filter(|a| !a.is_hide_set()) {
+            if let Some(help) = arg.get_help() {
+                items.push((
+                    format!("help.arg.{path}.{}", arg.get_id()),
+                    help.to_string(),
+                ));
+            }
+        }
+        for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
+            walk(sub, &format!("{path}_{}", sub.get_name()), items);
+        }
+    }
+    let mut items = Vec::new();
+    walk(&Cli::command(), "kenari", &mut items);
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The English help the catalog holds is the help clap prints, word for word: a doc comment
+    // that changes is a catalog entry that has to change with it.
+    #[test]
+    fn the_help_catalog_says_what_clap_says_in_english_and_has_a_translation() {
+        let items = help_items();
+        assert!(items.len() > 60, "{} items", items.len());
+        let (en, id) = (
+            crate::i18n::catalog_for_tests(crate::i18n::Lang::En),
+            crate::i18n::catalog_for_tests(crate::i18n::Lang::Id),
+        );
+        let mut wrong = Vec::new();
+        for (key, english) in &items {
+            match en.get(key) {
+                Some(text) if text == english => {}
+                Some(text) => wrong.push(format!("{key}: catalog `{text}`, clap `{english}`")),
+                None => wrong.push(format!("{key}: not in the English catalog")),
+            }
+            if !id.contains_key(key) {
+                wrong.push(format!("{key}: not in the Indonesian catalog"));
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn every_help_key_of_the_catalog_is_a_command_or_flag_that_exists() {
+        let keys: std::collections::BTreeSet<String> =
+            help_items().into_iter().map(|(key, _)| key).collect();
+        let en = crate::i18n::catalog_for_tests(crate::i18n::Lang::En);
+        let left_over: Vec<&String> = en
+            .keys()
+            .filter(|k| k.starts_with("help.") && !keys.contains(*k))
+            .collect();
+        assert!(left_over.is_empty(), "help keys of nothing: {left_over:?}");
+    }
+
+    #[test]
+    fn the_indonesian_command_is_the_same_command_with_other_words() {
+        use clap::CommandFactory;
+        let english = Cli::command();
+        let indonesian = crate::i18n::with_lang(crate::i18n::Lang::Id, command);
+        indonesian.clone().debug_assert();
+        let names = |c: &clap::Command| -> Vec<String> {
+            c.get_subcommands()
+                .map(|s| s.get_name().to_string())
+                .collect()
+        };
+        assert_eq!(names(&english), names(&indonesian));
+        let setup = |c: &clap::Command| {
+            c.find_subcommand("setup")
+                .unwrap()
+                .get_about()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            setup(&english),
+            "Log in if needed, find what is installed, show what will change, then apply it"
+        );
+        assert_eq!(
+            setup(&indonesian),
+            "Login jika perlu, cari yang terpasang, tampilkan yang akan berubah, lalu terapkan"
+        );
+        // Flags keep their names and their shape.
+        let flags = |c: &clap::Command| -> Vec<String> {
+            c.find_subcommand("setup")
+                .unwrap()
+                .get_arguments()
+                .map(|a| {
+                    format!(
+                        "{:?}{:?}{}",
+                        a.get_long(),
+                        a.get_short(),
+                        a.is_required_set()
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(flags(&english), flags(&indonesian));
+    }
 
     #[test]
     fn the_clap_definition_is_consistent() {

@@ -13,6 +13,7 @@ use crate::cli::RemoveArgs;
 use crate::cmd::persist::{describe_child, print_report, say_revoked, Keys, HELD_KEYS};
 use crate::cmd::run::unknown_harness;
 use crate::ctx::{say, Ctx};
+use crate::i18n::t;
 
 /// The manifest record ids `names` mean: a harness id or alias is the persistent setup of
 /// that harness. An id kenari recorded for a module it no longer has is still removable.
@@ -33,7 +34,7 @@ pub fn resolve_targets(manifest: &Manifest, names: &[String]) -> Result<Vec<Stri
 
 fn name_of(id: &str) -> String {
     match shim::harness_of_record(id) {
-        Some(h) => format!("the shim of {h}"),
+        Some(h) => t!("remove.shim_of", harness = h),
         None => {
             kenari_harnesses::find(id).map_or_else(|| id.to_string(), |h| h.meta().name.to_string())
         }
@@ -54,8 +55,7 @@ pub fn remove(ctx: &Ctx, args: &RemoveArgs) -> Result<i32> {
         resolve_targets(&manifest, &args.harnesses)?
     };
     if ids.is_empty() {
-        ctx.out
-            .ok("nothing to remove: kenari has no setup recorded");
+        ctx.out.ok(&t!("remove.nothing"));
         return Ok(0);
     }
     let keys = Keys::new(ctx);
@@ -77,9 +77,7 @@ pub fn remove(ctx: &Ctx, args: &RemoveArgs) -> Result<i32> {
         let record = manifest.harnesses.get(id);
         let child = manifest.children.get(id);
         if record.is_none() && child.is_none() {
-            ctx.out.warn(&format!(
-                "kenari has no setup recorded for {id}, so there is nothing to remove"
-            ));
+            ctx.out.warn(&t!("remove.not_recorded", id = id));
             continue;
         }
         say!("{}", ctx.out.label(&name_of(id)));
@@ -88,7 +86,7 @@ pub fn remove(ctx: &Ctx, args: &RemoveArgs) -> Result<i32> {
                 Ok(report) => print_report(ctx, &report, args.plan),
                 Err(e) => {
                     // The copies of the key are still there, so the key must stay valid.
-                    ctx.out.warn(&format!("{id} was not removed: {e}"));
+                    ctx.out.warn(&t!("remove.failed", id = id, why = e));
                     failed = true;
                     continue;
                 }
@@ -96,23 +94,28 @@ pub fn remove(ctx: &Ctx, args: &RemoveArgs) -> Result<i32> {
         }
         if let Some(child) = child {
             if args.plan {
-                say!("  would revoke the key of {id}: {}", describe_child(child));
+                say!(
+                    "  {}",
+                    t!(
+                        "remove.would_revoke",
+                        id = id,
+                        described = describe_child(child)
+                    )
+                );
             } else {
                 let outcome = keys.revoke_or_remember(id, child, login.as_ref(), client.as_ref());
                 say_revoked(ctx, id, child, &outcome);
                 if let Err(e) = keys.forget(id, &child.id) {
-                    ctx.out.warn(&format!(
-                        "could not forget the key of {id} in the credential store: {e}"
-                    ));
+                    ctx.out.warn(&t!("remove.forget_failed", id = id, why = e));
                 }
             }
         }
         if !args.plan {
-            ctx.out.ok(&format!("removed {}", name_of(id)));
+            ctx.out.ok(&t!("remove.removed", name = name_of(id)));
         }
     }
     if args.plan {
-        ctx.out.note("nothing was changed (--plan)");
+        ctx.out.note(&t!("common.nothing_changed_plan"));
     }
     Ok(i32::from(failed))
 }

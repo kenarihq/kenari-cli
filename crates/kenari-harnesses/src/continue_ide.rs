@@ -77,6 +77,7 @@ static META: Meta = Meta {
     homepage: "https://continue.dev",
     provider_docs: "https://github.com/continuedev/continue/blob/main/docs/reference.mdx",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// `CONTINUE_GLOBAL_DIR` or `~/.continue` (M4-22). Continue's own `core/util/paths.ts` reads the

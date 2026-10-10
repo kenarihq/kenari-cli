@@ -231,7 +231,7 @@ fn trace_records_the_requests_without_the_stand_in_or_the_key() {
         { "name": "right" },
     ]});
     assert_eq!(rig.launch(&rig.scenario(plan, &scenario)), 0);
-    let dir = rig.paths.state.join("trace");
+    let dir = rig.paths.state.join("traces");
     let files = entries(&dir);
     assert_eq!(files.len(), 1, "{files:?}");
     let text = fs::read_to_string(&files[0]).unwrap();

@@ -22,6 +22,7 @@ use kenari_core::Result;
 
 use crate::cmd::account::store_key_in;
 use crate::ctx::{describe_key_source, now, Ctx};
+use crate::i18n::t;
 
 /// What a migration did, for the one-line report.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -41,10 +42,10 @@ pub fn run(ctx: &Ctx) {
         ctx.out.warn(warning);
     }
     if let Some(dir) = &report.archived_to {
-        ctx.out.note(&format!(
-            "migrated from the previous kenari: {}. The originals were moved to {}",
-            report.steps.join("; "),
-            dir.display()
+        ctx.out.note(&t!(
+            "migrate.done",
+            steps = crate::i18n::join_items(&report.steps),
+            dir = dir.display()
         ));
     }
 }
@@ -69,11 +70,9 @@ pub fn migrate(paths: &Paths, store: &dyn CredentialStore, now: i64) -> Report {
                 archive.push("config.json");
                 report
                     .steps
-                    .push(format!("config.json to {}", config_file.display()));
+                    .push(t!("migrate.step.config", path = config_file.display()));
             }
-            Err(e) => report.warnings.push(format!(
-                "could not migrate config.json (left in place): {e}"
-            )),
+            Err(e) => report.warnings.push(t!("migrate.config_failed", why = e)),
         }
     }
     if has_credentials {
@@ -82,18 +81,16 @@ pub fn migrate(paths: &Paths, store: &dyn CredentialStore, now: i64) -> Report {
                 archive.push("credentials.json");
                 report.steps.push(step);
             }
-            Err(e) => report.warnings.push(format!(
-                "could not migrate credentials.json (left in place): {e}"
-            )),
+            Err(e) => report
+                .warnings
+                .push(t!("migrate.credentials_failed", why = e)),
         }
     }
 
     if !archive.is_empty() {
         match config::archive_legacy(legacy, &archive, now) {
             Ok(dir) => report.archived_to = Some(dir),
-            Err(e) => report.warnings.push(format!(
-                "migrated, but could not archive the originals: {e}"
-            )),
+            Err(e) => report.warnings.push(t!("migrate.archive_failed", why = e)),
         }
     }
     report
@@ -109,14 +106,14 @@ fn import_config(paths: &Paths) -> Result<()> {
 /// Store the legacy key unless a key is already stored, and say where it went.
 fn import_key(paths: &Paths, store: &dyn CredentialStore) -> Result<String> {
     let Some(key) = legacy_key(paths)? else {
-        return Ok("credentials.json held no key".to_string());
+        return Ok(t!("migrate.step.no_key"));
     };
     if matches!(store.get(), Ok(Some(_))) {
-        return Ok("credentials.json (a key was already stored, so it was kept)".to_string());
+        return Ok(t!("migrate.step.kept"));
     }
     let stored = store_key_in(store, paths, &key)?;
-    Ok(format!(
-        "credentials.json to {}",
-        describe_key_source(paths, stored.kind)
+    Ok(t!(
+        "migrate.step.credentials",
+        place = describe_key_source(paths, stored.kind)
     ))
 }

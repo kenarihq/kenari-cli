@@ -4,6 +4,7 @@
 use kenari_plan::Harness;
 
 pub mod aider;
+pub mod amp;
 pub mod claude;
 pub mod claude_code_router;
 pub mod cline;
@@ -12,10 +13,12 @@ pub mod codex;
 pub mod continue_ide;
 pub mod copilot;
 pub mod crush;
+pub mod cursor;
 pub mod droid;
 pub mod goose;
 pub mod grok;
 pub mod hermes;
+pub mod jetbrains_ai;
 pub mod junie;
 pub mod kilo;
 pub mod kimi;
@@ -23,7 +26,9 @@ pub mod openclaw;
 pub mod opencode;
 pub mod pi;
 pub mod qwen;
+pub mod unsupported;
 pub mod vibe;
+pub mod warp;
 pub mod zed;
 pub mod zoo_code;
 
@@ -31,6 +36,9 @@ mod common;
 #[cfg(feature = "fake-target")]
 pub mod fake_target;
 mod gwmodel;
+mod manual;
+#[cfg(test)]
+mod manual_tests;
 mod ocfamily;
 mod persist;
 #[cfg(test)]
@@ -39,6 +47,8 @@ mod persist_testkit;
 mod registry_persist_tests;
 #[cfg(test)]
 mod registry_tests;
+#[cfg(test)]
+mod registry_tier3_tests;
 mod roles;
 #[cfg(test)]
 mod testkit;
@@ -54,7 +64,8 @@ pub fn all() -> &'static [&'static dyn Harness] {
 }
 
 fn builtin() -> &'static [&'static dyn Harness] {
-    &[
+    // A static, not a promoted constant: the unsupported entries are statics themselves.
+    static REGISTRY: &[&dyn Harness] = &[
         &claude::Claude,
         &codex::Codex,
         &grok::Grok,
@@ -78,7 +89,18 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &openclaw::OpenClaw,
         &zed::Zed,
         &copilot::Copilot,
-    ]
+        &cursor::Cursor,
+        &jetbrains_ai::JetBrainsAi,
+        &warp::Warp,
+        &amp::Amp,
+        &unsupported::GEMINI,
+        &unsupported::CURSOR_CLI,
+        &unsupported::WINDSURF,
+        &unsupported::ROO_CODE,
+        &unsupported::IFLOW,
+        &unsupported::OPENHANDS,
+    ];
+    REGISTRY
 }
 
 /// The passthrough guard each harness declares (R61), by registry id. A harness added
@@ -147,7 +169,8 @@ mod tests {
         let codex = find("codex").unwrap().tested().unwrap();
         assert!(codex.matches(&"0.144.1".parse().unwrap()));
         assert!(codex.matches(&"0.144.9".parse().unwrap()));
-        assert!(!codex.matches(&"0.145.0".parse().unwrap()));
+        assert!(codex.matches(&"0.162.1".parse().unwrap()));
+        assert!(!codex.matches(&"0.163.0".parse().unwrap()));
         let claude = find("claude").unwrap().tested().unwrap();
         assert!(claude.matches(&"2.1.290".parse().unwrap()));
         assert!(!claude.matches(&"2.2.0".parse().unwrap()));
@@ -178,8 +201,13 @@ mod tests {
                 err.contains(&format!("unknown key \"harness.{id}.role\"")),
                 "{err}"
             );
-            let first = harness.options().specs[0].key;
-            assert!(err.contains(&format!("accepted keys: {first}")), "{err}");
+            // An unsupported entry takes no option at all, so it has no accepted key to list.
+            if let Some(spec) = harness.options().specs.first() {
+                assert!(
+                    err.contains(&format!("accepted keys: {}", spec.key)),
+                    "{err}"
+                );
+            }
         }
     }
 

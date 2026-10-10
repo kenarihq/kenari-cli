@@ -8,6 +8,8 @@ use kenari_core::config::{check_effort, Config, Role};
 use kenari_core::{ModelSpec, Result};
 use kenari_plan::{Harness, OptionValueKind};
 
+use crate::i18n::t;
+
 /// A model slot of a harness and the words it accepts besides `native` and a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slot {
@@ -67,7 +69,7 @@ pub fn resolve_preset(config: &Config, id: &str) -> Result<kenari_core::Preset> 
 pub fn validate_harness_table(config: &Config, harness: &dyn Harness) -> Result<()> {
     harness
         .validate_options(&harness_options(config, harness.meta().id))
-        .map_err(|e| kenari_core::Error::Config(format!("{e}. Fix or remove it in config.toml")))
+        .map_err(|e| kenari_core::Error::Config(t!("config.fix_or_remove", why = e)))
 }
 
 /// Whether the harness declares `key` in its option schema.
@@ -85,8 +87,11 @@ pub fn validate_option_values(config: &Config, harness: &dyn Harness) -> Result<
         return Ok(());
     };
     let fail = |key: &str, want: &str| {
-        Err(kenari_core::Error::Config(format!(
-            "harness.{id}.{key} must be {want}. Fix or remove it in config.toml"
+        Err(kenari_core::Error::Config(t!(
+            "config.must_be",
+            id = id,
+            key = key,
+            want = want
         )))
     };
     for spec in harness.options().specs {
@@ -101,12 +106,19 @@ pub fn validate_option_values(config: &Config, harness: &dyn Harness) -> Result<
                         check_effort(text, &format!("harness.{id}.{}", spec.key))?;
                     }
                 }
-                _ => return fail(spec.key, "a non-empty string"),
+                _ => return fail(spec.key, &t!("config.want.string")),
             },
-            OptionValueKind::Bool if !value.is_bool() => return fail(spec.key, "true or false"),
+            OptionValueKind::Bool if !value.is_bool() => {
+                return fail(spec.key, &t!("config.want.bool"))
+            }
             OptionValueKind::Choice { values } => match value.as_str() {
                 Some(text) if values.contains(&text) => {}
-                _ => return fail(spec.key, &format!("one of {}", values.join(", "))),
+                _ => {
+                    return fail(
+                        spec.key,
+                        &t!("config.want.one_of", values = values.join(", ")),
+                    )
+                }
             },
             _ => {}
         }
@@ -239,31 +251,29 @@ impl ModelChoice {
         &self,
         harness_name: &str,
         default_small_model: Option<&str>,
-    ) -> Vec<(&'static str, String)> {
+    ) -> Vec<(String, String)> {
         let mut lines = Vec::new();
         if let Some(model) = &self.model {
-            lines.push(("model", format!("kenari/{model}")));
+            lines.push((t!("label.model"), format!("kenari/{model}")));
         }
         match (self.small_model.as_deref(), default_small_model) {
             (Some(NO_SMALL_MODEL), Some(default)) => lines.push((
-                "small model",
-                format!(
-                    "none (no small model; the [defaults] one, kenari/{}, is not used)",
-                    bare_id(default)
-                ),
+                t!("label.small_model"),
+                t!("model_line.none_with_default", default = bare_id(default)),
             )),
-            (Some(NO_SMALL_MODEL), None) => {
-                lines.push(("small model", format!("none ({harness_name} decides)")))
-            }
-            (Some(model), _) => lines.push(("small model", format!("kenari/{model}"))),
+            (Some(NO_SMALL_MODEL), None) => lines.push((
+                t!("label.small_model"),
+                t!("model_line.none_harness_decides", harness = harness_name),
+            )),
+            (Some(model), _) => lines.push((t!("label.small_model"), format!("kenari/{model}"))),
             (None, Some(default)) => lines.push((
-                "small model",
-                format!("kenari/{} (from [defaults])", bare_id(default)),
+                t!("label.small_model"),
+                t!("model_line.from_defaults", default = bare_id(default)),
             )),
             (None, None) => {}
         }
         if let Some(effort) = &self.effort {
-            lines.push(("effort", effort.clone()));
+            lines.push((t!("label.effort"), effort.clone()));
         }
         lines
     }
@@ -282,18 +292,14 @@ pub fn can_use(harness: &dyn Harness, model: &ModelSpec) -> bool {
 
 /// The protocols a harness speaks, as the gateway names them: `openai-chat or openai-responses`.
 pub fn speaks(harness: &dyn Harness) -> String {
-    harness
-        .protocols()
-        .iter()
-        .map(|p| p.wire_name())
-        .collect::<Vec<_>>()
-        .join(" or ")
+    let names: Vec<&str> = harness.protocols().iter().map(|p| p.wire_name()).collect();
+    crate::i18n::join_or(&names)
 }
 
 /// The protocols a model offers, as the gateway names them, or `none`.
 pub fn offers(model: &ModelSpec) -> String {
     if model.protocols.is_empty() {
-        return "none".to_string();
+        return t!("routing.offers_none");
     }
     model
         .protocols
@@ -358,7 +364,7 @@ pub fn target_with_pin(role: &Role) -> String {
         Role::Model {
             effort: Some(level),
             ..
-        } => format!("{} (effort {level})", target(role)),
+        } => t!("routing.pinned", target = target(role), level = level),
         other => target(other),
     }
 }

@@ -34,6 +34,7 @@ use kenari_core::endpoint::Gateway;
 use kenari_core::model::{is_catalog_model_id, is_effort_level};
 use kenari_core::{Effort, Modality, ModelSpec, Protocol, UrlStyle};
 use kenari_plan::{Detection, Notice, NoticeLevel, PlanError, Probe, SharedCx, SMALL_OUTPUT};
+use semver::Version;
 use serde_json::Value;
 
 use crate::common::{notice, parse_version, unexpressed_effort};
@@ -101,6 +102,16 @@ pub(crate) fn detect_binaries(
     binaries: &[&str],
     config_paths: Vec<PathBuf>,
 ) -> Detection {
+    detect_binaries_reading(probe, binaries, config_paths, parse_version)
+}
+
+/// [`detect_binaries`] for a tool whose `--version` output `parse` reads in its own way.
+pub(crate) fn detect_binaries_reading(
+    probe: &dyn Probe,
+    binaries: &[&str],
+    config_paths: Vec<PathBuf>,
+    parse: fn(&str) -> (Option<Version>, Option<String>),
+) -> Detection {
     let mut detection = Detection {
         config_paths,
         ..Detection::default()
@@ -109,7 +120,7 @@ pub(crate) fn detect_binaries(
         return detection;
     };
     if let Some(output) = probe.output(&path, &["--version"], SMALL_OUTPUT) {
-        (detection.version, detection.version_raw) = parse_version(&output.text);
+        (detection.version, detection.version_raw) = parse(&output.text);
     }
     detection.installed = true;
     detection.binary = Some(path);
@@ -123,6 +134,16 @@ pub(crate) fn detect_binary(
     config_paths: Vec<PathBuf>,
 ) -> Detection {
     detect_binaries(probe, &[binary], config_paths)
+}
+
+/// [`detect_binary`] with the tool's own reading of `--version`.
+pub(crate) fn detect_binary_reading(
+    probe: &dyn Probe,
+    binary: &str,
+    config_paths: Vec<PathBuf>,
+    parse: fn(&str) -> (Option<Version>, Option<String>),
+) -> Detection {
+    detect_binaries_reading(probe, &[binary], config_paths, parse)
 }
 
 // ---- small renderers every module repeats ----------------------------------------

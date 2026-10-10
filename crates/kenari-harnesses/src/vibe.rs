@@ -96,6 +96,7 @@ static META: Meta = Meta {
     homepage: "https://github.com/mistralai/mistral-vibe",
     provider_docs: "https://github.com/mistralai/mistral-vibe#configuration",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// R61. Mistral Vibe 2.26.0 (`vibe/cli/entrypoint.py`, argparse): no option names an

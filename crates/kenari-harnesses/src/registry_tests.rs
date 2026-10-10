@@ -161,7 +161,10 @@ fn meta_is_filled_in_for_every_harness() {
             ),
         }
         let strategies = h.strategies(None);
-        assert!(!strategies.is_empty(), "{id}: no strategies");
+        // An unsupported entry (docs/m5-spec.md D1) is in the registry to explain itself: it has
+        // no strategy and speaks no protocol, and every other entry has both.
+        let unsupported = meta.tier == kenari_plan::Tier::Unsupported;
+        assert_eq!(strategies.is_empty(), unsupported, "{id}: strategies");
         let mut sorted = strategies.to_vec();
         sorted.sort();
         sorted.dedup();
@@ -170,7 +173,7 @@ fn meta_is_filled_in_for_every_harness() {
             "{id}: strategies are listed once each, in preference order"
         );
         let protocols = h.protocols();
-        assert!(!protocols.is_empty(), "{id}: no protocols");
+        assert_eq!(protocols.is_empty(), unsupported, "{id}: protocols");
         let unique: BTreeSet<_> = protocols.iter().collect();
         assert_eq!(unique.len(), protocols.len(), "{id}: a protocol twice");
         let guide = h.guide(&world(id, "rich", true).shared());
@@ -1615,13 +1618,42 @@ fn the_bound_check_reads_comparators_not_sampled_versions() {
     assert!(unbounded_from(&req(">=0.235.0, <0.238.0"), Some((0, 236, 0))).is_some());
 }
 
+// M5-8: the ranges follow the canary. These releases passed every step of the canary of
+// 2026-10-10 (docs/canary/2026-10-10.md); each range reaches the next minor of its release
+// (the rule of docs/release.md, item 8) and stops there.
+#[test]
+fn ranges_cover_the_releases_the_canary_passed() {
+    for (id, passed, next_minor) in [
+        ("codex", "0.162.1", "0.163.0"),
+        ("crush", "0.98.1", "0.99.0"),
+        ("pi", "1.1.0", "1.2.0"),
+        ("droid", "0.238.0", "0.239.0"),
+        ("hermes", "0.21.6", "0.22.0"),
+    ] {
+        let range = find(id).unwrap().tested().unwrap();
+        assert!(
+            range.matches(&passed.parse().unwrap()),
+            "{id}: {range} misses {passed}"
+        );
+        assert!(
+            !range.matches(&next_minor.parse().unwrap()),
+            "{id}: {range} reaches {next_minor}"
+        );
+    }
+}
+
 #[test]
 fn every_tested_range_is_bounded_below_the_next_minor() {
     // The newest release a module was run against where that is not the range's lowest
     // (docs/smoke/<harness>.md): the range may stop below the next minor of that one.
     let smoked_newest = |id: &str| match id {
-        "droid" => Some((0, 236, 0)),
+        "droid" => Some((0, 238, 0)),
         "goose" => Some((1, 54, 0)),
+        // The canary of 2026-10-10 (M5-8).
+        "codex" => Some((0, 162, 1)),
+        "crush" => Some((0, 98, 1)),
+        "pi" => Some((1, 1, 0)),
+        "hermes" => Some((0, 21, 6)),
         _ => None,
     };
     for h in all() {

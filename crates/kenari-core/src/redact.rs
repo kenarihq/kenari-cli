@@ -41,6 +41,39 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+/// What a launch's stand-in and the router's capability token begin with
+/// (`kenari_core::endpoint::STAND_IN_PREFIX`). Neither is a Kenari key, but both are
+/// credentials of one session on the loopback router, and a trace or a support bundle is
+/// something a person sends to somebody else.
+const SESSION_PREFIX: &str = "kenari-router-";
+/// What a masked stand-in or token becomes.
+pub const SESSION_REDACTED: &str = "kenari-router-****";
+
+/// [`redact`], and the same for the session credentials of a launch: a stand-in or a
+/// capability token (`kenari-router-` and 8 or more of `[A-Za-z0-9_-]`) becomes
+/// `kenari-router-****`. For what leaves the machine with a person's consent: a trace
+/// and a support bundle (R90: no key, no stand-in).
+pub fn redact_secrets(text: &str) -> String {
+    let text = redact(text);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(SESSION_PREFIX) {
+        let (head, tail) = rest.split_at(at);
+        out.push_str(head);
+        let body = &tail[SESSION_PREFIX.len()..];
+        let run = body.bytes().take_while(|b| is_key_byte(*b)).count();
+        if run >= MIN_BODY {
+            out.push_str(SESSION_REDACTED);
+            rest = &body[run..];
+        } else {
+            out.push_str(SESSION_PREFIX);
+            rest = body;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// [`redact`], then at most `max_chars` characters, with `…` when something was cut.
 /// Redacting first matters: cutting first could leave a key's first characters at the
 /// end, too short to recognise and still part of the secret.
@@ -101,6 +134,39 @@ mod tests {
         ] {
             assert_eq!(redact(text), text);
         }
+    }
+
+    #[test]
+    fn a_stand_in_or_capability_token_is_masked_by_the_session_redaction_and_not_by_the_key_one() {
+        let stand_in = format!("kenari-router-{}", "ab12".repeat(12));
+        let line = format!("{{\"path\":\"/v1/{stand_in}\",\"error\":\"bad {KEY}\"}}");
+        let masked = redact_secrets(&line);
+        assert!(
+            !masked.contains(&stand_in) && !masked.contains("ab12ab12"),
+            "{masked}"
+        );
+        assert!(masked.contains("kenari-router-****") && masked.contains("kn-****"));
+        assert!(!masked.contains("f4kef4ke"), "{masked}");
+        // The key redaction alone leaves it, which is why traces use this one.
+        assert!(redact(&line).contains(&stand_in));
+        // Prose that names the prefix is not a credential.
+        for text in [
+            "kenari-router-io",
+            "the kenari-router- thread",
+            "kenari-router-1234567",
+        ] {
+            assert_eq!(redact_secrets(text), text);
+        }
+        assert_eq!(
+            redact_secrets("kenari-router-kenari-router-abcdefgh"),
+            "kenari-router-****"
+        );
+    }
+
+    #[test]
+    fn session_redaction_is_idempotent() {
+        let once = redact_secrets(&format!("x kenari-router-{} {KEY} y", "0f".repeat(24)));
+        assert_eq!(redact_secrets(&once), once);
     }
 
     #[test]

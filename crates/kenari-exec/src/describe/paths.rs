@@ -25,6 +25,16 @@ pub fn collapse<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a Path)>,
     home: Option<&Path>,
 ) -> Vec<Collapsed> {
+    collapse_with(files, home, &super::Words::default().files_under)
+}
+
+/// [`collapse`] with the sentence of the caller's language: `files_under` takes `{n}`, `{dir}`
+/// and `{pattern}`.
+pub fn collapse_with<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a Path)>,
+    home: Option<&Path>,
+    files_under: &str,
+) -> Vec<Collapsed> {
     let mut groups: BTreeMap<(&str, &Path), Vec<(usize, &Path)>> = BTreeMap::new();
     let mut order: Vec<(&str, &Path)> = Vec::new();
     for (i, (kind, path)) in files.into_iter().enumerate() {
@@ -51,11 +61,13 @@ pub fn collapse<'a>(
                 })
                 .collect();
             Some(Collapsed {
-                text: format!(
-                    "{} files under {}, {}",
-                    members.len(),
-                    dir_text(key.1, home),
-                    pattern(&names)
+                text: super::fill(
+                    files_under,
+                    &[
+                        ("n", &members.len().to_string()),
+                        ("dir", &dir_text(key.1, home)),
+                        ("pattern", &pattern(&names)),
+                    ],
                 ),
                 members: members.iter().map(|(i, _)| *i).collect(),
             })
@@ -68,7 +80,12 @@ pub fn collapse<'a>(
 /// The paths as lines for a person: every path, except that a run of them in one directory is
 /// one line (at the place of its first).
 pub fn summarize(paths: &[PathBuf], home: Option<&Path>) -> Vec<String> {
-    let collapsed = collapse(paths.iter().map(|p| ("", p.as_path())), home);
+    summarize_with(paths, home, &super::Words::default().files_under)
+}
+
+/// [`summarize`] with the sentence of the caller's language (see [`collapse_with`]).
+pub fn summarize_with(paths: &[PathBuf], home: Option<&Path>, files_under: &str) -> Vec<String> {
+    let collapsed = collapse_with(paths.iter().map(|p| ("", p.as_path())), home, files_under);
     let mut out = Vec::new();
     for (i, path) in paths.iter().enumerate() {
         match collapsed.iter().find(|c| c.members.contains(&i)) {

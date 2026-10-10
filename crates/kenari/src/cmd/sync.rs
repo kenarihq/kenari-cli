@@ -17,12 +17,13 @@ use crate::cli::{SetupArgs, SyncArgs};
 use crate::cmd::harnesses::real_probe;
 use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::persist::{
-    describe_child, display_paths, placement_from, placement_name, print_report, say_revoked,
-    why_new_child, Keys, Render, Why, DRY_RUN_KEY, HELD_KEYS,
+    describe_child, display_paths, placement_from, placement_name, plan_words, print_report,
+    say_revoked, why_new_child, Keys, Render, Why, DRY_RUN_KEY, HELD_KEYS,
 };
 use crate::cmd::remove::resolve_targets;
 use crate::cmd::setup::{first_placement, resolve_placement, Candidate, Placed};
 use crate::ctx::{say, stdin_is_tty, stdout_is_tty, Ctx};
+use crate::i18n::{t, tn};
 use crate::prompt::Stdio;
 use kenari_exec::describe::DescribeOpts;
 
@@ -45,16 +46,13 @@ pub fn sync(ctx: &Ctx, args: &SyncArgs) -> Result<i32> {
             if recorded.contains(&id) {
                 ids.push(id);
             } else {
-                ctx.out.warn(&format!(
-                    "{id} has no persistent setup recorded, so there is nothing to sync. Run: kenari setup --persist {id}"
-                ));
+                ctx.out.warn(&t!("sync.not_recorded", id = id));
             }
         }
         ids
     };
     if ids.is_empty() {
-        ctx.out
-            .ok("nothing to sync: kenari has no persistent setup recorded");
+        ctx.out.ok(&t!("sync.nothing"));
         return Ok(0);
     }
 
@@ -70,9 +68,7 @@ pub fn sync(ctx: &Ctx, args: &SyncArgs) -> Result<i32> {
     let mut failed = false;
     for id in &ids {
         let Some(harness) = kenari_harnesses::find(id) else {
-            ctx.out.warn(&format!(
-                "this build of kenari has no module for {id}, so it was not synced"
-            ));
+            ctx.out.warn(&t!("sync.no_module", id = id));
             continue;
         };
         let detection = harness.detect(&probe, Depth::Quick);
@@ -90,12 +86,12 @@ pub fn sync(ctx: &Ctx, args: &SyncArgs) -> Result<i32> {
             &label,
         );
         if let Err(e) = result {
-            ctx.out.warn(&format!("{label} was not synced: {e}"));
+            ctx.out.warn(&t!("sync.failed", label = label, why = e));
             failed = true;
         }
     }
     if args.plan {
-        ctx.out.note("nothing was changed (--plan)");
+        ctx.out.note(&t!("common.nothing_changed_plan"));
     }
     Ok(i32::from(failed))
 }
@@ -115,18 +111,29 @@ impl NewCopies {
             display_paths(paths.iter().cloned(), true, Some(home)).join(", ")
         };
         if !self.allowed.is_empty() {
-            let verb = if plan { "would write" } else { "wrote" };
-            ctx.out.note(&format!(
-                "{name}: {verb} {} new plain-text cop{} of the key in a directory your consent at setup named: {}",
-                self.allowed.len(),
-                if self.allowed.len() == 1 { "y" } else { "ies" },
-                show(&self.allowed)
-            ));
+            let list = show(&self.allowed);
+            ctx.out.note(&if plan {
+                tn!(
+                    "sync.copies.would_write",
+                    self.allowed.len(),
+                    name = name,
+                    list = list
+                )
+            } else {
+                tn!(
+                    "sync.copies.wrote",
+                    self.allowed.len(),
+                    name = name,
+                    list = list
+                )
+            });
         }
         if !self.refused.is_empty() {
-            ctx.out.warn(&format!(
-                "{name}: did not write the key into {}, because your consent at setup did not name that place (a new install of the app, for example). Run `kenari setup {id}` to see it and agree to it",
-                show(&self.refused)
+            ctx.out.warn(&t!(
+                "sync.copies.refused",
+                name = name,
+                list = show(&self.refused),
+                id = id
             ));
         }
     }
@@ -185,8 +192,11 @@ fn split_new_copies(
             .map(|p| p.display().to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        return Err(Error::msg(format!(
-            "{name} now keeps its files in {places}, which your consent at setup did not name, and sync would leave the old ones behind. Nothing was changed. Run `kenari setup {id}` to agree to the new place, or `kenari remove {id}`"
+        return Err(Error::msg(t!(
+            "sync.moved",
+            name = name,
+            places = places,
+            id = id
         )));
     }
     let refused = found.refused.clone();
@@ -225,9 +235,11 @@ fn unrecorded_placement(
         plan: false,
         use_login_key: false,
     };
+    let words = plan_words();
     let view = DescribeOpts {
         collapse: true,
         home: Some(render.home()),
+        words: Some(&words),
     };
     match resolve_placement(
         ctx,
@@ -241,11 +253,10 @@ fn unrecorded_placement(
         &mut Stdio,
     )? {
         Placed::Picked(picked) => Ok((picked.placement, picked.plan)),
-        Placed::Unplaced { reasons, .. } => Err(Error::msg(format!(
-            "its setup recorded no answer about how it holds its key, and {reasons}. Run `kenari sync {} --yes` to agree to what is described above, or `kenari remove {}` and `kenari setup {}`",
-            harness.meta().id,
-            harness.meta().id,
-            harness.meta().id
+        Placed::Unplaced { reasons, .. } => Err(Error::msg(t!(
+            "sync.no_recorded_answer",
+            reasons = reasons,
+            id = harness.meta().id
         ))),
     }
 }
@@ -270,9 +281,7 @@ fn sync_one(
     let _target = kenari_exec::children::lock_target(&ctx.paths, id)?;
     let manifest = Manifest::read(&ctx.paths)?;
     let Some(record) = manifest.harnesses.get(id) else {
-        return Err(Error::msg(format!(
-            "{id} has no setup recorded any more, so there is nothing to sync"
-        )));
+        return Err(Error::msg(t!("sync.record_gone", id = id)));
     };
     let fresh;
     let listed = match (client, manifest.children.contains_key(id)) {
@@ -284,11 +293,8 @@ fn sync_one(
     };
     let (placement, mut plan) = match record.placement.as_deref() {
         Some(p) => {
-            let placement = placement_from(harness, p).ok_or_else(|| {
-                Error::msg(format!(
-                    "it was set up to hold its key as `{p}`, which this build of kenari no longer offers for it. Run: kenari remove {id}, then kenari setup {id}"
-                ))
-            })?;
+            let placement = placement_from(harness, p)
+                .ok_or_else(|| Error::msg(t!("sync.placement_gone", placement = p, id = id)))?;
             (placement, render.plan(ctx, harness, detection, placement)?)
         }
         None => unrecorded_placement(ctx, render, harness, detection, args)?,
@@ -330,9 +336,7 @@ fn sync_one(
             && !stdout_is_tty()
             && !args.plan
         {
-            return Err(Error::msg(
-                "its key has to be replaced and it takes a key you paste, which kenari only shows on a terminal. Run `kenari sync` there",
-            ));
+            return Err(Error::msg(t!("sync.paste_replace_needs_terminal")));
         }
         match (why, args.plan) {
             (Some(why), true) => {
@@ -362,9 +366,7 @@ fn sync_one(
                     )?;
                     let o = keys.child(id, login, client, listed).map_err(|e| {
                         if held_login_key {
-                            Error::msg(format!(
-                                "it holds your login key itself, and sync gives it a key of its own, which could not be made: {e}. Log in with the browser (kenari login), then run: kenari remove {id} && kenari setup {id}"
-                            ))
+                            Error::msg(t!("sync.login_key_child_failed", why = e, id = id))
                         } else {
                             Error::msg(e.to_string())
                         }
@@ -389,29 +391,34 @@ fn sync_one(
     };
     spread.say(ctx, render.home(), name, id, args.plan);
     if let Some(why) = would_mint {
-        say!("{label}: would make a new key ({})", why.sentence());
+        say!(
+            "{}",
+            t!("sync.would_make_key", label = label, why = why.sentence())
+        );
     }
     if report.changed() || would_mint.is_some() {
         if !args.plan {
-            say!("{label}: synced");
+            say!("{}", t!("sync.synced", label = label));
         } else if report.changed() {
-            say!("{label}: would change");
+            say!("{}", t!("sync.would_change", label = label));
         }
         print_report(ctx, &report, args.plan);
     } else {
-        say!("{label}: up to date");
+        say!("{}", t!("sync.up_to_date", label = label));
         print_report(ctx, &report, false);
     }
     if let Some(o) = &obtained {
         if o.minted {
-            let why = o
-                .why
-                .map(|w| format!(" ({})", w.sentence()))
-                .unwrap_or_default();
-            ctx.out.ok(&format!(
-                "made a new key for {name}{why}: {}",
-                describe_child(&o.record)
-            ));
+            let described = describe_child(&o.record);
+            ctx.out.ok(&match o.why {
+                Some(why) => t!(
+                    "sync.new_key_why",
+                    name = name,
+                    why = why.sentence(),
+                    described = described
+                ),
+                None => t!("sync.new_key", name = name, described = described),
+            });
             if let (Some(old), Some(login), Some(client)) = (&o.replaced, login, client) {
                 let outcome = keys.revoke_or_remember(id, old, Some(login), Some(client));
                 say_revoked(ctx, id, old, &outcome);
@@ -422,8 +429,11 @@ fn sync_one(
                 }
                 // The export in the person's shell, or in a file of theirs, holds the old
                 // key (M4-34).
-                KeyDelivery::Env { variable } => ctx.out.warn(&format!(
-                    "{name} reads its key from {variable}, which still holds the old one wherever you exported it. Export the new one: eval \"$(kenari env --harness {id})\""
+                KeyDelivery::Env { variable } => ctx.out.warn(&t!(
+                    "sync.env_reexport",
+                    name = name,
+                    variable = variable,
+                    id = id
                 )),
                 _ => {}
             }

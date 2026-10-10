@@ -1400,6 +1400,7 @@ version = "0.1.0"
 dependencies = [
  "ctrlc",
  "dunce",
+ "flate2",
  "fs4",
  "getrandom 0.4.3",
  "junction",
@@ -3067,10 +3068,21 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "ctrlc",
+ "getrandom 0.4.3",
  "kenari-core",
+ "kenari-fakegw",
  "kenari-harnesses",
  "kenari-plan",
+ "rustix",
+ "semver",
+ "serde",
  "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tempfile",
+ "time",
+ "toml",
 ]
 
 [[package]]

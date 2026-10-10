@@ -43,6 +43,7 @@ static META: Meta = Meta {
     homepage: "https://kilo.ai",
     provider_docs: "https://kilo.ai/docs/ai-providers/openai-compatible",
     alternative: None,
+    unsupported_reason: None,
 };
 
 /// R61. Kilo 7.8.3 (`packages/opencode/src/cli/cmd/run.ts`, yargs): `--attach <url>`
