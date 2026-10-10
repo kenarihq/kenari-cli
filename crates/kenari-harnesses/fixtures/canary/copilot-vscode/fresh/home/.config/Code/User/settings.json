@@ -1,0 +1,6 @@
+{
+    // My VS Code settings
+    "editor.fontSize": 14,
+    "chat.agent.enabled": true,
+    "workbench.colorTheme": "Default Dark Modern", // my theme
+}

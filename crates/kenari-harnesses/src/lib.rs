@@ -10,17 +10,21 @@ pub mod cline;
 pub mod cline_vscode;
 pub mod codex;
 pub mod continue_ide;
+pub mod copilot;
 pub mod crush;
 pub mod droid;
 pub mod goose;
 pub mod grok;
 pub mod hermes;
+pub mod junie;
 pub mod kilo;
 pub mod kimi;
+pub mod openclaw;
 pub mod opencode;
 pub mod pi;
 pub mod qwen;
 pub mod vibe;
+pub mod zed;
 pub mod zoo_code;
 
 mod common;
@@ -28,6 +32,9 @@ mod common;
 pub mod fake_target;
 mod gwmodel;
 mod ocfamily;
+mod persist;
+#[cfg(test)]
+mod persist_testkit;
 #[cfg(test)]
 mod registry_tests;
 mod roles;
@@ -65,6 +72,10 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &zoo_code::ZooCode,
         &continue_ide::Continue,
         &claude_code_router::ClaudeCodeRouter,
+        &junie::Junie,
+        &openclaw::OpenClaw,
+        &zed::Zed,
+        &copilot::Copilot,
     ]
 }
 

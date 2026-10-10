@@ -1,0 +1,24 @@
+---
+source: crates/kenari-harnesses/src/goose/persist_tests.rs
+expression: "shown(&plan, &c.home)"
+---
+{
+  "ops": [
+    {
+      "kind": "instruct",
+      "steps": [
+        "Paste the Kenari key into: Goose > Settings > Models > Configure providers > Kenari > API key (the \"Kenari (Responses)\" and \"Kenari (Messages)\" providers name the same secret, KENARI_GOOSE_KEY, so once is enough)"
+      ]
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "warning",
+      "text": "the Kenari catalog has no model Goose can use, so its Kenari model list is empty. Run `kenari sync` once the catalog has models"
+    }
+  ],
+  "paste": {
+    "into": "Goose > Settings > Models > Configure providers > Kenari > API key"
+  }
+}

@@ -17,7 +17,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `vibe` | Mistral Vibe | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=2.26.0, <2.27.0` |
 | `droid` | Factory Droid | cli | active | 1 | env, flags, overlay, router | chat, messages, responses | `>=0.235.0, <0.237.0` |
 | `qwen` | Qwen Code | cli | active | 1 | env, overlay, router | chat, messages, responses | `>=0.25.0, <0.26.0` |
-| `goose` | Goose | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=1.53.0, <1.54.0` |
+| `goose` | Goose | cli | active | 1 | env, shadow-home, router, owned-file | chat, messages, responses | `>=1.53.0, <1.55.0` |
 | `aider` | Aider | cli | maintenance | 1 | env, flags, overlay, router | chat | `>=0.86.0, <0.87.0` |
 | `hermes` | Hermes Agent | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=2026.9.24, <2026.10.0` |
 | `cline` | Cline CLI | cli | active | 1 | env, flags, overlay, router | chat | `>=3.0.69, <3.1.0` |
@@ -25,3 +25,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `zoo-code` | Zoo Code | extension | active | 2 | owned-file, patched-file | chat | `>=3.88.0, <3.89.0` |
 | `continue` | Continue | extension | archived | 2 | owned-file | chat | `>=2.0.0, <2.1.0` |
 | `claude-code-router` | Claude Code Router | app | active | 3 | deep-link | chat, responses, messages | `>=3.1.0, <3.2.0` |
+| `junie` | Junie CLI | cli | active | 2 | owned-file | chat, responses, messages | `>=26.10.0, <26.11.0` |
+| `openclaw` | OpenClaw | daemon | active | 2 | owned-file, patched-file | chat, responses, messages | `>=2026.9.0, <2026.10.0` |
+| `zed` | Zed | app | active | 2 | patched-file | chat, responses, messages | `>=1.23.0, <1.24.0` |
+| `copilot-vscode` | GitHub Copilot in VS Code | extension | active | 2 | patched-file | chat, responses, messages | `>=1.141.0, <1.142.0` |

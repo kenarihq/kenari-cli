@@ -235,17 +235,25 @@ fn detection_finds_the_binary_the_version_and_the_config_file() {
 }
 
 #[test]
-fn the_tested_range_is_the_release_the_module_ran_against_and_stops_below_the_next_minor() {
+fn the_tested_range_is_the_releases_the_module_ran_against_and_stops_below_the_next_minor() {
     let range = Goose.tested().expect("a range");
     assert!(range.matches(&"1.53.0".parse().unwrap()));
-    assert!(range.matches(&"1.53.9".parse().unwrap()));
-    assert!(!range.matches(&"1.54.0".parse().unwrap()));
+    assert!(
+        range.matches(&"1.54.9".parse().unwrap()),
+        "1.54.0 was run too"
+    );
+    assert!(!range.matches(&"1.55.0".parse().unwrap()));
     assert!(!range.matches(&"1.52.9".parse().unwrap()));
     // Env for the stand-in and the provider variables, ShadowHome for the config (R68),
-    // Router for the key (R90).
+    // Router for the key (R90), and the owned provider files of the persistent install (M4).
     assert_eq!(
         Goose.strategies(None),
-        [Strategy::Env, Strategy::ShadowHome, Strategy::Router]
+        [
+            Strategy::Env,
+            Strategy::ShadowHome,
+            Strategy::Router,
+            Strategy::OwnedFile
+        ]
     );
 }
 

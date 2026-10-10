@@ -1,0 +1,7 @@
+{
+  "id": "team-sonnet",
+  "baseUrl": "https://llm.team.example/v1/messages",
+  "apiType": "Anthropic",
+  "apiKey": "${TEAM_LLM_KEY}",
+  "extraHeaders": { "X-Team": "platform" }
+}

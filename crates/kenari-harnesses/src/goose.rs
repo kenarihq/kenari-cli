@@ -35,6 +35,40 @@
 //! The Env-only fallback needs no files and gives up the model list and metadata (see
 //! [`Goose::guide`]).
 //!
+//! # Persistent: the desktop app (M4)
+//!
+//! `kenari setup --persist goose` writes the same three provider files straight into the
+//! real `custom_providers/` directory (OwnedFile), with the gateway as `base_url` instead of a
+//! router, so the Goose desktop app, which has no wrapper to run through, lists "Kenari",
+//! "Kenari (Responses)" and "Kenari (Messages)" under its providers. Verified against Goose
+//! **1.54.0** (`docs/smoke/goose-desktop.md`): the CLI reads the very same files, so the
+//! smoke is `goose run` with `GOOSE_PROVIDER=kenari` after the setup.
+//!
+//! How the key can be held (read from `crates/goose`, run with the 1.54.0 CLI):
+//!
+//! - **The secret store is Goose's own.** `api_key_env` names a *secret*; Goose resolves it from
+//!   the process environment under that name, else from the system keyring, else (keyring
+//!   disabled or absent) from `~/.config/goose/secrets.yaml`. The desktop app writes it when a
+//!   person enters the key in the provider's settings. kenari cannot write the keyring, so that
+//!   route is a paste. The name is `KENARI_GOOSE_KEY`, never `KENARI_API_KEY`: a shell that
+//!   exports the login key for kenari itself would otherwise hand it to Goose first (the
+//!   environment wins over the keyring). All three files name the same secret, so one paste
+//!   serves them.
+//! - **A literal is possible in the file:** `requires_auth: false` and a `headers` entry
+//!   `Authorization: Bearer <key>`. Observed on all three wires (Chat, Responses, Messages
+//!   reach `/v1/chat/completions`, `/v1/responses`, `/v1/messages` with the bearer, and the
+//!   gateway accepts Bearer on every route). Goose logs no header, so the key is nowhere but
+//!   the provider file (mode 0600).
+//!
+//! The placements are therefore `Literal` (the file works for the app, the CLI and a plain
+//! `goose` alike) and `Paste` (the keyring through the app). There is no `Env`: the walk takes a
+//! paste before it would reach a variable, and the desktop app does not see a shell's exports
+//! (a CLI session can still export `KENARI_GOOSE_KEY` by hand when the files are written for
+//! `Paste`; Goose resolves it first). Entering the key in the desktop app makes Goose rewrite
+//! the provider file it edits, which kenari then sees as edited; with `Paste` that is
+//! harmless to the key (the secret is stored by name, not in the file) and `kenari sync
+//! --force` writes the file again.
+//!
 //! # Per model
 //!
 //! # The wire is set by the plan, not guessed by Goose
@@ -65,9 +99,10 @@ use semver::{Version, VersionReq};
 use serde_json::{json, Map, Value};
 
 use kenari_plan::{
-    Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
-    NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, ShadowContent,
-    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
+    Depth, Detection, EnvValue, Guide, Harness, InstallCx, InstallPlan, KeyPlacement, Kind,
+    LaunchCx, LaunchPlan, Lifecycle, Meta, NoticeLevel, Op, OptionSchema, OptionSpec,
+    OptionValueKind, PasteKey, PlanError, Probe, SecretCopy, ShadowContent, ShadowFile, ShadowId,
+    ShadowSpec, SharedCx, Strategy, Tier, KEY_PLACEHOLDER,
 };
 
 use crate::common::{guard_passthrough, notice, override_notice, program, Guard};
@@ -75,6 +110,7 @@ use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_level, effort_use, left_out_notice, pretty,
     reasons, router_url_in, select, EffortUse, CHAT_FIRST,
 };
+use crate::persist::{empty_list_notice, refuse_placement};
 
 pub struct Goose;
 
@@ -95,6 +131,9 @@ const OPENAI_PROVIDER: &str = "kenari";
 const MESSAGES_PROVIDER: &str = "kenari-messages";
 const RESPONSES_PROVIDER: &str = "kenari-responses";
 
+/// The secret the `Paste` placement's provider files name (`api_key_env`).
+pub const KEY_VARIABLE: &str = "KENARI_GOOSE_KEY";
+
 /// The `base_path` of the Chat provider. Goose's `openai` engine picks Responses for
 /// `o3` and `gpt-5*` model names whenever the path is unset or exactly the default
 /// `v1/chat/completions` (observed on 1.53.0, `docs/smoke/goose.md`), which a model the
@@ -107,6 +146,21 @@ const CHAT_PATH: &str = "v1/chat/completions?";
 /// The `base_path` of the Responses provider: the engine speaks Responses for every
 /// model of it, whatever its name.
 const RESPONSES_PATH: &str = "v1/responses";
+
+/// The three provider files, by the wire each speaks.
+const PROVIDERS: [(&str, &str, Protocol); 3] = [
+    (OPENAI_PROVIDER, "Kenari", Protocol::OpenAiChat),
+    (
+        RESPONSES_PROVIDER,
+        "Kenari (Responses)",
+        Protocol::OpenAiResponses,
+    ),
+    (
+        MESSAGES_PROVIDER,
+        "Kenari (Messages)",
+        Protocol::AnthropicMessages,
+    ),
+];
 
 /// R61. Goose 1.53.0 (`goose run --help`, the CLI commands guide): `--provider` names
 /// another provider than the one the plan sets in `GOOSE_PROVIDER` (the flag overrides the
@@ -205,7 +259,19 @@ impl Harness for Goose {
         // Where the config lives is a function of the environment, which the launch
         // reads from its own snapshot, so Quick and Full agree.
         let mode = Mode::of(probe.os(), probe.home(), &|name| probe.env(name));
-        detect_binary(probe, "goose", vec![mode.config_dir().join("config.yaml")])
+        let config = mode.config_dir();
+        let mut detection = detect_binary(probe, "goose", vec![config.join("config.yaml")]);
+        // The desktop app has no `goose` on PATH. It has been run when its config
+        // directory holds a `config.yaml`, and on macOS it is an app bundle.
+        // Such an install has no binary and no version: `kenari goose` cannot start it
+        // (the launcher says the program is missing), `setup --persist` can configure it.
+        if !detection.installed
+            && (probe.exists(&config.join("config.yaml"))
+                || (probe.os() == Os::MacOs && probe.exists(Path::new("/Applications/Goose.app"))))
+        {
+            detection.installed = true;
+        }
+        detection
     }
 
     fn protocols(&self) -> &'static [kenari_core::Protocol] {
@@ -216,15 +282,28 @@ impl Harness for Goose {
         ]
     }
 
-    /// Initial range: 1.53.0, the release the module was run against
-    /// (`docs/smoke/goose.md`), bounded below the next minor. Widened by the canary
-    /// (DESIGN.md §10).
+    /// 1.53.0 (`docs/smoke/goose.md`) and 1.54.0 (the launch again, `docs/smoke/r91-goose-smoke.sh`,
+    /// and the persistent provider, `docs/smoke/goose-desktop.md`), bounded below the next
+    /// minor. Widened by the canary (DESIGN.md §10).
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=1.53.0, <1.54.0").expect("a valid range"))
+        Some(VersionReq::parse(">=1.53.0, <1.55.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::ShadowHome, Strategy::Router]
+        &[
+            Strategy::Env,
+            Strategy::ShadowHome,
+            Strategy::Router,
+            Strategy::OwnedFile,
+        ]
+    }
+
+    /// The literal first: it is the only route that works for the app, the CLI and a plain
+    /// `goose` with nothing for the person to do. `Paste` is the keyring through the app (see
+    /// the module doc). There is no `Env`: the walk takes a paste before it would reach a
+    /// variable, and the desktop app does not see a shell's exports.
+    fn key_placements(&self) -> &'static [KeyPlacement] {
+        &[KeyPlacement::Literal, KeyPlacement::Paste]
     }
 
     fn options(&self) -> OptionSchema {
@@ -378,6 +457,73 @@ impl Harness for Goose {
         Ok(plan)
     }
 
+    fn install(&self, cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
+        if !self.key_placements().contains(&cx.placement) {
+            return Err(refuse_placement(META.name));
+        }
+        let shared = &cx.shared;
+        let mode = Mode::of(shared.os, shared.home, &|name| {
+            shared.env(name).map(str::to_string)
+        });
+        let dir = mode.config_dir().join("custom_providers");
+        let selection = select(shared, META.name, self.protocols(), &protocol_order, &[])?;
+
+        let mut plan = InstallPlan::default();
+        for (name, display, protocol) in PROVIDERS {
+            let models: Vec<&ModelSpec> = selection
+                .picked
+                .iter()
+                .filter(|(_, p)| *p == protocol)
+                .map(|(m, _)| *m)
+                .collect();
+            if models.is_empty() {
+                continue;
+            }
+            let path = dir.join(format!("{name}.json"));
+            let mut provider = render_provider(name, display, protocol, &models, KEY_VARIABLE);
+            // A persistent file is addressed to the gateway: there is no router to hold the key.
+            provider["base_url"] = json!(shared.gateway.base_url(protocol, UrlStyle::Root));
+            if cx.placement == KeyPlacement::Literal {
+                provider["api_key_env"] = json!("");
+                provider["requires_auth"] = json!(false);
+                provider["headers"] = json!({"Authorization": format!("Bearer {KEY_PLACEHOLDER}")});
+                plan.secret_copies.push(SecretCopy {
+                    path: path.clone(),
+                    description: format!("the Kenari key for Goose, in its provider \"{display}\""),
+                });
+            }
+            plan.ops.push(Op::WriteOwnedFile {
+                path,
+                contents: pretty(&provider),
+                mode: None,
+            });
+        }
+        if cx.placement == KeyPlacement::Paste {
+            let into =
+                "Goose > Settings > Models > Configure providers > Kenari > API key".to_string();
+            plan.ops.push(Op::Instruct {
+                steps: vec![format!(
+                    "Paste the Kenari key into: {into} (the \"Kenari (Responses)\" and \"Kenari (Messages)\" providers name the same secret, {KEY_VARIABLE}, so once is enough)"
+                )],
+            });
+            plan.paste = Some(PasteKey { into });
+        }
+        if selection.picked.is_empty() {
+            plan.notices.push(empty_list_notice(META.name));
+        } else {
+            plan.notices.push(notice(
+                NoticeLevel::Info,
+                "choose Kenari in Goose under Settings > Models > Configure providers, or start a session with: GOOSE_PROVIDER=kenari GOOSE_MODEL=<id> goose",
+            ));
+        }
+        plan.notices.extend(left_out_notice(
+            META.name,
+            &selection.left_out,
+            self.protocols(),
+        ));
+        Ok(plan)
+    }
+
     fn guide(&self, cx: &SharedCx<'_>) -> Guide {
         let chat = base_url(cx.gateway, Protocol::OpenAiChat);
         let origin = cx.gateway.origin();
@@ -496,5 +642,7 @@ pub fn render_model(spec: &ModelSpec) -> Value {
     Value::Object(model)
 }
 
+#[cfg(test)]
+mod persist_tests;
 #[cfg(test)]
 mod tests;

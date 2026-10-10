@@ -1,0 +1,16 @@
+// my openclaw config, edited by hand
+{
+  /* the gateway */
+  "gateway": { "port": 18789, },
+  "models": {
+    "mode": "merge", // keep the plugin catalogs
+    "providers": {
+      "mine": {
+        "baseUrl": "https://llm.example.com/v1",
+        "apiKey": "sk-not-a-kenari-key", // my proxy
+        "api": "openai-completions",
+        "models": [{ "id": "my-model", "name": "My Model", },],
+      },
+    },
+  },
+}

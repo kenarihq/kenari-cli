@@ -1,0 +1,14 @@
+// JSON5, the way the docs write it
+{
+  gateway: { port: 18789 },
+  models: {
+    providers: {
+      mine: {
+        baseUrl: 'https://llm.example.com/v1',
+        apiKey: "sk-not-a-kenari-key",
+        api: "openai-completions",
+        models: [{ id: "my-model", name: "My Model" }],
+      },
+    },
+  },
+}
