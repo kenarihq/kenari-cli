@@ -109,6 +109,58 @@ fn sent_level(asked: &str) -> Option<&'static str> {
     }
 }
 
+/// The reasoning level a Cline settings file carries for the effort the person asked for,
+/// and what to tell them about it: `None` when no effort was asked for, when Cline has no
+/// word for the level (a warning, or an error for a level typed on the command line), or when
+/// the model cannot take it. Shared by the launch and the VS Code extension's persistent
+/// setup, which write the same `reasoning` setting.
+pub(crate) fn resolve_effort<'a>(
+    shared: &SharedCx<'a>,
+    main: &ModelSpec,
+    name: &'static str,
+) -> Result<(Option<&'a str>, Vec<kenari_plan::Notice>), PlanError> {
+    let mut effort_notes = Vec::new();
+    let effort = match shared.choices.effort.as_ref().map(|e| e.as_str()) {
+        None => None,
+        Some(level) => match sent_level(level) {
+            None => {
+                effort_notes.push(unexpressed_effort(
+                    shared,
+                    name,
+                    level,
+                    &format!(
+                        "{name} accepts {} (minimal is sent as low, max as xhigh)",
+                        SENT_LEVELS.join(", ")
+                    ),
+                    "Choose one of those, or leave --effort off",
+                    format!(
+                        "ignoring effort \"{level}\": {name} accepts {} (minimal is sent as low, max as xhigh)",
+                        SENT_LEVELS.join(", ")
+                    ),
+                )?);
+                None
+            }
+            Some(sent) => {
+                // Whether the model takes the level asked for is the model's matter;
+                // what Cline can be given is the mapping's.
+                let used = effort_use(main, level);
+                let go = used.sent();
+                effort_notes.extend(used.notice());
+                if go && sent != level {
+                    effort_notes.push(crate::common::notice(
+                        kenari_plan::NoticeLevel::Info,
+                        format!(
+                            "effort {level} is sent to Cline as {sent}: Cline CLI 3.0.69 accepts {level} in its settings but sends it as medium"
+                        ),
+                    ));
+                }
+                go.then_some(level)
+            }
+        },
+    };
+    Ok((effort, effort_notes))
+}
+
 /// Variables that choose a provider or model for the process.
 const OVERRIDES: [&str; 2] = ["CLINE_PROVIDER", "CLINE_MODEL"];
 
@@ -172,45 +224,7 @@ impl Harness for Cline {
             &|_| vec![Protocol::OpenAiChat],
             &[("model", Some(&main.id))],
         )?;
-        let mut effort_notes = Vec::new();
-        let effort = match shared.choices.effort.as_ref().map(|e| e.as_str()) {
-            None => None,
-            Some(level) => match sent_level(level) {
-                None => {
-                    effort_notes.push(unexpressed_effort(
-                        shared,
-                        META.name,
-                        level,
-                        &format!(
-                            "Cline CLI accepts {} (minimal is sent as low, max as xhigh)",
-                            SENT_LEVELS.join(", ")
-                        ),
-                        "Choose one of those, or leave --effort off",
-                        format!(
-                            "ignoring effort \"{level}\": Cline CLI accepts {} (minimal is sent as low, max as xhigh)",
-                            SENT_LEVELS.join(", ")
-                        ),
-                    )?);
-                    None
-                }
-                Some(sent) => {
-                    // Whether the model takes the level asked for is the model's matter;
-                    // what Cline can be given is the mapping's.
-                    let used = effort_use(main, level);
-                    let go = used.sent();
-                    effort_notes.extend(used.notice());
-                    if go && sent != level {
-                        effort_notes.push(crate::common::notice(
-                            kenari_plan::NoticeLevel::Info,
-                            format!(
-                                "effort {level} is sent to Cline as {sent}: Cline CLI 3.0.69 accepts {level} in its settings but sends it as medium"
-                            ),
-                        ));
-                    }
-                    go.then_some(level)
-                }
-            },
-        };
+        let (effort, effort_notes) = resolve_effort(shared, main, META.name)?;
         let settings = render_settings(main, effort, shared.now);
 
         let mut plan = LaunchPlan::new(program(cx.detection, "cline"));
@@ -272,6 +286,42 @@ impl Harness for Cline {
     }
 }
 
+/// The per-model fields of a provider entry: limits, capabilities and the reasoning pin. See
+/// [`render_settings`] for what each was seen to do. Shared with the VS Code extension's
+/// persistent entry, which is the same record.
+pub(crate) fn describe_model(
+    settings: &mut Map<String, Value>,
+    spec: &ModelSpec,
+    effort: Option<&str>,
+) {
+    // Cline discards the whole file for a limit that is not a positive integer, and the
+    // catalog keeps a published 0 (it means no limit is known), so 0 is left out.
+    if let Some(max_output) = spec.max_output.filter(|n| *n > 0) {
+        settings.insert("maxTokens".into(), json!(max_output));
+    }
+    if let Some(context) = spec.context.filter(|n| *n > 0) {
+        settings.insert("contextWindow".into(), json!(context));
+    }
+    let mut capabilities = Vec::new();
+    if spec.tool_call != Some(false) {
+        capabilities.push("tools");
+    }
+    if reasons(spec) == Some(true) {
+        capabilities.push("reasoning");
+    }
+    if vision(spec) == Some(true) {
+        capabilities.push("vision");
+    }
+    settings.insert("capabilities".into(), json!(capabilities));
+    // Only a level Cline sends as written reaches the file, whatever the caller passes.
+    if let Some(level) = effort.and_then(sent_level) {
+        settings.insert(
+            "reasoning".into(),
+            json!({ "enabled": true, "effort": level }),
+        );
+    }
+}
+
 /// The `providers.json` of one Cline session.
 ///
 /// The per-model fields come from `spec`:
@@ -303,32 +353,7 @@ pub(crate) fn render_settings(spec: &ModelSpec, effort: Option<&str>, now: i64) 
     settings.insert("apiKey".into(), json!(STAND_IN_PLACEHOLDER));
     settings.insert("model".into(), json!(spec.id));
     settings.insert("baseUrl".into(), json!(router_url(Protocol::OpenAiChat)));
-    // Cline discards the whole file for a limit that is not a positive integer, and the
-    // catalog keeps a published 0 (it means no limit is known), so 0 is left out.
-    if let Some(max_output) = spec.max_output.filter(|n| *n > 0) {
-        settings.insert("maxTokens".into(), json!(max_output));
-    }
-    if let Some(context) = spec.context.filter(|n| *n > 0) {
-        settings.insert("contextWindow".into(), json!(context));
-    }
-    let mut capabilities = Vec::new();
-    if spec.tool_call != Some(false) {
-        capabilities.push("tools");
-    }
-    if reasons(spec) == Some(true) {
-        capabilities.push("reasoning");
-    }
-    if vision(spec) == Some(true) {
-        capabilities.push("vision");
-    }
-    settings.insert("capabilities".into(), json!(capabilities));
-    // Only a level Cline sends as written reaches the file, whatever the caller passes.
-    if let Some(level) = effort.and_then(sent_level) {
-        settings.insert(
-            "reasoning".into(),
-            json!({ "enabled": true, "effort": level }),
-        );
-    }
+    describe_model(&mut settings, spec, effort);
     json!({
         "version": 1,
         "lastUsedProvider": PROVIDER_ID,
@@ -343,4 +368,4 @@ pub(crate) fn render_settings(spec: &ModelSpec, effort: Option<&str>, now: i64) 
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

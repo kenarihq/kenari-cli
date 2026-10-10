@@ -6,6 +6,7 @@ use kenari_plan::Harness;
 pub mod aider;
 pub mod claude;
 pub mod cline;
+pub mod cline_vscode;
 pub mod codex;
 pub mod crush;
 pub mod droid;
@@ -57,6 +58,7 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &aider::Aider,
         &hermes::Hermes,
         &cline::Cline,
+        &cline_vscode::ClineVsCode,
     ]
 }
 

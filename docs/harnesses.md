@@ -21,3 +21,4 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `aider` | Aider | cli | maintenance | 1 | env, flags, overlay, router | chat | `>=0.86.0, <0.87.0` |
 | `hermes` | Hermes Agent | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=2026.9.24, <2026.10.0` |
 | `cline` | Cline CLI | cli | active | 1 | env, flags, overlay, router | chat | `>=3.0.69, <3.1.0` |
+| `cline-vscode` | Cline (VS Code) | extension | active | 2 | patched-file | chat | `>=4.1.0, <4.2.0` |

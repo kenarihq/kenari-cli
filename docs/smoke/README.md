@@ -118,3 +118,12 @@ qwen   error: qwen cannot express --effort turbo: qwen accepts low, medium, high
 ```
 
 The same level saved with `kenari configure droid --model claude-opus-5 --effort turbo` and a plain `kenari run droid`: `warning: ignoring effort "turbo": droid accepts ...` and the program starts. (Mistral Vibe and Hermes Agent were run against the real programs: [vibe.md](vibe.md) section 8, [hermes.md](hermes.md).)
+
+## M4 targets A (2026-10-10, branch `m4/targets-a`)
+
+Persistent setups against the real programs, `setup` through `remove`, the fake gateway recording the child key's id on a plain invocation.
+
+| Target | Page | Driver | Release |
+|---|---|---|---|
+| Kilo (CLI and extensions) | [kilo-persistent.md](kilo-persistent.md) | [`m4a-kilo.sh`](m4a-kilo.sh), [`m4a-kilo-paste.py`](m4a-kilo-paste.py) | npm `@kilocode/cli` 7.8.8 |
+| Cline (VS Code) | [cline-vscode.md](cline-vscode.md) | [`m4a-cline.sh`](m4a-cline.sh) | npm `cline` 3.0.70 (the extension shares its settings code) |

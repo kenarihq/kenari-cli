@@ -1,0 +1,270 @@
+//! Cline for VS Code. DESIGN.md §13: PatchedFile `~/.cline/data/settings/providers.json`, the
+//! child key as a literal in it (docs/m4-spec.md D3).
+//!
+//! # Facts, checked against Cline 4.1.23 / CLI 3.0.70
+//!
+//! Source read at `cline/cline` `bf71bf7` (2026-10-09) and the real `cline@3.0.70` CLI run
+//! (docs/smoke/cline-vscode.md). The extension and the CLI use the same SDK (`@cline/core`
+//! 0.0.92) and so the same file; the extension itself could not be run on this host (no editor).
+//!
+//! - One file holds every provider, the key included: `<data dir>/settings/providers.json`,
+//!   `{"version": 1, "lastUsedProvider": "<id>", "modes": {}, "providers": {"<id>": {"settings":
+//!   {...}, "updatedAt": "<ISO>", "tokenSource": "manual"}}}`, written 0600 by Cline through a
+//!   temp file and rename. `cline auth kenari -k KEY -m MODEL` produced exactly this shape,
+//!   with `"provider": "kenari", "apiKey", "model"` in `settings`.
+//! - The data directory is `CLINE_DATA_DIR`, else `CLINE_DIR/data`, else `~/.cline/data`
+//!   (`resolveDataDirFromEnv`); `CLINE_PROVIDER_SETTINGS_PATH` names the file itself.
+//! - **Cline discards the whole file when anything in it fails its schema**
+//!   (`ProviderSettingsManager.read` falls back to an empty state, which is the same as being
+//!   logged out of every provider). So nothing is written that the schema may refuse: only the
+//!   three capability names it lists, positive limits, the seven reasoning levels, an ISO
+//!   `updatedAt`. [`crate::cline::describe_model`] is the one renderer of those fields, shared
+//!   with the CLI launch, which smoked them.
+//! - `kenari` is a provider Cline already knows (OpenAI-compatible, default base
+//!   `https://kenari.id/v1`, a bundled model list that lags the live catalog). The entry sets
+//!   `baseUrl` to the gateway kenari is configured for (the same address in production), the
+//!   chosen `model` and its limits. Cline's model picker for the provider still shows its
+//!   bundled list; the model that kenari writes is used whether the list has it or not.
+//! - There is no way to refer to a variable in this file, which is why the key is a literal.
+//!
+//! # What the plan does
+//!
+//! `version` and `lastUsedProvider` are set (Kenari becomes the active provider, and `remove`
+//! gives back the one the person had), `providers.kenari` is merged into, so a setting of
+//! theirs that kenari has no opinion on stays (`timeout`), and the key, the model, the limits
+//! and the capabilities are replaced and given back on `remove`. `updatedAt` is the epoch:
+//! Cline only displays it, and a clock value would make every `sync` rewrite the file.
+//! `X-Kenari-Client` is a header of the entry when attribution is on, since no router adds it.
+//! When no model is chosen the entry names none, and Cline starts on its own default for the
+//! provider, which a notice says; `kenari configure cline-vscode` chooses one.
+
+use std::path::{Path, PathBuf};
+
+use kenari_core::Protocol;
+use kenari_plan::{
+    Depth, Detection, Edit, Format, Guide, Harness, InstallCx, InstallPlan, KeyPlacement, Kind,
+    Lifecycle, Meta, NoticeLevel, Op, OptionSchema, OptionSpec, PlanError, Probe, SecretCopy,
+    SharedCx, Strategy, Tier, KEY_PLACEHOLDER,
+};
+use semver::{Version, VersionReq};
+use serde_json::{json, Map, Value};
+
+use crate::cline::{describe_model, resolve_effort};
+use crate::common::notice;
+use crate::gwmodel::{base_url, select, tool_notice};
+use crate::vscode;
+
+pub struct ClineVsCode;
+
+/// The extension's id in the VS Code marketplace and Open VSX.
+const EXTENSION: &str = "saoudrizwan.claude-dev";
+
+/// The id the provider is stored and selected under: a provider Cline knows by this name.
+const PROVIDER_ID: &str = "kenari";
+
+/// Cline only displays `updatedAt`, so kenari does not stamp it (see the module doc).
+const NOT_STAMPED: &str = "1970-01-01T00:00:00.000Z";
+
+static META: Meta = Meta {
+    id: "cline-vscode",
+    name: "Cline (VS Code)",
+    aliases: &["cline-ide"],
+    kind: Kind::Extension,
+    lifecycle: Lifecycle::Active,
+    tier: Tier::Two,
+    homepage: "https://cline.bot",
+    provider_docs:
+        "https://github.com/cline/cline/blob/main/docs/provider-config/openai-compatible.mdx",
+    alternative: None,
+};
+
+/// `providers.json` the way Cline resolves it from the environment.
+fn settings_file(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
+    let set = |name: &str| {
+        env(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(file) = set("CLINE_PROVIDER_SETTINGS_PATH") {
+        return PathBuf::from(file);
+    }
+    let data = match set("CLINE_DATA_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => set("CLINE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".cline"))
+            .join("data"),
+    };
+    data.join("settings/providers.json")
+}
+
+impl Harness for ClineVsCode {
+    fn meta(&self) -> &'static Meta {
+        &META
+    }
+
+    /// Installed when the extension is in an editor's list. The CLI or the data directory
+    /// alone is not the extension: the CLI is `cline`, which kenari runs; the file it shares
+    /// is only patched for a person who has the extension.
+    fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
+        let found = vscode::find_extension(probe, EXTENSION);
+        Detection {
+            installed: !found.is_empty(),
+            version: found.first().and_then(|f| f.version.clone()),
+            config_paths: vec![settings_file(&|n| probe.env(n), probe.home())],
+            ..Detection::default()
+        }
+    }
+
+    /// The SDK that reads the file is shared by the extension (4.1.x) and the CLI, whose
+    /// 3.0.70 was run; the extension itself was not (no editor on the host).
+    fn tested(&self) -> Option<VersionReq> {
+        Some(VersionReq::parse(">=4.1.0, <4.2.0").expect("a valid range"))
+    }
+
+    fn protocols(&self) -> &'static [Protocol] {
+        &[Protocol::OpenAiChat]
+    }
+
+    fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
+        &[Strategy::PatchedFile]
+    }
+
+    /// `model` and `effort`: one provider entry holds one model, so there is no small model
+    /// and no preset to choose.
+    fn options(&self) -> OptionSchema {
+        OptionSchema {
+            specs: OptionSchema::default_models()
+                .specs
+                .into_iter()
+                .filter(|s: &OptionSpec| s.key != "small_model" && s.key != "preset")
+                .collect(),
+        }
+    }
+
+    /// A literal copy: `providers.json` has no reference to a variable, and the extension's
+    /// own key field writes the same place.
+    fn key_placements(&self) -> &'static [KeyPlacement] {
+        &[KeyPlacement::Literal]
+    }
+
+    fn install(&self, cx: &InstallCx<'_>) -> Result<InstallPlan, PlanError> {
+        let shared = &cx.shared;
+        if cx.placement != KeyPlacement::Literal {
+            return Err(PlanError::Invalid(format!(
+                "{} cannot hold the key that way",
+                META.name
+            )));
+        }
+        let file = cx
+            .detection
+            .config_paths
+            .first()
+            .cloned()
+            .unwrap_or_else(|| settings_file(&|n| shared.env(n).map(str::to_string), shared.home));
+        let mut plan = InstallPlan::default();
+
+        let mut settings = Map::new();
+        settings.insert("provider".into(), json!(PROVIDER_ID));
+        settings.insert("apiKey".into(), json!(KEY_PLACEHOLDER));
+        settings.insert(
+            "baseUrl".into(),
+            json!(base_url(shared.gateway, Protocol::OpenAiChat)),
+        );
+        let headers = shared.attribution_headers(META.id, cx.detection);
+        if !headers.is_empty() {
+            let map: Map<String, Value> = headers.into_iter().map(|(k, v)| (k, json!(v))).collect();
+            settings.insert("headers".into(), Value::Object(map));
+        }
+        match shared.choices.model.as_deref() {
+            Some(id) => {
+                // The model must be one the catalog has and Cline can speak to.
+                select(
+                    shared,
+                    META.name,
+                    self.protocols(),
+                    &|_| vec![Protocol::OpenAiChat],
+                    &[("model", Some(id))],
+                )?;
+                let spec = shared.model(id).expect("select checked the catalog");
+                settings.insert("model".into(), json!(spec.id));
+                let (effort, notes) = resolve_effort(shared, spec, META.name)?;
+                describe_model(&mut settings, spec, effort);
+                plan.notices.extend(notes);
+                plan.notices.extend(tool_notice(META.name, spec));
+            }
+            None => plan.notices.push(notice(
+                NoticeLevel::Info,
+                "no Kenari model is chosen, so Cline starts on its own default for Kenari. Choose one in Cline's model picker, or run: kenari configure cline-vscode",
+            )),
+        }
+        if shared.catalog.is_empty() {
+            plan.notices.push(notice(
+                NoticeLevel::Warning,
+                "the Kenari catalog has no model Cline can use (it is empty), so Cline shows its own built-in list for Kenari, which may be out of date. Run: kenari models",
+            ));
+        }
+        plan.notices.push(notice(
+            NoticeLevel::Info,
+            "Cline's active provider becomes Kenari; `kenari remove cline-vscode` puts back the one it had",
+        ));
+
+        plan.ops.push(Op::Patch {
+            path: file.clone(),
+            format: Format::Json,
+            edits: vec![
+                Edit::Set {
+                    pointer: "/version".into(),
+                    value: json!(1),
+                },
+                Edit::Set {
+                    pointer: "/lastUsedProvider".into(),
+                    value: json!(PROVIDER_ID),
+                },
+                Edit::Merge {
+                    pointer: format!("/providers/{PROVIDER_ID}"),
+                    value: json!({
+                        "settings": Value::Object(settings),
+                        "updatedAt": NOT_STAMPED,
+                        "tokenSource": "manual",
+                    }),
+                },
+            ],
+            create_if_missing: true,
+        });
+        plan.secret_copies.push(SecretCopy {
+            path: file,
+            description: "the Kenari key for Cline, in providers.json (shared with the Cline CLI)"
+                .into(),
+        });
+        Ok(plan)
+    }
+
+    fn guide(&self, cx: &SharedCx<'_>) -> Guide {
+        let base = base_url(cx.gateway, Protocol::OpenAiChat);
+        Guide {
+            steps: vec![
+                "Cline already lists Kenari as a provider, but its built-in model list is a snapshot from the last Cline release, so recent Kenari models are missing from it. Create an API key under API Keys in the Kenari dashboard.".into(),
+                "`kenari setup cline-vscode` does the rest: it makes a key for Cline alone and merges a `kenari` entry into ~/.cline/data/settings/providers.json (the file the extension and the Cline CLI share), asking before it stores the key in plain text (mode 0600). `kenari sync cline-vscode` refreshes it and `kenari remove cline-vscode` gives the file back and revokes the key.".into(),
+                format!(
+                    "By hand, either in Cline's settings (API Provider: Kenari, paste the key) or in that file: under providers.kenari.settings set provider \"kenari\", apiKey, model and baseUrl \"{base}\". `cline auth kenari -k KEY` would also write it, but puts the key on a command line while it runs."
+                ),
+                "Cline discards the whole file when any value in it is invalid (it then looks as if you were logged out of every provider), so edit it carefully and keep a copy.".into(),
+            ],
+            links: vec![
+                (
+                    "Cline OpenAI-compatible providers".into(),
+                    "https://github.com/cline/cline/blob/main/docs/provider-config/openai-compatible.mdx".into(),
+                ),
+                (
+                    "Cline configuration".into(),
+                    "https://github.com/cline/cline/blob/main/docs/getting-started/config.mdx".into(),
+                ),
+                ("kenari CLI".into(), "https://kenari.id/en/docs/cli".into()),
+            ],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

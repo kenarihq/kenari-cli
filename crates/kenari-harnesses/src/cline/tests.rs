@@ -396,7 +396,7 @@ fn an_effort_on_a_model_without_levels_is_not_written() {
 /// whole file and the session falls back to the account login. Accepted: a reasoning
 /// level in `none minimal low medium high xhigh max`; `maxTokens` and `contextWindow` as
 /// positive integers; capability names from its list; `updatedAt`.
-fn cline_rejects(file: &Value) -> Option<String> {
+pub(crate) fn cline_rejects(file: &Value) -> Option<String> {
     const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
     const SENT: [&str; 5] = ["none", "low", "medium", "high", "xhigh"];
     const CAPABILITIES: [&str; 8] = [

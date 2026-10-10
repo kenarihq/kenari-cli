@@ -122,3 +122,112 @@ fn kenari_kilo_with_only_the_extension_says_there_is_no_cli_to_start() {
     contains(&common::stderr(&out), "not on the PATH");
     assert!(rig.gw.children().is_empty());
 }
+
+// ---- Cline for VS Code ----
+
+const CLINE_SETTINGS: &str = ".cline/data/settings/providers.json";
+
+#[test]
+fn cline_vscode_setup_sync_remove_through_the_binary_restores_home_and_revokes_the_child() {
+    let rig = rig_with("cline-vscode", "existing");
+    let before = rig.snapshot();
+    let out = rig
+        .kenari(&["setup", "cline-vscode", "--plan"])
+        .assert()
+        .success();
+    contains(
+        &stdout(&out),
+        "will be configured in place: Cline (VS Code)",
+    );
+    assert!(before.diff(&rig.snapshot()).is_empty());
+
+    rig.kenari(&["setup", "cline-vscode", "--yes"])
+        .assert()
+        .success();
+    let child = rig.gw.children().remove(0);
+    assert_eq!(
+        child.label,
+        "kenari-cli \u{b7} cline-vscode \u{b7} testhost"
+    );
+    let doc = read_json(&rig, CLINE_SETTINGS);
+    assert_eq!(doc["lastUsedProvider"], "kenari");
+    assert_eq!(
+        doc["providers"]["kenari"]["settings"]["apiKey"],
+        child.key.as_str()
+    );
+    assert_eq!(
+        doc["providers"]["anthropic"]["settings"]["apiKey"],
+        "sk-ant-not-a-kenari-key"
+    );
+
+    let after_setup = rig.snapshot();
+    rig.kenari(&["sync", "cline-vscode"]).assert().success();
+    assert!(after_setup.diff(&rig.snapshot()).is_empty());
+
+    // The dashboard revokes the key; sync mints another and rewrites the one copy.
+    rig.gw.revoke_child(&child.id);
+    rig.kenari(&["sync", "cline-vscode"]).assert().success();
+    let fresh = rig.gw.children().into_iter().find(|c| c.active).unwrap();
+    assert_ne!(fresh.id, child.id);
+    assert_eq!(
+        read_json(&rig, CLINE_SETTINGS)["providers"]["kenari"]["settings"]["apiKey"],
+        fresh.key.as_str()
+    );
+
+    rig.kenari(&["remove", "cline-vscode"]).assert().success();
+    assert!(
+        before.diff(&rig.snapshot()).is_empty(),
+        "{:?}",
+        before.diff(&rig.snapshot())
+    );
+    assert!(rig.gw.children().iter().all(|c| !c.active));
+    assert!(rig.files_holding(&fresh.key).is_empty() && rig.files_holding(&child.key).is_empty());
+}
+
+#[test]
+fn cline_vscode_remove_stops_when_cline_restamped_the_entry_and_force_restores_the_file() {
+    // Cline writes a new `updatedAt` whenever it saves the provider (the CLI does on every
+    // run), which is an edit inside kenari's keys: remove stops with the one key named, and
+    // `--force` gives the file back exactly.
+    let rig = rig_with("cline-vscode", "existing");
+    let before = rig.snapshot();
+    rig.kenari(&["setup", "cline-vscode", "--yes"])
+        .assert()
+        .success();
+    let file = rig.at(CLINE_SETTINGS);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replace("1970-01-01T00:00:00.000Z", "2026-10-10T10:52:52.658Z"),
+    )
+    .unwrap();
+    let out = rig.kenari(&["remove", "cline-vscode"]).assert().code(1);
+    let err = common::stderr(&out);
+    contains(&err, "/providers/kenari/updatedAt");
+    contains(&err, "--force");
+    assert!(
+        rig.gw.children().iter().all(|c| c.active),
+        "nothing was revoked"
+    );
+    rig.kenari(&["remove", "cline-vscode", "--force"])
+        .assert()
+        .success();
+    assert!(
+        before.diff(&rig.snapshot()).is_empty(),
+        "{:?}",
+        before.diff(&rig.snapshot())
+    );
+}
+
+#[test]
+fn cline_vscode_is_not_offered_for_a_machine_with_only_the_cli_data_directory() {
+    let rig = Rig::new();
+    rig.login();
+    std::fs::create_dir_all(rig.at(".cline/data/settings")).unwrap();
+    std::fs::write(rig.at(CLINE_SETTINGS), "{\"version\":1,\"providers\":{}}\n").unwrap();
+    let out = rig
+        .kenari(&["setup", "cline-vscode", "--plan"])
+        .assert()
+        .failure();
+    contains(&common::stderr(&out), "not installed");
+}
