@@ -7,6 +7,7 @@ pub mod aider;
 pub mod claude;
 pub mod cline;
 pub mod codex;
+pub mod copilot;
 pub mod crush;
 pub mod droid;
 pub mod goose;
@@ -65,6 +66,7 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &junie::Junie,
         &openclaw::OpenClaw,
         &zed::Zed,
+        &copilot::Copilot,
     ]
 }
 

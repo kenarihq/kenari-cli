@@ -24,3 +24,4 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `junie` | Junie CLI | cli | active | 2 | owned-file | chat, responses, messages | `>=26.10.0, <26.11.0` |
 | `openclaw` | OpenClaw | daemon | active | 2 | owned-file, patched-file | chat, responses, messages | `>=2026.9.0, <2026.10.0` |
 | `zed` | Zed | app | active | 2 | patched-file | chat, responses, messages | `>=1.23.0, <1.24.0` |
+| `copilot-vscode` | GitHub Copilot in VS Code | extension | active | 2 | patched-file | chat, responses, messages | `>=1.141.0, <1.142.0` |

@@ -1,0 +1,61 @@
+---
+source: crates/kenari-harnesses/src/copilot/tests.rs
+expression: "shown(&plan, &c.home)"
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.config/Code/User/chatLanguageModels.json",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "upsert",
+          "pointer": "",
+          "key": "name",
+          "value": {
+            "name": "Kenari",
+            "vendor": "customendpoint",
+            "models": [
+              {
+                "id": "glm-5-2",
+                "name": "glm-5-2",
+                "url": "https://kenari.id/v1/chat/completions",
+                "apiType": "chat-completions",
+                "toolCalling": true,
+                "vision": false,
+                "contextWindow": 128000,
+                "maxOutputTokens": 16384
+              }
+            ]
+          }
+        }
+      ],
+      "create_if_missing": true
+    },
+    {
+      "kind": "instruct",
+      "steps": [
+        "Paste the Kenari key into: VS Code > Chat: Manage Language Models > Kenari > Update API Key"
+      ]
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "warning",
+      "text": "when you paste the key, VS Code writes an apiKey reference into the Kenari group, which kenari then sees as an edit of its own entry: `kenari sync` and `kenari remove` will stop on it (run them with --force, and paste the key again after a sync). A plain-text copy of the key avoids that"
+    },
+    {
+      "level": "info",
+      "text": "VS Code needs a context window and an output limit for every model and Kenari publishes at least one of them for glm-5-2, so 128000 and 16384 were written where it does not"
+    },
+    {
+      "level": "info",
+      "text": "enable the models in VS Code with Chat: Manage Language Models; with Copilot Business or Enterprise the policy \"Bring Your Own Language Model Key in VS Code\" must be on"
+    }
+  ],
+  "paste": {
+    "into": "VS Code > Chat: Manage Language Models > Kenari > Update API Key"
+  }
+}

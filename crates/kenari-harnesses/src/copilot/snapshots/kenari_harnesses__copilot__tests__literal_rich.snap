@@ -1,0 +1,74 @@
+---
+source: crates/kenari-harnesses/src/copilot/tests.rs
+expression: "shown(&plan, &c.home)"
+---
+{
+  "ops": [
+    {
+      "kind": "patch",
+      "path": "<home>/.config/Code/User/chatLanguageModels.json",
+      "format": "jsonc",
+      "edits": [
+        {
+          "op": "upsert",
+          "pointer": "",
+          "key": "name",
+          "value": {
+            "name": "Kenari",
+            "vendor": "customendpoint",
+            "models": [
+              {
+                "id": "claude-fable-5",
+                "name": "Claude Fable 5",
+                "url": "https://kenari.id/v1/messages",
+                "apiType": "messages",
+                "toolCalling": true,
+                "vision": true,
+                "contextWindow": 1000000,
+                "maxOutputTokens": 128000,
+                "thinking": true,
+                "supportsReasoningEffort": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "reasoningEffortFormat": "messages",
+                "requestHeaders": {
+                  "Authorization": "Bearer {{kenari:api-key}}"
+                }
+              },
+              {
+                "id": "agnes-2-0-flash:free",
+                "name": "Agnes 2.0 Flash (free)",
+                "url": "https://kenari.id/v1/chat/completions",
+                "apiType": "chat-completions",
+                "toolCalling": true,
+                "vision": true,
+                "contextWindow": 256000,
+                "maxOutputTokens": 16384,
+                "requestHeaders": {
+                  "Authorization": "Bearer {{kenari:api-key}}"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "create_if_missing": true
+    }
+  ],
+  "secret_copies": [
+    {
+      "path": "<home>/.config/Code/User/chatLanguageModels.json",
+      "description": "the Kenari key for Copilot, in the Authorization header of each Kenari model in Code"
+    }
+  ],
+  "notices": [
+    {
+      "level": "info",
+      "text": "enable the models in VS Code with Chat: Manage Language Models; with Copilot Business or Enterprise the policy \"Bring Your Own Language Model Key in VS Code\" must be on"
+    }
+  ]
+}

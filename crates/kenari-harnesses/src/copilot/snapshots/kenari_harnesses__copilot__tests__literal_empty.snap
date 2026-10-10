@@ -1,0 +1,14 @@
+---
+source: crates/kenari-harnesses/src/copilot/tests.rs
+expression: "shown(&plan, &c.home)"
+---
+{
+  "ops": [],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "warning",
+      "text": "the Kenari catalog has no model GitHub Copilot in VS Code can use, so its Kenari model list is empty. Run `kenari sync` once the catalog has models"
+    }
+  ]
+}
