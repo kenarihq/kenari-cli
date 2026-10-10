@@ -303,13 +303,6 @@ pub(crate) fn launch_with(
             kenari_core::redact::redact(&notice.text)
         );
     }
-    if let Some(trace) = router.as_ref().and_then(|r| r.trace_file()) {
-        let _ = writeln!(
-            diag,
-            "note: tracing requests (redacted) to {}",
-            trace.display()
-        );
-    }
     let _ = diag.flush();
 
     // Handlers go in before the spawn: a signal in the gap would otherwise kill kenari
@@ -324,6 +317,15 @@ pub(crate) fn launch_with(
         // Said now that the harness has the terminal no more, not while it did (R49).
         for line in router.take_warnings() {
             let _ = writeln!(diag, "{line}");
+        }
+        // Where the trace is, last: it is the thing a person came for, and a harness that
+        // takes over the screen would have scrolled it away if it had been said first.
+        if let Some(trace) = router.trace_file() {
+            let _ = writeln!(
+                diag,
+                "note: trace of this session (redacted, private): {}",
+                trace.display()
+            );
         }
     }
     let status = waited.map_err(|e| {

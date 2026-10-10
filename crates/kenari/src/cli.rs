@@ -88,6 +88,8 @@ pub enum Command {
     },
     /// Launch a harness through Kenari (same as `kenari <harness>`).
     Run(RunArgs),
+    /// Run a harness with request logging (redacted) for support, or write a support bundle.
+    Trace(TraceArgs),
     /// Choose which models a harness uses: slots for Claude Code, Codex and Grok Build, a default model for the rest.
     Configure(Box<ConfigureArgs>),
     /// Clear what `kenari configure` saved for a harness.
@@ -263,6 +265,31 @@ pub struct RunArgs {
     pub dry_run: bool,
     /// Arguments passed to the harness untouched (after `--`).
     #[arg(last = true)]
+    pub args: Vec<String>,
+}
+
+/// `kenari trace <harness> [args...]` is `kenari run <harness> --trace -- args...`; with
+/// `--bundle`, nothing is run and the newest trace goes into a support bundle (docs/m5-spec.md
+/// D2).
+#[derive(Debug, Args)]
+pub struct TraceArgs {
+    /// Write a support bundle instead of running a harness: the newest trace, `kenari doctor
+    /// --json`, `kenari harnesses --json`, kenari's version and this OS, redacted again, as one
+    /// private tar.gz. FILE defaults to kenari-support-<UTC time>.tar.gz here. Nothing is
+    /// uploaded.
+    #[arg(
+        long,
+        value_name = "FILE",
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with_all = ["harness", "args"]
+    )]
+    pub bundle: Option<String>,
+    /// The harness to run, e.g. one listed by `kenari harnesses`.
+    #[arg(required_unless_present = "bundle")]
+    pub harness: Option<String>,
+    /// Arguments passed to the harness untouched.
+    #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
     pub args: Vec<String>,
 }
 

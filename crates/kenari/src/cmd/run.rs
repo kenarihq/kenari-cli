@@ -26,6 +26,22 @@ pub fn run(ctx: &Ctx, args: &RunArgs) -> Result<i32> {
     run_harness(ctx, &Options::from(args))
 }
 
+/// `kenari trace <harness> [args...]`: `kenari run <harness> --trace -- args...`.
+pub fn traced(ctx: &Ctx, harness: &str, args: &[String]) -> Result<i32> {
+    run_harness(
+        ctx,
+        &Options {
+            harness: harness.to_string(),
+            model: None,
+            small_model: None,
+            effort: None,
+            trace: true,
+            dry_run: false,
+            args: args.to_vec(),
+        },
+    )
+}
+
 /// `kenari <harness> [args...]`: every word after the harness id belongs to the harness.
 pub fn shorthand(ctx: &Ctx, words: &[String]) -> Result<i32> {
     let (id, rest) = words

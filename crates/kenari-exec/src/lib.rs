@@ -17,6 +17,7 @@
 //! - The real `Probe` implementation (PATH resolution with Windows PATHEXT, version
 //!   probing with a 5 s timeout).
 
+pub mod archive;
 pub mod children;
 pub mod describe;
 pub mod effort;
@@ -32,3 +33,4 @@ pub mod shim;
 pub mod store;
 #[cfg(feature = "targetkit")]
 pub mod targetkit;
+pub mod trace;

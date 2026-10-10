@@ -80,6 +80,7 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
         Some(Command::Shim(command)) => cmd::shim::shim(&ctx, &command),
         Some(Command::Harnesses { json }) => cmd::harnesses::harnesses(&ctx, json),
         Some(Command::Run(args)) => cmd::run::run(&ctx, &args),
+        Some(Command::Trace(args)) => cmd::trace::trace(&ctx, &args),
         Some(Command::Configure(args)) => cmd::configure::configure(&ctx, &args),
         Some(Command::Reset { harness }) => cmd::configure::reset(&ctx, harness.as_deref()),
         Some(Command::Update { check }) => cmd::update::update(&ctx, check),

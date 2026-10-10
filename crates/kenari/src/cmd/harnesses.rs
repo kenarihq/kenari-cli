@@ -104,6 +104,11 @@ fn status_label(row: &Row) -> String {
     }
 }
 
+/// `kenari harnesses --json` as text, for the support bundle of `kenari trace --bundle`.
+pub(crate) fn json_text(ctx: &Ctx) -> String {
+    fmt::json(&detect_all(ctx))
+}
+
 pub fn harnesses(ctx: &Ctx, json: bool) -> Result<i32> {
     let rows = detect_all(ctx);
     if json {

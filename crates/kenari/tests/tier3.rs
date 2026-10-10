@@ -81,6 +81,7 @@ fn no_unsupported_tool_can_be_launched_installed_shimmed_or_given_a_key() {
             vec![id],
             vec!["run", id],
             vec!["run", id, "--dry-run"],
+            vec!["trace", id],
             vec!["setup", id],
             vec!["setup", id, "--yes"],
             vec!["setup", id, "--plan"],

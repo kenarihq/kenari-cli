@@ -84,7 +84,80 @@ impl Check {
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// What the checks found: the lines, the login they used, and the keys the server lists for
+/// this machine that no record knows.
+struct Gathered {
+    checks: Vec<Check>,
+    login: Option<ApiKey>,
+    unrecorded: Option<Vec<childkeys::ChildInfo>>,
+}
+
 pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
+    let Gathered {
+        checks,
+        login,
+        unrecorded,
+    } = gather(ctx, args)?;
+    let count = |status| checks.iter().filter(|c| c.status == status).count();
+    let (ok, warn, fail) = (count(Status::Ok), count(Status::Warn), count(Status::Fail));
+    if args.json {
+        say!("{}", fmt::json(&report(&checks)));
+    } else {
+        let width = checks
+            .iter()
+            .map(|c| c.id.chars().count())
+            .max()
+            .unwrap_or(0);
+        for c in &checks {
+            say!("{:<4}  {:<width$}  {}", c.status.word(), c.id, c.summary);
+            if let Some(advice) = &c.advice {
+                say!("      {:<width$}  -> {advice}", "");
+            }
+        }
+        say!();
+        say!("{ok} ok, {warn} to look at, {fail} failed");
+    }
+    if args.revoke_unrecorded {
+        let failed = revoke_unrecorded(ctx, login.as_ref(), unrecorded.as_deref())?;
+        return Ok(i32::from(fail > 0 || failed));
+    }
+    Ok(i32::from(fail > 0))
+}
+
+/// The document `kenari doctor --json` prints.
+fn report(checks: &[Check]) -> serde_json::Value {
+    let count = |status| checks.iter().filter(|c| c.status == status).count();
+    let (ok, warn, fail) = (count(Status::Ok), count(Status::Warn), count(Status::Fail));
+    json!({
+        "ok": fail == 0,
+        "counts": {"ok": ok, "warn": warn, "fail": fail},
+        "checks": checks.iter().map(|c| {
+            let mut v = json!({"id": c.id, "status": c.status.word(), "summary": c.summary});
+            if let Some(advice) = &c.advice {
+                v["advice"] = json!(advice);
+            }
+            v
+        }).collect::<Vec<_>>(),
+    })
+}
+
+/// `kenari doctor --json` as text, for the support bundle of `kenari trace --bundle`
+/// (docs/m5-spec.md D2). The same checks, the same redaction; never `--probe` and never a
+/// revoke.
+pub(crate) fn json_text(ctx: &Ctx) -> Result<String> {
+    let gathered = gather(
+        ctx,
+        &DoctorArgs {
+            harness: None,
+            json: true,
+            probe: false,
+            revoke_unrecorded: false,
+        },
+    )?;
+    Ok(fmt::json(&report(&gathered.checks)))
+}
+
+fn gather(ctx: &Ctx, args: &DoctorArgs) -> Result<Gathered> {
     // A name that is not a harness is an error before any check runs.
     let scope: Option<String> = match &args.harness {
         None => None,
@@ -173,41 +246,11 @@ pub fn doctor(ctx: &Ctx, args: &DoctorArgs) -> Result<i32> {
         checks.push(version_check(&row));
     }
 
-    let count = |status| checks.iter().filter(|c| c.status == status).count();
-    let (ok, warn, fail) = (count(Status::Ok), count(Status::Warn), count(Status::Fail));
-    if args.json {
-        let value = json!({
-            "ok": fail == 0,
-            "counts": {"ok": ok, "warn": warn, "fail": fail},
-            "checks": checks.iter().map(|c| {
-                let mut v = json!({"id": c.id, "status": c.status.word(), "summary": c.summary});
-                if let Some(advice) = &c.advice {
-                    v["advice"] = json!(advice);
-                }
-                v
-            }).collect::<Vec<_>>(),
-        });
-        say!("{}", fmt::json(&value));
-    } else {
-        let width = checks
-            .iter()
-            .map(|c| c.id.chars().count())
-            .max()
-            .unwrap_or(0);
-        for c in &checks {
-            say!("{:<4}  {:<width$}  {}", c.status.word(), c.id, c.summary);
-            if let Some(advice) = &c.advice {
-                say!("      {:<width$}  -> {advice}", "");
-            }
-        }
-        say!();
-        say!("{ok} ok, {warn} to look at, {fail} failed");
-    }
-    if args.revoke_unrecorded {
-        let failed = revoke_unrecorded(ctx, login.as_ref(), unrecorded.as_deref())?;
-        return Ok(i32::from(fail > 0 || failed));
-    }
-    Ok(i32::from(fail > 0))
+    Ok(Gathered {
+        checks,
+        login,
+        unrecorded,
+    })
 }
 
 // ---- account ----

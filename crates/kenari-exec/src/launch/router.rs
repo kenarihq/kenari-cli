@@ -9,7 +9,7 @@
 //! Events from the router come back over a bounded channel (the router drops what does
 //! not fit, it never waits). A small thread drains it: effort observations go to
 //! [`crate::effort`] for `kenari status`, and with `trace` every trace line is appended
-//! to a private file under `<state>/trace/`.
+//! to a private file under `<state>/traces/` (see [`crate::trace`]).
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -27,7 +27,6 @@ use kenari_plan::RouterSpec;
 use kenari_router::{RouterEvent, RouterHandle};
 
 use crate::effort::{self, EffortRecord};
-use crate::store::io_err;
 
 /// How many events may wait for the drain thread. More than this are dropped by the
 /// router, which is fine for a diagnostic.
@@ -151,7 +150,7 @@ impl RouterSession {
         // After the router is up (R49): a start that fails must not leave an empty trace
         // file behind. The router only queues trace lines, the event thread writes them.
         let trace_file = if spec.trace {
-            match create_trace_file(state) {
+            match crate::trace::create(state, inputs.harness, time::OffsetDateTime::now_utc()) {
                 Ok(path) => Some(path),
                 Err(e) => {
                     handle.shutdown();
@@ -287,20 +286,4 @@ fn drain(rx: &mpsc::Receiver<RouterEvent>, done: &AtomicBool, state: &Path, trac
             }
         }
     }
-}
-
-/// `<state>/trace/<epoch ms>-<pid>.jsonl`, created exclusively and private: a trace is
-/// redacted, but it is still a record of what was asked.
-fn create_trace_file(state: &Path) -> Result<PathBuf> {
-    let dir = state.join("trace");
-    fsx::ensure_private_dir(&dir)?;
-    let path = dir.join(format!("{}-{}.jsonl", now_millis(), std::process::id()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(&path)
-        .map_err(|e| io_err(&path, "create the trace file", &e))?;
-    Ok(path)
 }

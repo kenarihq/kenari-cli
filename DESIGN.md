@@ -224,6 +224,7 @@ The router also serves what it always did:
 - **Mixed routing:** Claude Code, Codex and Grok, where some slots stay native.
 - **Catalog rewriting:** for a harness that discovers from `/models` and reads more than `id`, the router can serve an enriched list.
 - **Attribution and tracing:** setting `X-Kenari-Client` on every Kenari request, replacing whatever the harness sent under that name (R97: a repository's config cannot choose the session's attribution; the value is `SharedCx::attribution_headers`, `kenari/<version> <harness>/<version>`, so no module writes the header into its own configuration), and `kenari trace <h>`, which writes a local, redacted log of requests and responses the user can attach to a support ticket. Since every launch has a router, tracing is `RouterSpec::trace` on the plan that already has one. This covers the fact that image routes have no per-account traces on the server.
+- **`kenari trace` (M5 D2):** the trace is one JSON line per request (`ts`, `route`, `method`, `path` without its query, `model`, `status`, `ms`, `req_bytes`, and when present `gated_effort`, `request_id`, `error`): no header, no body. The whole line goes through `redact_secrets` on its way out, which masks a key (`kn-****`) and also a stand-in or capability token (`kenari-router-****`), since a client can put either in a path or a model name. The file is `<state>/traces/<utc timestamp>-<harness>.jsonl` (0600, directory 0700), its path is printed when the session ends, and a new trace removes those older than 14 days or beyond the 20 newest (only files with a trace's name). `kenari trace --bundle [file]` writes the newest trace, `doctor --json`, `harnesses --json` and `about.txt` (version, OS, gateway) into `kenari-support/` of one tar.gz (0600, never replacing a file), each text redacted again, and prints what it holds; kenari uploads nothing.
 
 What the router does for the machine it runs on:
 
@@ -380,7 +381,8 @@ kenari doctor [h] [--json] [--probe] [--revoke-unrecorded]   versions, drift, en
 kenari models [--harness h] [--json]   models as that harness will see them (after rendering)
 kenari env [--harness h] [--shell sh|fish|pwsh]   exports for manual or direnv use
 kenari shim install|remove <h>
-kenari trace <h> [args…]       run with local request logging (redacted) for support
+kenari trace <h> [args…]       kenari run <h> --trace -- args…: local request logging (redacted) for support
+kenari trace --bundle [file]   the newest trace, doctor --json, harnesses --json, version and OS, redacted again, as one 0600 tar.gz; nothing is uploaded
 kenari login [--api-key] | logout [--forget-now] | whoami
 kenari update [--check]
 kenari completions <shell>
@@ -427,7 +429,7 @@ kenari completions <shell>
 
 ```
 config   ~/.config/kenari/config.toml       (macOS: ~/Library/Application Support/kenari, Windows: %APPDATA%\kenari)
-state    ~/.local/state/kenari/             manifest.json, backups/, effort.json (the last effort level per model, for status), trace/ (one file per --trace run)
+state    ~/.local/state/kenari/             manifest.json, backups/, effort.json (the last effort level per model, for status), traces/ (one `<utc timestamp>-<harness>.jsonl` per --trace run, 0600; traces older than 14 days or beyond the 20 newest are removed when a new one is made)
 cache    ~/.cache/kenari/                   catalog.json, harness version probes
 runtime  $XDG_RUNTIME_DIR/kenari/ (or state/run)   overlays, shadow homes. Per process, swept on start
 KENARI_HOME=/path                           puts all four under one dir (containers, tests). Same as today
