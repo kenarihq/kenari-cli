@@ -1,10 +1,12 @@
 //! Repo automation: `cargo xtask docs` (the harness table in `docs/harnesses.md`, and with
-//! `--site` the integration pages of the docs site), `canary` (DESIGN.md §10), `drift`
+//! `--site` the integration pages of the docs site), `i18n-review` (`docs/i18n-review.md`, the
+//! string catalog side by side), `canary` (DESIGN.md §10), `drift`
 //! (upstream schema watch), `fixtures` (refresh the catalog fixtures from the live gateway).
 //! `docs` and `canary` exist so far.
 
 mod canary;
 mod docs;
+mod i18n_review;
 mod release_doc;
 mod site;
 
@@ -55,6 +57,11 @@ fn main() -> ExitCode {
             Ok(Docs::Site { path, check }) => docs::site(&path, check),
             Err(why) => usage(&why),
         },
+        Some("i18n-review") => match args.next().as_deref() {
+            None => i18n_review::write(),
+            Some("--check") => i18n_review::check(),
+            Some(other) => usage(&format!("unknown option `{other}` for `i18n-review`")),
+        },
         Some("canary") => canary::run(args),
         Some(other) => usage(&format!("`{other}` is not implemented yet")),
         None => usage("no task given"),
@@ -64,6 +71,7 @@ fn main() -> ExitCode {
 fn usage(why: &str) -> ExitCode {
     eprintln!("xtask: {why}");
     eprintln!("usage: cargo xtask docs [--check]");
+    eprintln!("       cargo xtask i18n-review [--check]");
     eprintln!("       cargo xtask docs --site <path to kenarihq/docs> [--check]");
     eprintln!(
         "       cargo xtask canary [--harness <id>]... [--prefix <dir>] [--json <file>] [--keep]"
