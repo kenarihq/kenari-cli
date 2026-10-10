@@ -72,6 +72,18 @@
 //!
 //! Volatile keys (M4-1): none. OpenClaw left the file byte for byte what kenari wrote after two agent runs and
 //! `models list` (docs/smoke/openclaw.md).
+//!
+//! **The advice to choose a model copies no key** (M4-20; OpenClaw 2026.9.9 on Node 24.21,
+//! `docs/smoke/m4f-openclaw-models-set.sh`). The plan tells the person to run `openclaw models
+//! set kenari/<id>`, which rewrites `openclaw.json`. It was unchecked whether OpenClaw's writer
+//! keeps the `$include` or writes the resolved tree (provider and key) inline. It keeps it:
+//! after the command the file differs from kenari's only by `agents.defaults.model.primary`,
+//! `agents.defaults.models` and `meta.migrations` (OpenClaw's own keys), `models.providers.kenari`
+//! is still `{ "$include": "./kenari-provider.json" }`, the key is in `kenari-provider.json` and
+//! nowhere else under HOME (`grep -a` over every file, binary ones included), the
+//! `openclaw.json.bak` it leaves holds the file as it was before (no key), and `sync` says up to
+//! date while `remove` revokes the key and takes the provider file and the include away. So the
+//! advice stays, and kenari does not set the default model itself.
 
 use std::path::{Path, PathBuf};
 
