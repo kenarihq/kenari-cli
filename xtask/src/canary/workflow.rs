@@ -1,5 +1,4 @@
-//! The nightly canary workflow, parked under `.github-pending/workflows` until the operator
-//! grants the `workflow` scope (see `.github-pending/README.md`). These tests pin what it
+//! The nightly canary workflow in `.github/workflows`. These tests pin what it
 //! must and must not do, since nothing runs it until then.
 
 #[cfg(test)]
@@ -8,8 +7,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn load() -> (String, Value) {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../.github-pending/workflows/canary.yml");
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/canary.yml");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
         let yaml = serde_yaml_ng::from_str(&text).expect("canary.yml is not YAML");

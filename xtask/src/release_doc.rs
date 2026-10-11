@@ -38,7 +38,8 @@ mod tests {
             "`workflow` scope",
             "`kenarihq/homebrew-tap`",
             "`HOMEBREW_TAP_TOKEN`",
-            "`NPM_TOKEN`",
+            "trusted publishing",
+            "`id-token: write`",
             "`https://kenari.id/install.sh`",
             "`https://kenari.id/install.ps1`",
             // the cargo-dist configuration check
@@ -128,7 +129,7 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        let ci = std::fs::read_to_string(root().join(".github-pending/workflows/ci.yml")).unwrap();
+        let ci = std::fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
         assert!(
             ci.contains(&format!("DIST_VERSION: \"{version}\"")),
             "ci.yml pins another cargo-dist than dist-workspace.toml ({version})"
@@ -155,7 +156,7 @@ mod tests {
         let doc = doc();
         let mut checked = 0;
         for token in doc.split('`').skip(1).step_by(2) {
-            let is_path = ["docs/", ".github-pending/", "xtask/", "crates/"]
+            let is_path = ["docs/", ".github/", "xtask/", "crates/"]
                 .iter()
                 .any(|p| token.starts_with(p))
                 && !token.contains(' ');

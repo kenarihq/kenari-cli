@@ -5,8 +5,7 @@
 # OpenClaw, Goose) with `setup --persist`, a plain run and `remove`, and reports the version
 # of each against the range the module was verified with. Nothing talks to a Kenari endpoint.
 #
-# It lives in `.github-pending/` until the token that pushes has the `workflow` scope (see
-# the README next to this file). Linux checks the process tree of every harness through
+# Linux checks the process tree of every harness through
 # /proc; macOS has no /proc, so its report marks those steps "skipped" rather than "pass".
 #
 # A failing run opens one issue labelled `canary`, or adds a comment to the one that is
