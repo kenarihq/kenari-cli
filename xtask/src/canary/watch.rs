@@ -289,7 +289,7 @@ fn scan_process(pid: u32, key: &str, procs: &mut BTreeMap<u32, ProcSeen>) {
     let (key_in_argv, tail_in_argv) = scan_cmdline(&cmdline, key);
     let seen = procs.entry(pid).or_insert_with(|| ProcSeen {
         pid,
-        comm,
+        comm: comm.clone(),
         env_vars: 0,
         key_vars: BTreeSet::new(),
         tail_vars: BTreeSet::new(),
@@ -298,6 +298,11 @@ fn scan_process(pid: u32, key: &str, procs: &mut BTreeMap<u32, ProcSeen>) {
         key_in_argv: false,
         has_kenari_api_key: false,
     });
+    // A process first seen between fork and exec still carries its parent's name; the name
+    // of what it became is the one to report.
+    if !comm.is_empty() {
+        seen.comm = comm;
+    }
     seen.env_vars = seen.env_vars.max(env.vars);
     seen.key_vars.extend(env.key_vars);
     seen.tail_vars.extend(env.tail_vars);
