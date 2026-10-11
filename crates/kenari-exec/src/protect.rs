@@ -354,15 +354,24 @@ mod tests {
         assert!(p.below(Path::new("/elsewhere")).is_empty());
     }
 
+    /// `/h` as text on this system: a path on Windows has a drive, so it is `C:/h` there,
+    /// and that is the spelling a text naming the directory has to carry.
+    fn h() -> String {
+        std::path::absolute("/h")
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
     #[test]
     fn a_text_names_a_directory_only_on_a_path_boundary() {
-        let p = protected();
-        assert!(p.named_in("--dir=/h/.config/kenari/x").is_some());
-        assert!(p.named_in("/h/.kenari").is_some());
-        assert!(p.named_in("cd '/h/.kenari'; ls").is_some());
-        assert!(p.named_in("/h/.kenari-backup").is_none());
-        assert!(p.named_in("/h/.config/kenari2").is_none());
-        assert!(p.named_in("/x/h/.kenari").is_none());
+        let (p, h) = (protected(), h());
+        assert!(p.named_in(&format!("--dir={h}/.config/kenari/x")).is_some());
+        assert!(p.named_in(&format!("{h}/.kenari")).is_some());
+        assert!(p.named_in(&format!("cd '{h}/.kenari'; ls")).is_some());
+        assert!(p.named_in(&format!("{h}/.kenari-backup")).is_none());
+        assert!(p.named_in(&format!("{h}/.config/kenari2")).is_none());
+        assert!(p.named_in(&format!("/x{h}/.kenari")).is_none());
         assert!(p.named_in("nothing here").is_none());
     }
 
@@ -370,7 +379,9 @@ mod tests {
     fn windows_and_macos_ignore_case() {
         let p = Protected::new(&[Path::new("/H/.Config/Kenari")], Os::MacOs);
         assert!(p.is_or_inside(Path::new("/h/.config/kenari/credentials")));
-        assert!(p.named_in("/h/.config/KENARI").is_some());
+        assert!(p
+            .named_in(&format!("{}/.config/KENARI", h().to_lowercase()))
+            .is_some());
         let linux = Protected::new(&[Path::new("/H/.Config/Kenari")], Os::Linux);
         assert!(!linux.is_or_inside(Path::new("/h/.config/kenari/credentials")));
     }

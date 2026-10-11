@@ -222,7 +222,8 @@ fn resolve_binary_names_what_it_searched_and_what_to_run() {
     let e = env(&[("PATH", "/nonexistent-a:/nonexistent-b")]);
     let msg = resolve_binary("nope", &e, Os::Linux, &[])
         .unwrap_err()
-        .to_string();
+        .to_string()
+        .replace('\\', "/");
     assert!(
         msg.contains("/nonexistent-a/nope") && msg.contains("/nonexistent-b/nope"),
         "{msg}"
