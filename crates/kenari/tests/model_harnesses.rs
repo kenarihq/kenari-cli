@@ -382,18 +382,9 @@ fn harnesses_lists_every_registered_harness_with_quick_detection() {
     }
 }
 
-macro_rules! need_a_terminal {
-    () => {
-        if !have_a_terminal_tool() {
-            eprintln!("skipped: script(1) is not installed");
-            return;
-        }
-    };
-}
-
+#[cfg(unix)]
 #[test]
 fn configure_in_a_terminal_asks_for_the_model_the_small_model_and_the_level() {
-    need_a_terminal!();
     let rig = Rig::new();
     let bin = rig.home.bin_with_tool("opencode", "1.18.35");
     // OpenCode has a small model and no level: model 2, small model 1 (none).
@@ -426,9 +417,9 @@ fn configure_in_a_terminal_asks_for_the_model_the_small_model_and_the_level() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_launch_that_needs_a_model_asks_for_one_on_a_terminal_and_remembers_it() {
-    need_a_terminal!();
     let rig = Rig::new();
     let marker = rig.home.path().join("ran");
     let bin = rig.home.bin_with_script(
@@ -549,9 +540,9 @@ fn a_key_shaped_level_is_refused_for_a_routed_slot_flag_too() {
     assert!(!rig.home.config_file().exists(), "nothing was saved");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_key_shaped_level_typed_at_the_prompt_is_refused() {
-    need_a_terminal!();
     let rig = Rig::new();
     let bin = rig.home.bin_with_tool("droid", "0.235.0");
     // Droid: model 1, then a level that is a key.
@@ -593,9 +584,9 @@ fn a_key_shaped_argument_is_refused_before_the_harness_starts() {
     assert!(!marker.exists(), "the harness never started");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_picker_offers_only_models_the_harness_can_use_and_a_saved_choice_is_checked() {
-    need_a_terminal!();
     let rig = Rig::with_models(protocol_models());
     let bin = rig.home.bin_with_tool("aider", "aider 0.86.2");
     // Aider speaks Chat only: the picker lists the one model that does.
@@ -666,9 +657,9 @@ fn a_model_that_is_not_a_chat_model_is_never_offered_or_accepted() {
 
 // A launch that needs no model never asks for one, and the typed error is the only
 // thing that does: a wrong model is reported, not turned into a question.
+#[cfg(unix)]
 #[test]
 fn only_a_missing_model_makes_a_launch_ask_for_one() {
-    need_a_terminal!();
     let rig = Rig::new();
     rig.write_config("version = 3\n[harness.aider]\nmodel = \"not-a-model\"\n");
     let bin = rig.home.bin_with_script(
@@ -767,9 +758,9 @@ fn an_unset_small_model_is_shown_with_the_default_it_inherits() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn the_small_model_picker_tells_inheriting_the_default_from_choosing_none() {
-    need_a_terminal!();
     let rig = Rig::new();
     rig.write_config("version = 3\n[defaults]\nsmall_model = \"agnes-2-0-flash:free\"\n");
     let bin = rig.home.bin_with_tool("opencode", "1.18.35");

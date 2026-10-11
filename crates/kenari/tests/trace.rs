@@ -2,7 +2,11 @@
 //! command, the trace files (name, mode, rotation, where the path is printed), the support
 //! bundle, and what no trace or bundle may hold (R90: no key, no stand-in).
 
-#![cfg(target_os = "linux")]
+// Unix only: the stand-in client is a shell script that finds the router in its own process
+// image and calls it with `curl`. The trace and the bundle themselves are exercised on every
+// system by `e2e.rs` (`trace_writes_one_redacted_line...`), `bundle_readonly.rs` and the bundle
+// test in `i18n.rs`, none of which needs a script.
+#![cfg(unix)]
 
 mod common;
 
@@ -28,7 +32,10 @@ const GATEWAY_HARNESSES: [&str; 12] = [
 const CLIENT: &str = r#"
 if [ "$1" = "--version" ]; then echo 1.0.0; exit 0; fi
 if [ -n "$ARGS_FILE" ]; then printf '%s\n' "$@" > "$ARGS_FILE"; fi
-ALL="$( { tr '\0' '\n' < /proc/$$/environ; tr '\0' '\n' < /proc/$$/cmdline; find -L "$KENARI_HOME/run" -type f -exec cat {} + 2>/dev/null; } )"
+image() {
+  if [ -r "/proc/$$/environ" ]; then tr '\0' '\n' < "/proc/$$/$1"; elif [ "$1" = environ ]; then ps -ww -E -o command= -p $$; else ps -ww -o command= -p $$; fi
+}
+ALL="$( { image environ; image cmdline; find -L "$KENARI_HOME/run" -type f -exec cat {} + 2>/dev/null; } )"
 URL="$(printf '%s' "$ALL" | grep -o 'http://127\.0\.0\.1:[0-9]*' | grep -vxF "$KENARI_BASE_URL" | head -1)"
 SI="$(printf '%s' "$ALL" | grep -o 'kenari-router-[0-9a-f]\{48\}' | head -1)"
 printf '%s' "$SI" > "$OUT"

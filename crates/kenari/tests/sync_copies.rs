@@ -2,8 +2,6 @@
 //! directory the setup's consent named is written with a notice; a new place (a new install
 //! of the app) needs `setup` and its consent, and sync says so.
 
-#![cfg(unix)]
-
 mod common;
 
 use common::persist::Rig;

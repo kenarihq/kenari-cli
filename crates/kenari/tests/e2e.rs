@@ -8,8 +8,6 @@
 //! credential swap, the Kenari key never leaving the router, the capability header, the
 //! catalog file Codex reads, and that nothing outlives the session.
 
-#![cfg(unix)]
-
 mod common;
 
 use assert_cmd::assert::Assert;
@@ -358,11 +356,16 @@ fn a_pinned_level_reaches_the_gateway_and_kenari_status_reports_it() {
     assert_eq!(v["effort_pins"]["claude"]["sonnet"], "max");
     // The effort file is private state, not the config.
     let file = rig.home.path().join("state").join("effort.json");
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    #[cfg(not(unix))]
+    assert!(file.is_file());
 }
 
 // `kenari trace <harness>` (`run --trace`): one redacted line per request in a private file the user
@@ -370,7 +373,6 @@ fn a_pinned_level_reaches_the_gateway_and_kenari_status_reports_it() {
 // server, so this is the only record there is.
 #[test]
 fn trace_writes_one_redacted_line_per_request_to_a_private_file_and_says_where() {
-    use std::os::unix::fs::PermissionsExt;
     let rig = Rig::new(&["claude"]);
     configure_claude(&rig, &[("sonnet", "kenari/glm-5-2")], &[]);
     let scenario = rig.home.scenario_file(&json!({ "requests": [
@@ -396,10 +398,14 @@ fn trace_writes_one_redacted_line_per_request_to_a_private_file_and_says_where()
     let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
     assert!(name.ends_with("Z-claude.jsonl"), "{name}");
     contains(&stderr(&assert), &files[0].display().to_string());
-    assert_eq!(
-        std::fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
     let text = std::fs::read_to_string(&files[0]).unwrap();
     let lines: Vec<Value> = text
         .lines()
@@ -596,7 +602,7 @@ fn codex_routes_by_model_reads_a_merged_catalog_and_leaves_nothing_behind() {
         "the whole preset is offered: {}",
         slugs.len()
     );
-    assert_eq!(catalog["mode"], 0o600);
+    assert_private(&catalog["mode"], "the catalog file");
 
     // And it is gone, with the router and the run directory, once Codex has exited.
     let path = std::path::Path::new(catalog["path"].as_str().unwrap());

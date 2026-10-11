@@ -16,8 +16,6 @@
 //! test also proves write-back: a file the harness saves reaches the user's real
 //! directory, a file the plan owns does not.
 
-#![cfg(unix)]
-
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -206,8 +204,8 @@ fn overlay_family_a_private_temp_file_reaches_the_child_and_is_deleted_after_it(
     let file = &report["settings_file"];
     let path = file["path"].as_str().unwrap();
     // Read by the session while it ran: private, inside the run directory, no key in it.
-    assert_eq!(file["mode"], 0o600);
-    assert!(path.contains("/run/"), "{path}");
+    assert_private(&file["mode"], "the settings file");
+    assert!(path.replace('\\', "/").contains("/run/"), "{path}");
     let text = file["contents"].as_str().unwrap();
     lacks(text, "kn-");
     let settings: Value = serde_json::from_str(text).unwrap();
@@ -254,7 +252,7 @@ fn flags_family_the_arguments_and_the_files_they_name_reach_the_child() {
     assert!(report.get("settings_file").is_none(), "{report}");
     for field in ["metadata_file", "env_file"] {
         let file = &report[field];
-        assert_eq!(file["mode"], 0o600, "{field}");
+        assert_private(&file["mode"], field);
         paths.push(file["path"].as_str().unwrap().to_string());
     }
     let metadata: Value =
@@ -445,10 +443,22 @@ fn a_launch_notice_is_printed_before_the_session_starts() {
     let gateway = fake_gateway();
     let home = Home::with_gateway(&gateway.url());
     home.login();
+    #[cfg(unix)]
     let bin = home.bin_with_script(
         "droid",
         "if [ \"$1\" = \"--version\" ]; then echo 0.235.0; exit 0; fi\necho SESSION-STARTED >&2",
     );
+    #[cfg(not(unix))]
+    let bin = {
+        let bin = home.path().join("script-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("droid.cmd"),
+            "@echo off\r\nif \"%~1\"==\"--version\" (echo 0.235.0& exit /b 0)\r\necho SESSION-STARTED 1>&2\r\n",
+        )
+        .unwrap();
+        bin
+    };
     let out = home
         .kenari_with_path(&bin, &["run", "droid", "--model", "glm-5-2"])
         .assert()

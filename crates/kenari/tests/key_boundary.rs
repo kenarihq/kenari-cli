@@ -9,8 +9,6 @@
 //! by the registry tests of `kenari-harnesses`; the real-binary smokes show the third-party
 //! tools behave.
 
-#![cfg(unix)]
-
 mod common;
 
 use std::fs;
@@ -331,6 +329,7 @@ fn every_third_party_harness_launched_through_the_binary_never_holds_the_key() {
 /// reports: its own environment and arguments as the system holds them, and every file under
 /// the run directory (links followed, so the shadow homes are read through) that holds the
 /// key. The key comes from a file, so it is in nobody's environment or argument list.
+#[cfg(unix)]
 const PROBE: &str = r#"
 if [ "$1" = "--version" ]; then echo 1.0.0; exit 0; fi
 # The process image as the system shows it: /proc on Linux; macOS has none, and `ps -E` is
@@ -366,6 +365,11 @@ image() {
 /// through the real binary with a script as the tool: the report is searched for the key (and
 /// for the legacy variable), the run directory is searched with the key as the pattern, and
 /// the stand-in has to be somewhere the harness can read it.
+// Unix only: the stand-in tool here is a shell script that reads the process image with `tr`,
+// `find` and `grep`. The same boundary is checked on every system, with a compiled stand-in
+// that reads its own environment, arguments and the run directory, by
+// `every_third_party_harness_launched_through_the_binary_never_holds_the_key` above.
+#[cfg(unix)]
 #[test]
 fn every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir() {
     const HARNESSES: [&str; 12] = [

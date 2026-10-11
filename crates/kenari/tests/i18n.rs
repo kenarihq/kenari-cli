@@ -5,8 +5,6 @@
 //! Snapshots live in `tests/snapshots/`. `KENARI_UPDATE_SNAPSHOTS=1 cargo test -p kenari --test
 //! i18n` rewrites them; read the diff before committing it.
 
-#![cfg(unix)]
-
 mod common;
 
 use std::path::Path;
@@ -345,7 +343,6 @@ fn the_summaries_of_doctor_json_stay_english_in_indonesian() {
     assert_eq!(login["advice"], "run: kenari login");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_support_bundle_made_in_indonesian_holds_english_json_and_says_so_in_indonesian() {
     let rig = rig_with_setup(Some("id"));
