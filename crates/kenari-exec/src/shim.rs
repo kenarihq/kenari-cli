@@ -172,12 +172,13 @@ pub enum PathStatus {
 pub fn path_status(dir: &Path, binary: &str, path_var: &OsStr, os: Os) -> PathStatus {
     let shim_dir = canonical(dir);
     let no_env = crate::probe::Env::new();
-    let on_path = std::env::split_paths(path_var)
+    let on_path = crate::probe::split_path_var(path_var, os)
+        .into_iter()
         .any(|entry| !entry.as_os_str().is_empty() && canonical(&entry) == shim_dir);
     if !on_path {
         return PathStatus::NotOnPath;
     }
-    for entry in std::env::split_paths(path_var) {
+    for entry in crate::probe::split_path_var(path_var, os) {
         if entry.as_os_str().is_empty() {
             continue;
         }

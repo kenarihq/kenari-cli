@@ -89,7 +89,7 @@ impl FileChildren {
     }
 
     fn read(&self) -> Result<ChildFile> {
-        let raw = match std::fs::read_to_string(&self.path) {
+        let raw = match crate::fsx::read_to_string(&self.path) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ChildFile::default()),
             Err(e) => {

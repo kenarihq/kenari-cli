@@ -246,8 +246,8 @@ fn user_dir(os: Os, home: &Path, get: &dyn Fn(&str) -> Option<String>, variant: 
             .unwrap_or_else(|| home.join("AppData").join("Roaming")),
         Os::MacOs => home.join("Library").join("Application Support"),
         Os::Linux => get("XDG_CONFIG_HOME")
+            .filter(|p| crate::persist::is_absolute_for(os, p))
             .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home.join(".config")),
     };
     base.join(variant).join("User")

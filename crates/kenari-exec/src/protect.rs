@@ -20,6 +20,10 @@ pub struct Protected {
     dirs: Vec<PathBuf>,
     /// Windows and macOS name files without regard to case.
     fold_case: bool,
+    /// Windows takes `/` and `\` for the same separator, so a text that names a directory
+    /// with either one names it. (Also true on a Windows host for any target, whose own
+    /// path handling writes `\`.)
+    either_slash: bool,
 }
 
 /// `path` made absolute and with `.` and `..` resolved by name, no file system access.
@@ -139,6 +143,7 @@ impl Protected {
         Protected {
             dirs: all,
             fold_case: os != Os::Linux,
+            either_slash: cfg!(windows) || os == Os::Windows,
         }
     }
 
@@ -231,6 +236,11 @@ impl Protected {
                 (text.to_lowercase(), needle.to_lowercase())
             } else {
                 (text.to_string(), needle.to_string())
+            };
+            let (hay, needle) = if self.either_slash {
+                (hay.replace('\\', "/"), needle.replace('\\', "/"))
+            } else {
+                (hay, needle)
             };
             let mut from = 0;
             while let Some(at) = hay[from..].find(needle.as_str()) {

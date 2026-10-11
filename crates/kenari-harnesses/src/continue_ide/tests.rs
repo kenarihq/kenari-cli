@@ -11,6 +11,7 @@ use kenari_plan::{Depth, Harness, KeyDelivery, KeyPlacement, Op, Strategy};
 use serde_json::Value;
 
 use super::*;
+use crate::testkit::MarkHome;
 use crate::testkit::{catalog, FakeProbe, World};
 
 const KEY: &str = "kn-c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
@@ -142,8 +143,8 @@ fn plan_snapshots_over_rich_sparse_and_empty_catalogs() {
         let home = c.home.display().to_string();
         let shown = serde_json::to_string_pretty(&plan_for(&w))
             .unwrap()
-            .replace(&home, "<home>");
-        insta::assert_snapshot!(format!("literal_{name}"), shown);
+            .mark_home(&home);
+        crate::snapshot_text!(format!("literal_{name}"), shown);
     }
 }
 

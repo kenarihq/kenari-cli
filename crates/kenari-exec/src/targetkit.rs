@@ -43,10 +43,10 @@ impl Snapshot {
         let mut out = Vec::new();
         for (path, entry) in &self.0 {
             match other.0.get(path) {
-                None => out.push(format!("removed: {}", path.display())),
+                None => out.push(format!("removed: {}", slashed(path))),
                 Some(now) if now != entry => out.push(format!(
                     "changed: {} ({})",
-                    path.display(),
+                    slashed(path),
                     describe_change(entry, now)
                 )),
                 Some(_) => {}
@@ -54,11 +54,17 @@ impl Snapshot {
         }
         for path in other.0.keys() {
             if !self.0.contains_key(path) {
-                out.push(format!("added: {}", path.display()));
+                out.push(format!("added: {}", slashed(path)));
             }
         }
         out
     }
+}
+
+/// A path in a difference line, written with `/` on every system so the lines read, and are
+/// compared, the same wherever the tests run.
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 fn describe_change(before: &Entry, now: &Entry) -> String {

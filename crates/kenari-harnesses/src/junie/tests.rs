@@ -113,7 +113,7 @@ fn plan_snapshots_over_rich_sparse_and_empty_catalogs() {
         let w = world(&c, name);
         for (label, placement) in [("literal", KeyPlacement::Literal), ("env", ENV)] {
             let plan = w.install(&Junie, placement).unwrap();
-            insta::assert_snapshot!(format!("{label}_{name}"), shown(&plan, &c.home));
+            crate::snapshot_text!(format!("{label}_{name}"), shown(&plan, &c.home));
         }
     }
 }

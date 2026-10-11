@@ -924,7 +924,7 @@ fn the_guide_gives_the_manual_setup_with_the_right_urls() {
 #[test]
 fn snapshot_rich_catalog_with_a_claude_default() {
     let w = with_model("rich", "claude-fable-5");
-    insta::assert_json_snapshot!(view(&launch(&w, &["-p", "hi"])));
+    crate::snapshot_json!(view(&launch(&w, &["-p", "hi"])));
 }
 
 #[test]
@@ -934,14 +934,14 @@ fn snapshot_rich_catalog_with_a_pin_and_the_users_own_providers() {
         "user_model_providers": user_providers(),
     }));
     w.choices.effort = Some(Effort("xhigh".into()));
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]
 fn snapshot_sparse_catalog_listed_by_id() {
     let mut w = with_model("sparse", "glm-5-2");
     w.choices.preset = Preset::Ids(vec!["glm-5-2".into(), "mystery".into()]);
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]
@@ -949,7 +949,7 @@ fn snapshot_live_catalog_on_a_local_gateway() {
     let mut w = with_model("live", "claude-sonnet-5");
     w.gateway = Gateway::parse("http://127.0.0.1:8123", true).unwrap();
     w.detection.version = Some("0.25.0".parse().unwrap());
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]

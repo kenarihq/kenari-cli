@@ -148,7 +148,7 @@ fn plan_snapshots_over_rich_sparse_and_empty_catalogs() {
     // the three plans are the same; the snapshots pin that.
     for name in ["rich", "sparse", "empty"] {
         let w = World::new(catalog(name));
-        insta::assert_snapshot!(
+        crate::snapshot_text!(
             format!("paste_{name}"),
             serde_json::to_string_pretty(&plan_for(&w)).unwrap()
         );

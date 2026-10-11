@@ -357,7 +357,7 @@ impl Config {
     /// Read and validate the config at `path`. A missing file is `None` (first run),
     /// anything else wrong is an error that names the file and the key.
     pub fn load_with_warnings(path: &Path) -> Result<Option<Parsed>> {
-        let text = match std::fs::read_to_string(path) {
+        let text = match crate::fsx::read_to_string(path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => {

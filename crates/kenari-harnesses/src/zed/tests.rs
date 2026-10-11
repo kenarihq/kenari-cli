@@ -121,7 +121,7 @@ fn zed_is_persistent_only_and_the_key_is_pasted() {
 fn plan_snapshots_over_rich_sparse_and_empty_catalogs() {
     for name in ["rich", "sparse", "empty", "live"] {
         let c = Canary::empty();
-        insta::assert_snapshot!(format!("paste_{name}"), shown(&plan_for(&c, name), &c.home));
+        crate::snapshot_text!(format!("paste_{name}"), shown(&plan_for(&c, name), &c.home));
     }
 }
 

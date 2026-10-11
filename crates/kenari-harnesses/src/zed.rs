@@ -111,8 +111,8 @@ fn settings_path(os: Os, home: &Path, get: impl Fn(&str) -> Option<String>) -> P
         Os::MacOs => home.join(".config").join("zed").join("settings.json"),
         Os::Linux => get("FLATPAK_XDG_CONFIG_HOME")
             .or_else(|| get("XDG_CONFIG_HOME"))
+            .filter(|p| crate::persist::is_absolute_for(os, p))
             .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home.join(".config"))
             .join("zed")
             .join("settings.json"),

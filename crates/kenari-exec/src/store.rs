@@ -57,7 +57,7 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
 /// `None` when the file does not exist. A symlink is read through: only writes refuse
 /// them.
 pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
-    match fs::read(path) {
+    match kenari_core::fsx::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io_err(path, "read it", &e)),

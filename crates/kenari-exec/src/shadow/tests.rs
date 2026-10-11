@@ -353,13 +353,8 @@ fn shell_append_quotes_a_path_with_a_single_quote() {
     fs::create_dir(&odd).unwrap();
     fs::write(odd.join("rc"), "").unwrap();
     let text = shell_append(&odd.join("rc"), "x\n");
-    assert!(
-        text.starts_with(&format!(
-            "source '{}/it'\\''s here/rc'\n",
-            dir.path().display()
-        )),
-        "{text}"
-    );
+    let quoted = odd.join("rc").display().to_string().replace('\'', "'\\''");
+    assert!(text.starts_with(&format!("source '{quoted}'\n")), "{text}");
 }
 
 #[test]
@@ -466,6 +461,11 @@ fn a_placeholder_in_a_merge_edit_or_a_shell_append_is_not_filled_in_either() {
     }
 }
 
+// Unix only: the placeholder contains a colon, which no Windows file name can hold, so the
+// directory this test needs cannot exist there. The substitution it guards (the key is only
+// ever filled into file contents) is exercised on every system by
+// `a_placeholder_in_a_merge_edit_or_a_shell_append_is_not_filled_in_either`.
+#[cfg(unix)]
 #[test]
 fn a_placeholder_in_the_path_a_shell_append_sources_stays_literal() {
     let dir = tempfile::tempdir().unwrap();

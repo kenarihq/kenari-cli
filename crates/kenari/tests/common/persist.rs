@@ -76,8 +76,10 @@ impl Rig {
         self.dir.path().join("bin")
     }
 
+    /// `rel` (written with `/`) below HOME, joined component by component so the path has
+    /// the separators of the system: kenari prints paths that way, and tests look for them.
     pub fn at(&self, rel: &str) -> PathBuf {
-        self.home().join(rel)
+        self.home().join(rel.split('/').collect::<PathBuf>())
     }
 
     pub fn std_command(&self, args: &[&str]) -> std::process::Command {
@@ -173,7 +175,8 @@ impl Rig {
     /// The fixtures are laid out as on Linux, where a VS Code family editor keeps its data
     /// in `~/.config/<editor>`. On macOS and Windows that is `~/Library/Application Support`
     /// and `%APPDATA%`, which is where the harness modules look, so the editors' directories
-    /// move there. Everything else stays: the tools keep `~/.config/<tool>` on every system.
+    /// move there. Everything else stays: the tools keep `~/.config/<tool>` on every system,
+    /// with the one exception below.
     fn relocate_editor_data(&self) {
         if cfg!(all(unix, not(target_os = "macos"))) {
             return;
@@ -185,6 +188,13 @@ impl Rig {
                 std::fs::create_dir_all(&target).unwrap();
                 std::fs::rename(&from, target.join(editor)).unwrap();
             }
+        }
+        // Claude Code Router keeps its database in `~/.claude-code-router` except on Windows,
+        // where it is `%APPDATA%\claude-code-router`.
+        let router = self.home().join(".claude-code-router");
+        if cfg!(windows) && router.is_dir() {
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::rename(&router, target.join("claude-code-router")).unwrap();
         }
     }
 

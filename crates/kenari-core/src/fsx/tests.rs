@@ -283,7 +283,7 @@ fn concurrent_writers_never_share_a_temp_file_or_publish_a_mix() {
                 for _ in 0..ROUNDS {
                     write_atomic(&file, body.as_bytes(), Mode::Private).unwrap();
                     // A reader at any moment sees one writer's whole file.
-                    let seen = fs::read_to_string(&*file).unwrap();
+                    let seen = read_to_string(&file).unwrap();
                     let json: serde_json::Value = serde_json::from_str(&seen).unwrap();
                     assert_eq!(json["pad"].as_str().unwrap().len(), 4096);
                 }

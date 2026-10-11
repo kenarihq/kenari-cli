@@ -605,21 +605,21 @@ fn the_merged_config_keeps_the_users_entries_and_replaces_only_kenaris() {
 #[test]
 fn snapshot_merged_config_toml_on_the_rich_catalog() {
     let w = with_model(world("rich"), "claude-fable-5");
-    insta::assert_snapshot!(merged(&launch(&w), "config.toml", USER_CONFIG));
+    crate::snapshot_text!(merged(&launch(&w), "config.toml", USER_CONFIG));
 }
 
 // ---- plan snapshots over the shared catalogs ----
 
 #[test]
 fn snapshot_rich_catalog_with_a_chosen_model() {
-    insta::assert_json_snapshot!(launch(&with_model(world("rich"), "claude-fable-5")));
+    crate::snapshot_json!(launch(&with_model(world("rich"), "claude-fable-5")));
 }
 
 #[test]
 fn snapshot_rich_catalog_with_an_effort_and_passthrough_arguments() {
     let mut w = with_model(world("rich"), "claude-fable-5");
     w.choices.effort = Some(Effort("high".into()));
-    insta::assert_json_snapshot!(launch_with(&w, &Vibe, true, &["-p", "hi"]).unwrap());
+    crate::snapshot_json!(launch_with(&w, &Vibe, true, &["-p", "hi"]).unwrap());
 }
 
 #[test]
@@ -628,21 +628,21 @@ fn snapshot_sparse_catalog_selected_by_id() {
         with_ids(world("sparse"), &["glm-5-2", "mystery"]),
         "glm-5-2",
     );
-    insta::assert_json_snapshot!(launch(&w));
+    crate::snapshot_json!(launch(&w));
 }
 
 #[test]
 fn snapshot_live_catalog_agentic_without_a_chosen_model() {
     let plan = launch(&world("live"));
     assert_key_discipline(&plan);
-    insta::assert_json_snapshot!(plan);
+    crate::snapshot_json!(plan);
 }
 
 #[test]
 fn snapshot_merged_live_catalog_config_toml_attribution_off() {
     let w = with_model(world("live"), "claude-opus-5");
     let plan = launch_with(&w, &Vibe, false, &[]).unwrap();
-    insta::assert_snapshot!(merged(&plan, "config.toml", ""));
+    crate::snapshot_text!(merged(&plan, "config.toml", ""));
 }
 
 #[test]
@@ -777,7 +777,7 @@ fn full_detection_finds_a_project_config_that_selects_a_model_through_the_probe(
     let p = probe().with_project_file(".vibe/config.toml", "active_model = \"devstral-2\"\n");
     let detection = detected(&p);
     assert_eq!(
-        detection.extra["project_active_model"],
+        crate::testkit::posix(detection.extra["project_active_model"].as_str().unwrap()),
         "/work/proj/.vibe/config.toml"
     );
     // Quick detection reads nothing of the project.
@@ -801,7 +801,7 @@ fn a_project_config_is_found_in_a_parent_directory_as_vibe_walks_up_and_stops_at
         "active_model = \"devstral-2\"\n",
     );
     assert_eq!(
-        detected(&p).extra["project_active_model"],
+        crate::testkit::posix(detected(&p).extra["project_active_model"].as_str().unwrap()),
         "/work/proj/.vibe/config.toml"
     );
     // Run from the home directory itself, ~/.vibe/config.toml is the user's own file, not
@@ -854,7 +854,7 @@ fn a_project_config_that_selects_a_model_is_outvoted_by_the_session_with_a_notic
         w.resolved_env(&plan)["VIBE_ACTIVE_MODEL"],
         "kenari/claude-fable-5"
     );
-    let text = all_notice_text(&plan);
+    let text = crate::testkit::posix(all_notice_text(&plan));
     assert!(
         text.contains("/work/proj/.vibe/config.toml sets active_model"),
         "{text}"
@@ -1057,7 +1057,7 @@ fn refusal(w: &World) -> String {
             "the launch was not refused ({} notices)",
             plan.notices.len()
         ),
-        Err(e) => e.to_string(),
+        Err(e) => crate::testkit::posix(e.to_string()),
     }
 }
 

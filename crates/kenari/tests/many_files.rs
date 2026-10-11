@@ -78,7 +78,9 @@ fn plan_still_lists_every_path() {
     // One "Create" line per profile the real run then writes.
     let created = text
         .lines()
-        .filter(|l| l.contains(". Create ") && l.contains("/.junie/models/kenari-"))
+        .filter(|l| {
+            l.contains(". Create ") && l.replace('\\', "/").contains("/.junie/models/kenari-")
+        })
         .count();
     rig.kenari(&["setup", "junie", "--yes"]).assert().success();
     assert_eq!(created, profiles(&rig));

@@ -12,21 +12,7 @@ use serde_json::{json, Value};
 
 use crate::common::notice;
 
-/// Whether `path` is absolute for a program running on `os`. Decided by the text and the OS the
-/// plan is for, not by the host that builds it (`Path::is_absolute` follows the host): on Windows
-/// a drive letter with a separator or a UNC path, elsewhere a leading slash.
-pub(crate) fn is_absolute_for(os: Os, path: &str) -> bool {
-    match os {
-        Os::Windows => {
-            let b = path.as_bytes();
-            let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':';
-            (drive && matches!(b[2], b'\\' | b'/'))
-                || path.starts_with("\\\\")
-                || path.starts_with("//")
-        }
-        Os::Linux | Os::MacOs => path.starts_with('/'),
-    }
-}
+pub(crate) use kenari_core::paths::is_absolute_for;
 
 /// What a person's environment says about a directory an app may be moved to (M4-22).
 pub(crate) enum DirVar {

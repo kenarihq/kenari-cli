@@ -269,7 +269,7 @@ impl Harness for Crush {
                     shared.env("XDG_DATA_HOME"),
                     shared.env("LOCALAPPDATA"),
                     shared.home,
-                    cfg!(windows),
+                    shared.os == kenari_core::paths::Os::Windows,
                 ),
                 files: vec![ShadowFile {
                     rel: "crush.json".into(),

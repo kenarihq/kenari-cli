@@ -499,20 +499,20 @@ fn the_guide_gives_the_manual_setup_with_the_right_urls() {
 #[test]
 fn snapshot_rich_catalog_with_the_default_model_chosen() {
     let w = with_model("rich", "claude-fable-5");
-    insta::assert_json_snapshot!(view(&launch(&w, &["exec", "hi"])));
+    crate::snapshot_json!(view(&launch(&w, &["exec", "hi"])));
 }
 
 #[test]
 fn snapshot_rich_catalog_without_a_chosen_model() {
     let w = World::new(catalog("rich"));
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]
 fn snapshot_sparse_catalog_listed_by_id() {
     let mut w = with_model("sparse", "glm-5-2");
     w.choices.preset = Preset::Ids(vec!["glm-5-2".into(), "mystery".into()]);
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]
@@ -521,7 +521,7 @@ fn snapshot_live_catalog_with_an_effort_and_a_local_gateway() {
     w.choices.effort = Some(Effort("high".into()));
     w.gateway = Gateway::parse("http://127.0.0.1:8123", true).unwrap();
     w.detection.version = Some("0.235.0".parse().unwrap());
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]

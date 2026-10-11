@@ -610,7 +610,7 @@ fn meta_options_and_guide_describe_codex() {
 fn snapshot_native_only_on_every_catalog() {
     for name in ["rich", "sparse", "empty"] {
         let w = world(catalog(name), json!({}));
-        insta::assert_json_snapshot!(format!("native_only_{name}"), launch(&w, &["exec", "hi"]));
+        crate::snapshot_json!(format!("native_only_{name}"), launch(&w, &["exec", "hi"]));
     }
 }
 
@@ -620,13 +620,13 @@ fn snapshot_picker_with_a_fixed_subagent_on_the_rich_catalog() {
         catalog("rich"),
         json!({"main": "picker", "subagents": {"model": "agnes-2-0-flash:free", "effort": "low"}}),
     );
-    insta::assert_json_snapshot!(launch(&w, &[]));
+    crate::snapshot_json!(launch(&w, &[]));
 }
 
 #[test]
 fn snapshot_fixed_main_on_the_sparse_catalog() {
     let w = world(catalog("sparse"), json!({"main": {"model": "glm-5-2"}}));
-    insta::assert_json_snapshot!(launch(&w, &["exec", "hi"]));
+    crate::snapshot_json!(launch(&w, &["exec", "hi"]));
 }
 
 #[test]
@@ -642,7 +642,7 @@ fn snapshot_an_explicit_preset_on_the_live_catalog_with_the_api_key_upstream() {
     }));
     w.choices.preset = Preset::Ids(vec!["glm-5-2".into(), "gpt-6-sol".into()]);
     w.trace = true;
-    insta::assert_json_snapshot!(launch(&w, &[]));
+    crate::snapshot_json!(launch(&w, &[]));
 }
 
 // R34 (harness side): while a slot stays native the router refuses a Kenari key on a

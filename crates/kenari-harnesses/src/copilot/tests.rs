@@ -216,9 +216,7 @@ fn copilot_chat_is_found_by_what_it_leaves_or_ships() {
     // The stable application's extension says nothing about the Insiders build.
     let found = Copilot.detect(&FakeProbe::new().with_file(BUILTIN, "{}"), Depth::Quick);
     assert_eq!(found.config_paths.len(), 1);
-    assert!(found.config_paths[0]
-        .to_string_lossy()
-        .contains("/Code/User/"));
+    assert!(crate::testkit::posix(&found.config_paths[0]).contains("/Code/User/"));
 }
 
 #[test]
@@ -312,7 +310,7 @@ fn plan_snapshots_over_rich_sparse_and_empty_catalogs() {
             ("paste", KeyPlacement::Paste),
         ] {
             let plan = plan_for(&c, name, placement).unwrap();
-            insta::assert_snapshot!(format!("{label}_{name}"), shown(&plan, &c.home));
+            crate::snapshot_text!(format!("{label}_{name}"), shown(&plan, &c.home));
         }
     }
 }

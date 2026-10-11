@@ -12,6 +12,7 @@ use kenari_plan::{Depth, Harness, KeyDelivery, KeyPlacement, Op, Strategy};
 use serde_json::{json, Value};
 
 use super::*;
+use crate::testkit::MarkHome;
 use crate::testkit::{catalog, FakeProbe, World};
 
 const KEY: &str = "kn-c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
@@ -143,7 +144,7 @@ fn every_editor_with_zoo_is_listed_and_one_without_it_is_not() {
     let paths: Vec<_> = found
         .config_paths
         .iter()
-        .map(|p| p.display().to_string())
+        .map(crate::testkit::posix)
         .collect();
     assert_eq!(
         paths,
@@ -216,8 +217,8 @@ fn plan_snapshots_over_rich_sparse_and_empty_catalogs() {
         let home = c.home.display().to_string();
         let shown = serde_json::to_string_pretty(&plan_for(&w))
             .unwrap()
-            .replace(&home, "<home>");
-        insta::assert_snapshot!(format!("literal_{name}"), shown);
+            .mark_home(&home);
+        crate::snapshot_text!(format!("literal_{name}"), shown);
     }
 }
 
@@ -230,11 +231,11 @@ fn another_gateway_is_reached_through_the_openai_compatible_profile() {
     w.gateway = Gateway::parse("http://127.0.0.1:4455", true).unwrap();
     let plan = plan_for(&w);
     let home = c.home.display().to_string();
-    insta::assert_snapshot!(
+    crate::snapshot_text!(
         "literal_other_gateway",
         serde_json::to_string_pretty(&plan)
             .unwrap()
-            .replace(&home, "<home>")
+            .mark_home(&home)
     );
     targetkit::assert_roundtrip(&c, ID, &plan, KEY);
     targetkit::install(&c, ID, &plan, KEY);
@@ -461,9 +462,11 @@ fn a_setting_that_already_points_at_the_file_kenari_made_is_fine_in_either_spell
     ] {
         let c = canary("fresh");
         let value = value.replace("<home>", &c.home.display().to_string());
+        // As JSON text: a Windows home has backslashes in it.
+        let value = serde_json::to_string(&value).unwrap();
         c.write(
             CODE_SETTINGS,
-            &format!("{{\n    \"{SETTING}\": \"{value}\"\n}}\n"),
+            &format!("{{\n    \"{SETTING}\": {value}\n}}\n"),
         );
         let w = world(&c, "rich");
         let plan = w.install(&ZooCode, KeyPlacement::Literal).expect("ours");

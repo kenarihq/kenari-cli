@@ -631,9 +631,11 @@ fn harnesses_lists_the_registry() {
     assert_eq!(rows.len(), kenari_harnesses::all().len());
     assert_eq!(rows[0]["id"], "claude");
     assert_eq!(rows[0]["installed"], false);
+    // The path is written as the system writes it (backslashes on Windows).
     assert!(rows[0]["config_paths"][0]
         .as_str()
         .unwrap()
+        .replace('\\', "/")
         .ends_with(".claude/settings.json"));
 }
 

@@ -16,6 +16,50 @@ use kenari_plan::{
 use kenari_plan::{FileState, UnreadReason};
 use serde_json::{json, Value};
 
+/// `crate::snapshot_json!`, comparing paths the same way on every system. The plans
+/// these snapshots show are built on a fake machine laid out like a Linux one (`/home/u`), but
+/// a Windows host joins its paths with `\` and JSON writes that as `\\`, so there the
+/// separators are read as `/`, which is how the snapshots are stored.
+#[macro_export]
+macro_rules! snapshot_json {
+    ($($arg:tt)*) => {{
+        let mut settings = ::insta::Settings::clone_current();
+        if cfg!(windows) {
+            settings.add_filter(r"\\\\", "/");
+        }
+        settings.bind(|| {
+            ::insta::assert_json_snapshot!($($arg)*);
+        });
+    }};
+}
+
+/// [`snapshot_json!`] for a snapshot that is text (`insta::assert_snapshot!`).
+#[macro_export]
+macro_rules! snapshot_text {
+    ($($arg:tt)*) => {{
+        let mut settings = ::insta::Settings::clone_current();
+        if cfg!(windows) {
+            settings.add_filter(r"\\\\", "/");
+        }
+        settings.bind(|| {
+            ::insta::assert_snapshot!($($arg)*);
+        });
+    }};
+}
+
+/// Text with the canary's HOME written `<home>`. The text is JSON, which writes each
+/// backslash of a Windows path twice, so the home is looked for in that spelling too.
+pub trait MarkHome {
+    fn mark_home(self, home: &str) -> String;
+}
+
+impl MarkHome for String {
+    fn mark_home(self, home: &str) -> String {
+        self.replace(&home.replace('\\', "\\\\"), "<home>")
+            .replace(home, "<home>")
+    }
+}
+
 /// Epoch seconds the tests run at, so sunset windows are the same on every day.
 pub const NOW: i64 = 1_790_900_000;
 
@@ -201,7 +245,7 @@ impl Probe for FakeProbe {
     fn exists(&self, path: &Path) -> bool {
         self.asked
             .borrow_mut()
-            .push(format!("exists {}", path.display()));
+            .push(format!("exists {}", posix(path)));
         // A directory exists when something is in it, as on a disk.
         self.files.contains_key(path)
             || self.unread.contains_key(path)
@@ -211,14 +255,14 @@ impl Probe for FakeProbe {
     fn read_to_string(&self, path: &Path) -> Option<String> {
         self.asked
             .borrow_mut()
-            .push(format!("read {}", path.display()));
+            .push(format!("read {}", posix(path)));
         self.files.get(path).cloned()
     }
 
     fn read_file(&self, path: &Path) -> FileState {
         self.asked
             .borrow_mut()
-            .push(format!("read {}", path.display()));
+            .push(format!("read {}", posix(path)));
         if let Some(reason) = self.unread.get(path) {
             return FileState::Unread(reason.clone());
         }
@@ -247,14 +291,24 @@ impl Probe for FakeProbe {
     fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
         self.asked
             .borrow_mut()
-            .push(format!("canonicalize {}", path.display()));
+            .push(format!("canonicalize {}", posix(path)));
         let (link, target) = self
             .links
             .iter()
             .filter(|(link, _)| path.starts_with(link))
             .max_by_key(|(link, _)| link.components().count())?;
-        Some(target.join(path.strip_prefix(link).ok()?))
+        Some(PathBuf::from(posix(
+            target.join(path.strip_prefix(link).ok()?),
+        )))
     }
+}
+
+/// A path of the fake machine written the way that machine writes it. The fake machine is a
+/// Linux one (`/home/u`), but on a Windows host the joins the modules make put a `\` in
+/// them; the questions the probe records and the real paths it answers with are read with
+/// `/`, so a test says the same thing on every system.
+pub fn posix(path: impl AsRef<Path>) -> String {
+    path.as_ref().to_string_lossy().replace('\\', "/")
 }
 
 /// Everything a launch context borrows from, owned in one place.

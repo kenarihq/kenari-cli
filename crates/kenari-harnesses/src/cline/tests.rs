@@ -609,12 +609,12 @@ fn snapshot_the_rich_catalog_with_an_effort() {
     let mut w = world("rich", Some("claude-fable-5"));
     w.choices.effort = Some(Effort("xhigh".into()));
     w.detection.version = Some("3.0.69".parse().unwrap());
-    insta::assert_json_snapshot!(readable(&launch(&w, &["--json", "hi"])));
+    crate::snapshot_json!(readable(&launch(&w, &["--json", "hi"])));
 }
 
 #[test]
 fn snapshot_the_sparse_catalog() {
-    insta::assert_json_snapshot!(readable(&launch(&world("sparse", Some("glm-5-2")), &[])));
+    crate::snapshot_json!(readable(&launch(&world("sparse", Some("glm-5-2")), &[])));
 }
 
 #[test]
@@ -622,7 +622,7 @@ fn snapshot_the_live_catalog_with_a_stale_environment() {
     let w = world("live", Some("gpt-6-sol"))
         .env("CLINE_PROVIDER", "anthropic")
         .env("CLINE_MODEL", "claude");
-    insta::assert_json_snapshot!(readable(&launch(&w, &[])));
+    crate::snapshot_json!(readable(&launch(&w, &[])));
 }
 
 #[test]
@@ -631,10 +631,10 @@ fn snapshot_the_empty_catalog_is_an_error_not_a_plan() {
         .launch(&Cline, &[])
         .unwrap_err()
         .to_string();
-    insta::assert_snapshot!(err);
+    crate::snapshot_text!(err);
 }
 
 #[test]
 fn snapshot_a_model_with_a_colon_and_no_reasoning() {
-    insta::assert_json_snapshot!(readable(&launch(&world("live", Some("hy3:free")), &[])));
+    crate::snapshot_json!(readable(&launch(&world("live", Some("hy3:free")), &[])));
 }

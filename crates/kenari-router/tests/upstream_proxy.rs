@@ -474,7 +474,8 @@ async fn start_reads_the_process_environment() {
     let gateway = upstream(|_| async { json_ok() }).await;
     let gateway_authority = gateway.url.trim_start_matches("http://").to_string();
     let proxy = proxy(Answer::Tunnel).await;
-    std::env::set_var("HTTPS_PROXY", &proxy.url);
+    // Everything else is cleared first and the variable set last: Windows environment names
+    // ignore case, so removing `https_proxy` after setting `HTTPS_PROXY` removes it too.
     std::env::remove_var("NO_PROXY");
     std::env::remove_var("no_proxy");
     std::env::remove_var("ALL_PROXY");
@@ -482,6 +483,7 @@ async fn start_reads_the_process_environment() {
     std::env::remove_var("HTTP_PROXY");
     std::env::remove_var("http_proxy");
     std::env::remove_var("https_proxy");
+    std::env::set_var("HTTPS_PROXY", &proxy.url);
     let spec = kenari_plan::RouterSpec::gateway(gateway.url.clone(), false);
     let (tx, _events) = std::sync::mpsc::sync_channel(16);
     let handle = kenari_router::start(&spec, Some(&api_key()), Some(STAND_IN), &[], &[], tx);

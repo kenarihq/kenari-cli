@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use kenari_exec::targetkit::Canary;
 use kenari_plan::{InstallPlan, KeyPlacement};
 
-use crate::testkit::{catalog, World};
+use crate::testkit::{catalog, MarkHome, World};
 
 /// The child key the tests install. `kn-` and 48 more characters.
 pub const KEY: &str = "kn-c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
@@ -36,7 +36,7 @@ pub fn world(c: &Canary, name: &str) -> World {
 pub fn shown(plan: &InstallPlan, home: &Path) -> String {
     serde_json::to_string_pretty(plan)
         .expect("a plan serializes")
-        .replace(&home.display().to_string(), "<home>")
+        .mark_home(&home.display().to_string())
 }
 
 /// Every placement of `placements`, with a name for a failure message.

@@ -41,7 +41,7 @@ toml_edit = "0.25"
 serde_yaml_ng = "0.10"
 proptest = "1"
 # Plan snapshots (DESIGN.md 11.1). Plans are plain data, so JSON snapshots are enough.
-insta = { version = "1", features = ["json"] }
+insta = { version = "1", features = ["json", "filters"] }
 rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 # `extended-siginfo` tells a terminal-generated SIGINT from one sent by another process.
 signal-hook = { version = "0.4", features = ["extended-siginfo"] }

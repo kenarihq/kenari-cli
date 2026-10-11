@@ -2168,10 +2168,10 @@ fn kenari_directories_named(plan: &LaunchPlan, os: kenari_core::paths::Os) -> Ve
         }
     }
     let mut found = Vec::new();
-    let text = written_text(plan);
+    let text = crate::testkit::posix(written_text(plan));
     for dir in &protected {
-        let name = dir.to_string_lossy();
-        if text.contains(name.as_ref()) {
+        let name = crate::testkit::posix(dir);
+        if text.contains(&name) {
             found.push(format!("the text names {name}"));
         }
         for shadow in &plan.shadows {

@@ -818,14 +818,14 @@ fn a_hostile_model_name_stays_one_argument() {
 fn snapshot_rich_catalog() {
     let mut w = World::new(catalog("rich"));
     w.detection.version = Some("0.97.1".parse().unwrap());
-    insta::assert_json_snapshot!(view(&launch(&w)));
+    crate::snapshot_json!(view(&launch(&w)));
 }
 
 #[test]
 fn snapshot_sparse_catalog() {
     let mut w = World::new(catalog("sparse"));
     w.choices.preset = Preset::Ids(vec!["glm-5-2".into(), "mystery".into()]);
-    insta::assert_json_snapshot!(view(&launch(&w)));
+    crate::snapshot_json!(view(&launch(&w)));
 }
 
 #[test]
@@ -836,7 +836,7 @@ fn snapshot_live_catalog_with_chosen_models_and_an_effort() {
     w.choices.small_model = Some("gemini-3-7-flash".into());
     w.choices.effort = Some(Effort("high".into()));
     w.env.insert("XDG_CONFIG_HOME".into(), "/home/u/cfg".into());
-    insta::assert_json_snapshot!(view(&launch(&w)));
+    crate::snapshot_json!(view(&launch(&w)));
 }
 
 #[test]
@@ -853,5 +853,5 @@ fn snapshot_a_staging_gateway_with_attribution_off() {
             trace: false,
         })
         .unwrap();
-    insta::assert_json_snapshot!(view(&plan));
+    crate::snapshot_json!(view(&plan));
 }

@@ -580,21 +580,21 @@ fn the_merged_models_json_keeps_the_users_providers_and_replaces_only_kenari() {
 #[test]
 fn snapshot_merged_models_json_on_the_rich_catalog() {
     let w = with_model(world("rich"), "claude-fable-5");
-    insta::assert_snapshot!(merged(&launch(&w), "models.json", USER_MODELS));
+    crate::snapshot_text!(merged(&launch(&w), "models.json", USER_MODELS));
 }
 
 // ---- plan snapshots over the shared catalogs ----
 
 #[test]
 fn snapshot_rich_catalog_with_a_chosen_model() {
-    insta::assert_json_snapshot!(launch(&with_model(world("rich"), "claude-fable-5")));
+    crate::snapshot_json!(launch(&with_model(world("rich"), "claude-fable-5")));
 }
 
 #[test]
 fn snapshot_rich_catalog_with_an_effort_and_passthrough_arguments() {
     let mut w = with_model(world("rich"), "claude-fable-5");
     w.choices.effort = Some(kenari_core::Effort("high".into()));
-    insta::assert_json_snapshot!(launch_with(&w, &Pi, true, &["-p", "hi", "--no-session"]).unwrap());
+    crate::snapshot_json!(launch_with(&w, &Pi, true, &["-p", "hi", "--no-session"]).unwrap());
 }
 
 #[test]
@@ -603,14 +603,14 @@ fn snapshot_sparse_catalog_selected_by_id() {
         with_ids(world("sparse"), &["glm-5-2", "mystery"]),
         "glm-5-2",
     );
-    insta::assert_json_snapshot!(launch(&w));
+    crate::snapshot_json!(launch(&w));
 }
 
 #[test]
 fn snapshot_live_catalog_agentic_without_a_chosen_model() {
     let plan = launch(&world("live"));
     assert_key_discipline(&plan);
-    insta::assert_json_snapshot!(plan);
+    crate::snapshot_json!(plan);
 }
 
 #[test]
@@ -618,7 +618,7 @@ fn snapshot_live_catalog_with_a_colon_in_the_model_id_and_attribution_off() {
     let w = with_model(world("live"), "agnes-2-0-flash:free");
     let plan = launch_with(&w, &Pi, false, &[]).unwrap();
     assert_eq!(&render_args(&plan)[3], "agnes-2-0-flash:free");
-    insta::assert_json_snapshot!(plan);
+    crate::snapshot_json!(plan);
 }
 
 #[test]

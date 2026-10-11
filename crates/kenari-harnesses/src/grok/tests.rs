@@ -356,7 +356,7 @@ fn meta_options_and_guide_describe_grok_build() {
 fn snapshot_native_only_on_every_catalog() {
     for name in ["rich", "sparse", "empty"] {
         let w = World::new(catalog(name)).extra(grok_extra(Some(CHAT_PROXY_ORIGIN)));
-        insta::assert_json_snapshot!(format!("native_only_{name}"), launch(&w, &["-p", "hi"]));
+        crate::snapshot_json!(format!("native_only_{name}"), launch(&w, &["-p", "hi"]));
     }
 }
 
@@ -365,7 +365,7 @@ fn snapshot_native_with_an_xai_api_key_login() {
     let w = World::new(catalog("rich"))
         .extra(json!({"native_override": null, "login": "xai-api-key", "native_base": API_ORIGIN}))
         .env("XAI_API_KEY", "xai-user");
-    insta::assert_json_snapshot!(launch(&w, &[]));
+    crate::snapshot_json!(launch(&w, &[]));
 }
 
 #[test]
@@ -373,7 +373,7 @@ fn snapshot_all_kenari_on_the_rich_catalog() {
     let w = World::new(catalog("rich"))
         .roles(fixed("claude-fable-5"))
         .extra(grok_extra(None));
-    insta::assert_json_snapshot!(launch(&w, &[]));
+    crate::snapshot_json!(launch(&w, &[]));
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn snapshot_all_kenari_pinned_on_the_live_catalog_with_a_stale_environment() {
         .extra(grok_extra(Some(CHAT_PROXY_ORIGIN)))
         .env("GROK_DEFAULT_MODEL", "grok-4-6");
     w.trace = true;
-    insta::assert_json_snapshot!(launch(&w, &[]));
+    crate::snapshot_json!(launch(&w, &[]));
 }
 
 // R34 (harness side): Grok's native requests carry Grok's own credential.

@@ -98,13 +98,23 @@ pub fn summarize_with(paths: &[PathBuf], home: Option<&Path>, files_under: &str)
 }
 
 fn dir_text(dir: &Path, home: Option<&Path>) -> String {
+    // Under the home it is said as `~/a/b/` on every system, the way the docs write it; any
+    // other directory is as the system writes it, with the separator it uses.
     let shown = match home.and_then(|h| dir.strip_prefix(h).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-        Some(rest) => format!("~/{}", rest.display()),
+        Some(rest) => {
+            let mut shown = "~".to_string();
+            for part in rest.components() {
+                shown.push('/');
+                shown.push_str(&part.as_os_str().to_string_lossy());
+            }
+            shown
+        }
         None => dir.display().to_string(),
     };
-    if shown.ends_with('/') {
+    if shown.ends_with(['/', '\\']) {
         shown
+    } else if shown.contains('\\') {
+        format!("{shown}\\")
     } else {
         format!("{shown}/")
     }
@@ -189,7 +199,8 @@ mod tests {
         paths.extend(many("/h/m", &["f.json"]));
         let lines = summarize(&paths, None);
         // Six in /h/m (the sixth comes later in the list), one elsewhere, in place of the first.
-        assert_eq!(lines, ["6 files under /h/m/, *.json", "/h/other/x.json"]);
+        let other = Path::new("/h/other").join("x.json").display().to_string();
+        assert_eq!(lines, ["6 files under /h/m/, *.json", other.as_str()]);
         // Two kinds in one directory are counted separately.
         let files: Vec<(&str, PathBuf)> = many("/h/m", &["a", "b", "c"])
             .into_iter()
