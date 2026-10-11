@@ -18,7 +18,7 @@ fn rig() -> Rig {
     let rig = Rig::new();
     rig.login();
     let report = rig.dir.path().join(REPORT);
-    rig.fake_binary(
+    rig.fake_script(
         "opencode",
         "1.18.35",
         &format!(
@@ -187,7 +187,7 @@ fn the_launcher_never_takes_the_shim_directory_for_the_real_program() {
 #[test]
 fn remove_deletes_only_the_shim_and_all_deletes_every_one() {
     let rig = rig();
-    rig.fake_binary("kilo", "7.8.3", "true");
+    rig.fake_binary("kilo", "7.8.3");
     rig.kenari(&["shim", "install", "opencode", "kilo"])
         .assert()
         .success();

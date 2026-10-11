@@ -182,9 +182,7 @@ pub fn canned_server(handler: impl Fn(&str) -> (u16, String) + Send + 'static) -
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buf[..n]);
+            let request = read_request(&mut stream);
             let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
             let (status, body) = handler(&path);
             let _ = write!(
@@ -195,6 +193,40 @@ pub fn canned_server(handler: impl Fn(&str) -> (u16, String) + Send + 'static) -
         }
     });
     url
+}
+
+/// One HTTP request, head and body, read to its end. Answering after a single `read` leaves
+/// a body the client sent in a second segment unread, and closing a socket with unread data
+/// makes the kernel reset the connection, so the client sees "connection reset by peer"
+/// instead of the response. A client that sends nothing is given up on after a few seconds.
+fn read_request(stream: &mut std::net::TcpStream) -> String {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    let head_end = loop {
+        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break Some(at + 4);
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break None,
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+        }
+    };
+    if let Some(head_end) = head_end {
+        let head = String::from_utf8_lossy(&data[..head_end]).to_ascii_lowercase();
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        while data.len() < head_end + length {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => data.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+    String::from_utf8_lossy(&data).into_owned()
 }
 
 /// A server that accepts connections and never answers, for the timeout tests.

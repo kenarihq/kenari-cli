@@ -33,7 +33,7 @@ fn profiles(dir: &std::path::Path) -> Vec<String> {
 
 fn rig_with_junie() -> Rig {
     let rig = Rig::new();
-    rig.fake_binary("junie", "26.10.5", "exit 0");
+    rig.fake_binary("junie", "26.10.5");
     rig.login();
     rig
 }

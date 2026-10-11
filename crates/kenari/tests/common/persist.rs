@@ -124,10 +124,30 @@ impl Rig {
         std::fs::write(dir.join("VERSION"), format!("{version}\n")).unwrap();
     }
 
-    /// A program on the rig's PATH: a shell script that answers `--version` with `version`
-    /// and otherwise runs `body`.
+    /// A program on the rig's PATH that answers `--version` with `version` and otherwise
+    /// does nothing and succeeds. On Windows it is a `.cmd` file, the shape npm's own
+    /// launchers take and the one PATHEXT lookup finds.
+    pub fn fake_binary(&self, name: &str, version: &str) -> PathBuf {
+        #[cfg(unix)]
+        {
+            self.fake_script(name, version, "exit 0")
+        }
+        #[cfg(not(unix))]
+        {
+            let file = self.bin().join(format!("{name}.cmd"));
+            std::fs::write(
+                &file,
+                format!("@echo off\r\nif \"%~1\"==\"--version\" (echo {version}& exit /b 0)\r\nexit /b 0\r\n"),
+            )
+            .unwrap();
+            file
+        }
+    }
+
+    /// Like `fake_binary`, but when it is not asked for its version it runs the shell
+    /// script `body`.
     #[cfg(unix)]
-    pub fn fake_binary(&self, name: &str, version: &str, body: &str) -> PathBuf {
+    pub fn fake_script(&self, name: &str, version: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let file = self.bin().join(name);
         std::fs::write(

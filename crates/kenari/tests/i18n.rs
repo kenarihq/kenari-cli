@@ -376,7 +376,7 @@ fn the_line_a_trace_ends_with_is_in_the_language_too() {
     ] {
         let rig = rig_in(lang);
         rig.login();
-        rig.fake_binary("opencode", "1.2.3", "exit 0");
+        rig.fake_binary("opencode", "1.2.3");
         rig.kenari(&["configure", "opencode", "--model", "glm-5-2"])
             .assert()
             .success();
@@ -436,7 +436,7 @@ fn rig_for_the_plan(lang: Option<&str>) -> Rig {
     let rig = rig_in(lang);
     rig.use_fixture("fake-literal", "existing");
     rig.login();
-    rig.fake_binary("opencode", "1.2.3", "exit 0");
+    rig.fake_binary("opencode", "1.2.3");
     let ide = rig.at(".config/JetBrains/IntelliJIdea2026.2/options");
     std::fs::create_dir_all(&ide).unwrap();
     std::fs::write(ide.join("ide.general.xml"), "<application/>").unwrap();

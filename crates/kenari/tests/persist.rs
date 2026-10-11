@@ -1466,7 +1466,7 @@ fn a_target_with_no_automatic_setup_is_in_the_manual_group_with_its_steps_and_no
 #[test]
 fn the_three_groups_are_printed_together_in_the_order_of_the_design() {
     let rig = rig_with_literal("existing");
-    rig.fake_binary("opencode", "1.18.35", "true");
+    rig.fake_binary("opencode", "1.18.35");
     let out = rig
         .kenari(&["setup", "opencode", "fake-literal", "fake-manual", "--plan"])
         .assert()

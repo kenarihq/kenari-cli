@@ -115,7 +115,7 @@ fn no_unsupported_tool_can_be_launched_installed_shimmed_or_given_a_key() {
 #[test]
 fn an_unsupported_tool_is_not_set_up_by_a_plain_setup_even_when_it_is_installed() {
     let rig = logged_in();
-    rig.fake_binary("gemini", "0.9.0", "true");
+    rig.fake_binary("gemini", "0.9.0");
     let out = rig.kenari(&["setup", "--yes"]).assert();
     let text = format!("{}{}", stdout(&out), stderr(&out));
     lacks(&text, "Gemini");
@@ -245,7 +245,7 @@ fn doctor_says_it_cannot_see_inside_a_manual_target_that_is_installed() {
 #[test]
 fn status_does_not_count_a_tool_it_cannot_route_among_the_installed() {
     let rig = logged_in();
-    rig.fake_binary("gemini", "0.9.0", "true");
+    rig.fake_binary("gemini", "0.9.0");
     let out = rig.kenari(&["status"]).assert().success();
     let text = stdout(&out);
     contains(&text, "supported, none installed");
