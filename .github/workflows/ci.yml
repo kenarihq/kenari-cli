@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Lets a branch be tested without a pull request: gh workflow run CI --ref <branch>.
+  workflow_dispatch:
 
 # A newer push to the same PR supersedes the older run; main always runs fully.
 concurrency:
@@ -59,7 +61,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
 
   # The advertised minimum supported Rust version. The toolchain is not written here:
   # it is read from `rust-version` in Cargo.toml, so lowering the declaration without
