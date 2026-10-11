@@ -133,10 +133,10 @@ fn running_the_shim_runs_the_real_program_through_kenari_with_the_arguments() {
     );
     let seen = report(&rig);
     // The real program, not the shim, was started, and it got the arguments untouched.
-    contains(
-        &seen,
-        &format!("ran:{}", rig.bin().join("opencode").display()),
-    );
+    // Kenari starts the program by its real path (macOS temporary directories are behind a
+    // link: /var is /private/var).
+    let real = rig.bin().join("opencode").canonicalize().unwrap();
+    contains(&seen, &format!("ran:{}", real.display()));
     contains(&seen, "--flag two words");
     // The marker is for kenari's own loop guard: the program never sees it.
     contains(&seen, "shim:unset");

@@ -407,10 +407,12 @@ fn the_router_is_shut_down_when_the_harness_cannot_be_started() {
     use std::os::unix::fs::PermissionsExt;
     let _guard = serial();
     let sb = Sandbox::new();
-    // Executable, but not a program: the spawn itself fails after the router is up.
+    // A file nobody may execute: the spawn itself fails after the router is up. (Not a file
+    // with garbage in it and the execute bit set: macOS runs such a file as a shell script
+    // instead of refusing it.)
     let bad = sb.path("not-a-program");
-    std::fs::write(&bad, "\x7fnot an executable image").unwrap();
-    std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&bad, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
     let mut plan = LaunchPlan::new(Program::Path(bad));
     plan.router = Some(spec(
         "http://127.0.0.1:1",

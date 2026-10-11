@@ -437,7 +437,7 @@ fn rig_for_the_plan(lang: Option<&str>) -> Rig {
     rig.use_fixture("fake-literal", "existing");
     rig.login();
     rig.fake_binary("opencode", "1.2.3");
-    let ide = rig.at(".config/JetBrains/IntelliJIdea2026.2/options");
+    let ide = common::app_config_dir(&rig.home()).join("JetBrains/IntelliJIdea2026.2/options");
     std::fs::create_dir_all(&ide).unwrap();
     std::fs::write(ide.join("ide.general.xml"), "<application/>").unwrap();
     rig

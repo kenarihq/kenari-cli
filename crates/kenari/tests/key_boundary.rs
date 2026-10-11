@@ -328,16 +328,27 @@ fn every_third_party_harness_launched_through_the_binary_never_holds_the_key() {
 }
 
 /// What the stand-in program of `every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir`
-/// reports: its own environment and arguments as the kernel holds them, and every file under
+/// reports: its own environment and arguments as the system holds them, and every file under
 /// the run directory (links followed, so the shadow homes are read through) that holds the
 /// key. The key comes from a file, so it is in nobody's environment or argument list.
 const PROBE: &str = r#"
 if [ "$1" = "--version" ]; then echo 1.0.0; exit 0; fi
+# The process image as the system shows it: /proc on Linux; macOS has none, and `ps -E` is
+# how a process of the same user reads another's command line and environment there.
+image() {
+  if [ -r "/proc/$$/environ" ]; then
+    tr '\0' '\n' < "/proc/$$/$1"
+  elif [ "$1" = environ ]; then
+    ps -ww -E -o command= -p $$
+  else
+    ps -ww -o command= -p $$
+  fi
+}
 {
   echo "=== environ"
-  tr '\0' '\n' < /proc/$$/environ
+  image environ
   echo "=== cmdline"
-  tr '\0' '\n' < /proc/$$/cmdline
+  image cmdline
   echo "=== run dir files"
   find -L "$KENARI_HOME/run" -type f 2>/dev/null
   echo "=== run dir files holding the key"
@@ -403,9 +414,12 @@ fn every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir() {
             "{id}: files under the run dir hold the key: {hits:?}"
         );
         // R91: no link in the session's home leads into kenari's own config, state or cache.
+        // `readlink -f` prints real paths, and a temporary directory is itself behind a link
+        // on macOS (/var -> /private/var), so both spellings are compared.
+        let real_home = home.path().canonicalize().unwrap();
         let kenari_dirs: Vec<PathBuf> = ["config", "state", "cache"]
             .iter()
-            .map(|d| home.path().join(d))
+            .flat_map(|d| [home.path().join(d), real_home.join(d)])
             .collect();
         let links = text.split("=== links\n").nth(1).unwrap_or("");
         for line in links.lines().take_while(|l| !l.starts_with("=== ")) {

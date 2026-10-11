@@ -84,7 +84,6 @@ impl Rig {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kenari"));
         cmd.env_clear()
             .env("PATH", self.bin())
-            .env("HOME", self.home())
             .env("KENARI_HOME", self.kenari_home())
             .env("KENARI_CREDENTIAL_STORE", "file")
             .env("KENARI_KEYCHAIN_SERVICE", &self.keychain_service)
@@ -95,6 +94,7 @@ impl Rig {
             .env("NO_COLOR", "1")
             .current_dir(self.dir.path())
             .args(args);
+        super::isolate_profile(&mut cmd, &self.home());
         for (k, v) in &self.extra_env {
             cmd.env(k, v);
         }
@@ -167,6 +167,32 @@ impl Rig {
             .join(scenario)
             .join("home");
         copy_tree(&from, &self.home());
+        self.relocate_editor_data();
+    }
+
+    /// The fixtures are laid out as on Linux, where a VS Code family editor keeps its data
+    /// in `~/.config/<editor>`. On macOS and Windows that is `~/Library/Application Support`
+    /// and `%APPDATA%`, which is where the harness modules look, so the editors' directories
+    /// move there. Everything else stays: the tools keep `~/.config/<tool>` on every system.
+    fn relocate_editor_data(&self) {
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            return;
+        }
+        let target = super::app_config_dir(&self.home());
+        for editor in ["Code", "Code - Insiders", "Cursor", "VSCodium", "Windsurf"] {
+            let from = self.home().join(".config").join(editor);
+            if from.is_dir() {
+                std::fs::create_dir_all(&target).unwrap();
+                std::fs::rename(&from, target.join(editor)).unwrap();
+            }
+        }
+    }
+
+    /// Where a VS Code family editor keeps its settings file in this rig's home.
+    pub fn editor_settings(&self, editor: &str) -> PathBuf {
+        super::app_config_dir(&self.home())
+            .join(editor)
+            .join("User/settings.json")
     }
 
     pub fn snapshot(&self) -> Snapshot {

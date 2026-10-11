@@ -25,7 +25,7 @@ fn logged_in() -> Rig {
 
 /// Cursor is on the machine: its data directory exists.
 fn with_cursor(rig: &Rig) {
-    let dir = rig.at(".config/Cursor/User");
+    let dir = common::app_config_dir(&rig.home()).join("Cursor/User");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("settings.json"), "{}").unwrap();
 }
@@ -34,7 +34,7 @@ fn with_cursor(rig: &Rig) {
 /// machine itself, so the fake gateway on localhost is a gateway it can use (Cursor, Warp and
 /// Amp call it from their vendors' servers, and refuse one).
 fn with_jetbrains(rig: &Rig) {
-    let dir = rig.at(".config/JetBrains/IntelliJIdea2026.2/options");
+    let dir = common::app_config_dir(&rig.home()).join("JetBrains/IntelliJIdea2026.2/options");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ide.general.xml"), "<application/>").unwrap();
 }

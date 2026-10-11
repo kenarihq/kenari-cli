@@ -499,7 +499,7 @@ fn the_real_key_appears_in_no_child_environment_value_argument_or_file_under_the
     fs::write(&pattern, KEY).unwrap();
     let script = format!(
         "env > {out}; printf '%s\\n' \"$@\" >> {out}; grep -rlFf '{pattern}' '{runtime}' > {files} 2>/dev/null; \
-         cat /proc/$$/environ /proc/$$/cmdline > {procs} 2>/dev/null; true",
+         if [ -r /proc/$$/environ ]; then cat /proc/$$/environ /proc/$$/cmdline; else ps -ww -E -o command= -p $$; fi > {procs} 2>/dev/null; true",
         out = out.display(),
         files = files.display(),
         runtime = sb.runtime.display(),
@@ -562,10 +562,13 @@ fn the_real_key_appears_in_no_child_environment_value_argument_or_file_under_the
         "a file under the run directory holds the key"
     );
     let raw = fs::read(&procs).unwrap();
-    assert!(!raw.is_empty(), "/proc/<child>/environ was read");
+    assert!(
+        !raw.is_empty(),
+        "the child's environment and command line were read (/proc, or ps on macOS)"
+    );
     assert!(
         !raw.windows(KEY.len()).any(|w| w == KEY.as_bytes()),
-        "the key is in /proc/<child>/environ or cmdline"
+        "the key is in the child's environment or command line"
     );
 }
 

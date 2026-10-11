@@ -109,7 +109,11 @@ fn output_of(
 // busy") when another test thread forks in the instant its write descriptor is open: the
 // child holds a copy until it execs. Writing and closing first does not close that window,
 // so the exec is retried. Held open here on purpose, so the race is deterministic.
-#[cfg(unix)]
+//
+// Linux only: ETXTBSY is a Linux refusal. macOS starts a script that is open for writing
+// without complaint, so there is no failed first attempt to retry there, and Windows has no
+// scripts started this way. The other tests in this file cover a tool that runs at once.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_script_that_is_busy_for_writing_is_retried_until_it_can_run() {
     let dir = tempfile::tempdir().unwrap();

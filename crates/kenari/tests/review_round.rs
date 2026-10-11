@@ -12,11 +12,27 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 
-/// `kenari <args>` in the normal Linux layout: no `KENARI_HOME`, no XDG variables, so
-/// kenari's config is `~/.config/kenari`, beside the config of the tools.
+/// Where kenari keeps its config when it is not told otherwise, and so the directory it sits
+/// in: `~/.config` on Linux, `~/Library/Application Support` on macOS.
+fn config_parent(home: &Home) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.path().join("Library/Application Support")
+    } else {
+        home.path().join(".config")
+    }
+}
+
+/// `kenari <args>` in the normal layout: no `KENARI_HOME`, so kenari's config is `kenari` in
+/// the directory the tools keep theirs in. On Linux that is `~/.config` for both. macOS puts
+/// kenari's config in `~/Library/Application Support` while Goose reads `~/.config`, so there
+/// `XDG_CONFIG_HOME` points Goose at the same directory kenari is in: the situation the test
+/// is about (a mirror of a directory that holds kenari's own).
 fn xdg_kenari(home: &Home, bin: &Path, args: &[&str]) -> assert_cmd::Command {
     let mut cmd = home.std_command(args);
     cmd.env_remove("KENARI_HOME").env("PATH", path_with(bin));
+    if cfg!(target_os = "macos") {
+        cmd.env("XDG_CONFIG_HOME", config_parent(home));
+    }
     assert_cmd::Command::from_std(cmd)
 }
 
@@ -56,10 +72,10 @@ exit 0
         .write_stdin(format!("{KEY}\n"))
         .assert()
         .success();
-    let credentials = home.path().join(".config/kenari/credentials");
+    let credentials = config_parent(&home).join("kenari/credentials");
     assert!(credentials.exists(), "the key is in the normal layout");
-    fs::create_dir_all(home.path().join(".config/other")).unwrap();
-    fs::write(home.path().join(".config/other/a"), "a").unwrap();
+    fs::create_dir_all(config_parent(&home).join("other")).unwrap();
+    fs::write(config_parent(&home).join("other/a"), "a").unwrap();
     xdg_kenari(
         &home,
         &bin,

@@ -68,7 +68,6 @@ impl Home {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kenari"));
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", self.path())
             .env("KENARI_HOME", self.path())
             .env("KENARI_CREDENTIAL_STORE", "file")
             // Logout clears the keychain too, so every run gets its own service name and
@@ -77,6 +76,7 @@ impl Home {
             .env("KENARI_ALLOW_HTTP", "1")
             .current_dir(self.path())
             .args(args);
+        isolate_profile(&mut cmd, self.path());
         if let Some(url) = &self.base_url {
             cmd.env("KENARI_BASE_URL", url);
         }
@@ -120,6 +120,37 @@ impl Home {
             .write_stdin(format!("{KEY}\n"))
             .assert()
             .success();
+    }
+}
+
+/// Point every way a program finds the user's profile at `home`. Unix reads `HOME`; Windows
+/// ignores it and asks the system for the profile folder unless `USERPROFILE` says
+/// otherwise, and keeps application data under `APPDATA`. `SystemRoot` is passed on because
+/// Windows networking and batch files fail without it in a cleared environment.
+pub fn isolate_profile(cmd: &mut std::process::Command, home: &Path) {
+    cmd.env("HOME", home);
+    #[cfg(windows)]
+    {
+        cmd.env("USERPROFILE", home)
+            .env("APPDATA", home.join("AppData/Roaming"))
+            .env("LOCALAPPDATA", home.join("AppData/Local"));
+        for name in ["SystemRoot", "SystemDrive", "COMSPEC"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+    }
+}
+
+/// The directory the harness modules look in for per-user application settings: `~/.config`
+/// on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows.
+pub fn app_config_dir(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else if cfg!(windows) {
+        home.join("AppData/Roaming")
+    } else {
+        home.join(".config")
     }
 }
 
@@ -182,8 +213,12 @@ pub fn canned_server(handler: impl Fn(&str) -> (u16, String) + Send + 'static) -
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let request = read_request(&mut stream);
-            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+            // The whole request is read before answering: closing a socket that still has
+            // unread data (a body sent in a second segment) makes the kernel reset the
+            // connection, and the client then sees "connection reset by peer" instead of
+            // the response.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let path = read_request(&mut stream).map_or_else(|| "/".to_string(), |r| r.path);
             let (status, body) = handler(&path);
             let _ = write!(
                 stream,
@@ -193,40 +228,6 @@ pub fn canned_server(handler: impl Fn(&str) -> (u16, String) + Send + 'static) -
         }
     });
     url
-}
-
-/// One HTTP request, head and body, read to its end. Answering after a single `read` leaves
-/// a body the client sent in a second segment unread, and closing a socket with unread data
-/// makes the kernel reset the connection, so the client sees "connection reset by peer"
-/// instead of the response. A client that sends nothing is given up on after a few seconds.
-fn read_request(stream: &mut std::net::TcpStream) -> String {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut data = Vec::new();
-    let mut buf = [0u8; 4096];
-    let head_end = loop {
-        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-            break Some(at + 4);
-        }
-        match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break None,
-            Ok(n) => data.extend_from_slice(&buf[..n]),
-        }
-    };
-    if let Some(head_end) = head_end {
-        let head = String::from_utf8_lossy(&data[..head_end]).to_ascii_lowercase();
-        let length = head
-            .lines()
-            .find_map(|l| l.strip_prefix("content-length:"))
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(0);
-        while data.len() < head_end + length {
-            match stream.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => data.extend_from_slice(&buf[..n]),
-            }
-        }
-    }
-    String::from_utf8_lossy(&data).into_owned()
 }
 
 /// A server that accepts connections and never answers, for the timeout tests.

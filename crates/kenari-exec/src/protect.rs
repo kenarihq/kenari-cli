@@ -65,6 +65,28 @@ fn follow_links(path: &Path) -> Option<PathBuf> {
     (hops > 0).then_some(current)
 }
 
+/// Where `path` really is, for a path that need not exist: the deepest ancestor that does is
+/// resolved through its links and the rest is kept by name. `canonicalize` alone gives up on
+/// an entry that is not there yet, and a file about to be created below a linked directory
+/// (`/var` is a link to `/private/var` on macOS, so every temporary directory is one) would
+/// keep the spelling that no protected directory is written in.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return Some(real);
+    }
+    let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        missing.push(current.file_name()?);
+        if let Ok(mut real) = std::fs::canonicalize(parent) {
+            real.extend(missing.iter().rev());
+            return Some(real);
+        }
+        current = parent;
+    }
+    None
+}
+
 impl Protected {
     /// Nothing protected: for callers (and tests) that build a shadow on their own.
     pub fn none() -> Protected {
@@ -105,7 +127,7 @@ impl Protected {
                 continue;
             }
             let named = lexical(dir);
-            if let Ok(real) = std::fs::canonicalize(&named) {
+            if let Some(real) = resolved(&named) {
                 if !all.contains(&real) {
                     all.push(real);
                 }
@@ -140,7 +162,10 @@ impl Protected {
         let mut forms = vec![named.clone()];
         let real = match std::fs::canonicalize(&named) {
             Ok(real) => Some(real),
-            Err(_) => follow_links(&named),
+            Err(_) => match follow_links(&named) {
+                Some(end) => Some(resolved(&end).unwrap_or(end)),
+                None => resolved(&named),
+            },
         };
         if let Some(real) = real.filter(|real| *real != named) {
             forms.push(real);
@@ -356,5 +381,30 @@ mod tests {
             assert!(p.is_or_inside(&link.join("credentials")));
             assert!(p.is_or_contains(&tmp.path().join("dotfiles")));
         }
+    }
+
+    // macOS keeps every temporary directory behind a link (/var -> /private/var), and a
+    // person's home can be one too: a file that does not exist yet, below a linked
+    // directory, is the protected file all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_below_a_linked_parent_is_inside_the_directory_the_parent_leads_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_parent = tmp.path().join("real");
+        std::fs::create_dir_all(real_parent.join("kenari")).unwrap();
+        let linked_parent = tmp.path().join("linked");
+        std::os::unix::fs::symlink(&real_parent, &linked_parent).unwrap();
+        let by_real_name = Protected::new(&[real_parent.join("kenari").as_path()], Os::Linux);
+        assert!(by_real_name.is_or_inside(&linked_parent.join("kenari/credentials")));
+        assert_eq!(
+            by_real_name.reach(&linked_parent.join("kenari/new/deeper")),
+            Reach::Inside
+        );
+        let by_link_name = Protected::new(&[linked_parent.join("kenari").as_path()], Os::Linux);
+        assert!(by_link_name.is_or_inside(&real_parent.join("kenari/credentials")));
+        assert_eq!(
+            by_link_name.reach(&linked_parent.join("other")),
+            Reach::Clear
+        );
     }
 }

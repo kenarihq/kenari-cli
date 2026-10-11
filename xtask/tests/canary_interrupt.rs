@@ -54,24 +54,32 @@ fn start(npm_body: &str, extra: &[&str]) -> Run {
         .stderr(Stdio::piped())
         .spawn()
         .expect("run xtask canary");
-    let run = Run {
+    let mut run = Run {
         child,
         prefix,
         stub,
         _dir: dir,
     };
-    wait_for(&run.stub.join("sleep.pid"));
+    wait_for(&mut run, "sleep.pid");
     run
 }
 
-fn wait_for(file: &Path) {
+/// Wait until the stub has written `name`. When it never does, say what the canary printed:
+/// the canary may have stopped early for a reason of its own.
+fn wait_for(run: &mut Run, name: &str) {
+    let file = run.stub.join(name);
     let t0 = Instant::now();
-    while std::fs::read_to_string(file).map_or(true, |t| t.trim().is_empty()) {
-        assert!(
-            t0.elapsed() < Duration::from_secs(60),
-            "{} never appeared",
-            file.display()
-        );
+    while std::fs::read_to_string(&file).map_or(true, |t| t.trim().is_empty()) {
+        if t0.elapsed() >= Duration::from_secs(60) || run.child.try_wait().unwrap().is_some() {
+            let exited = run.child.try_wait().unwrap();
+            let _ = run.child.kill();
+            let mut err = String::new();
+            let _ = std::io::Read::read_to_string(run.child.stderr.as_mut().unwrap(), &mut err);
+            panic!(
+                "{} never appeared (canary exit: {exited:?})\n{err}",
+                file.display()
+            );
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -89,10 +97,16 @@ fn sigint(pid: u32) {
     kill_process(pid, Signal::INT).unwrap();
 }
 
-/// Not running (a zombie that nobody reaped is not running either).
+/// Not running (a zombie that nobody reaped is not running either). `ps` rather than
+/// `/proc`, which macOS does not have.
 fn gone(pid: u32) -> bool {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    stat.is_empty() || stat.contains(") Z")
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("run ps");
+    let stat = String::from_utf8_lossy(&out.stdout);
+    let stat = stat.trim();
+    stat.is_empty() || stat.starts_with('Z')
 }
 
 fn wait_gone(pid: u32) -> bool {
