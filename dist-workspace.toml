@@ -23,3 +23,6 @@ tap = "kenarihq/homebrew-tap"
 publish-jobs = ["homebrew", "npm"]
 # Which actions to run on pull requests
 pr-run-mode = "plan"
+# The npm publish job is edited by hand for trusted publishing (OIDC, no NPM_TOKEN), so
+# dist must not regenerate or flag the CI file.
+allow-dirty = ["ci"]
