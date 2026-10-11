@@ -3,7 +3,7 @@
 //! `--keep`) and its path is printed. A second Ctrl-C quits at once and prints the path.
 //!
 //! The canary runs for real here, with a stub `npm` first on PATH that parks the install,
-//! and `/bin/true` standing in for the two binaries under test (an install that is still
+//! and `true` standing in for the two binaries under test (an install that is still
 //! running never reaches them). Nothing is installed and nothing leaves the machine.
 
 #![cfg(unix)]
@@ -19,6 +19,14 @@ struct Run {
     prefix: PathBuf,
     stub: PathBuf,
     _dir: tempfile::TempDir,
+}
+
+/// `name` from the system's own directories: `/bin/true` is `/usr/bin/true` on macOS.
+fn program_on_path(name: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("no {name} on PATH"))
 }
 
 /// Start the canary on `pi` (an npm recipe) with an `npm` that parks as `npm_body` says,
@@ -42,10 +50,14 @@ fn start(npm_body: &str, extra: &[&str]) -> Run {
         stub.display(),
         std::env::var("PATH").unwrap_or_default()
     );
+    let a_program_that_exits = program_on_path("true");
     let child = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["canary", "--harness", "pi", "--prefix"])
         .arg(&prefix)
-        .args(["--kenari", "/bin/true", "--fakegw", "/bin/true"])
+        .args(["--kenari"])
+        .arg(&a_program_that_exits)
+        .args(["--fakegw"])
+        .arg(&a_program_that_exits)
         .args(extra)
         .env("PATH", path)
         .env("HOME", &home)

@@ -51,6 +51,17 @@ impl EnvSource for RealEnv {
     }
 
     fn home_dir(&self) -> Option<PathBuf> {
+        // `dirs` reads `$HOME` on Unix but asks Windows for the profile folder and ignores
+        // the environment. `USERPROFILE` is that folder in every normal session; honouring it
+        // gives Windows the override `HOME` gives the others, which is what a test (or a
+        // person running kenari against another profile) needs.
+        #[cfg(windows)]
+        if let Some(profile) = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            return Some(profile);
+        }
         dirs::home_dir()
     }
 
