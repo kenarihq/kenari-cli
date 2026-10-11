@@ -273,6 +273,8 @@ static RECIPES: &[Recipe] = &[
                 ".local/share/kilo/snapshot/",
                 ".local/share/kilo/storage/",
                 ".local/share/kilo/telemetry-id",
+                // macOS: Kilo marks its data directory as not to be indexed by Spotlight.
+                ".local/share/kilo/.metadata_never_index",
                 ".config/kilo/.bash-permission-migrated",
                 ".config/kilo/.gitignore",
                 ".local/state/",
@@ -564,6 +566,23 @@ mod tests {
                 "{id} cannot persist in the registry"
             );
         }
+    }
+
+    /// The persist comparison skips a path when it starts with one of a recipe's
+    /// `app_writes`, so the question is whether a file the app makes lands in one.
+    fn app_makes(id: &str, path: &str) -> bool {
+        let persist = find(id).unwrap().persist.as_ref().unwrap();
+        persist.app_writes.iter().any(|p| path.starts_with(p))
+    }
+
+    #[test]
+    fn kilo_on_macos_may_leave_its_spotlight_marker_in_its_own_data_directory() {
+        // Run 38130750154 on macos-latest: `remove` was right, Kilo itself had made this.
+        assert!(app_makes("kilo", ".local/share/kilo/.metadata_never_index"));
+        // The rule is Kilo's own data directory, not the whole of HOME.
+        assert!(!app_makes("kilo", ".metadata_never_index"));
+        assert!(!app_makes("kilo", ".config/kilo/kilo.jsonc"));
+        assert!(!app_makes("kilo", ".local/share/kilo/auth.json"));
     }
 
     #[test]

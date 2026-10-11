@@ -14,8 +14,8 @@ use super::proc::{self, Proc};
 use super::recipe::{Cmd, Launch, Persist, Pre, Recipe};
 use super::report::HarnessReport;
 use super::verdict::{
-    diff_trees, judge_launch, judge_persist, Exit, FileState, LaunchEvidence, PersistEvidence,
-    Step, Tree,
+    diff_trees, judge_launch, judge_persist, named, Exit, FileState, LaunchEvidence,
+    PersistEvidence, Step, Tree,
 };
 use super::watch::Watcher;
 use super::world::{scan_for_key, Bins, World, WorldSpec};
@@ -206,8 +206,36 @@ fn under(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
-fn count_entries(dir: &Path) -> usize {
-    std::fs::read_dir(dir).map(|rd| rd.count()).unwrap_or(0)
+/// Everything under `dir`, as paths relative to it in order, a directory with a trailing
+/// `/` (links are listed, not followed). Names only: nothing is read. A missing `dir` is
+/// an empty list.
+fn list_entries(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            let rel = path
+                .strip_prefix(base)
+                .unwrap_or(&path)
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+            if is_dir {
+                out.push(format!("{rel}/"));
+                walk(base, &path, out);
+            } else {
+                out.push(rel);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out
 }
 
 /// A world for this harness with the install's directories first on PATH.
@@ -407,15 +435,16 @@ fn launch_phase(
 
     let records = world.records();
     let world_hits = world.files_with_key(&world.key);
+    let run_dir_left = list_entries(&world.run_dir());
     let evidence = LaunchEvidence {
         exit,
         records: &records,
         watch: &watch,
         world_hits: &world_hits,
-        run_dir_left: count_entries(&world.run_dir()),
+        run_dir_left: &run_dir_left,
     };
     report.steps.extend(judge_launch(&evidence));
-    if exit != Exit::Code(0) {
+    if exit != Exit::Code(0) || !run_dir_left.is_empty() {
         report.notes.push(format!(
             "session output, last lines: {}",
             one_line(&proc::tail(&world.log("run.log"), 500))
@@ -516,7 +545,7 @@ fn persist_phase(
     if !residue.is_empty() {
         report.notes.push(format!(
             "after remove, files of the app still hold a kn- key (the app's own copies, not kenari's): {}",
-            residue.join(", ")
+            named(&residue)
         ));
     }
 }
@@ -664,6 +693,28 @@ sleep 60
             .iter()
             .find(|s| s.name == name)
             .unwrap_or_else(|| panic!("no step {name} in {:#?}", r.steps))
+    }
+
+    #[test]
+    fn a_directory_is_listed_by_relative_path_in_order_without_reading_anything() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        std::fs::create_dir_all(d.join("kept-1-ab/sub")).unwrap();
+        std::fs::write(d.join("kept-1-ab/sub/session.json"), "secret").unwrap();
+        std::fs::write(d.join("1-ab.lock"), "").unwrap();
+        symlink("/nonexistent", d.join("kept-1-ab/dangling")).unwrap();
+        assert_eq!(
+            list_entries(d),
+            [
+                "1-ab.lock",
+                "kept-1-ab/",
+                "kept-1-ab/dangling",
+                "kept-1-ab/sub/",
+                "kept-1-ab/sub/session.json",
+            ]
+        );
+        assert!(list_entries(&d.join("missing")).is_empty());
+        assert!(list_entries(&t.path().join("kept-1-ab/sub/session.json")).is_empty());
     }
 
     #[test]
