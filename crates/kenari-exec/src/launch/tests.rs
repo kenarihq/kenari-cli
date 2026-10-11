@@ -1194,6 +1194,86 @@ fn sweep_keeps_a_dir_whose_lock_is_held_and_removes_it_once_released() {
     );
 }
 
+/// What Mistral Vibe's plugin store leaves in its home (found by the canary, run
+/// 38130750154): a content-addressed package whose directories are mode 0500 and files
+/// 0400. Nobody can delete a file in a directory they cannot write, whoever owns it, so a
+/// plain `remove_dir_all` stops there and the temporary home stays in the runtime
+/// directory. (Root ignores the modes, so the tests below prove it only for others; the
+/// first one proves the repair on any account.)
+#[cfg(unix)]
+fn plant_a_read_only_store(under: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let package = under.join("shadow-home/logs/session/plugins/packages/90/abc");
+    fs::create_dir_all(package.join("skills/vibe")).unwrap();
+    fs::write(package.join("plugin.json"), "{}").unwrap();
+    fs::write(package.join("skills/vibe/SKILL.md"), "x").unwrap();
+    fs::set_permissions(
+        package.join("skills/vibe/SKILL.md"),
+        fs::Permissions::from_mode(0o400),
+    )
+    .unwrap();
+    for dir in ["skills/vibe", "skills", ""] {
+        fs::set_permissions(package.join(dir), fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    package
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tree_with_read_only_directories_is_made_removable_without_following_links() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let outside = root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o500)).unwrap();
+    let run = root.path().join("run");
+    let package = plant_a_read_only_store(&run);
+    std::os::unix::fs::symlink(&outside, run.join("link-to-outside")).unwrap();
+
+    super::rundir::make_removable(&run);
+
+    for dir in ["", "skills", "skills/vibe"] {
+        let mode = fs::metadata(package.join(dir))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o700, 0o700, "{dir:?}: {mode:o}");
+    }
+    let outside_mode = fs::metadata(&outside).unwrap().permissions().mode();
+    assert_eq!(
+        outside_mode & 0o777,
+        0o500,
+        "a link's target is not ours to change"
+    );
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn dropping_a_run_directory_removes_a_tree_the_session_made_read_only() {
+    let root = tempfile::tempdir().unwrap();
+    let run = RunDir::create_with_id(root.path(), "2147483000-1111111111111111").unwrap();
+    plant_a_read_only_store(run.path());
+    let path = run.path().to_path_buf();
+    drop(run);
+    assert!(!path.exists(), "{} was left behind", path.display());
+    assert!(
+        fs::read_dir(root.path()).unwrap().next().is_none(),
+        "and its lock file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sweep_removes_a_dead_runs_read_only_tree_too() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("2147483000-2222222222222222");
+    fs::create_dir(&dir).unwrap();
+    plant_a_read_only_store(&dir);
+    assert_eq!(sweep_stale(root.path()), vec![dir.clone()]);
+    assert!(!dir.exists());
+}
+
 #[test]
 fn a_dead_runs_directory_and_lock_are_both_swept() {
     let root = tempfile::tempdir().unwrap();
