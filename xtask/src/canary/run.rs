@@ -238,6 +238,92 @@ fn list_entries(dir: &Path) -> Vec<String> {
     out
 }
 
+/// Why kenari's run directory may have been left, for the notes of a report: whether
+/// processes of the world were still running when the session ended (`outlived`, killed
+/// since), which directories in it the owner cannot write to (a directory like that stops
+/// its own contents from being deleted), and what removing it by hand now does. Names and
+/// modes only. The by-hand removal also keeps the next harness's check honest.
+fn explain_leftover(run_dir: &Path, outlived: usize) -> Vec<String> {
+    let mut notes = Vec::new();
+    if outlived > 0 {
+        notes.push(format!(
+            "{outlived} process(es) of the session were still running when kenari had exited, and were killed afterwards"
+        ));
+    }
+    let locked = unwritable_dirs(run_dir);
+    if !locked.is_empty() {
+        notes.push(format!(
+            "directories in kenari's run directory the owner cannot write to: {}",
+            named(&locked)
+        ));
+    }
+    notes.push(match remove_by_hand(run_dir) {
+        Ok(()) => "removing the run directory by hand worked: nothing in it was protected".into(),
+        Err(why) => format!("removing the run directory by hand failed at {why}"),
+    });
+    notes
+}
+
+/// Directories under `dir` whose mode lacks the owner's write or search bit, with the mode.
+fn unwritable_dirs(dir: &Path) -> Vec<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.is_dir() {
+                    continue;
+                }
+                let mode = meta.permissions().mode() & 0o777;
+                if mode & 0o300 != 0o300 {
+                    let rel = path.strip_prefix(base).unwrap_or(&path);
+                    out.push(format!("{} (mode {mode:o})", rel.display()));
+                }
+                walk(base, &path, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Vec::new()
+    }
+}
+
+/// Delete what is under `dir`, deepest first, and `dir` itself. `Err` names the first
+/// path that would not go and why.
+fn remove_by_hand(dir: &Path) -> Result<(), String> {
+    fn walk(base: &Path, dir: &Path) -> Result<(), String> {
+        let rd = std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.strip_prefix(base).unwrap_or(dir).display()))?;
+        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            let rel = path.strip_prefix(base).unwrap_or(&path).to_path_buf();
+            let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+            if is_dir {
+                walk(base, &path)?;
+                std::fs::remove_dir(&path).map_err(|e| format!("{}/: {e}", rel.display()))?;
+            } else {
+                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", rel.display()))?;
+            }
+        }
+        Ok(())
+    }
+    walk(dir, dir)
+}
+
 /// A world for this harness with the install's directories first on PATH.
 fn start_world(ctx: &Ctx<'_>, name: &str, installed: &Installed) -> Result<World, String> {
     World::start(&WorldSpec {
@@ -431,7 +517,7 @@ fn launch_phase(
     let watcher = Watcher::start(proc.pid(), &world.key, &world.run_dir());
     let exit = proc.wait(ctx.launch_timeout);
     let watch = watcher.finish();
-    world.reap();
+    let outlived = world.reap();
 
     let records = world.records();
     let world_hits = world.files_with_key(&world.key);
@@ -444,6 +530,11 @@ fn launch_phase(
         run_dir_left: &run_dir_left,
     };
     report.steps.extend(judge_launch(&evidence));
+    if !run_dir_left.is_empty() {
+        report
+            .notes
+            .extend(explain_leftover(&world.run_dir(), outlived));
+    }
     if exit != Exit::Code(0) || !run_dir_left.is_empty() {
         report.notes.push(format!(
             "session output, last lines: {}",
@@ -715,6 +806,41 @@ sleep 60
         );
         assert!(list_entries(&d.join("missing")).is_empty());
         assert!(list_entries(&t.path().join("kept-1-ab/sub/session.json")).is_empty());
+    }
+
+    #[test]
+    fn a_leftover_run_directory_is_explained_and_then_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let run = t.path().join("run");
+        std::fs::create_dir_all(run.join("1-ab/store/blobs")).unwrap();
+        std::fs::write(run.join("1-ab/store/blobs/x"), "a").unwrap();
+        std::fs::set_permissions(
+            run.join("1-ab/store"),
+            std::fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        // The mode is read whoever asks; whether it also blocks the delete depends on who
+        // runs the test (root ignores it).
+        assert_eq!(unwritable_dirs(&run), ["1-ab/store (mode 555)"]);
+        let notes = explain_leftover(&run, 2);
+        assert!(notes[0].starts_with("2 process(es)"), "{notes:?}");
+        assert!(notes[1].contains("1-ab/store (mode 555)"), "{notes:?}");
+        let is_root = std::fs::metadata("/proc/self")
+            .is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0);
+        if is_root {
+            assert!(notes[2].contains("worked"), "{notes:?}");
+        } else {
+            assert!(
+                notes[2].contains("failed at 1-ab/store/blobs") && notes[2].contains("ermission"),
+                "{notes:?}"
+            );
+        }
+        let _ = std::fs::set_permissions(
+            run.join("1-ab/store"),
+            std::fs::Permissions::from_mode(0o755),
+        );
+        assert!(explain_leftover(&run, 0).last().unwrap().contains("worked"));
+        assert!(list_entries(&run).is_empty());
     }
 
     #[test]
