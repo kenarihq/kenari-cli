@@ -9,7 +9,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `claude` | Claude Code | cli | active | 1 | env, router | messages | `>=2.1.206, <2.2.0` |
 | `codex` | Codex CLI | cli | active | 1 | env, flags, overlay, router | responses | `>=0.144.1, <0.163.0` |
 | `grok` | Grok Build | cli | active | 1 | env, router | chat | not yet verified |
-| `opencode` | OpenCode | cli | active | 1 | env, overlay, router | chat, messages, responses | `>=1.18.35, <1.19.0` |
+| `opencode` | OpenCode | cli | active | 1 | env, overlay, router | chat, messages, responses | `>=1.18.35, <1.20.0` |
 | `kilo` | Kilo | cli | active | 1 | env, overlay, router, patched-file | chat, messages, responses | `>=7.8.3, <7.9.0` |
 | `crush` | Crush | cli | active | 1 | env, shadow-home, router | chat, messages | `>=0.97.1, <0.99.0` |
 | `kimi` | Kimi Code | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=2.1.1, <2.2.0` |
@@ -26,7 +26,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `continue` | Continue | extension | archived | 2 | owned-file | chat | `>=2.0.0, <2.1.0` |
 | `claude-code-router` | Claude Code Router | app | active | 3 | deep-link | chat, responses, messages | `>=3.1.0, <3.2.0` |
 | `junie` | Junie CLI | cli | active | 2 | owned-file | chat, responses, messages | `>=26.10.0, <26.11.0` |
-| `openclaw` | OpenClaw | daemon | active | 2 | owned-file, patched-file | chat, responses, messages | `>=2026.9.0, <2026.10.0` |
+| `openclaw` | OpenClaw | daemon | active | 2 | owned-file, patched-file | chat, responses, messages | `>=2026.9.0, <2026.11.0` |
 | `zed` | Zed | app | active | 2 | patched-file | chat, responses, messages | `>=1.23.0, <1.24.0` |
 | `copilot-vscode` | GitHub Copilot in VS Code | extension | active | 2 | patched-file | chat, responses, messages | `>=1.141.0, <1.142.0` |
 | `cursor` | Cursor | app | active | 3 | manual | chat | `>=3.17.0, <3.18.0` |
