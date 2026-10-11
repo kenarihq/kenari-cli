@@ -51,7 +51,7 @@
 //! environment (`AIDER_SET_ENV` naming an organization, `AIDER_OPENAI_ORGANIZATION_ID`) are
 //! removed with the usual notice.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
