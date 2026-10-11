@@ -63,7 +63,7 @@ below (`/tmp/m3d` when these were taken). Every build, install and run is under
 
 ```sh
 P=/tmp/m3d                      # the throwaway prefix
-REPO=/root/wt/m3d               # this branch, built with: cargo build -p kenari -p kenari-fakegw
+REPO=$WT/m3d               # this branch, built with: cargo build -p kenari -p kenari-fakegw
 # uv, from its release tarball (the host has no uv and Python 3.13 only)
 curl -sSL -o $P/uv.tgz https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz
 tar xzf $P/uv.tgz -C $P/uv      # uv 0.12.23
@@ -78,7 +78,7 @@ fake gateway on a random port serving the live catalog fixture, and kenari logge
 the file credential store so no keychain is involved.
 
 ```sh
-REPO=/root/wt/m3d
+REPO=$WT/m3d
 T=$(mktemp -d $P/smoke/run.XXXXXX); mkdir -p $T/home $T/kenari $T/work
 KEY=kn-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')          # a fake key, 48 hex chars
 setsid $REPO/target/debug/kenari-fakegw \

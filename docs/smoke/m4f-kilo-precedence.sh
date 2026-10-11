@@ -7,7 +7,7 @@
 # A capture spy stands in for the gateway (no gateway of Kenari is called); prints the Authorization seen.
 # S is the scratch prefix on disk (npm install --prefix $S/prefix-kilo @kilocode/cli@7.8.8).
 set -u
-S=${S:-/root/wt/m4f-targ-smoke}
+S=${S:?set S to a scratch directory on disk}
 export TMPDIR=$S/tmp
 KILO=$S/prefix-kilo/node_modules/.bin
 CASE=$1

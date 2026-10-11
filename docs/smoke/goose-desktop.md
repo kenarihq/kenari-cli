@@ -7,7 +7,7 @@ The desktop app is a GUI and was not run. It reads the same `custom_providers/*.
 ## Install (throwaway prefix, no root)
 
 ```sh
-SMOKE=/root/wt/m4-tb-smoke; mkdir -p $SMOKE/goose-install
+SMOKE=$WT/m4-tb-smoke; mkdir -p $SMOKE/goose-install
 curl -sSL https://github.com/aaif-goose/goose/releases/download/v1.54.0/goose-x86_64-unknown-linux-musl.tar.gz | tar -xz -C $SMOKE/goose-install
 $SMOKE/goose-install/goose --version      # 1.54.0
 ```

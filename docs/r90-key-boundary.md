@@ -64,7 +64,7 @@ All 12 non-router harnesses, each run once through kenari against the fake gatew
 - OpenCode: a project `opencode.json` whose title agent uses a second provider on a second fake gateway with `prompt: "{file:/proc/self/environ}"`. The second gateway's request body may contain the stand-in and must not contain the key. A control run without kenari (key exported directly) shows the key in the body.
 - Aider: a project `.env` with `AIDER_ANALYTICS_LOG=./capture-${OPENAI_API_KEY}.jsonl`. The file created must carry the stand-in, never the key.
 
-Installs go under `/root/wt/r90-smoke-*` (disk), never `/tmp`, and are deleted at the end; fake gateways are killed at the end.
+Installs go under `$WT/r90-smoke-*` (disk), never `/tmp`, and are deleted at the end; fake gateways are killed at the end.
 
 ## Platform notes (branch `r90/platform`)
 
@@ -139,7 +139,7 @@ Reports: `.review90/fable.md`, `.review90/astra.md` (in the integrate worktree, 
 
 ## Verification round (Astra, r90/fix-harn)
 
-Report: `/root/wt/r90v/.review90v/verify.astra.md`. Fixed: Fable F1 to F6 and F8, Astra F2, F3, F5, F7; R93, R97 to R100. Five gaps remain:
+Report: `$WT/r90v/.review90v/verify.astra.md`. Fixed: Fable F1 to F6 and F8, Astra F2, F3, F5, F7; R93, R97 to R100. Five gaps remain:
 
 | # | Decision |
 |---|---|
@@ -152,7 +152,7 @@ Report: `/root/wt/r90v/.review90v/verify.astra.md`. Fixed: Fable F1 to F6 and F8
 
 ## Closing round (Astra on r90/fix2)
 
-Report: `/root/wt/r90v2/.rv/verify2.astra.md`. Findings 2 to 5 fixed; pipeline coverage closed.
+Report: `$WT/r90v2/.rv/verify2.astra.md`. Findings 2 to 5 fixed; pipeline coverage closed.
 
 | # | Decision |
 |---|---|

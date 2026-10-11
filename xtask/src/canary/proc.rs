@@ -40,7 +40,7 @@ fn is_executable(_: &Path) -> bool {
 }
 
 /// A command that runs at the lowest CPU and disk priority where the OS has the tools: the
-/// canary runs on machines that do other work (and on the production host).
+/// canary runs on machines that do other work.
 pub fn throttled(program: impl AsRef<OsStr>) -> Command {
     let mut wrapper: Vec<&str> = Vec::new();
     if cfg!(unix) && have("nice") {

@@ -7,7 +7,7 @@ Evidence for `crates/kenari-harnesses/src/junie.rs`, 2026-10-10. Junie CLI **26.
 The official installer, with `HOME` pointing into the smoke directory (it writes `$HOME/.local/bin/junie`, `$HOME/.local/share/junie` and appends a PATH line to `$HOME/.bashrc`, so nothing outside the prefix):
 
 ```sh
-SMOKE=/root/wt/m4-tb-smoke; mkdir -p $SMOKE/home-junie
+SMOKE=$WT/m4-tb-smoke; mkdir -p $SMOKE/home-junie
 HOME=$SMOKE/home-junie TMPDIR=$SMOKE/tmp nice -n 19 ionice -c3 bash install.sh      # curl -fsSL https://junie.jetbrains.com/install.sh
 ```
 

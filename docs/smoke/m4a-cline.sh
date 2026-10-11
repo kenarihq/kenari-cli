@@ -6,7 +6,7 @@
 # CLINE is a directory holding a `cline` wrapper: npm links no bin for a prefix install of the
 # package, so it is `exec node $P/prefix-cline/node_modules/cline/bin/cline "$@"`.
 set -u
-P=${P:-/root/wt/m4-ta-smoke}
+P=${P:?set P to a scratch directory on disk}
 REPO=${REPO:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)}
 CLINE=${CLINE:-$P/wrapper-cline}
 SCENARIO=${SCENARIO:-existing}

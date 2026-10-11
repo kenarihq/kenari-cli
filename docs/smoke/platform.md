@@ -1,6 +1,6 @@
 # Platform smoke: R81 to R84 (m3/fix3-plat)
 
-All on the VM, under `/root/wt/m3f3-plat-smoke` (disk, `TMPDIR` there), `nice -n 19 ionice -c3`,
+All on the VM, under `$WT/m3f3-plat-smoke` (disk, `TMPDIR` there), `nice -n 19 ionice -c3`,
 `cargo -j 4`. Pi 1.0.4 library at `/usr/local/lib/node_modules/@earendil-works/pi-coding-agent`
 (proper-lockfile 4.1.2); Hermes source `NousResearch/hermes-agent` at `/tmp/m3s/hermes/src` with its venv.
 
@@ -42,7 +42,7 @@ The real `kenari` (debug build of the branch) launching a shell script that stan
 `kenari-fakegw` copied to `fakegw-r90fplat`, a CONNECT proxy ([`spy/r90f-connect-proxy.py`](spy/r90f-connect-proxy.py))
 and, once, the real https gateway. Driver: [`r90f-platform-smoke.sh`](r90f-platform-smoke.sh)
 (`limits`, `proxy`, `tls`); the "tool" of `limits` is [`spy/r90f-router-probe.py`](spy/r90f-router-probe.py).
-Everything under `/root/wt/r90f-plat-smoke` (disk), `nice -n 19 ionice -c3`, the gateways and the proxy
+Everything under `$WT/r90f-plat-smoke` (disk), `nice -n 19 ionice -c3`, the gateways and the proxy
 killed by the script's trap, the scratch deleted afterwards.
 
 ### `limits`: what a local program can do to the router (R95, R96, R97, R100)

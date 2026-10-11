@@ -5,7 +5,7 @@
 # touched and the production gateway is never called: every URL is 127.0.0.1.
 #
 # Required before sourcing:
-#   SMOKE   a directory on disk (never /tmp: it is RAM-backed on the production host)
+#   SMOKE   a directory on disk (never /tmp: it can be RAM-backed)
 #   KBIN    a copy of target/debug/kenari          (cargo build -j 4 -p kenari)
 #   GWBIN   a copy of target/debug/kenari-fakegw   under a UNIQUE file name
 #   FIXTURE crates/kenari-core/fixtures/catalog/live-2026-10-07.json

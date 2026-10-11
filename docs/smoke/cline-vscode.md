@@ -7,7 +7,7 @@ the same file through the same SDK (`@cline/core` 0.0.92 in `apps/vscode` 4.1.23
 app that reads what the module writes: after `kenari setup cline-vscode --yes`, a plain `cline` reaches the gateway with the child key.
 
 - Date: 2026-10-10, Linux x86_64 (Debian 13), Node 22.
-- Program: npm `cline@3.0.70` (platform package `@cline/cli-linux-x64`), `npm install --prefix /root/wt/m4-ta-smoke/prefix-cline cline@3.0.70`,
+- Program: npm `cline@3.0.70` (platform package `@cline/cli-linux-x64`), `npm install --prefix $WT/m4-ta-smoke/prefix-cline cline@3.0.70`,
   with the wrapper `exec node .../node_modules/cline/bin/cline "$@"` (npm links no bin for a prefix install). Source: `cline/cline` `bf71bf7`.
 - Gateway: `kenari-fakegw` under a unique name. The production gateway was never called.
 - Driver: [`m4a-cline.sh`](m4a-cline.sh) (`SCENARIO=existing|fresh`). Own HOME, own `CLINE_HUB_PORT`, hub and gateway killed by the trap, scratch deleted.

@@ -10,7 +10,7 @@
 # CONFIGYAML is a directory with config-yaml.cjs (esbuild bundle) and node_modules/yaml; CN the directory
 # with the `cn` binary (npm install --prefix $P/prefix-continue @continuedev/cli@1.5.47).
 set -u
-P=${P:-/root/wt/m4-ta-smoke}
+P=${P:?set P to a scratch directory on disk}
 REPO=${REPO:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)}
 CONFIGYAML=${CONFIGYAML:-$P/cfgyaml}
 CN=${CN:-$P/prefix-continue/node_modules/.bin}

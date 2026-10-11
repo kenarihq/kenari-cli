@@ -7,7 +7,7 @@ Evidence for `crates/kenari-harnesses/src/kilo/persist.rs`: after `kenari setup 
 
 - Date: 2026-10-10, Linux x86_64 (Debian 13), Node 22.
 - Program: npm `@kilocode/cli@7.8.8` (`latest` that day; source read at `Kilo-Org/kilocode` `fb7e96e`), installed with
-  `npm install --prefix /root/wt/m4-ta-smoke/prefix-kilo @kilocode/cli@7.8.8` (disk, `nice -n 19 ionice -c3`), deleted afterwards.
+  `npm install --prefix $WT/m4-ta-smoke/prefix-kilo @kilocode/cli@7.8.8` (disk, `nice -n 19 ionice -c3`), deleted afterwards.
 - Gateway: `kenari-fakegw` copied to a unique name (`fakegw-m4a-kilo-<pid>`), `--port 0`, the live-2026-10-07 fixture. The
   production gateway was never called.
 - Drivers: [`m4a-kilo.sh`](m4a-kilo.sh) (literal placement, `SCENARIO=existing|fresh`) and

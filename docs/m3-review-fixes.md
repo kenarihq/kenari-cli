@@ -23,7 +23,7 @@ M3 adds 12 tier-1 harnesses and the generic CLI. It was reviewed by Fable on ga,
 
 ## Verification round (Astra, HEAD 0e7f11f)
 
-The report is `/root/wt/m3v/.review3v/verify.astra.md` (N1 to N8). The Aider R69 and Hermes R64 real-binary smokes it lists as open were run afterwards on the real binaries (commit beaeea7, `docs/smoke/aider.md` and `docs/smoke/hermes.md`).
+The report is `$WT/m3v/.review3v/verify.astra.md` (N1 to N8). The Aider R69 and Hermes R64 real-binary smokes it lists as open were run afterwards on the real binaries (commit beaeea7, `docs/smoke/aider.md` and `docs/smoke/hermes.md`).
 
 | # | Decision |
 |---|---|
@@ -44,7 +44,7 @@ The report is `/root/wt/m3v/.review3v/verify.astra.md` (N1 to N8). The Aider R69
 
 ## Second verification round (Astra, HEAD 2c72211)
 
-The report is `/root/wt/m3v2/.review3v2/verify.astra.md` (V1 to V7). N1, N4, N5, N6 and N8 are closed. V1, V2 and V3 share one root cause: a config or dotenv the harness reads (the user's, or a repository's the harness trusts) can name the variable kenari injects the key under, and the harness expands it into a label, an auxiliary route, provider discovery or another credential. Chasing every expansion syntax and every automatic route per harness does not converge, so R81 removes the name instead.
+The report is `$WT/m3v2/.review3v2/verify.astra.md` (V1 to V7). N1, N4, N5, N6 and N8 are closed. V1, V2 and V3 share one root cause: a config or dotenv the harness reads (the user's, or a repository's the harness trusts) can name the variable kenari injects the key under, and the harness expands it into a label, an auxiliary route, provider discovery or another credential. Chasing every expansion syntax and every automatic route per harness does not converge, so R81 removes the name instead.
 
 | # | Decision |
 |---|---|
@@ -64,7 +64,7 @@ The report is `/root/wt/m3v2/.review3v2/verify.astra.md` (V1 to V7). N1, N4, N5,
 
 ## Third verification round (Astra, HEAD 90e6231)
 
-The report is `/root/wt/m3v3/.review3v3/verify.astra.md` (F1 to F5). V1, V3, V6 and V7 are closed; the random name comes from the OS CSPRNG.
+The report is `$WT/m3v3/.review3v3/verify.astra.md` (F1 to F5). V1, V3, V6 and V7 are closed; the random name comes from the OS CSPRNG.
 
 | # | Decision |
 |---|---|

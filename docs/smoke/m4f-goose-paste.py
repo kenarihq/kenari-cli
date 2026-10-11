@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "spy
 from ptyrun import run  # noqa: E402
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "paste"
-P = os.environ.get("P", "/root/wt/m4f-targ-smoke")
+P = os.environ["P"]  # a scratch directory on disk
 REPO = os.environ.get("REPO", os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 GOOSE = os.environ.get("GOOSE", P + "/goose-cli/goose")
 ACP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spy", "goose-acp.py")

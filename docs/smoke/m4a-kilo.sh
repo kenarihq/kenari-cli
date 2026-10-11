@@ -6,7 +6,7 @@
 # $P/prefix-kilo @kilocode/cli@7.8.8). The fake gateway is a copy of kenari-fakegw under a
 # unique name. Everything started here is killed by the trap; the scratch is deleted.
 set -u
-P=${P:-/root/wt/m4-ta-smoke}
+P=${P:?set P to a scratch directory on disk}
 REPO=${REPO:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)}
 KILO=${KILO:-$P/prefix-kilo/node_modules/.bin}
 SCENARIO=${SCENARIO:-existing}

@@ -7,7 +7,7 @@ Evidence for `crates/kenari-harnesses/src/openclaw.rs`, 2026-10-10. OpenClaw **2
 OpenClaw needs Node >= 24.16 (the host has 22), so Node comes from the official tarball into the prefix:
 
 ```sh
-SMOKE=/root/wt/m4-tb-smoke; mkdir -p $SMOKE/node24 $SMOKE/openclaw-prefix $SMOKE/home-oc
+SMOKE=$WT/m4-tb-smoke; mkdir -p $SMOKE/node24 $SMOKE/openclaw-prefix $SMOKE/home-oc
 curl -sSL https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.xz | tar -xJ -C $SMOKE/node24 --strip-components=1
 HOME=$SMOKE/home-oc PATH=$SMOKE/node24/bin:$PATH TMPDIR=$SMOKE/tmp nice -n 19 ionice -c3 \
   npm install --prefix $SMOKE/openclaw-prefix --cache $SMOKE/npm-cache --no-fund --no-audit openclaw@latest
