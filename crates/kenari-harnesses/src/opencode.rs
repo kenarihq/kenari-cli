@@ -87,9 +87,11 @@ impl Harness for OpenCode {
     }
 
     /// 1.18.35 is the release the module and its smoke (docs/smoke/opencode.md) ran against.
-    /// Initial range, widened by the canary (DESIGN.md §10).
+    /// The first canary on GitHub (run 38130750154, 2026-10-11, Linux and macOS) ran
+    /// OpenCode 1.19.0 through every step, so the range reaches 1.20.0 (the rule of
+    /// `docs/release.md`, item 8).
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=1.18.35, <1.19.0").expect("a valid range"))
+        Some(VersionReq::parse(">=1.18.35, <1.20.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {

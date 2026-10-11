@@ -111,10 +111,12 @@ fn a_version_that_is_not_semver_is_kept_as_raw_text() {
 #[test]
 fn the_tested_range_has_an_upper_bound_below_the_next_minor() {
     let range = OpenCode.tested().unwrap();
-    for ok in ["1.18.35", "1.18.99"] {
+    // 1.19.0 passed every step of the first GitHub canary (run 38130750154), so the range
+    // runs to its next minor.
+    for ok in ["1.18.35", "1.19.0", "1.19.99"] {
         assert!(range.matches(&ok.parse().unwrap()), "{ok}");
     }
-    for bad in ["1.18.34", "1.19.0", "2.0.0", "0.9.0"] {
+    for bad in ["1.18.34", "1.20.0", "2.0.0", "0.9.0"] {
         assert!(!range.matches(&bad.parse().unwrap()), "{bad}");
     }
 }

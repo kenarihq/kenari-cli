@@ -75,8 +75,27 @@ pub struct LaunchEvidence<'a> {
     pub watch: &'a WatchReport,
     /// Files in the scratch world (outside kenari's own directory) that held the key.
     pub world_hits: &'a [String],
-    /// Entries left in kenari's run directory after the session ended.
-    pub run_dir_left: usize,
+    /// What is left in kenari's run directory after the session ended: paths relative to it,
+    /// a directory with a trailing `/`, in order. Empty when it is clean.
+    pub run_dir_left: &'a [String],
+}
+
+/// How many paths a step names before it says "and N more".
+pub const NAMED_MAX: usize = 20;
+
+/// `paths` for a step's detail: the first [`NAMED_MAX`] of them, then how many were left out.
+/// Paths only, never contents: a report is published on the run page.
+pub fn named<S: AsRef<str>>(paths: &[S]) -> String {
+    let shown = paths
+        .iter()
+        .take(NAMED_MAX)
+        .map(AsRef::as_ref)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match paths.len().saturating_sub(NAMED_MAX) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 /// The credential headers a request may carry; the fake gateway masks their value.
@@ -274,7 +293,7 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
     } else {
         steps.push(Step::fail(
             "run-dir-files",
-            format!("the key is in {}", leaked.join(", ")),
+            format!("the key is in {}", named(&leaked)),
         ));
     }
 
@@ -286,11 +305,11 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
     } else {
         steps.push(Step::fail(
             "world-files",
-            format!("the key is in {}", e.world_hits.join(", ")),
+            format!("the key is in {}", named(e.world_hits)),
         ));
     }
 
-    if e.run_dir_left == 0 {
+    if e.run_dir_left.is_empty() {
         steps.push(Step::pass(
             "run-dir-cleaned",
             "kenari's run directory is empty after the session",
@@ -299,8 +318,9 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
         steps.push(Step::fail(
             "run-dir-cleaned",
             format!(
-                "{} entr(ies) left in kenari's run directory",
-                e.run_dir_left
+                "{} entr(ies) left in kenari's run directory: {}",
+                e.run_dir_left.len(),
+                named(e.run_dir_left)
             ),
         ));
     }
@@ -442,7 +462,7 @@ pub fn judge_persist(e: &PersistEvidence<'_>) -> Vec<Step> {
     } else {
         steps.push(Step::fail(
             "login-key-absent",
-            format!("the login key is in {}", e.login_key_hits.join(", ")),
+            format!("the login key is in {}", named(e.login_key_hits)),
         ));
     }
 
@@ -461,7 +481,7 @@ pub fn judge_persist(e: &PersistEvidence<'_>) -> Vec<Step> {
             ("left behind", &e.diff.extra),
         ] {
             if !list.is_empty() {
-                parts.push(format!("{label} {}", list.join(", ")));
+                parts.push(format!("{label} {}", named(list)));
             }
         }
         steps.push(Step::fail("byte-identical", parts.join("; ")));
@@ -557,7 +577,7 @@ mod tests {
         records: &[Recorded],
         w: &WatchReport,
         world: &[String],
-        left: usize,
+        left: &[String],
     ) -> Vec<Step> {
         judge_launch(&LaunchEvidence {
             exit,
@@ -579,7 +599,7 @@ mod tests {
     #[test]
     fn a_clean_launch_passes_every_step() {
         let w = watch(vec![proc(&[], &["OPENAI_API_KEY"])]);
-        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], &[]);
         for name in [
             "exit",
             "gateway",
@@ -597,9 +617,15 @@ mod tests {
     #[test]
     fn a_nonzero_exit_and_a_timeout_fail_the_exit_step() {
         let w = watch(vec![proc(&[], &["K"])]);
-        let steps = judge(Exit::Code(3), &[good_post()], &w, &[], 0);
+        let steps = judge(Exit::Code(3), &[good_post()], &w, &[], &[]);
         assert_eq!(outcome(&steps, "exit"), Outcome::Fail);
-        let steps = judge(Exit::TimedOut { seconds: 180 }, &[good_post()], &w, &[], 0);
+        let steps = judge(
+            Exit::TimedOut { seconds: 180 },
+            &[good_post()],
+            &w,
+            &[],
+            &[],
+        );
         let s = steps.iter().find(|s| s.name == "exit").unwrap();
         assert_eq!(s.outcome, Outcome::Fail);
         assert!(s.detail.contains("180"), "{}", s.detail);
@@ -609,7 +635,7 @@ mod tests {
     fn no_request_at_the_gateway_fails_it() {
         let w = watch(vec![proc(&[], &["K"])]);
         let get = rec("GET", "/v1/models", 200, &[], None);
-        let steps = judge(Exit::Code(0), &[get], &w, &[], 0);
+        let steps = judge(Exit::Code(0), &[get], &w, &[], &[]);
         assert_eq!(outcome(&steps, "gateway"), Outcome::Fail);
     }
 
@@ -623,7 +649,7 @@ mod tests {
             &[("authorization", "kn-****"), ("x-kenari-client", "a")],
             None,
         );
-        let steps = judge(Exit::Code(0), &[good_post(), rejected], &w, &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post(), rejected], &w, &[], &[]);
         assert_eq!(outcome(&steps, "gateway"), Outcome::Fail);
 
         let none = rec(
@@ -633,7 +659,7 @@ mod tests {
             &[("authorization", "kn-****")],
             None,
         );
-        let steps = judge(Exit::Code(0), &[none], &w, &[], 0);
+        let steps = judge(Exit::Code(0), &[none], &w, &[], &[]);
         let s = steps.iter().find(|s| s.name == "gateway").unwrap();
         assert_eq!(s.outcome, Outcome::Fail);
         assert!(s.detail.contains("attribution"), "{}", s.detail);
@@ -650,7 +676,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            outcome(&judge(Exit::Code(0), &[twice], &w, &[], 0), "gateway"),
+            outcome(&judge(Exit::Code(0), &[twice], &w, &[], &[]), "gateway"),
             Outcome::Fail
         );
 
@@ -662,7 +688,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            outcome(&judge(Exit::Code(0), &[nocred], &w, &[], 0), "gateway"),
+            outcome(&judge(Exit::Code(0), &[nocred], &w, &[], &[]), "gateway"),
             Outcome::Fail
         );
     }
@@ -678,7 +704,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            outcome(&judge(Exit::Code(0), &[r], &w, &[], 0), "gateway"),
+            outcome(&judge(Exit::Code(0), &[r], &w, &[], &[]), "gateway"),
             Outcome::Pass
         );
     }
@@ -689,14 +715,14 @@ mod tests {
         // variable that holds it is named KENARI_KEY_<hex>.
         let mut p = proc(&[], &[]);
         p.launch_vars.insert("KENARI_KEY_0123456789ABCDEF".into());
-        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![p]), &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![p]), &[], &[]);
         assert_eq!(outcome(&steps, "stand-in"), Outcome::Pass);
     }
 
     #[test]
     fn a_harness_that_never_held_a_stand_in_fails_unless_a_run_dir_file_did() {
         let w = watch(vec![proc(&[], &[])]);
-        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], &[]);
         assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail);
 
         // Cline: the stand-in is written into its settings file in the run directory.
@@ -709,14 +735,14 @@ mod tests {
                 stand_in: true,
             },
         );
-        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], &[]);
         assert_eq!(outcome(&steps, "stand-in"), Outcome::Pass);
     }
 
     #[test]
     fn a_key_in_a_child_environment_or_argv_fails_and_names_the_variable_not_the_value() {
         let w = watch(vec![proc(&["OPENAI_API_KEY"], &["K"])]);
-        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], &[]);
         let s = steps.iter().find(|s| s.name == "env-argv").unwrap();
         assert_eq!(s.outcome, Outcome::Fail);
         assert!(
@@ -727,18 +753,18 @@ mod tests {
 
         let mut p = proc(&[], &["K"]);
         p.key_in_argv = true;
-        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![p]), &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![p]), &[], &[]);
         assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
 
         let mut p = proc(&[], &["K"]);
         p.has_kenari_api_key = true;
-        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![p]), &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![p]), &[], &[]);
         assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
     }
 
     #[test]
     fn a_run_with_no_observed_harness_process_cannot_claim_the_boundary_held() {
-        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![]), &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post()], &watch(vec![]), &[], &[]);
         assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
     }
 
@@ -748,7 +774,7 @@ mod tests {
             proc_supported: false,
             ..WatchReport::default()
         };
-        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], &[]);
         assert_eq!(outcome(&steps, "env-argv"), Outcome::Skipped);
         assert_eq!(outcome(&steps, "stand-in"), Outcome::Skipped);
         assert_eq!(outcome(&steps, "run-dir-files"), Outcome::Pass);
@@ -765,7 +791,7 @@ mod tests {
                 stand_in: false,
             },
         );
-        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 0);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], &[]);
         let s = steps.iter().find(|s| s.name == "run-dir-files").unwrap();
         assert_eq!(s.outcome, Outcome::Fail);
         assert!(s.detail.contains("shadow/x.json"));
@@ -776,16 +802,43 @@ mod tests {
             &[good_post()],
             &w,
             &["home/.config/x".to_string()],
-            0,
+            &[],
         );
         assert_eq!(outcome(&steps, "world-files"), Outcome::Fail);
     }
 
     #[test]
-    fn a_run_dir_left_behind_fails() {
+    fn a_run_dir_left_behind_fails_and_names_what_is_left() {
         let w = watch(vec![proc(&[], &["K"])]);
-        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], 2);
+        let left = [
+            "kept-1-ab/".to_string(),
+            "kept-1-ab/session.json".to_string(),
+        ];
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], &left);
         assert_eq!(outcome(&steps, "run-dir-cleaned"), Outcome::Fail);
+        let detail = &steps
+            .iter()
+            .find(|s| s.name == "run-dir-cleaned")
+            .unwrap()
+            .detail;
+        assert!(
+            detail.contains("2 entr") && detail.contains("kept-1-ab/session.json"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn a_list_of_paths_is_cut_at_twenty_and_says_how_many_more() {
+        let many: Vec<String> = (0..25).map(|i| format!("f{i:02}")).collect();
+        let text = named(&many);
+        assert!(text.contains("f19") && !text.contains("f20"), "{text}");
+        assert!(text.ends_with("and 5 more"), "{text}");
+        assert_eq!(named(&many[..20]), many[..20].join(", "));
+        let w = watch(vec![proc(&[], &["K"])]);
+        let steps = judge(Exit::Code(0), &[good_post()], &w, &[], &many);
+        let s = steps.iter().find(|s| s.name == "run-dir-cleaned").unwrap();
+        assert!(s.detail.starts_with("25 entr"), "{}", s.detail);
+        assert!(s.detail.ends_with("and 5 more"), "{}", s.detail);
     }
 
     fn st(sha: &str) -> FileState {
@@ -957,6 +1010,22 @@ mod tests {
         let s = steps.iter().find(|s| s.name == "login-key-absent").unwrap();
         assert_eq!(s.outcome, Outcome::Fail);
         assert!(s.detail.contains(".config/kilo/auth.json"));
+    }
+
+    #[test]
+    fn a_tree_that_differs_in_many_places_names_twenty_of_them() {
+        let d = TreeDiff {
+            extra: (0..23).map(|i| format!("x{i:02}")).collect(),
+            ..TreeDiff::default()
+        };
+        let steps = judge_persist(&pe(&[child_post()], &[], &d, &minted(), &[]));
+        let s = steps.iter().find(|s| s.name == "byte-identical").unwrap();
+        assert!(
+            s.detail.contains("x19") && !s.detail.contains("x20"),
+            "{}",
+            s.detail
+        );
+        assert!(s.detail.ends_with("and 3 more"), "{}", s.detail);
     }
 
     #[test]

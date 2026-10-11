@@ -227,12 +227,64 @@ pub(super) struct KeepFailed {
     pub marked: bool,
 }
 
+/// Delete a directory tree the session may have made read-only. A program can leave
+/// directories without the owner's write bit (Mistral Vibe's plugin store is mode 0500,
+/// canary run 38130750154), and nobody can delete a file in a directory they cannot write,
+/// so a plain `remove_dir_all` stops there and the temporary home would stay in the
+/// runtime directory, for every later sweep to fail on too. So: try the plain delete, and
+/// only when it fails give the owner access below `path` and try once more.
+pub(super) fn remove_tree(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => {
+            make_removable(path);
+            fs::remove_dir_all(path)
+        }
+    }
+}
+
+/// Give the owner access to every directory below `path`, `path` included (read, write
+/// and search; on Windows, clear the read-only attribute, which also blocks a delete).
+/// Links are not followed: only what is a real directory (or, on Windows, file) in this
+/// tree is changed. Errors are ignored; the delete that follows reports what is left.
+#[cfg_attr(windows, allow(clippy::permissions_set_readonly_false))]
+pub(super) fn make_removable(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    #[cfg(unix)]
+    if meta.is_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700));
+        }
+    }
+    #[cfg(windows)]
+    if meta.permissions().readonly() {
+        let mut perms = meta.permissions();
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(path, perms);
+    }
+    if meta.is_dir() {
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                make_removable(&entry.path());
+            }
+        }
+    }
+}
+
 impl Drop for RunDir {
     fn drop(&mut self) {
         // The directory first, with the lock still held so no sweep starts on it. A
         // kept directory stays, under a name no sweep looks at.
         if !self.kept {
-            let _ = fs::remove_dir_all(&self.path);
+            let _ = remove_tree(&self.path);
         }
         // Windows refuses to delete a file that is still open.
         self.lock = None;
@@ -321,7 +373,7 @@ pub(super) fn sweep_dir_with(dir: &Path, pid: u32, after_lock: &dyn Fn()) -> boo
             if is_marked_kept(dir) {
                 return false;
             }
-            let gone = fs::remove_dir_all(dir).is_ok();
+            let gone = remove_tree(dir).is_ok();
             drop(lock);
             if gone {
                 let _ = fs::remove_file(&lock_path);
@@ -329,9 +381,7 @@ pub(super) fn sweep_dir_with(dir: &Path, pid: u32, after_lock: &dyn Fn()) -> boo
             gone
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            no_lock_file_means_dead(dir, pid)
-                && !is_marked_kept(dir)
-                && fs::remove_dir_all(dir).is_ok()
+            no_lock_file_means_dead(dir, pid) && !is_marked_kept(dir) && remove_tree(dir).is_ok()
         }
         Err(_) => false,
     }

@@ -62,6 +62,41 @@ mod tests {
     }
 
     #[test]
+    fn a_person_can_pick_the_harnesses_and_the_choice_never_reaches_the_shell_as_text() {
+        let (text, doc) = load();
+        let input = &triggers(&doc)["workflow_dispatch"]["inputs"]["harness"];
+        assert_eq!(input["type"], Value::from("string"), "{input:?}");
+        assert!(
+            input["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("comma")),
+            "{input:?}"
+        );
+        // An input pasted into a `run:` script is code; through the environment it is data.
+        for line in text.lines().filter(|l| l.contains("inputs.harness")) {
+            assert!(line.trim_start().starts_with("HARNESS:"), "{line}");
+        }
+        let run = steps(&jobs(&doc)["canary"])
+            .iter()
+            .filter_map(|s| s["run"].as_str())
+            .find(|r| r.contains("cargo xtask canary"))
+            .expect("no canary step")
+            .to_string();
+        assert!(run.contains("--harness \"$HARNESS\""), "{run}");
+    }
+
+    #[test]
+    fn a_run_from_a_branch_never_opens_the_nightly_issue() {
+        let (_, doc) = load();
+        let issue = jobs(&doc)
+            .values()
+            .find(|j| j["permissions"]["issues"] == "write")
+            .expect("no issue job");
+        let cond = issue["if"].as_str().unwrap();
+        assert!(cond.contains("github.ref == 'refs/heads/main'"), "{cond}");
+    }
+
+    #[test]
     fn it_runs_on_linux_and_macos_and_runs_the_xtask_with_a_json_and_markdown_report() {
         let (text, doc) = load();
         let canary = &jobs(&doc)["canary"];

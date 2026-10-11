@@ -1629,6 +1629,9 @@ fn ranges_cover_the_releases_the_canary_passed() {
         ("pi", "1.1.0", "1.2.0"),
         ("droid", "0.238.0", "0.239.0"),
         ("hermes", "0.21.6", "0.22.0"),
+        // The first canary on GitHub, run 38130750154 (2026-10-11, Linux and macOS).
+        ("opencode", "1.19.0", "1.20.0"),
+        ("openclaw", "2026.10.1", "2026.11.0"),
     ] {
         let range = find(id).unwrap().tested().unwrap();
         assert!(
@@ -1654,6 +1657,9 @@ fn every_tested_range_is_bounded_below_the_next_minor() {
         "crush" => Some((0, 98, 1)),
         "pi" => Some((1, 1, 0)),
         "hermes" => Some((0, 21, 6)),
+        // The first canary on GitHub, run 38130750154.
+        "opencode" => Some((1, 19, 0)),
+        "openclaw" => Some((2026, 10, 1)),
         _ => None,
     };
     for h in all() {
