@@ -629,7 +629,7 @@ Items marked "to be verified" are the first canary run's job. They are not open 
 
 ## 16. Open questions for the first canary run
 
-These are factual checks, not design questions, and the canary settles them.
+These are factual checks, not design questions, and the canary settles them. The real-gateway check of 2026-10-11 (`docs/realgw/2026-10-11.md`) answered the effort and URL questions: `output_config.effort` (and Chat `reasoning_effort`, Responses `reasoning.effort`) is accepted and applied, every module forwards `/v1/...` paths the gateway serves, and paths without `/v1` are not served.
 
 - The Anthropic base URL each harness actually wants against Kenari: Crush (root or `/v1`), Qwen, Goose `engine: anthropic`, Hermes `anthropic_messages`, Aider/litellm.
 - ~~Whether Kenari's `/v1/messages` accepts both `x-api-key` and `Authorization: Bearer`~~ Resolved 2026-10-07: both return 200 against production (temporary key, free model, revoked after).
