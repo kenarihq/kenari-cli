@@ -99,20 +99,59 @@ impl Home {
         bin
     }
 
-    /// A PATH directory holding one fake program: a shell script that answers
-    /// `--version` with `version_output` and exits 0 for anything else.
-    #[cfg(unix)]
+    /// A PATH directory holding one fake program that answers `--version` with
+    /// `version_output` and exits 0 for anything else (a shell script on Unix, a `.cmd` file
+    /// on Windows). `version_output` has none of `%&|<>^"` in it.
     pub fn bin_with_tool(&self, name: &str, version_output: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let bin = self.path().join("tool-bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '{version_output}'; fi\nexit 0\n"
-        );
-        let file = bin.join(name);
-        std::fs::write(&file, script).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '{version_output}'; fi\nexit 0\n"
+            );
+            let file = bin.join(name);
+            std::fs::write(&file, script).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        std::fs::write(
+            bin.join(format!("{name}.cmd")),
+            // No parentheses block around the echo: the version text may hold some.
+            format!(
+                "@echo off\r\nif \"%~1\"==\"--version\" echo {version_output}\r\nexit /b 0\r\n"
+            ),
+        )
+        .unwrap();
         bin
+    }
+
+    /// Like [`Home::bin_with_tool`], but the version it reports is `version_output` only when
+    /// neither `MY_COPY` nor `KENARI_API_KEY` is in its environment; otherwise it says `leaked`.
+    pub fn bin_with_leak_check(&self, name: &str, version_output: &str) -> PathBuf {
+        #[cfg(unix)]
+        {
+            self.bin_with_script(
+                name,
+                &format!(
+                    "if [ -n \"$MY_COPY$KENARI_API_KEY\" ]; then echo leaked; else echo '{version_output}'; fi"
+                ),
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let bin = self.path().join("leak-bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(
+                bin.join(format!("{name}.cmd")),
+                format!(
+                    "@echo off\r\nif defined MY_COPY goto leaked\r\nif defined KENARI_API_KEY goto leaked\r\necho {version_output}\r\nexit /b 0\r\n:leaked\r\necho leaked\r\nexit /b 0\r\n"
+                ),
+            )
+            .unwrap();
+            bin
+        }
     }
 
     pub fn login(&self) {
