@@ -10,7 +10,7 @@ import json, os, re, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "spy"))
 from ptyrun import run  # noqa: E402
 
-P = os.environ.get("P", "/root/wt/m4-ta-smoke")
+P = os.environ["P"]  # a scratch directory on disk
 REPO = os.environ.get("REPO", os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 KILO = os.environ.get("KILO", P + "/prefix-kilo/node_modules/.bin")
 os.makedirs(P + "/tmp", exist_ok=True)

@@ -28,7 +28,7 @@ Review of `m1/integrate` by six lenses on 2026-10-07: Fable and Astra, each over
 2. R5: add `redact` with tests. Gateway `check` and `exchange_cli_code` errors are capped at 200 chars, redacted, and end with a fix hint.
 3. R6: `credentials::clear_all`, plus a vault round-trip test that verifies the written secret (Astra V1). Keychain errors other than "unavailable" get recovery guidance (Astra K2).
 4. R7: login cancellation after exchange, the ctrlc handler only sets a flag, and io errors in login get context.
-5. Delete `config::migrate_v2` (keep `read_v2`, `archive_legacy`). Grok v2 compatibility compares mode and model only, not effort, matching `/root/repo/kenarihq/cli/src/config.js:95-96` (Astra K1).
+5. Delete `config::migrate_v2` (keep `read_v2`, `archive_legacy`). Grok v2 compatibility compares mode and model only, not effort, matching `kenarihq/cli/src/config.js:95-96` (Astra K1).
 6. Widen `ApiKey::parse` to `[A-Za-z0-9_-]{8,}` after `kn-` (Fable core 4: refuted for today's keys, which are 48 hex chars per `engine/src/auth/keys.rs`, kept as hardening).
 7. `login::current_os` → `RealEnv.os()`. Move the test modules of config.rs, login.rs and catalog.rs to sibling `tests.rs` files. `EMBEDDED_BUILT_AT` comes from one const shared with the `include_str!` path.
 8. R8 doc and R9 manifest.

@@ -1,6 +1,6 @@
 # M4 review: decisions and fix list
 
-Lenses on `m4/integrate` (ad2a4ff): Fable (`.review4/fable.md`, F1 to F9), Opus on the platform half (`.review4/opus-plat.md`, P1 to P13) and on the targets half (`.review4/opus-targets.md`, T1 to T12), Astra on a6api, platform (`.review4/astra-plat.md`, A1, A2) and targets (`.review4/astra-targets.md`, AT1). The reports live in the integrate worktree, not in the repo. Every earlier decision still binds.
+Lenses on `m4/integrate` (ad2a4ff): Fable (`.review4/fable.md`, F1 to F9), Opus on the platform half (`.review4/opus-plat.md`, P1 to P13) and on the targets half (`.review4/opus-targets.md`, T1 to T12), Astra, platform (`.review4/astra-plat.md`, A1, A2) and targets (`.review4/astra-targets.md`, AT1). The reports live in the integrate worktree, not in the repo. Every earlier decision still binds.
 
 ## Keys and consent
 
@@ -47,7 +47,7 @@ Lenses on `m4/integrate` (ad2a4ff): Fable (`.review4/fable.md`, F1 to F9), Opus 
 
 ## Verification round (Astra on m4/fix-merged)
 
-Reports: `/root/wt/m4v2/.rv/astra-v-plat.md` (findings 1 to 6 and notes), `/root/wt/m4v2/.rv/astra-v-targ.md` (findings 1 to 4).
+Reports: `$WT/m4v2/.rv/astra-v-plat.md` (findings 1 to 6 and notes), `$WT/m4v2/.rv/astra-v-targ.md` (findings 1 to 4).
 
 | # | Decision (source) |
 |---|---|

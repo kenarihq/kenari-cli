@@ -1,6 +1,6 @@
 #!/bin/bash
 # Junie CLI smoke (docs/smoke/junie.md): setup --persist, a plain `junie`, sync, remove.
-#   SMOKE=/root/wt/m4-tb-smoke KBIN=... GWBIN=... FIXTURE=... JUNIE_DATA=<where Junie is installed> \
+#   SMOKE=$WT/m4-tb-smoke KBIN=... GWBIN=... FIXTURE=... JUNIE_DATA=<where Junie is installed> \
 #     bash docs/smoke/m4b-junie.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)

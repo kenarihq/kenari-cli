@@ -12,7 +12,7 @@
 # remove (byte-identical). The gateway is a copy of kenari-fakegw under a unique name; everything is
 # killed and deleted by the trap.
 set -u
-P=${P:-/root/wt/m4f-targ-smoke}
+P=${P:?set P to a scratch directory on disk}
 REPO=${REPO:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)}
 KILO=${KILO:-$P/prefix-kilo/node_modules/.bin}
 export TMPDIR=$P/tmp; mkdir -p $TMPDIR

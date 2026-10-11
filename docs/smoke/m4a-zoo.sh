@@ -6,7 +6,7 @@
 #
 # VALIDATE is a directory with `types.cjs` (Zoo's packages/types bundled with esbuild, recipe in the page).
 set -u
-P=${P:-/root/wt/m4-ta-smoke}
+P=${P:?set P to a scratch directory on disk}
 REPO=${REPO:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)}
 VALIDATE=${VALIDATE:-$P/zoo-validate}
 SCENARIO=${SCENARIO:-existing}

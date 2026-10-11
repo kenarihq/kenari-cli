@@ -1,6 +1,6 @@
 # M5 review: decisions and fix list
 
-Lenses on `m5/i18n` (08fda98): Fable on the whole diff (`/root/wt/m5r/.rv/fable.md`, findings 1 to 9), Astra on a6api for the CLI side (`.rv/astra-cli.md`, finding 1) and for xtask and the modules (`.rv/astra-rest.md`, findings 1 to 4). Plus the orchestrator's review of the Indonesian catalog and the first canary report. Every earlier decision still binds.
+Lenses on `m5/i18n` (08fda98): Fable on the whole diff (`$WT/m5r/.rv/fable.md`, findings 1 to 9), Astra for the CLI side (`.rv/astra-cli.md`, finding 1) and for xtask and the modules (`.rv/astra-rest.md`, findings 1 to 4). Plus the orchestrator's review of the Indonesian catalog and the first canary report. Every earlier decision still binds.
 
 | # | Decision (sources) |
 |---|---|
@@ -19,7 +19,7 @@ Lenses on `m5/i18n` (08fda98): Fable on the whole diff (`/root/wt/m5r/.rv/fable.
 
 ## Verification round (Astra on m5/fix-merged, canary only)
 
-Report: `/root/wt/m5v2/.rv/verify.md`. M5-1, M5-4 and M5-5 are fixed as decided, and M5-2 and M5-3 are implemented as decided. Its four remaining items are residuals of the decisions, accepted here and documented in `docs/release.md` under "Running the canary":
+Report: `$WT/m5v2/.rv/verify.md`. M5-1, M5-4 and M5-5 are fixed as decided, and M5-2 and M5-3 are implemented as decided. Its four remaining items are residuals of the decisions, accepted here and documented in `docs/release.md` under "Running the canary":
 
 | # | Decision |
 |---|---|
