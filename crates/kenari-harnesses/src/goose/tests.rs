@@ -761,14 +761,14 @@ fn the_guide_documents_the_env_only_fallback_and_the_owned_file() {
 #[cfg(unix)]
 fn snapshot_rich_catalog_with_a_messages_default() {
     let w = with_model("rich", "claude-fable-5");
-    insta::assert_json_snapshot!(view(&launch(&w, &["session"])));
+    crate::snapshot_json!(view(&launch(&w, &["session"])));
 }
 
 #[test]
 #[cfg(unix)]
 fn snapshot_rich_catalog_on_a_users_goose_path_root() {
     let w = with_model("rich", "agnes-2-0-flash:free").env("GOOSE_PATH_ROOT", "/data/goose");
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]
@@ -776,7 +776,7 @@ fn snapshot_rich_catalog_on_a_users_goose_path_root() {
 fn snapshot_sparse_catalog_listed_by_id() {
     let mut w = with_model("sparse", "glm-5-2");
     w.choices.preset = Preset::Ids(vec!["glm-5-2".into(), "mystery".into()]);
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]
@@ -786,7 +786,7 @@ fn snapshot_live_catalog_with_an_effort_and_a_local_gateway() {
     w.choices.effort = Some(Effort("high".into()));
     w.gateway = kenari_core::endpoint::Gateway::parse("http://127.0.0.1:8123", true).unwrap();
     w.detection.version = Some("1.53.0".parse().unwrap());
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]
@@ -794,7 +794,7 @@ fn snapshot_live_catalog_with_an_effort_and_a_local_gateway() {
 fn snapshot_windows() {
     let appdata = abs(Os::Windows, "Users/u/AppData/Roaming");
     let w = with_model("rich", "agnes-2-0-flash:free").env("APPDATA", &appdata);
-    insta::assert_json_snapshot!(view(&launch_on(Os::Windows, &w)));
+    crate::snapshot_json!(view(&launch_on(Os::Windows, &w)));
 }
 
 #[test]

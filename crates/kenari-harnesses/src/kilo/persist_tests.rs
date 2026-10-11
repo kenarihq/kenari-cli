@@ -12,6 +12,7 @@ use kenari_plan::{Depth, Detection, Harness, KeyDelivery, KeyPlacement, Op, Stra
 use serde_json::Value;
 
 use super::*;
+use crate::testkit::MarkHome;
 use crate::testkit::{catalog, model, FakeProbe, World};
 
 const KEY: &str = "kn-c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
@@ -213,15 +214,13 @@ fn plan_snapshots_over_rich_sparse_and_empty_catalogs() {
         }
         let home = c.home.display().to_string();
         let shown = |plan: &kenari_plan::InstallPlan| {
-            serde_json::to_string_pretty(plan)
-                .unwrap()
-                .replace(&home, "<home>")
+            serde_json::to_string_pretty(plan).unwrap().mark_home(&home)
         };
-        insta::assert_snapshot!(
+        crate::snapshot_text!(
             format!("literal_{name}"),
             shown(&install_plan(&w, KeyPlacement::Literal))
         );
-        insta::assert_snapshot!(
+        crate::snapshot_text!(
             format!("paste_{name}"),
             shown(&install_plan(&w, KeyPlacement::Paste))
         );
@@ -968,6 +967,13 @@ fn a_relative_xdg_home_is_ignored_and_never_reaches_the_executor_as_a_relative_p
         .detection(found);
     let plan = install_plan(&w, KeyPlacement::Literal);
     for path in touched(&plan) {
-        assert!(path.is_absolute(), "{path:?}");
+        // Absolute for the machine the plan is for, which is a Linux one.
+        assert!(
+            kenari_core::paths::is_absolute_for(
+                kenari_core::paths::Os::Linux,
+                &crate::testkit::posix(&path)
+            ),
+            "{path:?}"
+        );
     }
 }

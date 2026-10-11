@@ -309,7 +309,7 @@ mod shims {
     fn rig_with_opencode() -> Rig {
         let rig = Rig::new();
         rig.login();
-        rig.fake_binary("opencode", "1.18.35", "echo real-opencode \"$@\"");
+        rig.fake_script("opencode", "1.18.35", "echo real-opencode \"$@\"");
         rig
     }
 

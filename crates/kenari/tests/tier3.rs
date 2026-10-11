@@ -25,7 +25,7 @@ fn logged_in() -> Rig {
 
 /// Cursor is on the machine: its data directory exists.
 fn with_cursor(rig: &Rig) {
-    let dir = rig.at(".config/Cursor/User");
+    let dir = common::app_config_dir(&rig.home()).join("Cursor/User");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("settings.json"), "{}").unwrap();
 }
@@ -34,7 +34,7 @@ fn with_cursor(rig: &Rig) {
 /// machine itself, so the fake gateway on localhost is a gateway it can use (Cursor, Warp and
 /// Amp call it from their vendors' servers, and refuse one).
 fn with_jetbrains(rig: &Rig) {
-    let dir = rig.at(".config/JetBrains/IntelliJIdea2026.2/options");
+    let dir = common::app_config_dir(&rig.home()).join("JetBrains/IntelliJIdea2026.2/options");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ide.general.xml"), "<application/>").unwrap();
 }
@@ -115,7 +115,7 @@ fn no_unsupported_tool_can_be_launched_installed_shimmed_or_given_a_key() {
 #[test]
 fn an_unsupported_tool_is_not_set_up_by_a_plain_setup_even_when_it_is_installed() {
     let rig = logged_in();
-    rig.fake_binary("gemini", "0.9.0", "true");
+    rig.fake_binary("gemini", "0.9.0");
     let out = rig.kenari(&["setup", "--yes"]).assert();
     let text = format!("{}{}", stdout(&out), stderr(&out));
     lacks(&text, "Gemini");
@@ -245,7 +245,7 @@ fn doctor_says_it_cannot_see_inside_a_manual_target_that_is_installed() {
 #[test]
 fn status_does_not_count_a_tool_it_cannot_route_among_the_installed() {
     let rig = logged_in();
-    rig.fake_binary("gemini", "0.9.0", "true");
+    rig.fake_binary("gemini", "0.9.0");
     let out = rig.kenari(&["status"]).assert().success();
     let text = stdout(&out);
     contains(&text, "supported, none installed");

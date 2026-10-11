@@ -39,6 +39,23 @@ pub enum Os {
     Windows,
 }
 
+/// Whether `path` is absolute for a program running on `os`. Decided by the text and the OS the
+/// paths are for, not by the host that resolves them (`Path::is_absolute` follows the host,
+/// where `/xdg/config` is not absolute on Windows): on Windows a drive letter with a separator
+/// or a UNC path, elsewhere a leading slash.
+pub fn is_absolute_for(os: Os, path: &str) -> bool {
+    match os {
+        Os::Windows => {
+            let b = path.as_bytes();
+            let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':';
+            (drive && matches!(b[2], b'\\' | b'/'))
+                || path.starts_with("\\\\")
+                || path.starts_with("//")
+        }
+        Os::Linux | Os::MacOs => path.starts_with('/'),
+    }
+}
+
 /// The real process environment.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RealEnv;
@@ -51,6 +68,17 @@ impl EnvSource for RealEnv {
     }
 
     fn home_dir(&self) -> Option<PathBuf> {
+        // `dirs` reads `$HOME` on Unix but asks Windows for the profile folder and ignores
+        // the environment. `USERPROFILE` is that folder in every normal session; honouring it
+        // gives Windows the override `HOME` gives the others, which is what a test (or a
+        // person running kenari against another profile) needs.
+        #[cfg(windows)]
+        if let Some(profile) = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            return Some(profile);
+        }
         dirs::home_dir()
     }
 
@@ -97,7 +125,10 @@ impl Paths {
         let (config, state, cache, runtime) = match env.os() {
             Os::Linux => {
                 let xdg = |name: &str, fallback: &[&str]| -> Result<PathBuf> {
-                    match set(name).map(PathBuf::from).filter(|p| p.is_absolute()) {
+                    match set(name)
+                        .filter(|p| is_absolute_for(env.os(), p))
+                        .map(PathBuf::from)
+                    {
                         Some(dir) => Ok(dir.join(APP)),
                         None => {
                             let mut dir = need_home()?;
@@ -112,8 +143,8 @@ impl Paths {
                 // XDG_RUNTIME_DIR is per-login and tmpfs-backed, which is what overlays
                 // and shadow homes want. Without it they live under state.
                 let runtime = match set("XDG_RUNTIME_DIR")
+                    .filter(|p| is_absolute_for(env.os(), p))
                     .map(PathBuf::from)
-                    .filter(|p| p.is_absolute())
                 {
                     Some(dir) => dir.join(APP),
                     None => state.join("run"),

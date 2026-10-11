@@ -705,6 +705,9 @@ sleep 60
 
     #[test]
     fn a_harness_that_hangs_is_killed_at_the_deadline_and_fails_the_exit_step() {
+        // The first test to ask for the binaries builds them (a cold cargo build on a CI
+        // runner takes minutes); that build is not part of what the deadline bounds.
+        bins();
         let t0 = std::time::Instant::now();
         let r = with_stub("hang", 3);
         assert!(t0.elapsed() < Duration::from_secs(40));

@@ -459,6 +459,41 @@ mod tls_tests;
 /// How long the accept loop waits after an accept error.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
+/// How long, and how much, a finished connection is read from before it is closed.
+const LINGER_IDLE: Duration = Duration::from_secs(2);
+const LINGER_TOTAL: Duration = Duration::from_secs(10);
+const LINGER_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Close a connection the router is done with, without losing its answer on the way.
+///
+/// A request is sometimes answered before it has been read to the end (the 413 for a body
+/// over the limit is sent while the client is still sending). Closing a socket that still has
+/// unread data in it makes the system send a reset instead of an orderly end, and a reset
+/// throws away what the client has received but not yet read: on Windows the client got
+/// "connection reset" and never saw the 413. So the router says it is done sending, then
+/// reads and discards what is still coming until the client stops, for a bounded time and
+/// size (the same lingering close web servers do).
+async fn linger_close(mut stream: tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = stream.shutdown().await;
+    let drained = async {
+        let mut sink = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            match tokio::time::timeout(LINGER_IDLE, stream.read(&mut sink)).await {
+                Ok(Ok(n)) if n > 0 => {
+                    total += n as u64;
+                    if total > LINGER_BYTES {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(LINGER_TOTAL, drained).await;
+}
+
 /// Accept connections from `accept` until `stop` fires, handing each to `on_conn`.
 /// Split from [`serve`] so the error path can be driven by a listener that fails.
 async fn accept_loop<A, F, C>(
@@ -541,13 +576,19 @@ fn serve(
                 tokio::spawn(async move {
                     let _permit = permit;
                     let service = service_fn(move |req| Arc::clone(&state).handle(req));
-                    let _ = http1::Builder::new()
+                    let served = http1::Builder::new()
                         // R95: a finite deadline for the request head, before any
                         // authentication. Hyper needs a timer to enforce it.
                         .timer(hyper_util::rt::TokioTimer::new())
                         .header_read_timeout(limits.header_timeout)
                         .serve_connection(TokioIo::new(stream), service)
+                        // The socket comes back instead of being closed on the spot, so it
+                        // can be closed gently (see `linger_close`).
+                        .without_shutdown()
                         .await;
+                    if let Ok(parts) = served {
+                        linger_close(parts.io.into_inner()).await;
+                    }
                 });
             },
         )

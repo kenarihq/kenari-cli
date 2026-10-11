@@ -276,7 +276,7 @@ impl FileStore {
 
 impl CredentialStore for FileStore {
     fn get(&self) -> Result<Option<ApiKey>> {
-        let raw = match fs::read_to_string(&self.path) {
+        let raw = match crate::fsx::read_to_string(&self.path) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => {

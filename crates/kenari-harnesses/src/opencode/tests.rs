@@ -150,7 +150,7 @@ fn the_guide_gives_the_manual_route_too() {
 #[test]
 fn snapshot_rich_catalog() {
     let w = World::new(catalog("rich"));
-    insta::assert_json_snapshot!(view(&launch(&w, &["run", "hi"])));
+    crate::snapshot_json!(view(&launch(&w, &["run", "hi"])));
 }
 
 #[test]
@@ -158,20 +158,20 @@ fn snapshot_sparse_catalog() {
     // Nothing in the sparse fixture is a chat model, so only an explicit list selects it.
     let mut w = World::new(catalog("sparse"));
     w.choices.preset = kenari_core::Preset::Ids(vec!["glm-5-2".into(), "mystery".into()]);
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]
 fn snapshot_empty_catalog() {
     let w = World::new(catalog("empty"));
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]
 fn snapshot_live_catalog() {
     let mut w = World::new(catalog("live"));
     w.detection.version = Some("1.18.35".parse().unwrap());
-    insta::assert_json_snapshot!(trimmed(view(&launch(&w, &[]))));
+    crate::snapshot_json!(trimmed(view(&launch(&w, &[]))));
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn snapshot_chosen_models_on_the_live_catalog() {
         "gemini-3-7-flash".into(),
         "glm-5-2".into(),
     ]);
-    insta::assert_json_snapshot!(view(&launch(&w, &["-c"])));
+    crate::snapshot_json!(view(&launch(&w, &["-c"])));
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn snapshot_a_staging_gateway_with_attribution_off() {
             trace: false,
         })
         .unwrap();
-    insta::assert_json_snapshot!(view(&plan));
+    crate::snapshot_json!(view(&plan));
 }
 
 #[test]

@@ -12,8 +12,7 @@ fn rig() -> Rig {
     let rig = Rig::new();
     rig.use_fixture("junie", "existing");
     rig.login();
-    #[cfg(unix)]
-    rig.fake_binary("junie", "26.10.5", "");
+    rig.fake_binary("junie", "26.10.5");
     rig
 }
 
@@ -25,7 +24,6 @@ fn profiles(rig: &Rig) -> usize {
         .count()
 }
 
-#[cfg(unix)]
 #[test]
 fn the_plan_and_the_report_say_many_files_in_one_directory_as_one_line() {
     let rig = rig();
@@ -48,7 +46,6 @@ fn the_plan_and_the_report_say_many_files_in_one_directory_as_one_line() {
     assert!(!text.contains("kenari-glm-5-2.json"), "{text}");
 }
 
-#[cfg(unix)]
 #[test]
 fn sync_and_remove_say_it_in_one_line_too_but_their_plans_list_every_path() {
     let rig = rig();
@@ -67,7 +64,6 @@ fn sync_and_remove_say_it_in_one_line_too_but_their_plans_list_every_path() {
     contains(&stdout(&out), &format!("removed 72 {COLLAPSED}"));
 }
 
-#[cfg(unix)]
 #[test]
 fn plan_still_lists_every_path() {
     let rig = rig();
@@ -82,7 +78,9 @@ fn plan_still_lists_every_path() {
     // One "Create" line per profile the real run then writes.
     let created = text
         .lines()
-        .filter(|l| l.contains(". Create ") && l.contains("/.junie/models/kenari-"))
+        .filter(|l| {
+            l.contains(". Create ") && l.replace('\\', "/").contains("/.junie/models/kenari-")
+        })
         .count();
     rig.kenari(&["setup", "junie", "--yes"]).assert().success();
     assert_eq!(created, profiles(&rig));

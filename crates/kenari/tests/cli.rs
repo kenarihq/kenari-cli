@@ -631,15 +631,16 @@ fn harnesses_lists_the_registry() {
     assert_eq!(rows.len(), kenari_harnesses::all().len());
     assert_eq!(rows[0]["id"], "claude");
     assert_eq!(rows[0]["installed"], false);
+    // The path is written as the system writes it (backslashes on Windows).
     assert!(rows[0]["config_paths"][0]
         .as_str()
         .unwrap()
+        .replace('\\', "/")
         .ends_with(".claude/settings.json"));
 }
 
 // Detection runs `<tool> --version` through the probe and compares it with the range
 // the harness module was tested with.
-#[cfg(unix)]
 #[test]
 fn harnesses_shows_the_installed_version_and_whether_it_was_tested() {
     let home = Home::new();
@@ -825,13 +826,17 @@ fn migration_can_be_turned_off() {
 
 /// A dangling symlink where kenari wants to write: the safe writer refuses to replace
 /// it, so the write fails without any other setup.
-#[cfg(unix)]
 fn block(path: &std::path::Path) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(path.with_extension("nowhere"), path).unwrap();
+    let nowhere = path.with_extension("nowhere");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(nowhere, path).unwrap();
+    // Creating a link needs a privilege on Windows; an administrator (the CI runner, a
+    // developer's elevated shell) has it.
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(nowhere, path).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn a_failing_config_save_never_archives_config_json() {
     // Astra core A3, R17: archival must never precede persistence. The save fails
@@ -863,7 +868,6 @@ fn a_failing_config_save_never_archives_config_json() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_failed_key_import_is_retried_on_the_next_run_even_though_config_toml_exists() {
     // Astra core A3, R17: config imported, key import failed. The next launch used to
@@ -1024,7 +1028,12 @@ fn update_never_replaces_a_source_build() {
     lacks(&err, "cannot reach");
 }
 
-// ---- browser login (loopback), unix only: it drives a running process
+// ---- browser login (loopback) ----
+//
+// Unix only: on Windows the launcher is `rundll32.exe`, which Windows finds in its own system
+// directory whatever PATH says, and there is no switch that keeps the binary from starting the
+// machine's default browser. The callback server, the state check and the code exchange are
+// covered on every system by `login::tests` in `kenari-core`.
 
 #[cfg(unix)]
 mod loopback {
@@ -1156,7 +1165,6 @@ mod loopback {
 
 // R44: a harness whose module has no verified range says so at launch instead of
 // claiming the version was tested, and a release past the initial range is outside it.
-#[cfg(unix)]
 #[test]
 fn a_launch_warns_when_the_version_is_outside_the_range_or_not_yet_verified() {
     let home = Home::new();
@@ -1187,7 +1195,6 @@ fn a_launch_warns_when_the_version_is_outside_the_range_or_not_yet_verified() {
 // R36 / F2: the dry-run description copies the user's own `ANTHROPIC_CUSTOM_HEADERS`
 // into a literal. A key in there (a debug header pasted once and forgotten) must not
 // be echoed by `run --dry-run`, in either rendering.
-#[cfg(unix)]
 #[test]
 fn dry_run_never_prints_a_key_that_the_users_own_header_variable_holds() {
     let home = Home::new();
@@ -1236,7 +1243,6 @@ fn status_redacts_key_shaped_effort_records() {
 // R43 / F6: a misspelled key in `[harness.<id>]` used to run a different route without a
 // word (`role` for `roles` left every slot native). The table is checked against what
 // the harness declares before any plan is built, in `run` and in `configure`.
-#[cfg(unix)]
 #[test]
 fn an_unknown_harness_key_is_refused_by_run_and_configure() {
     let home = Home::new();
@@ -1300,7 +1306,6 @@ fn an_unknown_harness_key_is_refused_by_run_and_configure() {
 // Codex and Grok have a model per slot and never read it, so a default the catalog does
 // not list (another harness's, or one retired since) must not stop their launch, whether
 // all their slots are native or some go to Kenari.
-#[cfg(unix)]
 #[test]
 fn a_default_model_the_catalog_lacks_does_not_block_a_slot_routed_harness() {
     let gateway = fake_gateway();
@@ -1344,7 +1349,6 @@ fn a_default_model_the_catalog_lacks_does_not_block_a_slot_routed_harness() {
 // Besides the gateway it self-tests the router (it starts, answers and stops) and, for each
 // harness with a native slot configured, asks whether that provider is reachable, 3 s each.
 // A harness with no native slot has nothing to reach, so no line for its provider.
-#[cfg(unix)]
 mod status_check {
     use super::*;
 
@@ -1489,19 +1493,20 @@ mod status_check {
 // R54 / AH2 + AW1: every probe, Quick detection included, gets the resolved key to filter
 // with. A variable that merely holds a copy of the key is not passed to the harness's
 // version command; and with no key at all, `KENARI_API_KEY` is still dropped by name.
-#[cfg(unix)]
 mod detection_never_leaks_the_key {
     use super::*;
 
     /// Reports a clean version only when neither variable reaches it.
-    const SCRIPT: &str = "if [ -n \"$MY_COPY$KENARI_API_KEY\" ]; then echo leaked; else echo '2.1.290 (Claude Code)'; fi";
+    fn tool(home: &Home) -> std::path::PathBuf {
+        home.bin_with_leak_check("claude", "2.1.290 (Claude Code)")
+    }
 
     #[test]
     fn a_copy_of_the_key_in_another_variable_does_not_reach_the_version_command() {
         let gateway = fake_gateway();
         let home = Home::with_gateway(&gateway.url());
         home.login();
-        let bin = home.bin_with_script("claude", SCRIPT);
+        let bin = tool(&home);
         for args in [
             vec!["harnesses", "--json"],
             vec!["status", "--json"],
@@ -1521,7 +1526,7 @@ mod detection_never_leaks_the_key {
     fn without_a_usable_key_the_named_variable_is_still_dropped() {
         let gateway = fake_gateway();
         let home = Home::with_gateway(&gateway.url());
-        let bin = home.bin_with_script("claude", SCRIPT);
+        let bin = tool(&home);
         let mut cmd = home.kenari_with_path(&bin, &["harnesses", "--json"]);
         cmd.env("KENARI_API_KEY", "not-a-kenari-key");
         let out = cmd.assert().success();
@@ -1535,7 +1540,6 @@ mod detection_never_leaks_the_key {
 // R49 / Fable wire: a config warning (an unknown key under `[defaults]` loads in an older
 // binary on purpose) was printed once per load, and `configure` and a first `run` load the
 // file up to four times. It is printed once per command.
-#[cfg(unix)]
 #[test]
 fn a_config_warning_is_printed_once_per_command() {
     let gateway = fake_gateway();

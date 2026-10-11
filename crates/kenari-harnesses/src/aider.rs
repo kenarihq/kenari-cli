@@ -51,7 +51,7 @@
 //! environment (`AIDER_SET_ENV` naming an organization, `AIDER_OPENAI_ORGANIZATION_ID`) are
 //! removed with the usual notice.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
@@ -500,7 +500,10 @@ fn git_root(probe: &dyn Probe) -> Option<PathBuf> {
     let git = probe.which("git")?;
     let out = probe.output(&git, &["rev-parse", "--show-toplevel"], SMALL_OUTPUT)?;
     let line = out.text.trim();
-    (!line.is_empty() && Path::new(line).is_absolute()).then(|| PathBuf::from(line))
+    // Absolute for the system the probe describes, not the one running this code; git on
+    // Windows prints `C:/work`.
+    (!line.is_empty() && crate::persist::is_absolute_for(probe.os(), line))
+        .then(|| PathBuf::from(line))
 }
 
 #[cfg(test)]

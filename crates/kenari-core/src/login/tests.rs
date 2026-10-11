@@ -308,13 +308,19 @@ fn a_request_arriving_after_the_server_is_gone_is_answered_or_refused_not_fatal(
         )
         .unwrap();
         let code = waiting.join().unwrap();
+        // The page for the callback comes first and the server closes after it. It is read
+        // before the late request goes out, as a browser renders it before asking for the
+        // icon: on Windows a connection reset throws away what the client has not read yet.
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut received = String::new();
+        let _ = socket.read_to_string(&mut received);
         // The listening side has returned; the favicon request follows on the same socket.
         let _ = write!(
             socket,
             "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
         );
-        let mut received = String::new();
-        let _ = socket.read_to_string(&mut received);
         (code, received)
     });
     drop(server);

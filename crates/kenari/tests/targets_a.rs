@@ -232,7 +232,6 @@ fn cline_vscode_is_not_offered_for_a_machine_with_only_the_cli_data_directory() 
 // ---- Zoo Code ----
 
 const ZOO_IMPORT: &str = ".config/zoo-code/kenari-import.json";
-const ZOO_SETTINGS: &str = ".config/Code/User/settings.json";
 
 #[test]
 fn zoo_code_setup_sync_remove_through_the_binary_restores_home_and_revokes_the_child() {
@@ -260,7 +259,7 @@ fn zoo_code_setup_sync_remove_through_the_binary_restores_home_and_revokes_the_c
     let profile = read_json(&rig, ZOO_IMPORT)["providerProfiles"]["apiConfigs"]["Kenari"].clone();
     assert_eq!(profile["openAiApiKey"], child.key.as_str());
     assert_eq!(profile["openAiModelId"], "glm-5-2");
-    let settings = std::fs::read_to_string(rig.at(ZOO_SETTINGS)).unwrap();
+    let settings = std::fs::read_to_string(rig.editor_settings("Code")).unwrap();
     contains(
         &settings,
         "\"zoo-code.autoImportSettingsPath\": \"~/.config/zoo-code/kenari-import.json\"",
@@ -323,8 +322,7 @@ fn zoo_code_in_two_editors_points_both_at_the_one_file_and_gives_both_back() {
         .assert()
         .success();
     for editor in ["Code", "Cursor"] {
-        let text = std::fs::read_to_string(rig.at(&format!(".config/{editor}/User/settings.json")))
-            .unwrap();
+        let text = std::fs::read_to_string(rig.editor_settings(editor)).unwrap();
         contains(&text, "zoo-code.autoImportSettingsPath");
     }
     rig.kenari(&["remove", "zoo-code"]).assert().success();

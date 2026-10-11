@@ -1,0 +1,9 @@
+# Source, fixtures and snapshots are compared byte for byte by tests, so a checkout must not
+# rewrite their line endings (Git for Windows converts to CRLF by default).
+* text=auto eol=lf
+
+# Fixtures whose point is that the file uses CRLF.
+crates/kenari-edit/tests/fixtures/vscode-settings.json -text
+crates/kenari-edit/tests/fixtures/vscode.chat_models.expected -text
+
+*.sqlite binary

@@ -2,8 +2,6 @@
 //! directory the setup's consent named is written with a notice; a new place (a new install
 //! of the app) needs `setup` and its consent, and sync says so.
 
-#![cfg(unix)]
-
 mod common;
 
 use common::persist::Rig;
@@ -33,7 +31,7 @@ fn profiles(dir: &std::path::Path) -> Vec<String> {
 
 fn rig_with_junie() -> Rig {
     let rig = Rig::new();
-    rig.fake_binary("junie", "26.10.5", "exit 0");
+    rig.fake_binary("junie", "26.10.5");
     rig.login();
     rig
 }

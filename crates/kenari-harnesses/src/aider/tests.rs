@@ -336,6 +336,7 @@ fn a_config_or_dotenv_that_aider_applies_after_the_plan_refuses_the_launch_namin
             .err()
             .unwrap_or_else(|| panic!("{path}: {text:?} launched"))
             .to_string();
+        let err = crate::testkit::posix(err);
         assert!(err.contains(path) && err.contains(names), "{err}");
         // The message names the file and the setting, never what is in it.
         assert!(!err.contains("org-1"), "{err}");
@@ -381,7 +382,7 @@ fn the_variables_aider_reads_as_options_are_removed_from_the_environment() {
 fn a_file_that_cannot_be_read_is_a_warning_naming_it_and_a_clean_machine_says_nothing() {
     let probe = machine(&[("/home/u/.aider.conf.yml", "set-env: [unclosed\n")]);
     let plan = launch(&detected(&probe), &[]);
-    let warning = notice_texts(&plan, NoticeLevel::Warning).join("\n");
+    let warning = crate::testkit::posix(notice_texts(&plan, NoticeLevel::Warning).join("\n"));
     assert!(
         warning.contains("/home/u/.aider.conf.yml could not be read"),
         "{warning}"
@@ -853,12 +854,12 @@ fn snapshot_the_rich_catalog_with_a_small_model_and_an_effort() {
     w.choices.small_model = Some("agnes-2-0-flash:free".into());
     w.choices.effort = Some(Effort("xhigh".into()));
     w.detection.version = Some("0.86.2".parse().unwrap());
-    insta::assert_json_snapshot!(readable(&launch(&w, &["--message", "hi"])));
+    crate::snapshot_json!(readable(&launch(&w, &["--message", "hi"])));
 }
 
 #[test]
 fn snapshot_the_sparse_catalog() {
-    insta::assert_json_snapshot!(readable(&launch(&world("sparse", Some("glm-5-2")), &[])));
+    crate::snapshot_json!(readable(&launch(&world("sparse", Some("glm-5-2")), &[])));
 }
 
 #[test]
@@ -873,7 +874,7 @@ fn snapshot_the_live_catalog_with_a_short_preset_and_a_stale_environment() {
         "agnes-2-0-flash:free".into(),
         "deepseek-v4-flash".into(),
     ]);
-    insta::assert_json_snapshot!(readable(&launch(&w, &[])));
+    crate::snapshot_json!(readable(&launch(&w, &[])));
 }
 
 #[test]
@@ -882,7 +883,7 @@ fn snapshot_the_empty_catalog_is_an_error_not_a_plan() {
         .launch(&Aider, &[])
         .unwrap_err()
         .to_string();
-    insta::assert_snapshot!(err);
+    crate::snapshot_text!(err);
 }
 
 #[test]
@@ -898,5 +899,5 @@ fn snapshot_without_attribution_on_the_rich_catalog() {
             trace: false,
         })
         .unwrap();
-    insta::assert_json_snapshot!(readable(&plan));
+    crate::snapshot_json!(readable(&plan));
 }

@@ -410,7 +410,10 @@ mod tests {
             .refuse_if_unread(&[&home.join("small"), &home.join(".env")], "the key")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("/home/u/.env"), "{err}");
+        assert!(
+            err.contains(&home.join(".env").display().to_string()),
+            "{err}"
+        );
         assert!(err.contains("could not be read"), "{err}");
         assert!(err.contains("larger than 1048576 bytes"), "{err}");
         assert!(err.contains("the key"), "{err}");

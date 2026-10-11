@@ -649,7 +649,7 @@ fn family_session(kind: &str, args: &[String]) {
 /// a file that holds the key (a path, not the key, so the key is not in the environment the
 /// session is checked for), the report says which files under `$KENARI_HOME/run` hold it
 /// (links not followed: a mirrored entry is the user's own file) and whether it is in this
-/// process's own `/proc/self/environ` or `/proc/self/cmdline`.
+/// process's own environment or command line as the system holds them (`process_image`).
 fn boundary_probe(report: &mut Value) {
     let Some(needle) = std::env::var("FAKE_HARNESS_NEEDLE_FILE")
         .ok()
@@ -662,16 +662,73 @@ fn boundary_probe(report: &mut Value) {
     let run_dir = std::env::var("KENARI_HOME")
         .map(|home| std::path::PathBuf::from(home).join("run"))
         .unwrap_or_default();
-    let in_proc = |name: &str| {
-        std::fs::read(format!("/proc/self/{name}"))
-            .map(|raw| raw.windows(needle.len()).any(|w| w == needle.as_bytes()))
-            .ok()
+    let hit = |image: Option<Vec<u8>>| {
+        image.map(|raw| raw.windows(needle.len()).any(|w| w == needle.as_bytes()))
     };
     report["boundary"] = json!({
         "run_dir_hits": files_containing(&run_dir, &needle),
-        "environ_hit": in_proc("environ"),
-        "cmdline_hit": in_proc("cmdline"),
+        "environ_hit": hit(process_image(Image::Environment)),
+        "cmdline_hit": hit(process_image(Image::CommandLine)),
     });
+}
+
+/// The two halves of what a process can read about itself.
+#[derive(Clone, Copy)]
+enum Image {
+    Environment,
+    CommandLine,
+}
+
+/// This process's environment or command line as the system holds it, the way a harness's own
+/// shell tool or a `{file:/proc/self/environ}` substitution would read it. `None` when the
+/// system gives no way to read it, which the tests treat as a failure rather than as "no hit".
+///
+/// - Linux: `/proc/self/environ` and `/proc/self/cmdline`.
+/// - macOS: there is no `/proc`; `ps -E` is what any process of the same user uses to see
+///   another's environment after its command line.
+/// - Windows: the environment block and the command line live in the process's own memory;
+///   the standard library reads exactly those two.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn process_image(which: Image) -> Option<Vec<u8>> {
+    let name = match which {
+        Image::Environment => "environ",
+        Image::CommandLine => "cmdline",
+    };
+    std::fs::read(format!("/proc/self/{name}")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn process_image(which: Image) -> Option<Vec<u8>> {
+    let mut ps = std::process::Command::new("/bin/ps");
+    ps.args(["-ww"]);
+    if matches!(which, Image::Environment) {
+        ps.arg("-E");
+    }
+    ps.args(["-o", "command=", "-p", &std::process::id().to_string()]);
+    let out = ps.output().ok().filter(|o| o.status.success())?;
+    (!out.stdout.is_empty()).then_some(out.stdout)
+}
+
+#[cfg(windows)]
+fn process_image(which: Image) -> Option<Vec<u8>> {
+    let mut raw = Vec::new();
+    match which {
+        Image::Environment => {
+            for (name, value) in std::env::vars_os() {
+                raw.extend_from_slice(name.to_string_lossy().as_bytes());
+                raw.push(b'=');
+                raw.extend_from_slice(value.to_string_lossy().as_bytes());
+                raw.push(0);
+            }
+        }
+        Image::CommandLine => {
+            for arg in std::env::args_os() {
+                raw.extend_from_slice(arg.to_string_lossy().as_bytes());
+                raw.push(0);
+            }
+        }
+    }
+    Some(raw)
 }
 
 fn string_map(value: &Value) -> BTreeMap<String, String> {

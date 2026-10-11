@@ -422,7 +422,7 @@ impl RunScanner {
             .strip_prefix(&self.root)
             .unwrap_or(path)
             .to_string_lossy()
-            .into_owned();
+            .replace('\\', "/");
         let slot = self.files.entry(rel).or_default();
         slot.key |= found.key;
         slot.tail |= found.tail;

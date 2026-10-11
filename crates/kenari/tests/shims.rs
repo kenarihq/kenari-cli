@@ -18,7 +18,7 @@ fn rig() -> Rig {
     let rig = Rig::new();
     rig.login();
     let report = rig.dir.path().join(REPORT);
-    rig.fake_binary(
+    rig.fake_script(
         "opencode",
         "1.18.35",
         &format!(
@@ -133,10 +133,10 @@ fn running_the_shim_runs_the_real_program_through_kenari_with_the_arguments() {
     );
     let seen = report(&rig);
     // The real program, not the shim, was started, and it got the arguments untouched.
-    contains(
-        &seen,
-        &format!("ran:{}", rig.bin().join("opencode").display()),
-    );
+    // Kenari starts the program by its real path (macOS temporary directories are behind a
+    // link: /var is /private/var).
+    let real = rig.bin().join("opencode").canonicalize().unwrap();
+    contains(&seen, &format!("ran:{}", real.display()));
     contains(&seen, "--flag two words");
     // The marker is for kenari's own loop guard: the program never sees it.
     contains(&seen, "shim:unset");
@@ -187,7 +187,7 @@ fn the_launcher_never_takes_the_shim_directory_for_the_real_program() {
 #[test]
 fn remove_deletes_only_the_shim_and_all_deletes_every_one() {
     let rig = rig();
-    rig.fake_binary("kilo", "7.8.3", "true");
+    rig.fake_binary("kilo", "7.8.3");
     rig.kenari(&["shim", "install", "opencode", "kilo"])
         .assert()
         .success();

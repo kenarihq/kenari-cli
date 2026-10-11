@@ -9,6 +9,7 @@ use kenari_exec::targetkit::{self, Canary};
 use kenari_plan::{Depth, Harness, KeyDelivery, KeyPlacement};
 
 use super::*;
+use crate::testkit::MarkHome;
 use crate::testkit::{catalog, FakeProbe, World};
 
 const KEY: &str = "kn-c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
@@ -105,18 +106,16 @@ fn plan_snapshots_over_rich_sparse_and_empty_catalogs() {
         let w = world(&c, name);
         let home = c.home.display().to_string();
         let shown = |plan: &kenari_plan::InstallPlan| {
-            serde_json::to_string_pretty(plan)
-                .unwrap()
-                .replace(&home, "<home>")
+            serde_json::to_string_pretty(plan).unwrap().mark_home(&home)
         };
         let literal = w.install(&LITERAL, KeyPlacement::Literal).unwrap();
         let paste = w.install(&LITERAL, KeyPlacement::Paste).unwrap();
         let env = w
             .install(&ENV, KeyPlacement::Env(ENV_KEY_VARIABLE))
             .unwrap();
-        insta::assert_snapshot!(format!("literal_{name}"), shown(&literal));
-        insta::assert_snapshot!(format!("paste_{name}"), shown(&paste));
-        insta::assert_snapshot!(format!("env_{name}"), shown(&env));
+        crate::snapshot_text!(format!("literal_{name}"), shown(&literal));
+        crate::snapshot_text!(format!("paste_{name}"), shown(&paste));
+        crate::snapshot_text!(format!("env_{name}"), shown(&env));
     }
 }
 

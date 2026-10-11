@@ -96,7 +96,7 @@ fn plan_snapshots_over_rich_sparse_and_empty_catalogs() {
             ("paste", KeyPlacement::Paste),
         ] {
             let plan = w.install(&Goose, placement).unwrap();
-            insta::assert_snapshot!(format!("{label}_{name}"), shown(&plan, &c.home));
+            crate::snapshot_text!(format!("{label}_{name}"), shown(&plan, &c.home));
         }
     }
 }

@@ -387,7 +387,7 @@ fn refused(w: &World) -> String {
             "the launch was not refused ({} notices)",
             plan.notices.len()
         ),
-        Err(e) => e.to_string(),
+        Err(e) => crate::testkit::posix(e.to_string()),
     }
 }
 
@@ -900,12 +900,12 @@ fn snapshot_the_rich_catalog_with_an_effort() {
     let mut w = world("rich", Some("claude-fable-5"));
     w.choices.effort = Some(Effort("xhigh".into()));
     w.detection.version = Some("2026.9.24".parse().unwrap());
-    insta::assert_json_snapshot!(launch(&w, &["-z", "hi"]));
+    crate::snapshot_json!(launch(&w, &["-z", "hi"]));
 }
 
 #[test]
 fn snapshot_the_sparse_catalog() {
-    insta::assert_json_snapshot!(launch(&world("sparse", Some("glm-5-2")), &[]));
+    crate::snapshot_json!(launch(&world("sparse", Some("glm-5-2")), &[]));
 }
 
 #[test]
@@ -920,7 +920,7 @@ fn snapshot_the_live_catalog_with_a_short_preset_and_a_stale_environment() {
         "agnes-2-0-flash:free".into(),
         "deepseek-v4-flash".into(),
     ]);
-    insta::assert_json_snapshot!(launch(&w, &[]));
+    crate::snapshot_json!(launch(&w, &[]));
 }
 
 #[test]
@@ -929,7 +929,7 @@ fn snapshot_the_empty_catalog_is_an_error_not_a_plan() {
         .launch(&Hermes, &[])
         .unwrap_err()
         .to_string();
-    insta::assert_snapshot!(err);
+    crate::snapshot_text!(err);
 }
 
 #[test]
@@ -939,7 +939,7 @@ fn snapshot_a_model_that_needs_messages() {
         only("claude-only", &[Protocol::AnthropicMessages]),
     ]);
     w.choices.model = Some("claude-only".into());
-    insta::assert_json_snapshot!(launch(&w, &[]));
+    crate::snapshot_json!(launch(&w, &[]));
 }
 
 // --- R80: a level Hermes does not read ---------------------------------------------

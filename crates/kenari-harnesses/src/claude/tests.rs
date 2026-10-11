@@ -735,7 +735,7 @@ fn meta_options_and_guide_describe_claude_code() {
 fn snapshot_native_only_on_every_catalog() {
     for name in ["rich", "sparse", "empty"] {
         let w = World::new(catalog(name)).env("PATH", "/bin");
-        insta::assert_json_snapshot!(format!("native_only_{name}"), launch(&w, &["-p", "hi"]));
+        crate::snapshot_json!(format!("native_only_{name}"), launch(&w, &["-p", "hi"]));
     }
 }
 
@@ -745,13 +745,13 @@ fn snapshot_mixed_routing_on_the_rich_catalog() {
         "sonnet": {"model": "claude-fable-5", "effort": "max"},
         "subagents": {"model": "agnes-2-0-flash:free"},
     }));
-    insta::assert_json_snapshot!(launch(&w, &[]));
+    crate::snapshot_json!(launch(&w, &[]));
 }
 
 #[test]
 fn snapshot_every_slot_on_kenari_on_the_sparse_catalog() {
     let w = World::new(catalog("sparse")).roles(all_roles("glm-5-2"));
-    insta::assert_json_snapshot!(launch(&w, &["--bare", "-p", "hi"]));
+    crate::snapshot_json!(launch(&w, &["--bare", "-p", "hi"]));
 }
 
 #[test]
@@ -766,7 +766,7 @@ fn snapshot_live_catalog_with_a_user_environment_and_trace() {
         .env("ANTHROPIC_CUSTOM_HEADERS", "X-Team: blue");
     w.trace = true;
     w.detection.extra = json!({"settings_conflicts": ["settings.apiKeyHelper"]});
-    insta::assert_json_snapshot!(launch(&w, &[]));
+    crate::snapshot_json!(launch(&w, &[]));
 }
 
 // R34 (harness side): the same rule for Claude Code. The manual setup exports a Kenari

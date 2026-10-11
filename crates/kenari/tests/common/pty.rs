@@ -91,3 +91,48 @@ pub fn run(mut command: Command, steps: &[(&str, &str)]) -> Session {
     );
     Session { output, status }
 }
+
+/// Run `command` with its three standard streams on a terminal and type all of `input` at
+/// once, as a person pasting several answers would, then the end-of-file character: a prompt
+/// that wants more than was given sees the end of the input. The program's output is what the
+/// terminal showed, with the echo of the input in it.
+pub fn run_with_input(mut command: Command, input: &str) -> Session {
+    let (mut master, slave) = openpty();
+    command
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::from(slave.try_clone().unwrap()));
+    let mut child = command.spawn().expect("the binary starts");
+    drop(slave);
+    drop(command);
+    // The program may end before it has read everything: a write that finds it gone is fine.
+    let _ = master.write_all(input.as_bytes());
+    let _ = master.write_all(b"\x04");
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut output = String::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "timed out; transcript:\n{output}"
+        );
+        let mut fds = [rustix::event::PollFd::new(
+            &master,
+            rustix::event::PollFlags::IN,
+        )];
+        let timeout = rustix::time::Timespec {
+            tv_sec: 0,
+            tv_nsec: 100_000_000,
+        };
+        let ready = rustix::event::poll(&mut fds, Some(&timeout)).unwrap_or(0);
+        if ready > 0 {
+            match master.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => output.push_str(&String::from_utf8_lossy(&buf[..n]).replace('\r', "")),
+            }
+        }
+    }
+    let status = child.wait().unwrap();
+    Session { output, status }
+}

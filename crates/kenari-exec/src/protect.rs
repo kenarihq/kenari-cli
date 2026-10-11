@@ -20,6 +20,10 @@ pub struct Protected {
     dirs: Vec<PathBuf>,
     /// Windows and macOS name files without regard to case.
     fold_case: bool,
+    /// Windows takes `/` and `\` for the same separator, so a text that names a directory
+    /// with either one names it. (Also true on a Windows host for any target, whose own
+    /// path handling writes `\`.)
+    either_slash: bool,
 }
 
 /// `path` made absolute and with `.` and `..` resolved by name, no file system access.
@@ -65,6 +69,28 @@ fn follow_links(path: &Path) -> Option<PathBuf> {
     (hops > 0).then_some(current)
 }
 
+/// Where `path` really is, for a path that need not exist: the deepest ancestor that does is
+/// resolved through its links and the rest is kept by name. `canonicalize` alone gives up on
+/// an entry that is not there yet, and a file about to be created below a linked directory
+/// (`/var` is a link to `/private/var` on macOS, so every temporary directory is one) would
+/// keep the spelling that no protected directory is written in.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return Some(real);
+    }
+    let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        missing.push(current.file_name()?);
+        if let Ok(mut real) = std::fs::canonicalize(parent) {
+            real.extend(missing.iter().rev());
+            return Some(real);
+        }
+        current = parent;
+    }
+    None
+}
+
 impl Protected {
     /// Nothing protected: for callers (and tests) that build a shadow on their own.
     pub fn none() -> Protected {
@@ -105,7 +131,7 @@ impl Protected {
                 continue;
             }
             let named = lexical(dir);
-            if let Ok(real) = std::fs::canonicalize(&named) {
+            if let Some(real) = resolved(&named) {
                 if !all.contains(&real) {
                     all.push(real);
                 }
@@ -117,6 +143,7 @@ impl Protected {
         Protected {
             dirs: all,
             fold_case: os != Os::Linux,
+            either_slash: cfg!(windows) || os == Os::Windows,
         }
     }
 
@@ -140,7 +167,10 @@ impl Protected {
         let mut forms = vec![named.clone()];
         let real = match std::fs::canonicalize(&named) {
             Ok(real) => Some(real),
-            Err(_) => follow_links(&named),
+            Err(_) => match follow_links(&named) {
+                Some(end) => Some(resolved(&end).unwrap_or(end)),
+                None => resolved(&named),
+            },
         };
         if let Some(real) = real.filter(|real| *real != named) {
             forms.push(real);
@@ -206,6 +236,11 @@ impl Protected {
                 (text.to_lowercase(), needle.to_lowercase())
             } else {
                 (text.to_string(), needle.to_string())
+            };
+            let (hay, needle) = if self.either_slash {
+                (hay.replace('\\', "/"), needle.replace('\\', "/"))
+            } else {
+                (hay, needle)
             };
             let mut from = 0;
             while let Some(at) = hay[from..].find(needle.as_str()) {
@@ -319,15 +354,24 @@ mod tests {
         assert!(p.below(Path::new("/elsewhere")).is_empty());
     }
 
+    /// `/h` as text on this system: a path on Windows has a drive, so it is `C:/h` there,
+    /// and that is the spelling a text naming the directory has to carry.
+    fn h() -> String {
+        std::path::absolute("/h")
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
     #[test]
     fn a_text_names_a_directory_only_on_a_path_boundary() {
-        let p = protected();
-        assert!(p.named_in("--dir=/h/.config/kenari/x").is_some());
-        assert!(p.named_in("/h/.kenari").is_some());
-        assert!(p.named_in("cd '/h/.kenari'; ls").is_some());
-        assert!(p.named_in("/h/.kenari-backup").is_none());
-        assert!(p.named_in("/h/.config/kenari2").is_none());
-        assert!(p.named_in("/x/h/.kenari").is_none());
+        let (p, h) = (protected(), h());
+        assert!(p.named_in(&format!("--dir={h}/.config/kenari/x")).is_some());
+        assert!(p.named_in(&format!("{h}/.kenari")).is_some());
+        assert!(p.named_in(&format!("cd '{h}/.kenari'; ls")).is_some());
+        assert!(p.named_in(&format!("{h}/.kenari-backup")).is_none());
+        assert!(p.named_in(&format!("{h}/.config/kenari2")).is_none());
+        assert!(p.named_in(&format!("/x{h}/.kenari")).is_none());
         assert!(p.named_in("nothing here").is_none());
     }
 
@@ -335,7 +379,9 @@ mod tests {
     fn windows_and_macos_ignore_case() {
         let p = Protected::new(&[Path::new("/H/.Config/Kenari")], Os::MacOs);
         assert!(p.is_or_inside(Path::new("/h/.config/kenari/credentials")));
-        assert!(p.named_in("/h/.config/KENARI").is_some());
+        assert!(p
+            .named_in(&format!("{}/.config/KENARI", h().to_lowercase()))
+            .is_some());
         let linux = Protected::new(&[Path::new("/H/.Config/Kenari")], Os::Linux);
         assert!(!linux.is_or_inside(Path::new("/h/.config/kenari/credentials")));
     }
@@ -356,5 +402,30 @@ mod tests {
             assert!(p.is_or_inside(&link.join("credentials")));
             assert!(p.is_or_contains(&tmp.path().join("dotfiles")));
         }
+    }
+
+    // macOS keeps every temporary directory behind a link (/var -> /private/var), and a
+    // person's home can be one too: a file that does not exist yet, below a linked
+    // directory, is the protected file all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_below_a_linked_parent_is_inside_the_directory_the_parent_leads_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_parent = tmp.path().join("real");
+        std::fs::create_dir_all(real_parent.join("kenari")).unwrap();
+        let linked_parent = tmp.path().join("linked");
+        std::os::unix::fs::symlink(&real_parent, &linked_parent).unwrap();
+        let by_real_name = Protected::new(&[real_parent.join("kenari").as_path()], Os::Linux);
+        assert!(by_real_name.is_or_inside(&linked_parent.join("kenari/credentials")));
+        assert_eq!(
+            by_real_name.reach(&linked_parent.join("kenari/new/deeper")),
+            Reach::Inside
+        );
+        let by_link_name = Protected::new(&[linked_parent.join("kenari").as_path()], Os::Linux);
+        assert!(by_link_name.is_or_inside(&real_parent.join("kenari/credentials")));
+        assert_eq!(
+            by_link_name.reach(&linked_parent.join("other")),
+            Reach::Clear
+        );
     }
 }

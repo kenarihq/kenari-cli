@@ -343,6 +343,40 @@ fn rename_with_retry(from: &Path, to: &Path, mut attempts: u32) -> io::Result<()
     }
 }
 
+/// `fs::read`, for a file another kenari process or thread may be replacing at this moment.
+///
+/// [`write_atomic`] swaps the new file in with a rename. On Unix a reader holds the old file
+/// or the new one, never neither. On Windows the swap has a moment in which opening the
+/// name fails with "access denied" (the old file is being deleted, the new one not yet
+/// there), so a reader that gives up on the first refusal reports a credentials file as
+/// unreadable that is only being rewritten. The same transient errors the writer retries
+/// are retried here, a few times, before they are reported.
+pub fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let attempts = if cfg!(windows) { 20 } else { 1 };
+    retrying(attempts, || fs::read(path))
+}
+
+/// [`read`] as text.
+pub fn read_to_string(path: &Path) -> io::Result<String> {
+    let attempts = if cfg!(windows) { 20 } else { 1 };
+    retrying(attempts, || fs::read_to_string(path))
+}
+
+fn retrying<T>(mut attempts: u32, mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match action() {
+            Ok(value) => return Ok(value),
+            Err(e) => {
+                attempts = attempts.saturating_sub(1);
+                if attempts == 0 || !retriable(&e) {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
 fn file_err(path: &Path, message: impl Into<String>) -> Error {
     Error::File {
         path: path.to_path_buf(),

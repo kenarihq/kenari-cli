@@ -504,21 +504,21 @@ fn the_merged_config_keeps_the_users_tables_and_replaces_only_kenaris() {
 #[test]
 fn snapshot_merged_config_toml_on_the_rich_catalog() {
     let w = with_model(world("rich"), "claude-fable-5");
-    insta::assert_snapshot!(merged(&launch(&w), "config.toml", USER_CONFIG));
+    crate::snapshot_text!(merged(&launch(&w), "config.toml", USER_CONFIG));
 }
 
 // ---- plan snapshots over the shared catalogs ----
 
 #[test]
 fn snapshot_rich_catalog_with_a_chosen_model() {
-    insta::assert_json_snapshot!(launch(&with_model(world("rich"), "claude-fable-5")));
+    crate::snapshot_json!(launch(&with_model(world("rich"), "claude-fable-5")));
 }
 
 #[test]
 fn snapshot_rich_catalog_with_an_effort_and_passthrough_arguments() {
     let mut w = with_model(world("rich"), "claude-fable-5");
     w.choices.effort = Some(Effort("high".into()));
-    insta::assert_json_snapshot!(launch_with(&w, &Kimi, true, &["-p", "hi"]).unwrap());
+    crate::snapshot_json!(launch_with(&w, &Kimi, true, &["-p", "hi"]).unwrap());
 }
 
 #[test]
@@ -527,21 +527,21 @@ fn snapshot_sparse_catalog_selected_by_id() {
         with_ids(world("sparse"), &["glm-5-2", "mystery"]),
         "glm-5-2",
     );
-    insta::assert_json_snapshot!(launch(&w));
+    crate::snapshot_json!(launch(&w));
 }
 
 #[test]
 fn snapshot_live_catalog_agentic_without_a_chosen_model() {
     let plan = launch(&world("live"));
     assert_key_discipline(&plan);
-    insta::assert_json_snapshot!(plan);
+    crate::snapshot_json!(plan);
 }
 
 #[test]
 fn snapshot_merged_live_catalog_config_toml_attribution_off() {
     let w = with_model(world("live"), "claude-opus-5");
     let plan = launch_with(&w, &Kimi, false, &[]).unwrap();
-    insta::assert_snapshot!(merged(&plan, "config.toml", ""));
+    crate::snapshot_text!(merged(&plan, "config.toml", ""));
 }
 
 #[test]

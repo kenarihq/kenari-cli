@@ -86,10 +86,42 @@ fn write_exec(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A program called `tool` in `dir` that prints a line: the shell script `sh` on Unix, the
+/// batch file `cmd` (named `tool.cmd`) on Windows. Returns the path to hand to the probe.
+fn write_tool(dir: &Path, sh: &str, cmd: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        let _ = cmd;
+        let tool = dir.join("tool");
+        write_exec(&tool, sh);
+        tool
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = sh;
+        let tool = dir.join("tool.cmd");
+        std::fs::write(&tool, cmd).unwrap();
+        tool
+    }
+}
+
+/// The system the probe in these tests describes: the one they run on.
+fn this_os() -> Os {
+    if cfg!(windows) {
+        Os::Windows
+    } else {
+        Os::Linux
+    }
+}
+
+/// Output with Windows line ends read as the line ends Unix writes.
+fn unix_lines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 /// `probe.output(tool, args, limit)` for a tool [`write_exec`] has just written: tried
 /// again while it "cannot start", up to about two seconds. `None` also means a program
 /// that is not there at all, so this is only for tools that are.
-#[cfg(unix)]
 fn output_of(
     probe: &RealProbe,
     tool: &Path,
@@ -109,7 +141,11 @@ fn output_of(
 // busy") when another test thread forks in the instant its write descriptor is open: the
 // child holds a copy until it execs. Writing and closing first does not close that window,
 // so the exec is retried. Held open here on purpose, so the race is deterministic.
-#[cfg(unix)]
+//
+// Linux only: ETXTBSY is a Linux refusal. macOS starts a script that is open for writing
+// without complaint, so there is no failed first attempt to retry there, and Windows has no
+// scripts started this way. The other tests in this file cover a tool that runs at once.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_script_that_is_busy_for_writing_is_retried_until_it_can_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -218,7 +254,8 @@ fn resolve_binary_names_what_it_searched_and_what_to_run() {
     let e = env(&[("PATH", "/nonexistent-a:/nonexistent-b")]);
     let msg = resolve_binary("nope", &e, Os::Linux, &[])
         .unwrap_err()
-        .to_string();
+        .to_string()
+        .replace('\\', "/");
     assert!(
         msg.contains("/nonexistent-a/nope") && msg.contains("/nonexistent-b/nope"),
         "{msg}"
@@ -634,14 +671,13 @@ fn probe_output_keeps_up_to_the_callers_limit_and_reports_truncation() {
 // R35: a probe runs the harness's own commands (`--version`, `login status`, a catalog
 // dump). None of them gets the Kenari key by inheritance, whatever the variable is
 // called, and the other variables still arrive.
-#[cfg(unix)]
 #[test]
 fn a_probe_never_hands_the_kenari_key_to_the_command_it_runs() {
     let dir = tempfile::tempdir().unwrap();
-    let tool = dir.path().join("tool");
-    write_exec(
-        &tool,
+    let tool = write_tool(
+        dir.path(),
         "#!/bin/sh\necho \"named=[$KENARI_API_KEY] copy=[$MY_COPY] other=[$OTHER]\"\n",
+        "@echo off\r\necho named=[%KENARI_API_KEY%] copy=[%MY_COPY%] other=[%OTHER%]\r\n",
     );
     let probe = RealProbe::new(
         "/home/test".into(),
@@ -651,22 +687,21 @@ fn a_probe_never_hands_the_kenari_key_to_the_command_it_runs() {
             ("MY_COPY", "kn-ambient123456789"),
             ("OTHER", "kept"),
         ]),
-        Os::Linux,
+        this_os(),
     )
     .without_key("kn-ambient123456789");
     let out = output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap().text;
-    assert_eq!(out, "named=[] copy=[] other=[kept]\n");
+    assert_eq!(unix_lines(&out), "named=[] copy=[] other=[kept]\n");
 }
 
 // R92: a probe does not get a value that holds the key, nor an argument that does.
-#[cfg(unix)]
 #[test]
 fn r92_a_probe_gets_no_value_that_contains_the_key_and_is_not_run_with_an_argument_that_does() {
     let dir = tempfile::tempdir().unwrap();
-    let tool = dir.path().join("tool");
-    write_exec(
-        &tool,
+    let tool = write_tool(
+        dir.path(),
         "#!/bin/sh\necho \"hdr=[$HDR] other=[$OTHER] args=[$*]\"\n",
+        "@echo off\r\necho hdr=[%HDR%] other=[%OTHER%] args=[%*]\r\n",
     );
     let key = "kn-ambient123456789";
     let probe = RealProbe::new(
@@ -676,13 +711,13 @@ fn r92_a_probe_gets_no_value_that_contains_the_key_and_is_not_run_with_an_argume
             ("HDR", "Authorization: Bearer kn-ambient123456789"),
             ("OTHER", "kept"),
         ]),
-        Os::Linux,
+        this_os(),
     )
     .without_key(key);
     let out = output_of(&probe, &tool, &["--version"], SMALL_OUTPUT)
         .unwrap()
         .text;
-    assert_eq!(out, "hdr=[] other=[kept] args=[--version]\n");
+    assert_eq!(unix_lines(&out), "hdr=[] other=[kept] args=[--version]\n");
     assert!(
         output_of(
             &probe,
@@ -695,22 +730,24 @@ fn r92_a_probe_gets_no_value_that_contains_the_key_and_is_not_run_with_an_argume
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_probe_without_a_known_key_still_drops_the_named_variable() {
     let dir = tempfile::tempdir().unwrap();
-    let tool = dir.path().join("tool");
-    write_exec(&tool, "#!/bin/sh\necho \"named=[$KENARI_API_KEY]\"\n");
+    let tool = write_tool(
+        dir.path(),
+        "#!/bin/sh\necho \"named=[$KENARI_API_KEY]\"\n",
+        "@echo off\r\necho named=[%KENARI_API_KEY%]\r\n",
+    );
     let probe = RealProbe::new(
         "/home/test".into(),
         strings(&[
             ("PATH", dir.path().to_str().unwrap()),
             ("KENARI_API_KEY", "kn-ambient123456789"),
         ]),
-        Os::Linux,
+        this_os(),
     );
     assert_eq!(
-        output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap().text,
+        unix_lines(&output_of(&probe, &tool, &[], SMALL_OUTPUT).unwrap().text),
         "named=[]\n"
     );
     // The snapshot itself is untouched: the lookup API still answers what was set.

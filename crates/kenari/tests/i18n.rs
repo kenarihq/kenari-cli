@@ -5,8 +5,6 @@
 //! Snapshots live in `tests/snapshots/`. `KENARI_UPDATE_SNAPSHOTS=1 cargo test -p kenari --test
 //! i18n` rewrites them; read the diff before committing it.
 
-#![cfg(unix)]
-
 mod common;
 
 use std::path::Path;
@@ -48,10 +46,33 @@ fn rig_with_setup(lang: Option<&str>) -> Rig {
     rig
 }
 
+/// A path below `<TMP>` written with `/`, whichever separator (or doubled backslash, in JSON)
+/// the system used, so one snapshot serves every system.
+fn slash_below_tmp(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("<TMP>") {
+        out.push_str(&rest[..at + 5]);
+        let tail = &rest[at + 5..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | ')' | ','))
+            .unwrap_or(tail.len());
+        out.push_str(&tail[..end].replace("\\\\", "/").replace('\\', "/"));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// What varies between runs, made constant: the temporary directory, the fake gateway's port
 /// and the milliseconds a request took.
 fn scrub(rig: &Rig, text: &str) -> String {
-    let mut text = text.replace(&rig.dir.path().display().to_string(), "<TMP>");
+    let tmp = rig.dir.path().display().to_string();
+    // The directory as JSON writes it too: a Windows path has its backslashes doubled there.
+    let mut text = text
+        .replace(&tmp.replace('\\', "\\\\"), "<TMP>")
+        .replace(&tmp, "<TMP>");
+    text = slash_below_tmp(&text);
     text = text.replace(&rig.gw.url(), "<GATEWAY>");
     // The prefix of a key the fake gateway made differs between two runs.
     let mut keys = String::new();
@@ -345,7 +366,6 @@ fn the_summaries_of_doctor_json_stay_english_in_indonesian() {
     assert_eq!(login["advice"], "run: kenari login");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_support_bundle_made_in_indonesian_holds_english_json_and_says_so_in_indonesian() {
     let rig = rig_with_setup(Some("id"));
@@ -376,7 +396,7 @@ fn the_line_a_trace_ends_with_is_in_the_language_too() {
     ] {
         let rig = rig_in(lang);
         rig.login();
-        rig.fake_binary("opencode", "1.2.3", "exit 0");
+        rig.fake_binary("opencode", "1.2.3");
         rig.kenari(&["configure", "opencode", "--model", "glm-5-2"])
             .assert()
             .success();
@@ -436,8 +456,8 @@ fn rig_for_the_plan(lang: Option<&str>) -> Rig {
     let rig = rig_in(lang);
     rig.use_fixture("fake-literal", "existing");
     rig.login();
-    rig.fake_binary("opencode", "1.2.3", "exit 0");
-    let ide = rig.at(".config/JetBrains/IntelliJIdea2026.2/options");
+    rig.fake_binary("opencode", "1.2.3");
+    let ide = common::app_config_dir(&rig.home()).join("JetBrains/IntelliJIdea2026.2/options");
     std::fs::create_dir_all(&ide).unwrap();
     std::fs::write(ide.join("ide.general.xml"), "<application/>").unwrap();
     rig

@@ -201,6 +201,19 @@ pub(crate) fn is_runnable(path: &Path) -> bool {
     }
 }
 
+/// The directories of a PATH value written for `os`: separated by `;` on Windows and `:`
+/// elsewhere, whatever the host splitting it uses.
+pub(crate) fn split_path_var(path: &OsStr, os: Os) -> Vec<PathBuf> {
+    if (os == Os::Windows) == cfg!(windows) {
+        return std::env::split_paths(path).collect();
+    }
+    let separator = if os == Os::Windows { ';' } else { ':' };
+    path.to_string_lossy()
+        .split(separator)
+        .map(PathBuf::from)
+        .collect()
+}
+
 /// Look `name` up on `env`'s PATH. `exclude` lists files (compared by real path) and
 /// directories (anything found directly inside them) that must never be returned:
 /// kenari's own executable and its shim directory, so `kenari opencode` cannot find
@@ -222,7 +235,10 @@ pub fn resolve_binary(name: &str, env: &Env, os: Os, exclude: &[PathBuf]) -> Res
     let excluded: Vec<PathBuf> = exclude.iter().map(|p| canonical(p)).collect();
     let path_var = env_get(env, "PATH", os).unwrap_or_default();
     let mut searched: Vec<String> = Vec::new();
-    for dir in std::env::split_paths(path_var).filter(|d| !d.as_os_str().is_empty()) {
+    for dir in split_path_var(path_var, os)
+        .into_iter()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
         let dir_real = canonical(&dir);
         let dir_excluded = excluded.contains(&dir_real);
         for candidate_name in binary_candidates(name, env, os) {

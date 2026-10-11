@@ -138,7 +138,7 @@ fn the_guide_says_the_extensions_are_not_started_by_kenari() {
 fn snapshot_rich_catalog() {
     let mut w = World::new(catalog("rich"));
     w.detection.version = Some("7.8.3".parse().unwrap());
-    insta::assert_json_snapshot!(view(&launch(&w, &["run", "hi"])));
+    crate::snapshot_json!(view(&launch(&w, &["run", "hi"])));
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn snapshot_sparse_catalog() {
     // Nothing in the sparse fixture is a chat model, so only an explicit list selects it.
     let mut w = World::new(catalog("sparse"));
     w.choices.preset = kenari_core::Preset::Ids(vec!["glm-5-2".into(), "mystery".into()]);
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }
 
 #[test]
@@ -158,5 +158,5 @@ fn snapshot_chosen_models_on_the_live_catalog() {
         "claude-opus-5".into(),
         "gpt-6-sol".into(),
     ]);
-    insta::assert_json_snapshot!(view(&launch(&w, &[])));
+    crate::snapshot_json!(view(&launch(&w, &[])));
 }

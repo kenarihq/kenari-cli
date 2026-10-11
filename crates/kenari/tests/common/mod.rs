@@ -68,7 +68,6 @@ impl Home {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kenari"));
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", self.path())
             .env("KENARI_HOME", self.path())
             .env("KENARI_CREDENTIAL_STORE", "file")
             // Logout clears the keychain too, so every run gets its own service name and
@@ -77,6 +76,7 @@ impl Home {
             .env("KENARI_ALLOW_HTTP", "1")
             .current_dir(self.path())
             .args(args);
+        isolate_profile(&mut cmd, self.path());
         if let Some(url) = &self.base_url {
             cmd.env("KENARI_BASE_URL", url);
         }
@@ -99,20 +99,59 @@ impl Home {
         bin
     }
 
-    /// A PATH directory holding one fake program: a shell script that answers
-    /// `--version` with `version_output` and exits 0 for anything else.
-    #[cfg(unix)]
+    /// A PATH directory holding one fake program that answers `--version` with
+    /// `version_output` and exits 0 for anything else (a shell script on Unix, a `.cmd` file
+    /// on Windows). `version_output` has none of `%&|<>^"` in it.
     pub fn bin_with_tool(&self, name: &str, version_output: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let bin = self.path().join("tool-bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '{version_output}'; fi\nexit 0\n"
-        );
-        let file = bin.join(name);
-        std::fs::write(&file, script).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '{version_output}'; fi\nexit 0\n"
+            );
+            let file = bin.join(name);
+            std::fs::write(&file, script).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        std::fs::write(
+            bin.join(format!("{name}.cmd")),
+            // No parentheses block around the echo: the version text may hold some.
+            format!(
+                "@echo off\r\nif \"%~1\"==\"--version\" echo {version_output}\r\nexit /b 0\r\n"
+            ),
+        )
+        .unwrap();
         bin
+    }
+
+    /// Like [`Home::bin_with_tool`], but the version it reports is `version_output` only when
+    /// neither `MY_COPY` nor `KENARI_API_KEY` is in its environment; otherwise it says `leaked`.
+    pub fn bin_with_leak_check(&self, name: &str, version_output: &str) -> PathBuf {
+        #[cfg(unix)]
+        {
+            self.bin_with_script(
+                name,
+                &format!(
+                    "if [ -n \"$MY_COPY$KENARI_API_KEY\" ]; then echo leaked; else echo '{version_output}'; fi"
+                ),
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let bin = self.path().join("leak-bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(
+                bin.join(format!("{name}.cmd")),
+                format!(
+                    "@echo off\r\nif defined MY_COPY goto leaked\r\nif defined KENARI_API_KEY goto leaked\r\necho {version_output}\r\nexit /b 0\r\n:leaked\r\necho leaked\r\nexit /b 0\r\n"
+                ),
+            )
+            .unwrap();
+            bin
+        }
     }
 
     pub fn login(&self) {
@@ -120,6 +159,48 @@ impl Home {
             .write_stdin(format!("{KEY}\n"))
             .assert()
             .success();
+    }
+}
+
+/// Point every way a program finds the user's profile at `home`. Unix reads `HOME`; Windows
+/// ignores it and asks the system for the profile folder unless `USERPROFILE` says
+/// otherwise, and keeps application data under `APPDATA`. `SystemRoot` is passed on because
+/// Windows networking and batch files fail without it in a cleared environment.
+pub fn isolate_profile(cmd: &mut std::process::Command, home: &Path) {
+    cmd.env("HOME", home);
+    #[cfg(windows)]
+    {
+        cmd.env("USERPROFILE", home)
+            .env("APPDATA", home.join("AppData/Roaming"))
+            .env("LOCALAPPDATA", home.join("AppData/Local"));
+        for name in ["SystemRoot", "SystemDrive", "COMSPEC"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+    }
+}
+
+/// The directory the harness modules look in for per-user application settings: `~/.config`
+/// on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows.
+pub fn app_config_dir(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else if cfg!(windows) {
+        home.join("AppData/Roaming")
+    } else {
+        home.join(".config")
+    }
+}
+
+/// The mode the fake harness reports for a file it read (`null` where the system has no
+/// modes) is the private one, 0600. Windows has no file modes: a file there is as private as
+/// the directory it is in, and a run directory is inside the user's own profile.
+pub fn assert_private(mode: &serde_json::Value, what: &str) {
+    if cfg!(unix) {
+        assert_eq!(mode, &serde_json::json!(0o600), "{what}");
+    } else {
+        assert!(mode.is_null(), "{what}: {mode}");
     }
 }
 
@@ -182,10 +263,12 @@ pub fn canned_server(handler: impl Fn(&str) -> (u16, String) + Send + 'static) -
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buf[..n]);
-            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+            // The whole request is read before answering: closing a socket that still has
+            // unread data (a body sent in a second segment) makes the kernel reset the
+            // connection, and the client then sees "connection reset by peer" instead of
+            // the response.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let path = read_request(&mut stream).map_or_else(|| "/".to_string(), |r| r.path);
             let (status, body) = handler(&path);
             let _ = write!(
                 stream,
@@ -280,22 +363,51 @@ pub fn fake_harness_binary() -> PathBuf {
 impl Home {
     /// A PATH directory with one wrapper script per name in `kinds` (`claude`, `codex`),
     /// each running the `fake_harness` example as that harness.
-    #[cfg(unix)]
     pub fn bin_with_fakes(&self, kinds: &[&str]) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let bin = self.path().join("fake-bin");
         std::fs::create_dir_all(&bin).unwrap();
         let harness = fake_harness_binary();
         for kind in kinds {
-            let file = bin.join(kind);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let file = bin.join(kind);
+                std::fs::write(
+                    &file,
+                    format!("#!/bin/sh\nexec \"{}\" {kind} \"$@\"\n", harness.display()),
+                )
+                .unwrap();
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            // The shape npm gives a Node tool on Windows, and what PATHEXT lookup finds.
+            #[cfg(not(unix))]
             std::fs::write(
-                &file,
-                format!("#!/bin/sh\nexec \"{}\" {kind} \"$@\"\n", harness.display()),
+                bin.join(format!("{kind}.cmd")),
+                format!("@echo off\r\n\"{}\" {kind} %*\r\n", harness.display()),
             )
             .unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         bin
+    }
+
+    /// A PATH directory with a program `name` that does nothing and exits with `code`,
+    /// whatever it is asked (a shell script on Unix, a `.cmd` file on Windows).
+    pub fn bin_with_exit(&self, name: &str, code: i32) -> PathBuf {
+        #[cfg(unix)]
+        {
+            self.bin_with_script(name, &format!("exit {code}"))
+        }
+        #[cfg(not(unix))]
+        {
+            let bin = self.path().join("script-bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(
+                bin.join(format!("{name}.cmd")),
+                format!("@echo off\r\nexit /b {code}\r\n"),
+            )
+            .unwrap();
+            bin
+        }
     }
 
     /// A PATH directory with a shell script `name` that runs `body`.
@@ -465,77 +577,19 @@ pub struct Terminal {
     pub output: String,
 }
 
-/// Whether `script(1)` is there to give a command a terminal, and is the util-linux one
-/// the tests' command line is written for (R50). macOS has `/usr/bin/script` too, but it
-/// is the BSD tool and takes neither `-e` nor `-c`.
-pub fn have_a_terminal_tool() -> bool {
-    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| {
-        let script = Path::new("/usr/bin/script");
-        script.exists()
-            && std::process::Command::new(script)
-                .arg("--version")
-                .stdin(std::process::Stdio::null())
-                .output()
-                .map(|out| {
-                    script_is_util_linux(&format!(
-                        "{}{}",
-                        String::from_utf8_lossy(&out.stdout),
-                        String::from_utf8_lossy(&out.stderr)
-                    ))
-                })
-                .unwrap_or(false)
-    })
-}
-
-/// Whether the text `script --version` printed is util-linux's.
-pub fn script_is_util_linux(version_output: &str) -> bool {
-    version_output.contains("util-linux")
-}
-
+#[cfg(unix)]
 impl Home {
     /// `kenari <args>` with a terminal on stdin and stdout, so the interactive flows run,
-    /// answered by `input` (one answer per line). Uses `script(1)`; callers return early
-    /// when [`have_a_terminal_tool`] is false.
+    /// answered by `input` (one answer per line).
     pub fn in_terminal(&self, bin: &Path, args: &[&str], input: &str) -> Terminal {
-        use std::io::Write as _;
-        use std::process::Stdio;
-        let inner = self.std_command(args);
-        let quote =
-            |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy().replace('\'', "'\\''"));
-        let mut line = quote(inner.get_program());
-        for arg in inner.get_args() {
-            line.push(' ');
-            line.push_str(&quote(arg));
-        }
-        let mut cmd = std::process::Command::new("/usr/bin/script");
-        cmd.args(["-qec", &line, "/dev/null"])
-            .env_clear()
-            .env("PATH", bin)
+        let mut cmd = self.std_command(args);
+        cmd.env("PATH", bin)
             // A terminal turns color on, which would put escape codes into the text.
-            .env("NO_COLOR", "1")
-            .current_dir(self.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // The same variables the plain command would have, so the two cannot drift.
-        for (name, value) in inner.get_envs() {
-            if let (Some(value), true) = (value, name != "PATH") {
-                cmd.env(name, value);
-            }
-        }
-        let mut child = cmd.spawn().expect("cannot start script(1)");
-        let mut stdin = child.stdin.take().unwrap();
-        let input = input.to_string();
-        let feeder = std::thread::spawn(move || {
-            let _ = stdin.write_all(input.as_bytes());
-            // Dropping closes it: a prompt that wants more than was given sees the end.
-        });
-        let out = child.wait_with_output().unwrap();
-        let _ = feeder.join();
+            .env("NO_COLOR", "1");
+        let session = pty::run_with_input(cmd, input);
         Terminal {
-            code: out.status.code(),
-            output: String::from_utf8_lossy(&out.stdout).replace('\r', ""),
+            code: session.status.code(),
+            output: session.output,
         }
     }
 }

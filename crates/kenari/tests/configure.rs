@@ -7,8 +7,6 @@
 //! look at what `kenari` does and prints, not at what a harness does with the router;
 //! `e2e.rs` does that.
 
-#![cfg(unix)]
-
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -80,7 +78,7 @@ fn configure_claude(
 
 /// A PATH directory with a harness that does nothing and exits with `code`.
 fn tool(home: &Home, name: &str, code: i32) -> PathBuf {
-    home.bin_with_script(name, &format!("exit {code}"))
+    home.bin_with_exit(name, code)
 }
 
 fn launch(home: &Home, bin: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
@@ -1121,24 +1119,19 @@ fn a_dry_run_of_an_unconfigured_harness_asks_nothing_and_writes_nothing() {
 
 // ---- the interactive flows, under a terminal ----
 
-/// The terminal tests need `script(1)`; without it they do nothing rather than fail.
-macro_rules! need_a_terminal {
-    () => {
-        if !have_a_terminal_tool() {
-            eprintln!("skipped: script(1) is not installed");
-            return;
-        }
-    };
-}
-
+// Unix only, as the tests below: they type at a pseudo-terminal, and there is no such harness
+// for Windows. What they check is the prompts' wording and what is saved from the answers; the
+// prompt code is the same on every system and its unit tests (`prompt::tests` in the binary)
+// run everywhere.
+#[cfg(unix)]
 fn system_bin() -> PathBuf {
-    // `script` runs the command through /bin/sh, which finds nothing else it needs.
+    // The shell the program is run by finds nothing else it needs.
     PathBuf::from("/usr/bin:/bin")
 }
 
+#[cfg(unix)]
 #[test]
 fn configure_asks_the_claude_roles_then_a_model_and_a_level_for_each_and_saves_them() {
-    need_a_terminal!();
     let (home, _gateway) = setup(json!([
         entry("narrow", Some(json!(["high", "xhigh"]))),
         entry("plain", None),
@@ -1174,9 +1167,9 @@ fn configure_asks_the_claude_roles_then_a_model_and_a_level_for_each_and_saves_t
     assert_eq!(roles["main"].as_str(), Some("native"));
 }
 
+#[cfg(unix)]
 #[test]
 fn configure_without_a_tool_asks_which_one_unless_only_one_is_installed() {
-    need_a_terminal!();
     let (home, _gateway) = setup(json!([entry("narrow", None)]));
     // One tool installed: no question, straight to its own.
     let one = home.bin_with_script("claude", "exit 0");
@@ -1212,9 +1205,9 @@ fn configure_without_a_tool_asks_which_one_unless_only_one_is_installed() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_abandoned_prompt_fails_loudly_and_saves_nothing() {
-    need_a_terminal!();
     let (home, _gateway) = setup(json!([entry("narrow", None)]));
     let bin = home.bin_with_script("claude", "exit 0");
     // The input ends after the first answer.
@@ -1224,9 +1217,9 @@ fn an_abandoned_prompt_fails_loudly_and_saves_nothing() {
     assert!(!home.config_file().exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_launch_of_an_unconfigured_harness_in_a_terminal_configures_it_first_and_then_runs() {
-    need_a_terminal!();
     let (home, _gateway) = setup(json!([entry("narrow", None)]));
     let marker = home.path().join("ran");
     let bin = home.bin_with_script("claude", &format!(": > {}\nexit 3", marker.display()));
@@ -1239,20 +1232,6 @@ fn a_launch_of_an_unconfigured_harness_in_a_terminal_configures_it_first_and_the
         config(&home)["harness"]["claude"]["roles"]["main"].as_str(),
         Some("native")
     );
-}
-
-// R50: the interactive tests drive `script -qec <command> /dev/null`, which is util-linux's
-// spelling. macOS ships a BSD `script` at the same path, and the tests must skip there
-// instead of failing on the wrapper.
-#[test]
-fn only_util_linux_script_counts_as_a_terminal_tool() {
-    assert!(script_is_util_linux("script from util-linux 2.41.5\n"));
-    assert!(script_is_util_linux("script from util-linux 2.39\n"));
-    // What BSD `script --version` prints: its usage line.
-    assert!(!script_is_util_linux(
-        "script: illegal option -- -\nusage: script [-aeFkqr] [-t time] [file [command ...]]\n"
-    ));
-    assert!(!script_is_util_linux(""));
 }
 
 // R50: an example binary that exists is not necessarily current.

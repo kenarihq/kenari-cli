@@ -2,8 +2,6 @@
 //! a pending revoke, no revoke and no other change on the server, and with the short timeouts
 //! `status` uses, so a person whose gateway is down gets the file in seconds.
 
-#![cfg(target_os = "linux")]
-
 mod common;
 
 use std::time::{Duration, Instant};

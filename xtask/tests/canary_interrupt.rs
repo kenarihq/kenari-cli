@@ -3,7 +3,7 @@
 //! `--keep`) and its path is printed. A second Ctrl-C quits at once and prints the path.
 //!
 //! The canary runs for real here, with a stub `npm` first on PATH that parks the install,
-//! and `/bin/true` standing in for the two binaries under test (an install that is still
+//! and `true` standing in for the two binaries under test (an install that is still
 //! running never reaches them). Nothing is installed and nothing leaves the machine.
 
 #![cfg(unix)]
@@ -19,6 +19,14 @@ struct Run {
     prefix: PathBuf,
     stub: PathBuf,
     _dir: tempfile::TempDir,
+}
+
+/// `name` from the system's own directories: `/bin/true` is `/usr/bin/true` on macOS.
+fn program_on_path(name: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("no {name} on PATH"))
 }
 
 /// Start the canary on `pi` (an npm recipe) with an `npm` that parks as `npm_body` says,
@@ -42,10 +50,14 @@ fn start(npm_body: &str, extra: &[&str]) -> Run {
         stub.display(),
         std::env::var("PATH").unwrap_or_default()
     );
+    let a_program_that_exits = program_on_path("true");
     let child = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["canary", "--harness", "pi", "--prefix"])
         .arg(&prefix)
-        .args(["--kenari", "/bin/true", "--fakegw", "/bin/true"])
+        .args(["--kenari"])
+        .arg(&a_program_that_exits)
+        .args(["--fakegw"])
+        .arg(&a_program_that_exits)
         .args(extra)
         .env("PATH", path)
         .env("HOME", &home)
@@ -54,24 +66,32 @@ fn start(npm_body: &str, extra: &[&str]) -> Run {
         .stderr(Stdio::piped())
         .spawn()
         .expect("run xtask canary");
-    let run = Run {
+    let mut run = Run {
         child,
         prefix,
         stub,
         _dir: dir,
     };
-    wait_for(&run.stub.join("sleep.pid"));
+    wait_for(&mut run, "sleep.pid");
     run
 }
 
-fn wait_for(file: &Path) {
+/// Wait until the stub has written `name`. When it never does, say what the canary printed:
+/// the canary may have stopped early for a reason of its own.
+fn wait_for(run: &mut Run, name: &str) {
+    let file = run.stub.join(name);
     let t0 = Instant::now();
-    while std::fs::read_to_string(file).map_or(true, |t| t.trim().is_empty()) {
-        assert!(
-            t0.elapsed() < Duration::from_secs(60),
-            "{} never appeared",
-            file.display()
-        );
+    while std::fs::read_to_string(&file).map_or(true, |t| t.trim().is_empty()) {
+        if t0.elapsed() >= Duration::from_secs(60) || run.child.try_wait().unwrap().is_some() {
+            let exited = run.child.try_wait().unwrap();
+            let _ = run.child.kill();
+            let mut err = String::new();
+            let _ = std::io::Read::read_to_string(run.child.stderr.as_mut().unwrap(), &mut err);
+            panic!(
+                "{} never appeared (canary exit: {exited:?})\n{err}",
+                file.display()
+            );
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -89,10 +109,16 @@ fn sigint(pid: u32) {
     kill_process(pid, Signal::INT).unwrap();
 }
 
-/// Not running (a zombie that nobody reaped is not running either).
+/// Not running (a zombie that nobody reaped is not running either). `ps` rather than
+/// `/proc`, which macOS does not have.
 fn gone(pid: u32) -> bool {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    stat.is_empty() || stat.contains(") Z")
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("run ps");
+    let stat = String::from_utf8_lossy(&out.stdout);
+    let stat = stat.trim();
+    stat.is_empty() || stat.starts_with('Z')
 }
 
 fn wait_gone(pid: u32) -> bool {

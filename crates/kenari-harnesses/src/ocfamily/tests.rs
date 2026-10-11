@@ -1138,6 +1138,7 @@ fn a_name_kenari_cannot_write_safely_on_a_model_that_does_not_reason_refuses_the
             let err = launch(&w, harness, &[])
                 .expect_err(&format!("{id} launched with {hostile:?}"))
                 .to_string();
+            let err = crate::testkit::posix(err);
             // It names the model and the file, and says what to do; it never echoes the
             // name, which is the text kenari refused to write.
             assert!(
