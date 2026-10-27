@@ -148,6 +148,8 @@ DESIGN §14, step 2: `npm deprecate @kenarihq/cli "moved to @kenarihq/kenari"`, 
 ## Running the canary
 
 - On the hub: `kw ci --job canary-macos` (or `--job canary-linux`, or both). That is how a person runs it by hand; `kw ci` alone does not run the nightly jobs. Locally: `sh ci/canary.sh`, with `--harness <ids>` to pick harnesses.
+- `canary-macos` runs `--skip junie`: Junie opens the account's login keychain whatever `HOME` says, and the hub's Mac is the operator's own machine. `canary-linux` runs Junie.
+- Hermes Agent: when uv cannot resolve the dependencies of the latest release, the canary tries up to three releases before it (tags from `git ls-remote`) and says in the report which one it tested and why the latest did not install. A network failure is not walked back.
 - Run it on a machine where the harnesses it installs are not in real use at the same time. The hub's Mac is someone's own machine: the canary never opens the keychain (`KENARI_NO_KEYCHAIN`), and it watches the account's home from the account database, not `HOME`, which the hub's runner moves. It quarantines and removes whole any directory an installer created outside its prefix (for example `~/.junie`).
 - Install steps run in a cleared environment with an allowlist (M5-1), but they resolve programs through your own `PATH`.
 - The harnesses it runs can make their own network calls, such as vendor telemetry and updates. Their Kenari traffic goes only to the local fake gateway, and nothing is configured to reach a Kenari endpoint.

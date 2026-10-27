@@ -3,13 +3,15 @@
 use std::path::PathBuf;
 
 pub const USAGE: &str =
-    "usage: cargo xtask canary [--harness <id>]... [--prefix <dir>] [--json <file>] \
+    "usage: cargo xtask canary [--harness <id>]... [--skip <id>]... [--prefix <dir>] [--json <file>] \
 [--report <file>] [--keep] [--kenari <binary>] [--fakegw <binary>]";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
     /// The harness ids to run; empty means every harness with a recipe.
     pub harnesses: Vec<String>,
+    /// Harness ids to leave out of that set (the hub's Mac leaves out Junie).
+    pub skip: Vec<String>,
     /// Where installs and scratch worlds go. `None`: `target/canary` of the checkout.
     pub prefix: Option<PathBuf>,
     /// Where the machine-readable report is written.
@@ -30,13 +32,19 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     while let Some(flag) = argv.next() {
         let mut value = |name: &str| argv.next().ok_or(format!("{name} needs a value"));
         match flag.as_str() {
-            "--harness" => {
-                let v = value("--harness")?;
+            "--harness" | "--skip" => {
+                let name = flag.clone();
+                let v = value(&name)?;
                 let ids: Vec<&str> = v.split(',').map(str::trim).collect();
                 if ids.iter().any(|id| id.is_empty()) {
-                    return Err(format!("--harness `{v}` has an empty harness id"));
+                    return Err(format!("{name} `{v}` has an empty harness id"));
                 }
-                args.harnesses.extend(ids.into_iter().map(str::to_owned));
+                let into = if name == "--skip" {
+                    &mut args.skip
+                } else {
+                    &mut args.harnesses
+                };
+                into.extend(ids.into_iter().map(str::to_owned));
             }
             "--prefix" => args.prefix = Some(PathBuf::from(value("--prefix")?)),
             "--json" => args.json = Some(PathBuf::from(value("--json")?)),
@@ -63,6 +71,14 @@ mod tests {
 
     fn p(words: &[&str]) -> Result<Args, String> {
         parse(words.iter().map(|w| w.to_string()))
+    }
+
+    #[test]
+    fn skip_takes_ids_like_harness() {
+        let a = p(&["--skip", "junie", "--skip", "goose,kilo"]).unwrap();
+        assert_eq!(a.skip, ["junie", "goose", "kilo"]);
+        assert!(a.harnesses.is_empty());
+        assert!(p(&["--skip", ""]).unwrap_err().contains("--skip"));
     }
 
     #[test]

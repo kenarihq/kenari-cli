@@ -184,26 +184,50 @@ impl World {
         };
 
         let out = root.join("gw.out");
-        let file = std::fs::File::create(&out)
-            .map_err(|e| format!("cannot create {}: {e}", out.display()))?;
-        let mut gw = proc::throttled(&copy);
-        gw.arg("--fixture")
-            .arg(&spec.fixture)
-            .args(["--port", "0", "--record"])
-            .arg(root.join("rec.jsonl"))
-            .args(["--script", "text:pong"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(file.try_clone().map_err(|e| e.to_string())?))
-            .stderr(Stdio::from(file));
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut gw, 0);
-        let gateway = gw
-            .spawn()
-            .map_err(|e| format!("cannot start the fake gateway: {e}"))?;
-        worlds().push((world.token.clone(), gateway.id()));
-        world.gateway = Some(gateway);
-
-        world.port = wait_for_port(&out, Duration::from_secs(20))?;
+        // The copy was just written. Another thread of this process that forks before its
+        // child execs holds the written file open for that moment, and executing it then
+        // fails with "Text file busy" (ETXTBSY). That passes at once, so try again.
+        let mut attempt = 0;
+        world.port = loop {
+            attempt += 1;
+            let file = std::fs::File::create(&out)
+                .map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+            let mut gw = proc::throttled(&copy);
+            gw.arg("--fixture")
+                .arg(&spec.fixture)
+                .args(["--port", "0", "--record"])
+                .arg(root.join("rec.jsonl"))
+                .args(["--script", "text:pong"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(file.try_clone().map_err(|e| e.to_string())?))
+                .stderr(Stdio::from(file));
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut gw, 0);
+            let started = match gw.spawn() {
+                Ok(child) => child,
+                Err(e) if attempt < 5 && text_file_busy(&e.to_string()) => {
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                Err(e) => return Err(format!("cannot start the fake gateway: {e}")),
+            };
+            worlds().push((world.token.clone(), started.id()));
+            world.gateway = Some(started);
+            let gateway = world.gateway.as_mut().expect("just set");
+            match wait_for_port(&out, gateway, Duration::from_secs(20)) {
+                Ok(port) => break port,
+                Err(why) if attempt < 5 && text_file_busy(&why) => {
+                    if let Some(mut gone) = world.gateway.take() {
+                        let pid = gone.id();
+                        let _ = gone.kill();
+                        let _ = gone.wait();
+                        worlds().retain(|(t, p)| !(*t == world.token && *p == pid));
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(why) => return Err(why),
+            }
+        };
 
         // Log in with the fake key (the fake gateway takes any `kn-` string as a login key).
         let login = world.kenari(&["login", "--api-key"]);
@@ -348,8 +372,18 @@ fn fresh_key() -> Result<String, String> {
     ))
 }
 
-/// The port in `listening on http://127.0.0.1:<port>`, once the gateway has printed it.
-fn wait_for_port(out: &Path, timeout: Duration) -> Result<u16, String> {
+/// Whether an error says the executable was still open for writing (ETXTBSY).
+fn text_file_busy(message: &str) -> bool {
+    message.contains("Text file busy") || message.contains("os error 26")
+}
+
+/// The port in `listening on http://127.0.0.1:<port>`, once the gateway has printed it. A
+/// gateway that exits first is reported at once.
+fn wait_for_port(
+    out: &Path,
+    gateway: &mut std::process::Child,
+    timeout: Duration,
+) -> Result<u16, String> {
     let started = Instant::now();
     loop {
         let text = std::fs::read_to_string(out).unwrap_or_default();
@@ -360,7 +394,9 @@ fn wait_for_port(out: &Path, timeout: Duration) -> Result<u16, String> {
         {
             return Ok(port);
         }
-        if started.elapsed() > timeout {
+        let exited = matches!(gateway.try_wait(), Ok(Some(_)));
+        if exited || started.elapsed() > timeout {
+            let text = std::fs::read_to_string(out).unwrap_or(text);
             return Err(format!("the fake gateway did not report a port: {text}"));
         }
         std::thread::sleep(Duration::from_millis(50));

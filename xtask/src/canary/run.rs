@@ -663,6 +663,7 @@ pub fn run_harness(ctx: &Ctx<'_>, recipe: &Recipe, installed: Option<Installed>)
             match cx.install(recipe.id, &recipe.install) {
                 Ok(i) => {
                     guard.observe();
+                    report.notes.extend(i.notes.iter().cloned());
                     let dirs: Vec<String> =
                         i.bin_dirs.iter().map(|d| d.display().to_string()).collect();
                     report.steps.push(Step::pass(
@@ -775,6 +776,7 @@ sleep 60
         let installed = Installed {
             bin_dirs: vec![stub],
             env: Vec::new(),
+            notes: Vec::new(),
         };
         run_harness(&ctx, recipe::find("aider").unwrap(), Some(installed))
     }
@@ -932,6 +934,7 @@ sleep 60
         let installed = Installed {
             bin_dirs: vec![stub],
             env: Vec::new(),
+            notes: Vec::new(),
         };
         let r = run_harness(&ctx, recipe::find("aider").unwrap(), Some(installed));
         assert_eq!(step(&r, "version").outcome, Outcome::Fail);

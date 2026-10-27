@@ -92,13 +92,27 @@ mod tests {
         );
         for name in ["canary-linux", "canary-macos"] {
             let j = job(name);
-            assert_eq!(j["run"].as_str(), Some("sh ci/canary.sh"), "{name}");
+            let run = j["run"].as_str().unwrap_or_default();
+            assert!(run.starts_with("sh ci/canary.sh"), "{name}: {run}");
             let kept = strings(&j, "artifacts");
             assert!(
                 kept.iter().any(|a| a == "canary.json") && kept.iter().any(|a| a == "canary.md"),
                 "{name} must keep the report: {kept:?}"
             );
         }
+    }
+
+    #[test]
+    fn junie_stays_off_the_mac_and_on_linux() {
+        // Junie opens the account's login keychain; the Mac is someone's own machine.
+        let mac = job("canary-macos");
+        assert_eq!(
+            mac["run"].as_str(),
+            Some("sh ci/canary.sh --skip junie"),
+            "{mac:?}"
+        );
+        let linux = job("canary-linux");
+        assert_eq!(linux["run"].as_str(), Some("sh ci/canary.sh"), "{linux:?}");
     }
 
     #[test]

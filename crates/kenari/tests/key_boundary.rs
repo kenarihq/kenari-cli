@@ -326,20 +326,28 @@ fn every_third_party_harness_launched_through_the_binary_never_holds_the_key() {
 }
 
 /// What the stand-in program of `every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir`
-/// reports: its own environment and arguments as the system holds them, and every file under
-/// the run directory (links followed, so the shadow homes are read through) that holds the
-/// key. The key comes from a file, so it is in nobody's environment or argument list.
+/// reports: its own environment and arguments, and every file under the run directory (links
+/// followed, so the shadow homes are read through) that holds the key. The key comes from a
+/// file, so it is in nobody's environment or argument list.
+/// `the_probe_sees_a_key_in_its_own_environment_and_arguments` proves on each host that a key
+/// there would be in the report.
 #[cfg(unix)]
 const PROBE: &str = r#"
 if [ "$1" = "--version" ]; then echo 1.0.0; exit 0; fi
-# The process image as the system shows it: /proc on Linux; macOS has none, and `ps -E` is
-# how a process of the same user reads another's command line and environment there.
+ARGS_SEEN="$(printf '%s\n' "$0" "$@")"
+# The process image: /proc on Linux. Elsewhere the program records what it was given itself
+# (`env` prints the environment this shell received and exports), and `ps -E` is added only
+# where it shows an environment at all: it shows none on macOS 26.
 image() {
   if [ -r "/proc/$$/environ" ]; then
     tr '\0' '\n' < "/proc/$$/$1"
   elif [ "$1" = environ ]; then
-    ps -ww -E -o command= -p $$
+    env
+    if ps -ww -E -o command= -p $$ 2>/dev/null | grep -q ' PATH='; then
+      ps -ww -E -o command= -p $$
+    fi
   else
+    printf '%s\n' "$ARGS_SEEN"
     ps -ww -o command= -p $$
   fi
 }
@@ -369,6 +377,52 @@ image() {
 // `find` and `grep`. The same boundary is checked on every system, with a compiled stand-in
 // that reads its own environment, arguments and the run directory, by
 // `every_third_party_harness_launched_through_the_binary_never_holds_the_key` above.
+/// The probe's report is only worth its "no key" assertions if a key the program was given
+/// shows up in it. Run here on every Unix host CI uses (/proc on Linux, the program's own
+/// record on macOS), with the key in the environment and then in the arguments.
+#[cfg(unix)]
+#[test]
+fn the_probe_sees_a_key_in_its_own_environment_and_arguments() {
+    let home = Home::new();
+    let bin = home.bin_with_script("probe", PROBE);
+    let needle = home.path().join("needle");
+    fs::write(&needle, "not-the-key").unwrap();
+    let report = home.path().join("probe.txt");
+    let run = |env: &[(&str, &str)], args: &[&str]| -> String {
+        let status = std::process::Command::new(bin.join("probe"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("KENARI_HOME", home.path())
+            .env("NEEDLE_FILE", &needle)
+            .env("REPORT", &report)
+            .envs(env.iter().copied())
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::read_to_string(&report).unwrap()
+    };
+    let section = |text: &str, name: &str| -> String {
+        text.split(&format!("=== {name}\n"))
+            .nth(1)
+            .and_then(|rest| rest.split("\n=== ").next())
+            .unwrap_or("")
+            .to_string()
+    };
+    let leaked_env = run(&[("SOME_TOOL_API_KEY", KEY)], &[]);
+    assert!(
+        section(&leaked_env, "environ").contains(KEY),
+        "a key in the environment is not in the report:\n{leaked_env}"
+    );
+    let leaked_arg = run(&[], &["--api-key", KEY]);
+    assert!(
+        section(&leaked_arg, "cmdline").contains(KEY),
+        "a key in the arguments is not in the report:\n{leaked_arg}"
+    );
+    let clean = run(&[], &[]);
+    assert!(!clean.contains(KEY), "{clean}");
+}
+
 #[cfg(unix)]
 #[test]
 fn every_harness_through_the_binary_holds_no_key_in_env_args_or_run_dir() {

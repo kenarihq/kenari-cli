@@ -43,22 +43,29 @@ use recipe::Recipe;
 use report::Report;
 
 /// The recipes to run: all of them, or the ones named (in the order named, once each).
-pub fn select(ids: &[String]) -> Result<Vec<&'static Recipe>, String> {
-    if ids.is_empty() {
-        return Ok(recipe::all().iter().collect());
-    }
-    let mut chosen: Vec<&'static Recipe> = Vec::new();
-    for id in ids {
-        let Some(found) = recipe::find(id) else {
+pub fn select(ids: &[String], skip: &[String]) -> Result<Vec<&'static Recipe>, String> {
+    let find = |id: &str| {
+        recipe::find(id).ok_or_else(|| {
             let known: Vec<&str> = recipe::all().iter().map(|r| r.id).collect();
-            return Err(format!(
+            format!(
                 "no canary recipe for `{id}`; recipes exist for: {}",
                 known.join(", ")
-            ));
-        };
+            )
+        })
+    };
+    let mut chosen: Vec<&'static Recipe> = Vec::new();
+    if ids.is_empty() {
+        chosen = recipe::all().iter().collect();
+    }
+    for id in ids {
+        let found = find(id)?;
         if !chosen.iter().any(|r| r.id == found.id) {
             chosen.push(found);
         }
+    }
+    for id in skip {
+        let left_out = find(id)?.id;
+        chosen.retain(|r| r.id != left_out);
     }
     Ok(chosen)
 }
@@ -126,7 +133,7 @@ pub fn run(argv: impl Iterator<Item = String>) -> ExitCode {
         Ok(a) => a,
         Err(why) => return usage(&why),
     };
-    let recipes = match select(&args.harnesses) {
+    let recipes = match select(&args.harnesses, &args.skip) {
         Ok(r) => r,
         Err(why) => return usage(&why),
     };
@@ -307,7 +314,7 @@ mod tests {
 
     #[test]
     fn no_ids_selects_every_recipe_in_table_order() {
-        let all = select(&[]).unwrap();
+        let all = select(&[], &[]).unwrap();
         assert_eq!(all.len(), recipe::all().len());
         assert_eq!(names(&all)[0], recipe::all()[0].id);
     }
@@ -318,15 +325,29 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert_eq!(names(&select(&ids).unwrap()), ["pi", "aider"]);
+        assert_eq!(names(&select(&ids, &[]).unwrap()), ["pi", "aider"]);
     }
 
     #[test]
     fn an_unknown_id_is_an_error_that_lists_the_known_ones() {
-        let e = select(&["nope".to_string()]).unwrap_err();
+        let e = select(&["nope".to_string()], &[]).unwrap_err();
         assert!(
             e.contains("`nope`") && e.contains("aider") && e.contains("openclaw"),
             "{e}"
+        );
+        let e = select(&[], &["nope".to_string()]).unwrap_err();
+        assert!(e.contains("`nope`"), "{e}");
+    }
+
+    #[test]
+    fn skipped_ids_are_left_out_of_every_recipe_or_of_the_ones_given() {
+        let all = select(&[], &["junie".to_string()]).unwrap();
+        assert_eq!(all.len(), recipe::all().len() - 1);
+        assert!(!names(&all).contains(&"junie"));
+        let ids: Vec<String> = ["pi", "junie"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            names(&select(&ids, &["junie".to_string()]).unwrap()),
+            ["pi"]
         );
     }
 

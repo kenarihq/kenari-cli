@@ -21,6 +21,8 @@ pub struct Installed {
     pub bin_dirs: Vec<PathBuf>,
     /// Variables the program needs when it runs (Junie's `JUNIE_DATA`).
     pub env: Vec<(String, String)>,
+    /// Warnings for the report: what was installed instead of the latest release, and why.
+    pub notes: Vec<String>,
 }
 
 pub struct InstallCx<'a> {
@@ -139,6 +141,56 @@ const RETRY_EVERY_ERROR: &[&str] = &[
     "--max-time",
     "60",
 ];
+
+/// How many releases before the latest the canary tries when the latest does not install.
+const HERMES_WALK_BACK: usize = 3;
+
+/// The numbers of a release tag (`v0.22.5`, `v2026.9.24`); `None` for anything else, such as
+/// a prerelease or a build (`v0.22.5+canary.20261026T071310Z`).
+fn release_numbers(tag: &str) -> Option<Vec<u64>> {
+    let numbers: Option<Vec<u64>> = tag
+        .strip_prefix('v')
+        .unwrap_or(tag)
+        .split('.')
+        .map(|n| n.parse().ok())
+        .collect();
+    numbers.filter(|n| !n.is_empty())
+}
+
+/// `latest`, then up to `back` releases before it from `tags`, newest first. Only tags of the
+/// latest's numbering count: a repository that moved from dates (`v2026.9.24`) to versions
+/// (`v0.22.5`) keeps both, and the dates are not newer.
+pub fn release_candidates(latest: &str, tags: &[String], back: usize) -> Vec<String> {
+    let mut out = vec![latest.to_owned()];
+    let Some(top) = release_numbers(latest) else {
+        return out;
+    };
+    let dated = |n: &[u64]| n.first().is_some_and(|y| *y >= 1000);
+    let mut older: Vec<(Vec<u64>, &String)> = tags
+        .iter()
+        .filter_map(|t| release_numbers(t).map(|n| (n, t)))
+        .filter(|(n, _)| dated(n) == dated(&top) && *n < top)
+        .collect();
+    older.sort_by(|a, b| b.0.cmp(&a.0));
+    older.dedup_by(|a, b| a.0 == b.0);
+    out.extend(older.into_iter().take(back).map(|(_, t)| t.clone()));
+    out
+}
+
+/// Whether an install failed because uv found no set of dependencies that fits (the release
+/// itself does not install), as opposed to the network or anything else.
+pub fn is_resolution_failure(error: &str) -> bool {
+    error.contains("No solution found when resolving dependencies")
+}
+
+/// One line on why uv could not resolve: the first conflict it names.
+pub fn resolution_reason(error: &str) -> String {
+    let flat = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat.split_once("Because ")
+        .and_then(|(_, rest)| rest.split(", we can conclude").next())
+        .map(|why| format!("uv: {why}"))
+        .unwrap_or_else(|| "uv found no solution for its dependencies".to_owned())
+}
 
 /// `tag_name` of a GitHub "latest release" reply.
 pub fn release_tag(json: &str) -> Option<String> {
@@ -424,6 +476,66 @@ impl InstallCx<'_> {
         })
     }
 
+    /// The tag names of the GitHub repository `repo`, from git (no API, no rate limit).
+    fn remote_tags(&self, id: &str, repo: &str, dir: &Path) -> Result<Vec<String>, String> {
+        let out = dir.join("remote-tags.txt");
+        let mut git = proc::throttled("sh");
+        git.args([
+            "-c",
+            r#"git ls-remote --tags --refs "$1" > "$2""#,
+            "sh",
+            &format!("https://github.com/{repo}.git"),
+        ])
+        .arg(&out);
+        self.exec(id, &format!("git ls-remote --tags {repo}"), git, &[])?;
+        let text = std::fs::read_to_string(&out).map_err(|e| e.to_string())?;
+        Ok(text
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1)?.strip_prefix("refs/tags/"))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Hermes Agent at `tag` in a venv of its own; the directory to put on PATH.
+    fn install_hermes(
+        &self,
+        id: &str,
+        uv: &Path,
+        dir: &Path,
+        repo: &str,
+        tag: &str,
+    ) -> Result<PathBuf, String> {
+        let src = dir.join(format!("src-{tag}"));
+        let venv = dir.join(format!("venv-{tag}"));
+        let mut git = proc::throttled("git");
+        git.args(["clone", "--depth", "1", "--branch", tag])
+            .arg(format!("https://github.com/{repo}.git"))
+            .arg(&src);
+        self.exec(id, &format!("git clone hermes-agent {tag}"), git, &[])?;
+        let mut venv_cmd = proc::throttled(uv);
+        venv_cmd.args(["venv", "--python", "3.14"]).arg(&venv);
+        self.exec(id, "uv venv", venv_cmd, &[])?;
+        let python = venv.join("bin/python");
+        let mut pip = proc::throttled(uv);
+        pip.args(["pip", "install", "--python"])
+            .arg(&python)
+            .arg("-e")
+            .arg(&src);
+        self.exec(
+            id,
+            &format!("uv pip install -e hermes-agent {tag}"),
+            pip,
+            &[],
+        )?;
+        // The Messages SDK is an extra of the project.
+        let mut sdk = proc::throttled(uv);
+        sdk.args(["pip", "install", "--python"])
+            .arg(&python)
+            .arg("anthropic");
+        self.exec(id, "uv pip install anthropic", sdk, &[])?;
+        Ok(venv.join("bin"))
+    }
+
     /// The directory holding `node` 24 from nodejs.org, fetched once into the prefix.
     fn node24(&self, id: &str) -> Result<PathBuf, String> {
         let root = self.tools().join("node24");
@@ -531,6 +643,7 @@ impl InstallCx<'_> {
                 Ok(Installed {
                     bin_dirs,
                     env: Vec::new(),
+                    notes: Vec::new(),
                 })
             }
             Install::UvTool {
@@ -556,44 +669,48 @@ impl InstallCx<'_> {
                 Ok(Installed {
                     bin_dirs: vec![bin_dir],
                     env: Vec::new(),
+                    notes: Vec::new(),
                 })
             }
             Install::HermesRelease => {
                 let uv = self.uv(id)?;
-                let tag = self.latest_github_tag(id, "NousResearch/hermes-agent", &dir)?;
-                let src = dir.join("src");
-                let venv = dir.join("venv");
-                let mut git = proc::throttled("git");
-                git.args([
-                    "clone",
-                    "--depth",
-                    "1",
-                    "--branch",
-                    &tag,
-                    "https://github.com/NousResearch/hermes-agent.git",
-                ])
-                .arg(&src);
-                self.exec(id, &format!("git clone hermes-agent {tag}"), git, &[])?;
-                let mut venv_cmd = proc::throttled(&uv);
-                venv_cmd.args(["venv", "--python", "3.14"]).arg(&venv);
-                self.exec(id, "uv venv", venv_cmd, &[])?;
-                let python = venv.join("bin/python");
-                let mut pip = proc::throttled(&uv);
-                pip.args(["pip", "install", "--python"])
-                    .arg(&python)
-                    .arg("-e")
-                    .arg(&src);
-                self.exec(id, "uv pip install -e hermes-agent", pip, &[])?;
-                // The Messages SDK is an extra of the project.
-                let mut sdk = proc::throttled(&uv);
-                sdk.args(["pip", "install", "--python"])
-                    .arg(&python)
-                    .arg("anthropic");
-                self.exec(id, "uv pip install anthropic", sdk, &[])?;
-                Ok(Installed {
-                    bin_dirs: vec![venv.join("bin")],
-                    env: Vec::new(),
-                })
+                let repo = "NousResearch/hermes-agent";
+                let latest = self.latest_github_tag(id, repo, &dir)?;
+                // The newest release a user can install: the latest, or when uv cannot
+                // resolve its dependencies, the ones before it (at most three).
+                let tags = self.remote_tags(id, repo, &dir).unwrap_or_default();
+                let candidates = release_candidates(&latest, &tags, HERMES_WALK_BACK);
+                let mut refused: Vec<(String, String)> = Vec::new();
+                for tag in &candidates {
+                    match self.install_hermes(id, &uv, &dir, repo, tag) {
+                        Ok(bin) => {
+                            let notes = match refused.first() {
+                                Some((first, why)) => vec![format!(
+                                    "hermes {first} does not install upstream ({why}), tested {tag}"
+                                )],
+                                None => Vec::new(),
+                            };
+                            return Ok(Installed {
+                                bin_dirs: vec![bin],
+                                env: Vec::new(),
+                                notes,
+                            });
+                        }
+                        Err(e) if is_resolution_failure(&e) => {
+                            refused.push((tag.clone(), resolution_reason(&e)));
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                let tried: Vec<String> = refused
+                    .iter()
+                    .map(|(tag, why)| format!("{tag}: {why}"))
+                    .collect();
+                Err(format!(
+                    "no release of the last {} installs upstream: {}",
+                    candidates.len(),
+                    tried.join("; ")
+                ))
             }
             Install::FactoryBinary => {
                 // The binary and checksum the official installer uses. The installer itself
@@ -630,6 +747,7 @@ impl InstallCx<'_> {
                 Ok(Installed {
                     bin_dirs: vec![dir.join("bin")],
                     env: Vec::new(),
+                    notes: Vec::new(),
                 })
             }
             Install::GooseRelease => {
@@ -651,6 +769,7 @@ impl InstallCx<'_> {
                 Ok(Installed {
                     bin_dirs: vec![goose.parent().map(Path::to_path_buf).unwrap_or(out)],
                     env: Vec::new(),
+                    notes: Vec::new(),
                 })
             }
             Install::Script {
@@ -700,6 +819,7 @@ impl InstallCx<'_> {
                 Ok(Installed {
                     bin_dirs: vec![bin],
                     env,
+                    notes: Vec::new(),
                 })
             }
         }
@@ -803,6 +923,56 @@ mod tests {
             None,
             "a tag goes to git as an argument: only plain names"
         );
+    }
+
+    #[test]
+    fn the_candidates_are_the_latest_and_the_three_releases_before_it_in_its_numbering() {
+        let tags: Vec<String> = [
+            "v2026.9.24",
+            "v2026.9.7",
+            "v0.22.2",
+            "v0.22.2+canary.20261016T065950Z",
+            "v0.22.3",
+            "v0.22.4",
+            "v0.22.4+canary.20261022T070155Z",
+            "v0.22.5",
+            "v0.22.5+canary.20261026T071310Z",
+            "v0.21.6",
+            "v0.22.0-rc1",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            release_candidates("v0.22.5", &tags, 3),
+            ["v0.22.5", "v0.22.4", "v0.22.3", "v0.22.2"]
+        );
+        assert_eq!(release_candidates("v0.22.5", &[], 3), ["v0.22.5"]);
+        assert_eq!(
+            release_candidates("v2026.9.24", &tags, 3),
+            ["v2026.9.24", "v2026.9.7"]
+        );
+        assert_eq!(release_candidates("main", &tags, 3), ["main"]);
+    }
+
+    #[test]
+    fn only_a_resolution_failure_walks_back_and_its_reason_is_one_line() {
+        let uv = "uv pip install -e hermes-agent exited with status 1: Using Python 3.14.10 \
+            error: No solution found when resolving dependencies:\n  cause: Because \
+            browser-harness>=0.1.13 depends on pillow==12.3.0 and hermes-agent==0.0.0 depends on \
+            browser-harness==0.1.13, we can conclude that hermes-agent==0.0.0 and pillow==13.0.0 \
+            are incompatible.";
+        assert!(is_resolution_failure(uv));
+        assert_eq!(
+            resolution_reason(uv),
+            "uv: browser-harness>=0.1.13 depends on pillow==12.3.0 and hermes-agent==0.0.0 \
+             depends on browser-harness==0.1.13"
+        );
+        assert!(!is_resolution_failure(
+            "uv pip install exited with status 2: error: Failed to fetch: https://pypi.org/simple/pillow/"
+        ));
+        assert!(!is_resolution_failure(
+            "git clone hermes-agent v0.22.5 exited with status 128: Could not resolve host"
+        ));
     }
 
     #[test]

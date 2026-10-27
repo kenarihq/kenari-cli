@@ -305,6 +305,22 @@ fn user_pi_dir(rig: &Rig) -> PathBuf {
     dir
 }
 
+/// Whether this account may create a file symlink (always on Unix).
+fn file_symlinks_allowed(scratch: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let probe = scratch.join("symlink-privilege-probe");
+        let made = std::os::windows::fs::symlink_file(scratch.join("nowhere"), &probe).is_ok();
+        let _ = std::fs::remove_file(&probe);
+        made
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = scratch;
+        true
+    }
+}
+
 #[test]
 fn shadow_home_family_the_mirror_reaches_the_child_and_what_it_saves_is_written_back() {
     let rig = Rig::new("pi");
@@ -327,7 +343,15 @@ fn shadow_home_family_the_mirror_reaches_the_child_and_what_it_saves_is_written_
     let shadow = report["dir"].as_str().unwrap();
     assert_ne!(Path::new(shadow), real);
     assert_eq!(report["env"]["PI_CODING_AGENT_DIR"], shadow);
-    assert_eq!(report["listing"]["settings.json"], "link");
+    // A file is linked when the account may make a file symlink. A plain Windows account
+    // may not (no Developer Mode, not elevated): kenari copies the file into the mirror
+    // instead, and the write-back below is the same contract either way.
+    let file_entry = if file_symlinks_allowed(rig.home.path()) {
+        "link"
+    } else {
+        "file"
+    };
+    assert_eq!(report["listing"]["settings.json"], file_entry);
     assert_eq!(report["listing"]["sessions"], "link");
     assert_eq!(report["listing"]["models.json"], "file");
     assert_eq!(report["settings_before"], USER_SETTINGS);

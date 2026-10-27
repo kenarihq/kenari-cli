@@ -54,9 +54,13 @@ artifacts = ["canary.json", "canary.md"]
 timeout = 120
 nightly = true
 
+# Junie is left out on the Mac: it reaches for the account's login keychain whatever HOME
+# says ("the system keyring did not respond within 5s" on 2026-10-27), and a nightly on the
+# operator's own Mac must never touch their keychain or pop a dialog there. canary-linux
+# keeps Junie.
 [[job]]
 name = "canary-macos"
-run = "sh ci/canary.sh"
+run = "sh ci/canary.sh --skip junie"
 os = "macos"
 with = ["rust", "node"]
 artifacts = ["canary.json", "canary.md"]

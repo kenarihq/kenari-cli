@@ -62,7 +62,13 @@ pub(super) fn last_router_url() -> String {
 
 pub(super) fn port_is_closed(url: &str) -> bool {
     let addr = url.trim_start_matches("http://");
-    TcpStream::connect(addr).is_err()
+    match TcpStream::connect(addr) {
+        Err(_) => true,
+        // Nothing listens, and the kernel picked the same port as the source of this very
+        // connection: TCP connects the socket to itself (a "self-connect"). The router's
+        // port is in the ephemeral range, so that happens now and then; it is not the router.
+        Ok(stream) => stream.local_addr().ok() == stream.peer_addr().ok(),
+    }
 }
 
 /// One HTTP exchange over a raw socket: the status line and the whole response text.
