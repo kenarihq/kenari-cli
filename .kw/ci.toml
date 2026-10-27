@@ -1,0 +1,64 @@
+# The checks of this repository, run by the kenari worker hub (kw 0.4+), which replaced
+# GitHub Actions on 2026-10-26. `kw ci` runs every job below that is not nightly, on the
+# committed HEAD; `kw ci --job NAME` picks jobs, nightly ones included. The hub runs the
+# nightly jobs of main's copy of this file every day at 02:37 UTC. docs/release.md says more.
+#
+# Linux jobs run in a hub slot (root, Ubuntu 24.04, rustup). macOS and Windows jobs run on
+# a person's own machine under their account, so nothing here may touch that account's
+# keychain, home or global directories (ci/test.sh, xtask/src/canary).
+
+[[job]]
+name = "lint"
+run = "sh ci/lint.sh"
+os = "linux"
+timeout = 30
+
+[[job]]
+name = "msrv"
+run = "sh ci/msrv.sh"
+os = "linux"
+timeout = 60
+
+[[job]]
+name = "test-linux"
+run = "sh ci/test.sh"
+os = "linux"
+timeout = 60
+
+[[job]]
+name = "test-macos"
+run = "sh ci/test.sh"
+os = "macos"
+with = ["rust"]
+timeout = 60
+
+[[job]]
+name = "test-windows"
+# cmd.exe: the same as ci/test.sh (KENARI_NO_KEYCHAIN keeps the tests out of the account's
+# Credential Manager); the runner sets CARGO_TARGET_DIR.
+run = 'set "KENARI_NO_KEYCHAIN=1" && cargo test --workspace --no-fail-fast'
+os = "windows"
+with = ["rust"]
+timeout = 90
+
+# The nightly canary: the latest release of every harness, installed into a prefix and
+# driven against a fake gateway. npm harnesses need node. x86_64, as the GitHub runner was,
+# and so the Mac's own Linux slot stays free while canary-macos runs.
+[[job]]
+name = "canary-linux"
+run = "sh ci/canary.sh"
+os = "linux"
+arch = "x86_64"
+with = ["node"]
+artifacts = ["canary.json", "canary.md"]
+timeout = 120
+nightly = true
+
+[[job]]
+name = "canary-macos"
+run = "sh ci/canary.sh"
+os = "macos"
+with = ["rust", "node"]
+artifacts = ["canary.json", "canary.md"]
+timeout = 120
+nightly = true

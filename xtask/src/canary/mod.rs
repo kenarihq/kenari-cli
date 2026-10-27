@@ -30,7 +30,7 @@ mod report;
 mod run;
 mod verdict;
 mod watch;
-mod workflow;
+mod hub_ci;
 mod world;
 
 use std::path::{Path, PathBuf};

@@ -53,8 +53,9 @@ mod tests {
             "`@kenarihq/cli`",
             "npm deprecate",
             // the canary
-            "7 consecutive nights",
+            "7 consecutive hub nightlies that are green on both Linux and macOS",
             "cargo xtask canary",
+            "`kw ci --job canary-macos`",
         ] {
             assert!(
                 doc.contains(needle),
@@ -129,10 +130,10 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        let ci = std::fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+        let ci = std::fs::read_to_string(root().join("ci/lint.sh")).unwrap();
         assert!(
-            ci.contains(&format!("DIST_VERSION: \"{version}\"")),
-            "ci.yml pins another cargo-dist than dist-workspace.toml ({version})"
+            ci.contains(&format!("DIST_VERSION={version}\n")),
+            "ci/lint.sh pins another cargo-dist than dist-workspace.toml ({version})"
         );
         let doc = doc();
         assert!(
@@ -156,7 +157,7 @@ mod tests {
         let doc = doc();
         let mut checked = 0;
         for token in doc.split('`').skip(1).step_by(2) {
-            let is_path = ["docs/", ".github/", "xtask/", "crates/"]
+            let is_path = ["docs/", ".github/", "xtask/", "crates/", "ci/", ".kw/"]
                 .iter()
                 .any(|p| token.starts_with(p))
                 && !token.contains(' ');

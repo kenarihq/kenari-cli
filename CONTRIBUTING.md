@@ -25,7 +25,7 @@ In practice: no `std::fs`, `std::process`, `std::env`, `std::time` or network cr
 
 ## Building
 
-CI runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on Linux, macOS and Windows, plus `dist plan`. Run the same before you push:
+CI is the kenari worker hub, not GitHub Actions: `.kw/ci.toml` lists the jobs and `kw ci` runs them on the committed HEAD (`lint`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `dist plan` and `dist generate --check`; `msrv`; `cargo test --workspace` on Linux, macOS and Windows). The scripts are in `ci/`. Run the same before you push:
 
 ```sh
 cargo fmt --all
@@ -43,7 +43,7 @@ nice -n 19 ionice -c3 cargo test -j 2
 
 `ionice` is Linux only; on macOS use `nice -n 19` alone. Never run builds in parallel on such a host, and keep `target/` inside your checkout.
 
-The skeleton still has `todo!()` markers, so CI runs clippy with `-A clippy::todo` for now (see the TODO in `.github/workflows/ci.yml`). Do not add new `todo!()` outside the crate you are implementing.
+The skeleton still has `todo!()` markers, so CI runs clippy with `-A clippy::todo` for now (see the TODO in `ci/lint.sh`). Do not add new `todo!()` outside the crate you are implementing.
 
 ## Adding a harness
 
@@ -63,7 +63,7 @@ After a change to the catalog run `cargo xtask i18n-review` and commit `docs/i18
 
 ## Releases
 
-Releases are built by [cargo-dist](https://axodotdev.github.io/cargo-dist/) from `dist-workspace.toml`. `.github/workflows/release.yml` is generated: change the config, run `dist generate`, and commit both. CI fails if they drift. Nothing is built or published except when a version tag (`v1.2.3`) is pushed; pull requests only run `dist plan`.
+Releases are built by [cargo-dist](https://axodotdev.github.io/cargo-dist/) from `dist-workspace.toml`. `.github/workflows/release.yml` is generated: change the config, run `dist generate`, and commit both. CI (the `lint` job) fails if they drift. Nothing is built or published except when a version tag (`v1.2.3`) is pushed. The Release workflow is disabled for now, with GitHub Actions off for this repository; moving the release build to the hub is a later step.
 
 ## Commits
 
