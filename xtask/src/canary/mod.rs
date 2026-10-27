@@ -133,8 +133,13 @@ pub fn run(argv: impl Iterator<Item = String>) -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let root = std::fs::canonicalize(&root).unwrap_or(root);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    // Outside-home watching needs a HOME that is an absolute directory (M5-4).
-    let (real_home, home_note) = match outside::real_home(std::env::var_os("HOME")) {
+    // Outside-home watching needs a HOME that is an absolute directory (M5-4). The account
+    // database's home comes first: it is where a JVM program writes whatever HOME says, and a
+    // CI runner may move HOME (the hub's Mac runner does).
+    let home_var = outside::account_home()
+        .map(PathBuf::into_os_string)
+        .or_else(|| std::env::var_os("HOME"));
+    let (real_home, home_note) = match outside::real_home(home_var) {
         Ok(home) => (Some(home), None),
         Err(why) => (
             None,

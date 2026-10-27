@@ -106,6 +106,40 @@ pub fn pick_node_archive(shasums: &str, platform: Platform) -> Option<(String, S
     })
 }
 
+/// The tag a `https://github.com/<owner>/<repo>/releases/latest` page redirects to, from the
+/// response headers curl wrote (`-D`). A retried request appends its headers, so the last
+/// `location` counts. `None` when there is no redirect to a tag (a repository without releases
+/// redirects to its release list).
+pub fn tag_from_latest_redirect(headers: &str) -> Option<String> {
+    let location = headers.lines().rev().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("location")
+            .then(|| value.trim())
+    })?;
+    let tag = location.rsplit_once("/releases/tag/")?.1;
+    let ok = !tag.is_empty()
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b));
+    ok.then(|| tag.to_owned())
+}
+
+/// curl's retry settings for a lookup that must survive a blip: five tries with curl's own
+/// backoff (doubling from one second), on every error (a reset connection, curl 56, is not a
+/// "transient" error to plain `--retry`), each try bounded.
+const RETRY_EVERY_ERROR: &[&str] = &[
+    "--retry",
+    "5",
+    "--retry-all-errors",
+    "--retry-max-time",
+    "300",
+    "--connect-timeout",
+    "20",
+    "--max-time",
+    "60",
+];
+
 /// `tag_name` of a GitHub "latest release" reply.
 pub fn release_tag(json: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -341,6 +375,55 @@ impl InstallCx<'_> {
         self.exec(id, &format!("curl {url}"), cmd, &[])
     }
 
+    /// The tag of the latest release of the GitHub repository `repo` (`owner/name`). First
+    /// from where the release page redirects, which the API's rate limit for unauthenticated
+    /// callers (60 an hour, per address: a shared CI address meets it) does not cover; then
+    /// from the API. Both retry on every error.
+    fn latest_github_tag(&self, id: &str, repo: &str, dir: &Path) -> Result<String, String> {
+        let headers = dir.join("latest-release.headers");
+        let _ = std::fs::remove_file(&headers);
+        let mut page = proc::throttled("curl");
+        page.arg("-fsS")
+            .args(RETRY_EVERY_ERROR)
+            .args(["-o", "/dev/null", "-D"])
+            .arg(&headers)
+            .arg(format!("https://github.com/{repo}/releases/latest"));
+        let from_page = self
+            .exec(
+                id,
+                &format!("curl the latest release page of {repo}"),
+                page,
+                &[],
+            )
+            .and_then(|()| {
+                tag_from_latest_redirect(&std::fs::read_to_string(&headers).unwrap_or_default())
+                    .ok_or_else(|| format!("the latest release page of {repo} named no tag"))
+            });
+        let page_error = match from_page {
+            Ok(tag) => return Ok(tag),
+            Err(e) => e,
+        };
+        let reply = dir.join("latest-release.json");
+        let mut api = proc::throttled("curl");
+        api.arg("-fsSL")
+            .args(RETRY_EVERY_ERROR)
+            .arg("-o")
+            .arg(&reply)
+            .arg(format!(
+                "https://api.github.com/repos/{repo}/releases/latest"
+            ));
+        self.exec(
+            id,
+            &format!("curl the latest release of {repo} from the API"),
+            api,
+            &[],
+        )
+        .map_err(|e| format!("{page_error}; then {e}"))?;
+        release_tag(&std::fs::read_to_string(&reply).unwrap_or_default()).ok_or_else(|| {
+            format!("{page_error}; then GitHub's latest-release reply for {repo} had no tag_name")
+        })
+    }
+
     /// The directory holding `node` 24 from nodejs.org, fetched once into the prefix.
     fn node24(&self, id: &str) -> Result<PathBuf, String> {
         let root = self.tools().join("node24");
@@ -477,14 +560,7 @@ impl InstallCx<'_> {
             }
             Install::HermesRelease => {
                 let uv = self.uv(id)?;
-                let reply = dir.join("latest-release.json");
-                self.download(
-                    id,
-                    "https://api.github.com/repos/NousResearch/hermes-agent/releases/latest",
-                    &reply,
-                )?;
-                let tag = release_tag(&std::fs::read_to_string(&reply).unwrap_or_default())
-                    .ok_or("GitHub's latest-release reply for Hermes Agent has no tag_name")?;
+                let tag = self.latest_github_tag(id, "NousResearch/hermes-agent", &dir)?;
                 let src = dir.join("src");
                 let venv = dir.join("venv");
                 let mut git = proc::throttled("git");
@@ -702,6 +778,31 @@ mod tests {
             ("node-v24.21.0-linux-x64.tar.xz", "bbb")
         );
         assert!(pick_node_archive("zzz  other.txt\n", Platform::LinuxX64).is_none());
+    }
+
+    #[test]
+    fn the_release_tag_is_read_from_where_the_latest_release_page_redirects() {
+        let headers = "HTTP/2 302 \r\ndate: Mon, 26 Oct 2026 02:40:00 GMT\r\n\
+            Location: https://github.com/NousResearch/hermes-agent/releases/tag/v2026.10.20\r\n\r\n";
+        assert_eq!(
+            tag_from_latest_redirect(headers).as_deref(),
+            Some("v2026.10.20")
+        );
+        // A retry appends its headers: the last redirect counts.
+        let twice = "HTTP/2 302\r\nlocation: https://github.com/o/r/releases/tag/v1\r\n\r\n\
+             HTTP/2 302\r\nlocation: https://github.com/o/r/releases/tag/v2\r\n\r\n";
+        assert_eq!(tag_from_latest_redirect(twice).as_deref(), Some("v2"));
+        // No release: the page redirects to the release list.
+        assert_eq!(
+            tag_from_latest_redirect("HTTP/2 302\r\nlocation: https://github.com/o/r/releases\r\n"),
+            None
+        );
+        assert_eq!(tag_from_latest_redirect("HTTP/2 200\r\n\r\n"), None);
+        assert_eq!(
+            tag_from_latest_redirect("location: https://github.com/o/r/releases/tag/a b;rm\r\n"),
+            None,
+            "a tag goes to git as an argument: only plain names"
+        );
     }
 
     #[test]

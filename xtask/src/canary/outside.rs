@@ -87,6 +87,33 @@ pub fn real_home(var: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// `~<user>` of the account running the canary, by name from the account database: the home
+/// a JVM program (Junie) writes into whatever `HOME` says.
+const ACCOUNT_HOME_SH: &str = r#"n=$(id -un) || exit 1
+case $n in ''|*[!A-Za-z0-9._-]*) exit 1 ;; esac
+eval "d=~$n"
+printf '%s' "$d""#;
+
+/// The account's home from the account database, when it can be found. A CI runner may point
+/// `HOME` somewhere else (the hub's macOS runner gives jobs their own), and that is not where
+/// Junie writes. `None` off Unix, or when the lookup fails.
+pub fn account_home() -> Option<PathBuf> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let out = std::process::Command::new("sh")
+        .args(["-c", ACCOUNT_HOME_SH])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf8(out.stdout).ok()?);
+    (path.is_absolute() && path.is_dir()).then_some(path)
+}
+
 /// The paths a harness's install or run is known to write outside its prefix. Without a
 /// known real home, the ones under it are not watched.
 pub fn declared(id: &str, real_home: Option<&Path>) -> Vec<PathBuf> {
@@ -358,6 +385,22 @@ fn put_back(held: &Path, path: &Path, why: &str) -> String {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn the_account_home_comes_from_the_account_database_not_from_home() {
+        let found = account_home().expect("the account running the tests has a home directory");
+        assert!(found.is_absolute() && found.is_dir(), "{}", found.display());
+        // Whatever HOME says, the lookup is by account name.
+        let again = std::process::Command::new("sh")
+            .args(["-c", ACCOUNT_HOME_SH])
+            .env("HOME", "/nonexistent-canary-home")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(again.stdout).unwrap(),
+            found.to_string_lossy()
+        );
+    }
 
     #[test]
     fn grok_and_junie_have_declared_paths_and_the_rest_none() {
