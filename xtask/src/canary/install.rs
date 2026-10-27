@@ -21,6 +21,8 @@ pub struct Installed {
     pub bin_dirs: Vec<PathBuf>,
     /// Variables the program needs when it runs (Junie's `JUNIE_DATA`).
     pub env: Vec<(String, String)>,
+    /// Warnings for the report: what was installed instead of the latest release, and why.
+    pub notes: Vec<String>,
 }
 
 pub struct InstallCx<'a> {
@@ -104,6 +106,104 @@ pub fn pick_node_archive(shasums: &str, platform: Platform) -> Option<(String, S
         (name.starts_with("node-v") && name.ends_with(&tail))
             .then(|| (name.to_owned(), sha.to_owned()))
     })
+}
+
+/// The tag a `https://github.com/<owner>/<repo>/releases/latest` page redirects to, from the
+/// response headers curl wrote (`-D`). A retried request appends its headers, so the last
+/// `location` counts. `None` when there is no redirect to a tag (a repository without releases
+/// redirects to its release list).
+pub fn tag_from_latest_redirect(headers: &str) -> Option<String> {
+    let location = headers.lines().rev().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("location")
+            .then(|| value.trim())
+    })?;
+    let tag = location.rsplit_once("/releases/tag/")?.1;
+    let ok = !tag.is_empty()
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b));
+    ok.then(|| tag.to_owned())
+}
+
+/// curl's retry settings for a lookup that must survive a blip: five tries with curl's own
+/// backoff (doubling from one second), on every error (a reset connection, curl 56, is not a
+/// "transient" error to plain `--retry`), each try bounded.
+const RETRY_EVERY_ERROR: &[&str] = &[
+    "--retry",
+    "5",
+    "--retry-all-errors",
+    "--retry-max-time",
+    "300",
+    "--connect-timeout",
+    "20",
+    "--max-time",
+    "60",
+];
+
+/// How many releases before the latest the canary tries when the latest does not install.
+const HERMES_WALK_BACK: usize = 3;
+
+/// The numbers of a release tag (`v0.22.5`, `v2026.9.24`); `None` for anything else, such as
+/// a prerelease or a build (`v0.22.5+canary.20261026T071310Z`).
+fn release_numbers(tag: &str) -> Option<Vec<u64>> {
+    let numbers: Option<Vec<u64>> = tag
+        .strip_prefix('v')
+        .unwrap_or(tag)
+        .split('.')
+        .map(|n| n.parse().ok())
+        .collect();
+    numbers.filter(|n| !n.is_empty())
+}
+
+/// `latest`, then up to `back` releases before it from `tags`, newest first. Only tags of the
+/// latest's numbering count: a repository that moved from dates (`v2026.9.24`) to versions
+/// (`v0.22.5`) keeps both, and the dates are not newer.
+pub fn release_candidates(latest: &str, tags: &[String], back: usize) -> Vec<String> {
+    let mut out = vec![latest.to_owned()];
+    let Some(top) = release_numbers(latest) else {
+        return out;
+    };
+    let dated = |n: &[u64]| n.first().is_some_and(|y| *y >= 1000);
+    let mut older: Vec<(Vec<u64>, &String)> = tags
+        .iter()
+        .filter_map(|t| release_numbers(t).map(|n| (n, t)))
+        .filter(|(n, _)| dated(n) == dated(&top) && *n < top)
+        .collect();
+    older.sort_by(|a, b| b.0.cmp(&a.0));
+    older.dedup_by(|a, b| a.0 == b.0);
+    out.extend(older.into_iter().take(back).map(|(_, t)| t.clone()));
+    out
+}
+
+/// Whether an install failed because uv found no set of dependencies that fits (the release
+/// itself does not install), as opposed to the network or anything else.
+pub fn is_resolution_failure(error: &str) -> bool {
+    error.contains("No solution found when resolving dependencies")
+}
+
+/// Why uv refused one install attempt, read from the part of the install log at `log` that
+/// the attempt wrote (from byte `from` on), or `None` when it failed for any other reason.
+/// The whole part, not the tail an error message carries: uv prints its marker before the
+/// conflict explanation, which often runs past the tail.
+pub fn attempt_refusal(log: &Path, from: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(log).ok()?;
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    is_resolution_failure(&text).then(|| resolution_reason(&text))
+}
+
+/// One line on why uv could not resolve: the first conflict it names.
+pub fn resolution_reason(error: &str) -> String {
+    let flat = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat.split_once("Because ")
+        .and_then(|(_, rest)| rest.split(", we can conclude").next())
+        .map(|why| format!("uv: {why}"))
+        .unwrap_or_else(|| "uv found no solution for its dependencies".to_owned())
 }
 
 /// `tag_name` of a GitHub "latest release" reply.
@@ -341,6 +441,115 @@ impl InstallCx<'_> {
         self.exec(id, &format!("curl {url}"), cmd, &[])
     }
 
+    /// The tag of the latest release of the GitHub repository `repo` (`owner/name`). First
+    /// from where the release page redirects, which the API's rate limit for unauthenticated
+    /// callers (60 an hour, per address: a shared CI address meets it) does not cover; then
+    /// from the API. Both retry on every error.
+    fn latest_github_tag(&self, id: &str, repo: &str, dir: &Path) -> Result<String, String> {
+        let headers = dir.join("latest-release.headers");
+        let _ = std::fs::remove_file(&headers);
+        let mut page = proc::throttled("curl");
+        page.arg("-fsS")
+            .args(RETRY_EVERY_ERROR)
+            .args(["-o", "/dev/null", "-D"])
+            .arg(&headers)
+            .arg(format!("https://github.com/{repo}/releases/latest"));
+        let from_page = self
+            .exec(
+                id,
+                &format!("curl the latest release page of {repo}"),
+                page,
+                &[],
+            )
+            .and_then(|()| {
+                tag_from_latest_redirect(&std::fs::read_to_string(&headers).unwrap_or_default())
+                    .ok_or_else(|| format!("the latest release page of {repo} named no tag"))
+            });
+        let page_error = match from_page {
+            Ok(tag) => return Ok(tag),
+            Err(e) => e,
+        };
+        let reply = dir.join("latest-release.json");
+        let mut api = proc::throttled("curl");
+        api.arg("-fsSL")
+            .args(RETRY_EVERY_ERROR)
+            .arg("-o")
+            .arg(&reply)
+            .arg(format!(
+                "https://api.github.com/repos/{repo}/releases/latest"
+            ));
+        self.exec(
+            id,
+            &format!("curl the latest release of {repo} from the API"),
+            api,
+            &[],
+        )
+        .map_err(|e| format!("{page_error}; then {e}"))?;
+        release_tag(&std::fs::read_to_string(&reply).unwrap_or_default()).ok_or_else(|| {
+            format!("{page_error}; then GitHub's latest-release reply for {repo} had no tag_name")
+        })
+    }
+
+    /// The tag names of the GitHub repository `repo`, from git (no API, no rate limit).
+    fn remote_tags(&self, id: &str, repo: &str, dir: &Path) -> Result<Vec<String>, String> {
+        let out = dir.join("remote-tags.txt");
+        let mut git = proc::throttled("sh");
+        git.args([
+            "-c",
+            r#"git ls-remote --tags --refs "$1" > "$2""#,
+            "sh",
+            &format!("https://github.com/{repo}.git"),
+        ])
+        .arg(&out);
+        self.exec(id, &format!("git ls-remote --tags {repo}"), git, &[])?;
+        let text = std::fs::read_to_string(&out).map_err(|e| e.to_string())?;
+        Ok(text
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1)?.strip_prefix("refs/tags/"))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Hermes Agent at `tag` in a venv of its own; the directory to put on PATH.
+    fn install_hermes(
+        &self,
+        id: &str,
+        uv: &Path,
+        dir: &Path,
+        repo: &str,
+        tag: &str,
+    ) -> Result<PathBuf, String> {
+        let src = dir.join(format!("src-{tag}"));
+        let venv = dir.join(format!("venv-{tag}"));
+        let mut git = proc::throttled("git");
+        git.args(["clone", "--depth", "1", "--branch", tag])
+            .arg(format!("https://github.com/{repo}.git"))
+            .arg(&src);
+        self.exec(id, &format!("git clone hermes-agent {tag}"), git, &[])?;
+        let mut venv_cmd = proc::throttled(uv);
+        venv_cmd.args(["venv", "--python", "3.14"]).arg(&venv);
+        self.exec(id, "uv venv", venv_cmd, &[])?;
+        let python = venv.join("bin/python");
+        let mut pip = proc::throttled(uv);
+        pip.args(["pip", "install", "--python"])
+            .arg(&python)
+            .arg("-e")
+            .arg(&src);
+        self.exec(
+            id,
+            &format!("uv pip install -e hermes-agent {tag}"),
+            pip,
+            &[],
+        )?;
+        // The Messages SDK is an extra of the project.
+        let mut sdk = proc::throttled(uv);
+        sdk.args(["pip", "install", "--python"])
+            .arg(&python)
+            .arg("anthropic");
+        self.exec(id, "uv pip install anthropic", sdk, &[])?;
+        Ok(venv.join("bin"))
+    }
+
     /// The directory holding `node` 24 from nodejs.org, fetched once into the prefix.
     fn node24(&self, id: &str) -> Result<PathBuf, String> {
         let root = self.tools().join("node24");
@@ -448,6 +657,7 @@ impl InstallCx<'_> {
                 Ok(Installed {
                     bin_dirs,
                     env: Vec::new(),
+                    notes: Vec::new(),
                 })
             }
             Install::UvTool {
@@ -473,51 +683,50 @@ impl InstallCx<'_> {
                 Ok(Installed {
                     bin_dirs: vec![bin_dir],
                     env: Vec::new(),
+                    notes: Vec::new(),
                 })
             }
             Install::HermesRelease => {
                 let uv = self.uv(id)?;
-                let reply = dir.join("latest-release.json");
-                self.download(
-                    id,
-                    "https://api.github.com/repos/NousResearch/hermes-agent/releases/latest",
-                    &reply,
-                )?;
-                let tag = release_tag(&std::fs::read_to_string(&reply).unwrap_or_default())
-                    .ok_or("GitHub's latest-release reply for Hermes Agent has no tag_name")?;
-                let src = dir.join("src");
-                let venv = dir.join("venv");
-                let mut git = proc::throttled("git");
-                git.args([
-                    "clone",
-                    "--depth",
-                    "1",
-                    "--branch",
-                    &tag,
-                    "https://github.com/NousResearch/hermes-agent.git",
-                ])
-                .arg(&src);
-                self.exec(id, &format!("git clone hermes-agent {tag}"), git, &[])?;
-                let mut venv_cmd = proc::throttled(&uv);
-                venv_cmd.args(["venv", "--python", "3.14"]).arg(&venv);
-                self.exec(id, "uv venv", venv_cmd, &[])?;
-                let python = venv.join("bin/python");
-                let mut pip = proc::throttled(&uv);
-                pip.args(["pip", "install", "--python"])
-                    .arg(&python)
-                    .arg("-e")
-                    .arg(&src);
-                self.exec(id, "uv pip install -e hermes-agent", pip, &[])?;
-                // The Messages SDK is an extra of the project.
-                let mut sdk = proc::throttled(&uv);
-                sdk.args(["pip", "install", "--python"])
-                    .arg(&python)
-                    .arg("anthropic");
-                self.exec(id, "uv pip install anthropic", sdk, &[])?;
-                Ok(Installed {
-                    bin_dirs: vec![venv.join("bin")],
-                    env: Vec::new(),
-                })
+                let repo = "NousResearch/hermes-agent";
+                let latest = self.latest_github_tag(id, repo, &dir)?;
+                // The newest release a user can install: the latest, or when uv cannot
+                // resolve its dependencies, the ones before it (at most three).
+                let tags = self.remote_tags(id, repo, &dir).unwrap_or_default();
+                let candidates = release_candidates(&latest, &tags, HERMES_WALK_BACK);
+                let mut refused: Vec<(String, String)> = Vec::new();
+                for tag in &candidates {
+                    let log = self.log(id);
+                    let from = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+                    match self.install_hermes(id, &uv, &dir, repo, tag) {
+                        Ok(bin) => {
+                            let notes = match refused.first() {
+                                Some((first, why)) => vec![format!(
+                                    "hermes {first} does not install upstream ({why}), tested {tag}"
+                                )],
+                                None => Vec::new(),
+                            };
+                            return Ok(Installed {
+                                bin_dirs: vec![bin],
+                                env: Vec::new(),
+                                notes,
+                            });
+                        }
+                        Err(e) => match attempt_refusal(&log, from) {
+                            Some(why) => refused.push((tag.clone(), why)),
+                            None => return Err(e),
+                        },
+                    }
+                }
+                let tried: Vec<String> = refused
+                    .iter()
+                    .map(|(tag, why)| format!("{tag}: {why}"))
+                    .collect();
+                Err(format!(
+                    "no release of the last {} installs upstream: {}",
+                    candidates.len(),
+                    tried.join("; ")
+                ))
             }
             Install::FactoryBinary => {
                 // The binary and checksum the official installer uses. The installer itself
@@ -554,6 +763,7 @@ impl InstallCx<'_> {
                 Ok(Installed {
                     bin_dirs: vec![dir.join("bin")],
                     env: Vec::new(),
+                    notes: Vec::new(),
                 })
             }
             Install::GooseRelease => {
@@ -575,6 +785,7 @@ impl InstallCx<'_> {
                 Ok(Installed {
                     bin_dirs: vec![goose.parent().map(Path::to_path_buf).unwrap_or(out)],
                     env: Vec::new(),
+                    notes: Vec::new(),
                 })
             }
             Install::Script {
@@ -624,6 +835,7 @@ impl InstallCx<'_> {
                 Ok(Installed {
                     bin_dirs: vec![bin],
                     env,
+                    notes: Vec::new(),
                 })
             }
         }
@@ -702,6 +914,119 @@ mod tests {
             ("node-v24.21.0-linux-x64.tar.xz", "bbb")
         );
         assert!(pick_node_archive("zzz  other.txt\n", Platform::LinuxX64).is_none());
+    }
+
+    #[test]
+    fn the_release_tag_is_read_from_where_the_latest_release_page_redirects() {
+        let headers = "HTTP/2 302 \r\ndate: Mon, 26 Oct 2026 02:40:00 GMT\r\n\
+            Location: https://github.com/NousResearch/hermes-agent/releases/tag/v2026.10.20\r\n\r\n";
+        assert_eq!(
+            tag_from_latest_redirect(headers).as_deref(),
+            Some("v2026.10.20")
+        );
+        // A retry appends its headers: the last redirect counts.
+        let twice = "HTTP/2 302\r\nlocation: https://github.com/o/r/releases/tag/v1\r\n\r\n\
+             HTTP/2 302\r\nlocation: https://github.com/o/r/releases/tag/v2\r\n\r\n";
+        assert_eq!(tag_from_latest_redirect(twice).as_deref(), Some("v2"));
+        // No release: the page redirects to the release list.
+        assert_eq!(
+            tag_from_latest_redirect("HTTP/2 302\r\nlocation: https://github.com/o/r/releases\r\n"),
+            None
+        );
+        assert_eq!(tag_from_latest_redirect("HTTP/2 200\r\n\r\n"), None);
+        assert_eq!(
+            tag_from_latest_redirect("location: https://github.com/o/r/releases/tag/a b;rm\r\n"),
+            None,
+            "a tag goes to git as an argument: only plain names"
+        );
+    }
+
+    #[test]
+    fn the_candidates_are_the_latest_and_the_three_releases_before_it_in_its_numbering() {
+        let tags: Vec<String> = [
+            "v2026.9.24",
+            "v2026.9.7",
+            "v0.22.2",
+            "v0.22.2+canary.20261016T065950Z",
+            "v0.22.3",
+            "v0.22.4",
+            "v0.22.4+canary.20261022T070155Z",
+            "v0.22.5",
+            "v0.22.5+canary.20261026T071310Z",
+            "v0.21.6",
+            "v0.22.0-rc1",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            release_candidates("v0.22.5", &tags, 3),
+            ["v0.22.5", "v0.22.4", "v0.22.3", "v0.22.2"]
+        );
+        assert_eq!(release_candidates("v0.22.5", &[], 3), ["v0.22.5"]);
+        assert_eq!(
+            release_candidates("v2026.9.24", &tags, 3),
+            ["v2026.9.24", "v2026.9.7"]
+        );
+        assert_eq!(release_candidates("main", &tags, 3), ["main"]);
+    }
+
+    #[test]
+    fn only_a_resolution_failure_walks_back_and_its_reason_is_one_line() {
+        let uv = "uv pip install -e hermes-agent exited with status 1: Using Python 3.14.10 \
+            error: No solution found when resolving dependencies:\n  cause: Because \
+            browser-harness>=0.1.13 depends on pillow==12.3.0 and hermes-agent==0.0.0 depends on \
+            browser-harness==0.1.13, we can conclude that hermes-agent==0.0.0 and pillow==13.0.0 \
+            are incompatible.";
+        assert!(is_resolution_failure(uv));
+        assert_eq!(
+            resolution_reason(uv),
+            "uv: browser-harness>=0.1.13 depends on pillow==12.3.0 and hermes-agent==0.0.0 \
+             depends on browser-harness==0.1.13"
+        );
+        assert!(!is_resolution_failure(
+            "uv pip install exited with status 2: error: Failed to fetch: https://pypi.org/simple/pillow/"
+        ));
+        assert!(!is_resolution_failure(
+            "git clone hermes-agent v0.22.5 exited with status 128: Could not resolve host"
+        ));
+    }
+
+    #[test]
+    fn a_resolution_failure_is_read_from_the_whole_attempt_not_the_message_tail() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("hermes-install.log");
+        let mut f = std::fs::File::create(&log).unwrap();
+        writeln!(f, "$ uv pip install -e hermes-agent v0.22.5").unwrap();
+        writeln!(f, "error: No solution found when resolving dependencies:").unwrap();
+        writeln!(
+            f,
+            "  cause: Because browser-harness>=0.1.13 depends on pillow==12.3.0 and \
+             hermes-agent==0.0.0 depends on browser-harness==0.1.13, we can conclude that \
+             hermes-agent==0.0.0 and pillow==13.0.0 are incompatible."
+        )
+        .unwrap();
+        for i in 0..20 {
+            writeln!(f, "      And because pillow=={i}.0.0 has no wheels with a matching tag, we can conclude more.").unwrap();
+        }
+        drop(f);
+        // The tail an error message carries has lost the marker.
+        assert!(!is_resolution_failure(&proc::tail(&log, 700)));
+        assert_eq!(
+            attempt_refusal(&log, 0).as_deref(),
+            Some(
+                "uv: browser-harness>=0.1.13 depends on pillow==12.3.0 and hermes-agent==0.0.0 \
+                 depends on browser-harness==0.1.13"
+            )
+        );
+        // The next attempt fails on the network: the earlier refusal in the same log does
+        // not make it one.
+        let from = std::fs::metadata(&log).unwrap().len();
+        let mut f = std::fs::File::options().append(true).open(&log).unwrap();
+        writeln!(f, "$ uv pip install -e hermes-agent v0.22.4").unwrap();
+        writeln!(f, "error: Failed to fetch: https://pypi.org/simple/pillow/").unwrap();
+        drop(f);
+        assert_eq!(attempt_refusal(&log, from), None);
     }
 
     #[test]

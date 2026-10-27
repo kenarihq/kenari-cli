@@ -334,8 +334,14 @@ fn status_check_fails_with_exit_1_when_the_gateway_is_down() {
 #[test]
 fn status_check_gives_up_on_a_silent_gateway_after_about_three_seconds() {
     let home = Home::with_gateway(&silent_server());
+    // The bound is on the probe, not on harness detection: on the machine's own PATH,
+    // `status` looks up and runs every installed harness first, which took 4.6 s to 10.6 s
+    // of the run on one Windows PC before the probe even started.
     let started = Instant::now();
-    let out = home.kenari(&["status", "--check"]).assert().code(1);
+    let out = home
+        .kenari_with_path(&home.empty_bin(), &["status", "--check"])
+        .assert()
+        .code(1);
     let took = started.elapsed();
     assert!(
         took >= Duration::from_secs(2),
@@ -824,17 +830,26 @@ fn migration_can_be_turned_off() {
     assert!(!home.config_file().exists());
 }
 
-/// A dangling symlink where kenari wants to write: the safe writer refuses to replace
-/// it, so the write fails without any other setup.
+/// A dangling link where kenari wants to write: the safe writer refuses to replace it, so
+/// the write fails without any other setup, and a read finds nothing there, as with no file.
 fn block(path: &std::path::Path) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let nowhere = path.with_extension("nowhere");
     #[cfg(unix)]
     std::os::unix::fs::symlink(nowhere, path).unwrap();
-    // Creating a link needs a privilege on Windows; an administrator (the CI runner, a
-    // developer's elevated shell) has it.
+    // A file symlink needs a privilege on Windows that a plain account (no Developer Mode,
+    // not elevated) does not hold. A junction needs none, and is a link all the same.
     #[cfg(windows)]
-    std::os::windows::fs::symlink_file(nowhere, path).unwrap();
+    junction::create(nowhere, path).unwrap();
+}
+
+/// Take away what [`block`] put there.
+fn unblock(path: &std::path::Path) {
+    #[cfg(unix)]
+    std::fs::remove_file(path).unwrap();
+    // A junction is a directory entry.
+    #[cfg(windows)]
+    std::fs::remove_dir(path).unwrap();
 }
 
 #[test]
@@ -887,7 +902,7 @@ fn a_failed_key_import_is_retried_on_the_next_run_even_though_config_toml_exists
         "the key source stays until it is stored"
     );
 
-    std::fs::remove_file(home.credentials_file()).unwrap();
+    unblock(&home.credentials_file());
     let second = home.kenari(&["status"]).assert().success();
     contains(&stderr(&second), "credentials.json to");
     contains(&stdout(&second), "logged in, kn-lega…7890");

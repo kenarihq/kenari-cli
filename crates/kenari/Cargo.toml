@@ -40,5 +40,10 @@ kenari-exec = { workspace = true, features = ["targetkit"] }
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["pty", "event", "fs", "time"] }
 
+# A dangling junction blocks a write without the symlink privilege, which a plain Windows
+# account does not have.
+[target.'cfg(windows)'.dev-dependencies]
+junction.workspace = true
+
 [lints]
 workspace = true

@@ -32,8 +32,11 @@ const GATEWAY_HARNESSES: [&str; 12] = [
 const CLIENT: &str = r#"
 if [ "$1" = "--version" ]; then echo 1.0.0; exit 0; fi
 if [ -n "$ARGS_FILE" ]; then printf '%s\n' "$@" > "$ARGS_FILE"; fi
+ARGS_SEEN="$(printf '%s\n' "$0" "$@")"
+# /proc on Linux; elsewhere what the program was given, recorded by itself (`ps -E` shows no
+# environment on macOS 26).
 image() {
-  if [ -r "/proc/$$/environ" ]; then tr '\0' '\n' < "/proc/$$/$1"; elif [ "$1" = environ ]; then ps -ww -E -o command= -p $$; else ps -ww -o command= -p $$; fi
+  if [ -r "/proc/$$/environ" ]; then tr '\0' '\n' < "/proc/$$/$1"; elif [ "$1" = environ ]; then env; else printf '%s\n' "$ARGS_SEEN"; fi
 }
 ALL="$( { image environ; image cmdline; find -L "$KENARI_HOME/run" -type f -exec cat {} + 2>/dev/null; } )"
 URL="$(printf '%s' "$ALL" | grep -o 'http://127\.0\.0\.1:[0-9]*' | grep -vxF "$KENARI_BASE_URL" | head -1)"

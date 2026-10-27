@@ -83,6 +83,20 @@ fn json_output_is_one_object_with_the_checks_and_a_count_and_never_a_key() {
     lacks(&raw, &rig.gw.children()[0].key);
 }
 
+// The switch every test run sets (common/persist.rs): with the file store not forced,
+// doctor asks for the keychain, and gets the answer of a machine that has none rather than
+// opening the real one. On Linux CI there is none anyway; on a Mac or a Windows PC this is
+// what keeps the suite out of the account's keychain.
+#[test]
+fn with_the_test_switch_the_keychain_is_never_opened() {
+    let mut rig = Rig::new();
+    rig.login();
+    rig.extra_env
+        .push(("KENARI_CREDENTIAL_STORE".into(), String::new()));
+    let (_, report) = json(&rig, &[]);
+    assert_eq!(status_of(&report, "keychain"), "warn", "{report}");
+}
+
 #[test]
 fn not_logged_in_fails_and_says_how_to_log_in() {
     let rig = Rig::new();

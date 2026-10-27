@@ -24,6 +24,11 @@ pub const STORE_ENV: &str = "KENARI_CREDENTIAL_STORE";
 
 /// Test-only override of the keychain service name.
 pub const KEYCHAIN_SERVICE_ENV: &str = "KENARI_KEYCHAIN_SERVICE";
+/// Test-only: `1` makes kenari act as if the machine had no OS keychain, without opening
+/// one. The test suites and CI set it, so a run under a real account (a developer's Mac, a
+/// CI runner that is someone's own machine) never reads, writes or deletes an entry in that
+/// account's keychain or Credential Manager. It is not documented for people.
+pub const NO_KEYCHAIN_ENV: &str = "KENARI_NO_KEYCHAIN";
 const KEYCHAIN_SERVICE: &str = "kenari";
 /// Keys at least this long show their first and last four characters when masked.
 /// Below it, four plus four would give away half the secret or more.
@@ -166,6 +171,12 @@ impl KeychainStore {
         if let Some(vault) = tests::planted_vault(service) {
             return KeychainStore { vault: Ok(vault) };
         }
+        // Read here, the one place every keychain handle is made, so no caller can miss it.
+        if keychain_switched_off(std::env::var_os(NO_KEYCHAIN_ENV).as_deref()) {
+            return KeychainStore {
+                vault: Err(format!("{NO_KEYCHAIN_ENV}=1")),
+            };
+        }
         let vault = keyring::Entry::new(service, account)
             .map(|entry| Box::new(KeyringVault(entry)) as Box<dyn Vault>)
             .map_err(|e| e.to_string());
@@ -184,6 +195,11 @@ impl KeychainStore {
             Err(cause) => Err(unavailable(cause)),
         }
     }
+}
+
+/// Whether [`NO_KEYCHAIN_ENV`] holds `1`.
+fn keychain_switched_off(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
 }
 
 impl Default for KeychainStore {
@@ -1273,6 +1289,16 @@ mod tests {
         assert!(resolve_key_with(&unforced, &paths, &keychain)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn only_a_1_switches_the_keychain_off() {
+        use std::ffi::OsStr;
+        assert!(keychain_switched_off(Some(OsStr::new("1"))));
+        for other in ["", "0", "true", " 1"] {
+            assert!(!keychain_switched_off(Some(OsStr::new(other))), "{other:?}");
+        }
+        assert!(!keychain_switched_off(None));
     }
 
     #[test]

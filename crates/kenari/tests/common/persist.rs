@@ -89,6 +89,7 @@ impl Rig {
             .env("KENARI_HOME", self.kenari_home())
             .env("KENARI_CREDENTIAL_STORE", "file")
             .env("KENARI_KEYCHAIN_SERVICE", &self.keychain_service)
+            .env("KENARI_NO_KEYCHAIN", "1")
             .env("KENARI_ALLOW_HTTP", "1")
             .env("KENARI_BASE_URL", &self.base_url)
             .env("KENARI_FAKE_TARGETS", "1")
