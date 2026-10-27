@@ -183,6 +183,20 @@ pub fn is_resolution_failure(error: &str) -> bool {
     error.contains("No solution found when resolving dependencies")
 }
 
+/// Why uv refused one install attempt, read from the part of the install log at `log` that
+/// the attempt wrote (from byte `from` on), or `None` when it failed for any other reason.
+/// The whole part, not the tail an error message carries: uv prints its marker before the
+/// conflict explanation, which often runs past the tail.
+pub fn attempt_refusal(log: &Path, from: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(log).ok()?;
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    is_resolution_failure(&text).then(|| resolution_reason(&text))
+}
+
 /// One line on why uv could not resolve: the first conflict it names.
 pub fn resolution_reason(error: &str) -> String {
     let flat = error.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -682,6 +696,8 @@ impl InstallCx<'_> {
                 let candidates = release_candidates(&latest, &tags, HERMES_WALK_BACK);
                 let mut refused: Vec<(String, String)> = Vec::new();
                 for tag in &candidates {
+                    let log = self.log(id);
+                    let from = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
                     match self.install_hermes(id, &uv, &dir, repo, tag) {
                         Ok(bin) => {
                             let notes = match refused.first() {
@@ -696,10 +712,10 @@ impl InstallCx<'_> {
                                 notes,
                             });
                         }
-                        Err(e) if is_resolution_failure(&e) => {
-                            refused.push((tag.clone(), resolution_reason(&e)));
-                        }
-                        Err(e) => return Err(e),
+                        Err(e) => match attempt_refusal(&log, from) {
+                            Some(why) => refused.push((tag.clone(), why)),
+                            None => return Err(e),
+                        },
                     }
                 }
                 let tried: Vec<String> = refused
@@ -973,6 +989,44 @@ mod tests {
         assert!(!is_resolution_failure(
             "git clone hermes-agent v0.22.5 exited with status 128: Could not resolve host"
         ));
+    }
+
+    #[test]
+    fn a_resolution_failure_is_read_from_the_whole_attempt_not_the_message_tail() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("hermes-install.log");
+        let mut f = std::fs::File::create(&log).unwrap();
+        writeln!(f, "$ uv pip install -e hermes-agent v0.22.5").unwrap();
+        writeln!(f, "error: No solution found when resolving dependencies:").unwrap();
+        writeln!(
+            f,
+            "  cause: Because browser-harness>=0.1.13 depends on pillow==12.3.0 and \
+             hermes-agent==0.0.0 depends on browser-harness==0.1.13, we can conclude that \
+             hermes-agent==0.0.0 and pillow==13.0.0 are incompatible."
+        )
+        .unwrap();
+        for i in 0..20 {
+            writeln!(f, "      And because pillow=={i}.0.0 has no wheels with a matching tag, we can conclude more.").unwrap();
+        }
+        drop(f);
+        // The tail an error message carries has lost the marker.
+        assert!(!is_resolution_failure(&proc::tail(&log, 700)));
+        assert_eq!(
+            attempt_refusal(&log, 0).as_deref(),
+            Some(
+                "uv: browser-harness>=0.1.13 depends on pillow==12.3.0 and hermes-agent==0.0.0 \
+                 depends on browser-harness==0.1.13"
+            )
+        );
+        // The next attempt fails on the network: the earlier refusal in the same log does
+        // not make it one.
+        let from = std::fs::metadata(&log).unwrap().len();
+        let mut f = std::fs::File::options().append(true).open(&log).unwrap();
+        writeln!(f, "$ uv pip install -e hermes-agent v0.22.4").unwrap();
+        writeln!(f, "error: Failed to fetch: https://pypi.org/simple/pillow/").unwrap();
+        drop(f);
+        assert_eq!(attempt_refusal(&log, from), None);
     }
 
     #[test]
