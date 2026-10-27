@@ -73,6 +73,9 @@ impl Home {
             // Logout clears the keychain too, so every run gets its own service name and
             // can never read or delete a developer's real `kenari` entry.
             .env("KENARI_KEYCHAIN_SERVICE", &self.keychain_service)
+            // And no run opens the real keychain at all: on a Mac or a Windows PC the tests
+            // run as a real account, and a delete is a keychain call too.
+            .env("KENARI_NO_KEYCHAIN", "1")
             .env("KENARI_ALLOW_HTTP", "1")
             .current_dir(self.path())
             .args(args);
