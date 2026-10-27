@@ -21,6 +21,7 @@
 //! harnesses themselves do to their own vendors.
 
 mod args;
+mod hub_ci;
 mod install;
 mod outside;
 mod prefix;
@@ -30,7 +31,6 @@ mod report;
 mod run;
 mod verdict;
 mod watch;
-mod hub_ci;
 mod world;
 
 use std::path::{Path, PathBuf};
