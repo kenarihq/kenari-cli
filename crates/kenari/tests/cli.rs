@@ -334,8 +334,14 @@ fn status_check_fails_with_exit_1_when_the_gateway_is_down() {
 #[test]
 fn status_check_gives_up_on_a_silent_gateway_after_about_three_seconds() {
     let home = Home::with_gateway(&silent_server());
+    // The bound is on the probe, not on harness detection: on the machine's own PATH,
+    // `status` looks up and runs every installed harness first, which took 4.6 s to 10.6 s
+    // of the run on one Windows PC before the probe even started.
     let started = Instant::now();
-    let out = home.kenari(&["status", "--check"]).assert().code(1);
+    let out = home
+        .kenari_with_path(&home.empty_bin(), &["status", "--check"])
+        .assert()
+        .code(1);
     let took = started.elapsed();
     assert!(
         took >= Duration::from_secs(2),
