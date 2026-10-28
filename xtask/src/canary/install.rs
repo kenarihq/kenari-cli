@@ -127,9 +127,12 @@ pub fn tag_from_latest_redirect(headers: &str) -> Option<String> {
     ok.then(|| tag.to_owned())
 }
 
-/// curl's retry settings for a lookup that must survive a blip: five tries with curl's own
-/// backoff (doubling from one second), on every error (a reset connection, curl 56, is not a
-/// "transient" error to plain `--retry`), each try bounded.
+/// curl's retry settings for every download and lookup of the canary, which must survive a
+/// blip: five tries with curl's own backoff (doubling from one second), on every error (a
+/// reset connection, curl 35 or 56, is not a "transient" error to plain `--retry`), each try
+/// bounded: it gives up connecting after 20 s and aborts when it moves less than 1 kB/s for
+/// 30 s. Not a total time per try, which a large download on a slow line would meet:
+/// lookups add [`LOOKUP_MAX_TIME`].
 const RETRY_EVERY_ERROR: &[&str] = &[
     "--retry",
     "5",
@@ -138,9 +141,29 @@ const RETRY_EVERY_ERROR: &[&str] = &[
     "300",
     "--connect-timeout",
     "20",
-    "--max-time",
-    "60",
+    "--speed-limit",
+    "1000",
+    "--speed-time",
+    "30",
 ];
+
+/// The total time of one try of a lookup, whose reply is a few headers or a little JSON.
+const LOOKUP_MAX_TIME: &[&str] = &["--max-time", "60"];
+
+/// How long the canary waits before the second and the third `git ls-remote`.
+const LS_REMOTE_BACKOFF: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(15)];
+
+/// One line of a failed command's error: the last line of its log that is not the canary's
+/// own `$ command` line, or the whole error, flattened, when there is none.
+fn one_line(error: &str) -> String {
+    error
+        .lines()
+        .map(str::trim)
+        .rev()
+        .find(|l| !l.is_empty() && !l.starts_with("$ "))
+        .map(str::to_owned)
+        .unwrap_or_else(|| error.split_whitespace().collect::<Vec<_>>().join(" "))
+}
 
 /// How many releases before the latest the canary tries when the latest does not install.
 const HERMES_WALK_BACK: usize = 3;
@@ -437,7 +460,11 @@ impl InstallCx<'_> {
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
         let mut cmd = proc::throttled("curl");
-        cmd.args(["-fsSL", "--retry", "3", "-o"]).arg(dest).arg(url);
+        cmd.arg("-fsSL")
+            .args(RETRY_EVERY_ERROR)
+            .arg("-o")
+            .arg(dest)
+            .arg(url);
         self.exec(id, &format!("curl {url}"), cmd, &[])
     }
 
@@ -451,6 +478,7 @@ impl InstallCx<'_> {
         let mut page = proc::throttled("curl");
         page.arg("-fsS")
             .args(RETRY_EVERY_ERROR)
+            .args(LOOKUP_MAX_TIME)
             .args(["-o", "/dev/null", "-D"])
             .arg(&headers)
             .arg(format!("https://github.com/{repo}/releases/latest"));
@@ -473,6 +501,7 @@ impl InstallCx<'_> {
         let mut api = proc::throttled("curl");
         api.arg("-fsSL")
             .args(RETRY_EVERY_ERROR)
+            .args(LOOKUP_MAX_TIME)
             .arg("-o")
             .arg(&reply)
             .arg(format!(
@@ -490,8 +519,26 @@ impl InstallCx<'_> {
         })
     }
 
-    /// The tag names of the GitHub repository `repo`, from git (no API, no rate limit).
+    /// The tag names of the GitHub repository `repo`, from git (no API, no rate limit). Three
+    /// tries on any error, with a wait between them.
     fn remote_tags(&self, id: &str, repo: &str, dir: &Path) -> Result<Vec<String>, String> {
+        let mut waits = LS_REMOTE_BACKOFF.iter();
+        loop {
+            match self.remote_tags_once(id, repo, dir) {
+                Ok(tags) => return Ok(tags),
+                Err(e) => match waits.next() {
+                    Some(wait) => {
+                        if !cfg!(test) {
+                            std::thread::sleep(*wait);
+                        }
+                    }
+                    None => return Err(e),
+                },
+            }
+        }
+    }
+
+    fn remote_tags_once(&self, id: &str, repo: &str, dir: &Path) -> Result<Vec<String>, String> {
         let out = dir.join("remote-tags.txt");
         let mut git = proc::throttled("sh");
         git.args([
@@ -691,8 +738,12 @@ impl InstallCx<'_> {
                 let repo = "NousResearch/hermes-agent";
                 let latest = self.latest_github_tag(id, repo, &dir)?;
                 // The newest release a user can install: the latest, or when uv cannot
-                // resolve its dependencies, the ones before it (at most three).
-                let tags = self.remote_tags(id, repo, &dir).unwrap_or_default();
+                // resolve its dependencies, the ones before it (at most three). Without the
+                // list of releases only the latest can be tried, and the report says so.
+                let (tags, unlisted) = match self.remote_tags(id, repo, &dir) {
+                    Ok(tags) => (tags, None),
+                    Err(e) => (Vec::new(), Some(one_line(&e))),
+                };
                 let candidates = release_candidates(&latest, &tags, HERMES_WALK_BACK);
                 let mut refused: Vec<(String, String)> = Vec::new();
                 for tag in &candidates {
@@ -700,12 +751,18 @@ impl InstallCx<'_> {
                     let from = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
                     match self.install_hermes(id, &uv, &dir, repo, tag) {
                         Ok(bin) => {
-                            let notes = match refused.first() {
+                            let mut notes = match refused.first() {
                                 Some((first, why)) => vec![format!(
                                     "hermes {first} does not install upstream ({why}), tested {tag}"
                                 )],
                                 None => Vec::new(),
                             };
+                            if let Some(git) = &unlisted {
+                                notes.push(format!(
+                                    "could not list hermes releases ({git}), tested the latest, \
+                                     {tag}, with no older release to fall back on"
+                                ));
+                            }
                             return Ok(Installed {
                                 bin_dirs: vec![bin],
                                 env: Vec::new(),
@@ -717,6 +774,12 @@ impl InstallCx<'_> {
                             None => return Err(e),
                         },
                     }
+                }
+                if let (Some(git), [(tag, why)]) = (&unlisted, refused.as_slice()) {
+                    return Err(format!(
+                        "could not list hermes releases ({git}), and {tag} does not install \
+                         upstream ({why})"
+                    ));
                 }
                 let tried: Vec<String> = refused
                     .iter()
@@ -1337,6 +1400,175 @@ esac
         assert!(
             e.contains("E404 no such package") && e.contains("exited with status 1"),
             "{e}"
+        );
+    }
+
+    /// Stubs for a Hermes install: `curl` names `v0.22.5` the latest release and records
+    /// its arguments, `git` fails `ls-remote` as often as `<stub>/ls-fails` says, then lists
+    /// v0.22.3 to v0.22.5, and the prefix's `uv` refuses to resolve the tags in
+    /// `<prefix>/tools/uv/refuse`.
+    #[cfg(unix)]
+    fn hermes_stubs(stub: &Path, prefix: &Prefix, ls_fails: u32, refuse: &[&str]) {
+        use std::os::unix::fs::PermissionsExt;
+        let write = |path: &Path, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write(
+            &stub.join("curl"),
+            r#"#!/bin/sh
+echo "$@" >> "$(dirname "$0")/curl.args"
+while [ $# -gt 0 ]; do
+  case "$1" in -D) H=$2 ;; -o) O=$2 ;; esac
+  shift
+done
+if [ -n "${H:-}" ]; then
+  printf 'HTTP/2 302\r\nlocation: https://github.com/NousResearch/hermes-agent/releases/tag/v0.22.5\r\n\r\n' > "$H"
+fi
+if [ -n "${O:-}" ] && [ "$O" != /dev/null ]; then : > "$O"; fi
+"#,
+        );
+        write(
+            &stub.join("git"),
+            r#"#!/bin/sh
+D="$(dirname "$0")"
+case "$1" in
+  ls-remote)
+    echo ls-remote >> "$D/git.calls"
+    n=$(cat "$D/ls-fails")
+    if [ "$n" -gt 0 ]; then
+      echo $((n - 1)) > "$D/ls-fails"
+      echo "fatal: unable to access 'https://github.com/NousResearch/hermes-agent.git/': Recv failure: Connection reset by peer" >&2
+      exit 128
+    fi
+    printf 'a\trefs/tags/v0.22.3\nb\trefs/tags/v0.22.4\nc\trefs/tags/v0.22.5\n' ;;
+  clone)
+    for a in "$@"; do last=$a; done
+    mkdir -p "$last" ;;
+esac
+"#,
+        );
+        std::fs::write(stub.join("ls-fails"), format!("{ls_fails}\n")).unwrap();
+        let uv = prefix.join("tools/uv/uv");
+        write(
+            &uv,
+            r#"#!/bin/sh
+D="$(dirname "$0")"
+case "$1" in
+  venv) mkdir -p "$4/bin" ;;
+  pip)
+    for a in "$@"; do last=$a; done
+    t=${last##*src-}
+    if grep -qx "$t" "$D/refuse"; then
+      echo "error: No solution found when resolving dependencies:"
+      echo "  Because hermes-agent==$t depends on pillow==1.0, we can conclude that it cannot be used."
+      exit 1
+    fi ;;
+esac
+"#,
+        );
+        std::fs::write(prefix.join("tools/uv/refuse"), refuse.join("\n") + "\n").unwrap();
+    }
+
+    #[cfg(unix)]
+    fn hermes_cx(t: &Path, ls_fails: u32, refuse: &[&str]) -> (Prefix, PathBuf) {
+        let prefix = Prefix::create(&t.join("p"), t, None).unwrap();
+        let stub = t.join("stub");
+        std::fs::create_dir(&stub).unwrap();
+        hermes_stubs(&stub, &prefix, ls_fails, refuse);
+        (prefix, stub)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_retries_every_error_and_bounds_each_try() {
+        let t = tempfile::tempdir().unwrap();
+        let (prefix, stub) = hermes_cx(t.path(), 0, &[]);
+        let cx = InstallCx {
+            prefix: &prefix,
+            path_first: vec![stub.clone()],
+        };
+        let dest = prefix.join("tools/uv.tar.gz");
+        cx.download("uv", "https://example.invalid/uv.tar.gz", &dest)
+            .unwrap();
+        let args = std::fs::read_to_string(stub.join("curl.args")).unwrap();
+        // A reset connection (curl 35, 56) is not "transient" to a plain --retry.
+        assert!(
+            args.contains(&RETRY_EVERY_ERROR.join(" ")),
+            "the download does not retry every error: {args}"
+        );
+        assert!(args.contains("--retry-all-errors"), "{args}");
+        assert!(args.contains("--connect-timeout"), "{args}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tag_list_that_fails_once_still_walks_back() {
+        let t = tempfile::tempdir().unwrap();
+        let (prefix, stub) = hermes_cx(t.path(), 1, &["v0.22.5"]);
+        let cx = InstallCx {
+            prefix: &prefix,
+            path_first: vec![stub.clone()],
+        };
+        let got = cx.install("hermes", &Install::HermesRelease).unwrap();
+        assert_eq!(
+            got.bin_dirs,
+            [prefix.join("inst/hermes/venv-v0.22.4/bin")],
+            "{:?}",
+            got.notes
+        );
+        assert_eq!(got.notes.len(), 1, "{:?}", got.notes);
+        assert!(
+            got.notes[0].contains("v0.22.5 does not install upstream")
+                && got.notes[0].contains("tested v0.22.4"),
+            "{:?}",
+            got.notes
+        );
+        let calls = std::fs::read_to_string(stub.join("git.calls")).unwrap();
+        assert_eq!(calls.lines().count(), 2, "{calls}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tag_list_that_never_comes_is_named_not_blamed_on_upstream() {
+        let t = tempfile::tempdir().unwrap();
+        let (prefix, stub) = hermes_cx(t.path(), 99, &["v0.22.5"]);
+        let cx = InstallCx {
+            prefix: &prefix,
+            path_first: vec![stub.clone()],
+        };
+        let e = cx.install("hermes", &Install::HermesRelease).unwrap_err();
+        assert!(
+            e.starts_with("could not list hermes releases (")
+                && e.contains("Connection reset by peer")
+                && e.contains("), and v0.22.5 does not install upstream (uv: hermes-agent==v0.22.5 depends on pillow==1.0)"),
+            "{e}"
+        );
+        assert!(!e.contains("no release of the last"), "{e}");
+        assert!(!e.contains('\n'), "one line: {e}");
+        let calls = std::fs::read_to_string(stub.join("git.calls")).unwrap();
+        assert_eq!(calls.lines().count(), 3, "three tries: {calls}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_latest_that_installs_without_a_tag_list_warns_that_there_was_no_walk_back() {
+        let t = tempfile::tempdir().unwrap();
+        let (prefix, stub) = hermes_cx(t.path(), 99, &[]);
+        let cx = InstallCx {
+            prefix: &prefix,
+            path_first: vec![stub],
+        };
+        let got = cx.install("hermes", &Install::HermesRelease).unwrap();
+        assert_eq!(got.bin_dirs, [prefix.join("inst/hermes/venv-v0.22.5/bin")]);
+        assert_eq!(got.notes.len(), 1, "{:?}", got.notes);
+        assert!(
+            got.notes[0].contains("could not list hermes releases")
+                && got.notes[0].contains("Connection reset by peer")
+                && got.notes[0].contains("v0.22.5"),
+            "{:?}",
+            got.notes
         );
     }
 }
