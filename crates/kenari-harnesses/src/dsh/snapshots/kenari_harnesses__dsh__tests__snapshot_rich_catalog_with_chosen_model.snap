@@ -109,7 +109,7 @@ expression: "view(&launch(&w, &[]))"
   "notices": [
     {
       "level": "info",
-      "text": "DeepSeek Harness overlays llm-pi-ai with Kenari for this session, replacing other llm-pi-ai providers until exit. Saving a Kenari model in the UI writes provider kenari to the profile's cordis.patch.yml, which a later plain dsh run cannot resolve."
+      "text": "DeepSeek Harness overlays llm-pi-ai with Kenari for this session, replacing other llm-pi-ai providers until exit. Re-saving the pinned Kenari selection in the UI writes provider kenari to the profile's cordis.patch.yml, which a later plain dsh run cannot resolve."
     }
   ]
 }

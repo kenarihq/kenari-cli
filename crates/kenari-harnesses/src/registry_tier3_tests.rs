@@ -88,6 +88,10 @@ fn an_unsupported_entry_has_no_strategy_and_says_why_and_what_to_use_instead() {
         );
         let alternative = meta.alternative.unwrap_or("");
         assert!(!alternative.is_empty(), "{id}: no alternative");
+        assert!(
+            !alternative.contains('.') && !alternative.contains(';'),
+            "{id}: alternative `{alternative}` is interpolated into `Use {{alternative}} instead.` and must stay one noun phrase"
+        );
         // The alternative names a command that exists: a `kenari ...` that ends in the id of a
         // supported tool.
         let mut named = 0;

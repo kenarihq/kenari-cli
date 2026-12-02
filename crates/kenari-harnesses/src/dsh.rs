@@ -6,8 +6,8 @@
 //! accepts repeatable `--patch <file>` overlays applied after the profile's own
 //! `cordis.patch.yml`. The overlay replaces `llm-pi-ai`'s config for the session (hiding any
 //! other `llm-pi-ai` providers until exit) and pins `agent-default-model`, while `dsh` still
-//! reads and initializes `$DSH_HOME/profiles/<profile>/` (and saving a matching Kenari default
-//! from dsh's UI can persist `provider: kenari*` into `cordis.patch.yml`):
+//! reads and initializes `$DSH_HOME/profiles/<profile>/` (and re-saving the pinned Kenari
+//! selection from dsh's UI persists `provider: kenari*` into `cordis.patch.yml`):
 //!
 //! - Provider routes are configured on the built-in `llm-pi-ai` row (`@deepseek-ai/dsh-llm-pi-ai`,
 //!   `packages/llm/llm-pi-ai/README.md`) under `config.providers`.
@@ -44,7 +44,9 @@ use kenari_plan::{
     Strategy, TempId, Tier,
 };
 
-use crate::common::{guard_passthrough, notice, program, unexpressed_effort, Guard};
+use crate::common::{
+    guard_passthrough, is_help_or_version, notice, program, unexpressed_effort, Guard,
+};
 use crate::gwmodel::{
     base_url, default_pick, detect_binary, effort_use, efforts, guide_model, inert_for,
     left_out_notice, probe_home, provider_id, published, router_url, select, takes_images,
@@ -132,13 +134,6 @@ fn display_name(protocol: Protocol) -> &'static str {
         Protocol::OpenAiResponses => "Kenari (Responses)",
         Protocol::AnthropicMessages => "Kenari (Anthropic)",
     }
-}
-
-fn is_help_or_version(args: &[String]) -> bool {
-    matches!(
-        args.first().map(String::as_str),
-        Some("--help" | "-h" | "--version" | "-V")
-    )
 }
 
 impl Harness for Dsh {
@@ -360,7 +355,7 @@ impl Harness for Dsh {
         if !is_help_or_version(cx.args) {
             plan_notices.push(notice(
                 NoticeLevel::Info,
-                "DeepSeek Harness overlays llm-pi-ai with Kenari for this session, replacing other llm-pi-ai providers until exit. Saving a Kenari model in the UI writes provider kenari to the profile's cordis.patch.yml, which a later plain dsh run cannot resolve.",
+                "DeepSeek Harness overlays llm-pi-ai with Kenari for this session, replacing other llm-pi-ai providers until exit. Re-saving the pinned Kenari selection in the UI writes provider kenari to the profile's cordis.patch.yml, which a later plain dsh run cannot resolve.",
             ));
         }
 
@@ -387,7 +382,7 @@ impl Harness for Dsh {
                     "For Anthropic models, add a `kenari-anthropic` entry with api: anthropic-messages and baseURL: {messages} (without /v1). For OpenAI Responses models, use api: openai-responses with {chat}."
                 ),
                 format!(
-                    "`kenari dsh` (or `kenari run dsh --model {model} -- headless \"say hi\"`) passes this patch via `--patch` and routes through a local router with a per-launch stand-in credential. The overlay replaces `llm-pi-ai` providers for the session, and saving a Kenari model in dsh's UI can write `provider: kenari` into `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (which a later plain `dsh` run cannot resolve)."
+                    "`kenari dsh` (or `kenari run dsh --model {model} -- headless \"say hi\"`) passes this patch via `--patch` and routes through a local router with a per-launch stand-in credential. The overlay replaces `llm-pi-ai` providers for the session, and re-saving the pinned Kenari selection in dsh's UI writes `provider: kenari` into `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (which a later plain `dsh` run cannot resolve)."
                 ),
             ],
             links: vec![
