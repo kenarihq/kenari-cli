@@ -31,7 +31,16 @@ use crate::redact::redact_capped;
 use crate::{Error, Result};
 
 mod tools;
-pub use tools::{ToolError, TOOL_CALL_TIMEOUT};
+pub use tools::ToolError;
+
+/// What went wrong with a request, for a person: `timed out`, or the transport's own words.
+/// Every caller redacts it (an [`Error`] does on construction, a [`ToolError`] where it is made).
+fn cause(error: &ureq::Error) -> String {
+    match error {
+        ureq::Error::Timeout(_) => "timed out".to_string(),
+        other => other.to_string(),
+    }
+}
 
 /// The verbs the account endpoints use.
 #[derive(Debug, Clone, Copy)]
@@ -147,11 +156,11 @@ impl Client {
     }
 
     fn unreachable(&self, error: &ureq::Error) -> Error {
-        let cause = match error {
-            ureq::Error::Timeout(_) => "timed out".to_string(),
-            other => other.to_string(),
-        };
-        Error::msg(format!("cannot reach {}: {cause}", self.gateway.origin()))
+        Error::msg(format!(
+            "cannot reach {}: {}",
+            self.gateway.origin(),
+            cause(error)
+        ))
     }
 
     /// GET `path` as JSON. `what` names the thing in errors ("catalog", "account").
@@ -193,10 +202,7 @@ impl Client {
         };
         let url = self.url(path);
         let auth = format!("Bearer {}", key.expose());
-        let cause = |e: ureq::Error| match e {
-            ureq::Error::Timeout(_) => "timed out".to_string(),
-            other => other.to_string(),
-        };
+        let why = |e: ureq::Error| cause(&e);
         let result = match verb {
             Verb::Get => self
                 .agent
@@ -217,9 +223,9 @@ impl Client {
                 .header("authorization", &auth)
                 .send_json(body.unwrap_or(&Value::Null)),
         };
-        let mut response = result.map_err(cause)?;
+        let mut response = result.map_err(why)?;
         let status = response.status().as_u16();
-        let text = response.body_mut().read_to_string().map_err(cause)?;
+        let text = response.body_mut().read_to_string().map_err(why)?;
         Ok((status, text))
     }
 
