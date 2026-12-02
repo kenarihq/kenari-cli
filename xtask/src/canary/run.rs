@@ -797,11 +797,7 @@ fn omp_responses_check(ctx: &Ctx<'_>, world: &World, report: &mut HarnessReport)
     ));
 }
 
-fn omp_lineage_effort_check(
-    ctx: &Ctx<'_>,
-    installed: &Installed,
-    report: &mut HarnessReport,
-) {
+fn omp_lineage_effort_check(ctx: &Ctx<'_>, installed: &Installed, report: &mut HarnessReport) {
     let fixture_path = ctx.prefix.join("tmp").join("omp-lineage-models.json");
     let fixture_json = serde_json::json!({
         "object": "list",
@@ -840,17 +836,12 @@ fn omp_lineage_effort_check(
     let world = match start_world_with(ctx, "omp-lineage", installed, fixture_path, None) {
         Ok(w) => w,
         Err(e) => {
-            report
-                .steps
-                .push(Step::fail("omp-chat-lineage-effort", e));
+            report.steps.push(Step::fail("omp-chat-lineage-effort", e));
             return;
         }
     };
 
-    for (id, log) in [
-        ("qwen3-coder", "qwen.log"),
-        ("kimi-k3-test", "kimi-k3.log"),
-    ] {
+    for (id, log) in [("qwen3-coder", "qwen.log"), ("kimi-k3-test", "kimi-k3.log")] {
         let before = world.records().len();
         let exit = run_logged(
             &world,
@@ -1170,11 +1161,7 @@ fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut Harne
     ));
 }
 
-fn omp_launch_daemon_check(
-    ctx: &Ctx<'_>,
-    installed: &Installed,
-    report: &mut HarnessReport,
-) {
+fn omp_launch_daemon_check(ctx: &Ctx<'_>, installed: &Installed, report: &mut HarnessReport) {
     let script = r#"tool:bash:{"command":"echo probe","name":"canary-probe"}"#;
     let world = match start_world_with(
         ctx,

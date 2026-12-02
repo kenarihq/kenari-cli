@@ -122,9 +122,18 @@ fn steps_specify_api_formats_context_windows_plaintext_storage_and_exact_label()
         panic!("expected instruct op");
     };
     let text = steps.join("\n");
-    assert!(text.contains("Chat completions for most Kenari models"), "{text}");
-    assert!(text.contains("Anthropic messages for Claude models"), "{text}");
-    assert!(text.contains("Responses for OpenAI Responses models"), "{text}");
+    assert!(
+        text.contains("Chat completions for most Kenari models"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Anthropic messages for Claude models"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Responses for OpenAI Responses models"),
+        "{text}"
+    );
     assert!(text.contains("Context window: 1000000"), "{text}");
     assert!(text.contains("Context window: 256000"), "{text}");
     assert!(text.contains("plain text"), "{text}");

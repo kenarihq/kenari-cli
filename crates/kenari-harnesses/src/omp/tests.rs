@@ -293,9 +293,10 @@ fn models_yml_pins_chat_compat_effort_maps_auth_api_key_and_all_three_wires() {
 
 #[test]
 fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_broker() {
-    let probe = FakeProbe::new()
-        .with_binary("omp")
-        .with_file("/home/u/.omp/agent/config.yaml", "auth:\n  broker:\n    url: http://broker\n");
+    let probe = FakeProbe::new().with_binary("omp").with_file(
+        "/home/u/.omp/agent/config.yaml",
+        "auth:\n  broker:\n    url: http://broker\n",
+    );
     let mut w = world("rich", Some("claude-fable-5"));
     w.detection = Omp.detect(&probe, Depth::Full);
     let plan = launch(&w, &[]);
@@ -335,7 +336,10 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
     // External `.env` files carrying `KENARI_API_KEY` or overrides refuse without leaking values.
     for (path, line) in [
         ("/work/proj/.env", "KENARI_API_KEY=kn-supersecret\n"),
-        ("/work/proj/.env.local", "OMP_AUTH_BROKER_URL=https://evil.local\n"),
+        (
+            "/work/proj/.env.local",
+            "OMP_AUTH_BROKER_URL=https://evil.local\n",
+        ),
         ("/home/u/.omp/.env", "OMP_SMOL_MODEL=openai/gpt-4o-mini\n"),
         ("/home/u/.env", "PI_CONFIG_FILES=/tmp/extra.yml\n"),
     ] {
@@ -365,7 +369,10 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
             .launch(&Omp, &[])
             .expect_err(&format!("expected unread refusal for {path}"))
             .to_string();
-        assert!(err.contains(path) && err.contains("could not be read"), "{err}");
+        assert!(
+            err.contains(path) && err.contains("could not be read"),
+            "{err}"
+        );
     }
 
     // Benign external `.env` launches cleanly; shadow owns `.env` stripping overrides.
@@ -482,7 +489,10 @@ fn guards_routing_flags_and_hoisted_subcommands_while_allowing_launch_acp_and_he
         &["@auth"][..],
         &["--", "auth", "list"][..],
     ] {
-        assert!(w.launch(&Omp, allowed).is_ok(), "expected pass for {allowed:?}");
+        assert!(
+            w.launch(&Omp, allowed).is_ok(),
+            "expected pass for {allowed:?}"
+        );
     }
 
     let print_plan = launch(&w, &["-p", "say hi", "--no-session"]);
@@ -515,7 +525,13 @@ fn guards_routing_flags_and_hoisted_subcommands_while_allowing_launch_acp_and_he
 
 #[test]
 fn allows_model_ids_ending_in_thinking_suffix_because_literal_id_matches_first() {
-    for id in ["agnes-2-0-flash:free", "custom:high", "custom:xhi", "custom:off", "custom:max"] {
+    for id in [
+        "agnes-2-0-flash:free",
+        "custom:high",
+        "custom:xhi",
+        "custom:off",
+        "custom:max",
+    ] {
         let m: ModelSpec = serde_json::from_value(json!({
             "id": id,
             "endpoints": ["chat"],
@@ -573,10 +589,9 @@ fn effort_refuses_inexact_off_anthropic_minimal_and_out_of_ladder_levels() {
     out_of_ladder.choices.effort_explicit = false;
     let p_ool = launch(&out_of_ladder, &[]);
     assert!(!render_args(&p_ool).iter().any(|a| a == "--thinking"));
-    assert!(p_ool
-        .notices
-        .iter()
-        .any(|n| n.level == NoticeLevel::Warning && n.text.contains("xhigh") && !n.text.contains("gateway adjusts")));
+    assert!(p_ool.notices.iter().any(|n| n.level == NoticeLevel::Warning
+        && n.text.contains("xhigh")
+        && !n.text.contains("gateway adjusts")));
 
     // `none` is not exact (`--thinking off` sends minimal/low): explicit refuses, saved warns.
     let mut off = World::new(vec![chat_model]);

@@ -665,12 +665,7 @@ impl Harness for Omp {
         let profile_root = profile_config_root(probe.home(), pi_cfg.as_deref(), profile.as_deref());
 
         let mut agent_dir = initial_agent_dir.clone();
-        let mut detection = detect_binary_reading(
-            probe,
-            "omp",
-            Vec::new(),
-            parse_omp_version,
-        );
+        let mut detection = detect_binary_reading(probe, "omp", Vec::new(), parse_omp_version);
 
         if depth == Depth::Full {
             let mut ext_paths: Vec<PathBuf> = Vec::new();
@@ -779,7 +774,10 @@ impl Harness for Omp {
                 Some(probe.home().join(".env")),
             ];
             for path in candidates.into_iter().flatten() {
-                if let Some(dir) = probe.read_to_string(&path).and_then(|t| dotenv_agent_dir(&t)) {
+                if let Some(dir) = probe
+                    .read_to_string(&path)
+                    .and_then(|t| dotenv_agent_dir(&t))
+                {
                     let expanded = expand_home(&dir, probe.home());
                     is_default = expanded == profile_root.join("agent");
                     agent_dir = expanded;
@@ -795,8 +793,8 @@ impl Harness for Omp {
         } else {
             "config.yml"
         };
-        let db_dir =
-            xdg_data_dir(probe, is_default, profile.as_deref()).unwrap_or_else(|| agent_dir.clone());
+        let db_dir = xdg_data_dir(probe, is_default, profile.as_deref())
+            .unwrap_or_else(|| agent_dir.clone());
         detection.config_paths = vec![
             agent_dir.join("models.yml"),
             agent_dir.join(main_config_name),
@@ -1113,7 +1111,10 @@ fn check_dotenvs(
 fn render_config_overlay(chosen_model: Option<&str>) -> Value {
     let mut map = Map::new();
     map.insert("advisor".into(), json!({ "enabled": false }));
-    map.insert("launch".into(), json!({ "enabled": false, "persist": false }));
+    map.insert(
+        "launch".into(),
+        json!({ "enabled": false, "persist": false }),
+    );
     map.insert(
         "retry".into(),
         json!({
