@@ -103,7 +103,8 @@ impl Client {
 
     /// `tools/call` of `name` with `arguments` over `POST /mcp`, with the key when the client
     /// has one. The reply is JSON or an SSE stream (heartbeats, progress, then the answer).
-    /// `Ok` is the JSON-RPC `result`, an object, which may itself be a failed call (`isError`).
+    /// `Ok` is the JSON-RPC `result`, an object, which may itself be a failed call (`isError`,
+    /// a boolean when present).
     pub fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, ToolError> {
         let body = json!({
             "jsonrpc": "2.0",
@@ -171,6 +172,9 @@ impl Client {
             });
         }
         match message.get("result") {
+            Some(result) if result.get("isError").is_some_and(|e| !e.is_boolean()) => {
+                Err(ToolError::BadReply("isError is not a boolean".to_string()))
+            }
             Some(result) if result.is_object() => Ok(result.clone()),
             Some(_) => Err(ToolError::BadReply(
                 "the result is not an object".to_string(),
@@ -199,12 +203,19 @@ impl Client {
     /// request. No key is sent: the link is the capability. The caller reads the body and caps
     /// what it writes.
     pub fn media(&self, url: &str) -> Result<impl Read + 'static, ToolError> {
-        if let Some(key) = &self.key {
-            if url.contains(key.expose()) || percent_decoded(url).contains(key.expose()) {
-                return Err(ToolError::KeyInLink);
-            }
+        let holds_key = |text: &str| {
+            self.key.as_ref().is_some_and(|key| {
+                text.contains(key.expose()) || percent_decoded(text).contains(key.expose())
+            })
+        };
+        if holds_key(url) {
+            return Err(ToolError::KeyInLink);
         }
         let url = self.media_url(url).ok_or(ToolError::NotMedia)?;
+        // And the URL as it will be sent, which parsing may have rewritten.
+        if holds_key(url.as_str()) {
+            return Err(ToolError::KeyInLink);
+        }
         let mut request = self.agent.get(url.as_str());
         if let Some(value) = &self.attribution {
             request = request.header("x-kenari-client", value);
@@ -541,6 +552,19 @@ mod tests {
             client_for(&server, Some(KEY)).call_tool("t", json!({})),
             Err(ToolError::BadReply(_))
         ));
+        for is_error in ["null", "\"true\"", "1"] {
+            let body = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[],"isError":{is_error}}}}}"#
+            );
+            let server = TestServer::start(move |_| Reply::json(200, &body));
+            assert!(
+                matches!(
+                    client_for(&server, Some(KEY)).call_tool("t", json!({})),
+                    Err(ToolError::BadReply(_))
+                ),
+                "{is_error}"
+            );
+        }
         let server = TestServer::start(|_| {
             Reply::json(
                 200,
@@ -637,6 +661,9 @@ mod tests {
             format!("{origin}/media/{KEY}/a.png"),
             format!("{origin}/media/a.png?k={KEY}"),
             format!("{origin}/media/{encoded}/a.png"),
+            // A tab inside the key: the raw text does not hold it, the URL the parser makes
+            // (which drops tabs and newlines) and would send does.
+            format!("{origin}/media/{}\t{}/a.png", &KEY[..10], &KEY[10..]),
         ] {
             assert_eq!(
                 client.media(&url).err(),
