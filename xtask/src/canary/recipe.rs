@@ -487,6 +487,23 @@ static RECIPES: &[Recipe] = &[
         persist: None,
     },
     Recipe {
+        id: "dsh",
+        install: Install::Npm {
+            package: "@deepseek-ai/dsh",
+            entry: Entry::Bin("dsh"),
+            ignore_scripts: false,
+            node24: true,
+        },
+        launch: Some(Launch {
+            pre: &[],
+            model: Some("glm-5-2"),
+            args: &["headless", SAY_HI],
+            env: NO_ENV,
+            stdin: None,
+        }),
+        persist: None,
+    },
+    Recipe {
         id: "junie",
         install: Install::Script {
             url: "https://junie.jetbrains.com/install.sh",

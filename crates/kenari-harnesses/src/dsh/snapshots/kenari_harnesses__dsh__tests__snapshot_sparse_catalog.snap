@@ -1,0 +1,75 @@
+---
+source: crates/kenari-harnesses/src/dsh/tests.rs
+expression: "view(&launch(&w, &[\"headless\", \"say hi\"]))"
+---
+{
+  "args": [
+    {
+      "kind": "lit",
+      "value": "headless"
+    },
+    {
+      "kind": "lit",
+      "value": "--patch"
+    },
+    {
+      "kind": "temp-path",
+      "value": "dsh-patch"
+    },
+    {
+      "kind": "lit",
+      "value": "say hi"
+    }
+  ],
+  "env_remove": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "stand-in"
+      }
+    ]
+  ],
+  "notices": [],
+  "patch": [
+    {
+      "insert": [
+        {
+          "config": {
+            "api": "openai-completions",
+            "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
+            "baseURL": "{{kenari:router-url}}/v1",
+            "displayName": "Kenari",
+            "models": [
+              {
+                "id": "glm-5-2"
+              }
+            ],
+            "provider": "kenari"
+          },
+          "id": "llm-pi-ai-kenari",
+          "name": "@deepseek-ai/dsh-llm-pi-ai/provider"
+        }
+      ]
+    },
+    {
+      "config": {
+        "model": "glm-5-2",
+        "provider": "kenari"
+      },
+      "id": "agent-default-model"
+    }
+  ],
+  "program": {
+    "kind": "name",
+    "value": "dsh"
+  },
+  "router": {
+    "caller_auth": "stand-in",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "kenari_base": "https://kenari.id",
+    "native_base": null,
+    "trace": false
+  }
+}
