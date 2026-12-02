@@ -178,7 +178,7 @@ fn is_omp_help_or_version(args: &[String]) -> bool {
     )
 }
 
-fn non_empty<'a>(value: Option<&'a str>) -> Option<&'a str> {
+fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
 }
 
