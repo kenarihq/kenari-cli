@@ -1,6 +1,6 @@
 ---
 source: crates/kenari-harnesses/src/omp/tests.rs
-expression: "serde_json::to_value(launch(&w,\n&[\"-p\", \"say hi\", \"--no-session\"])).expect(\"plan\")"
+expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
 ---
 {
   "program": {
@@ -8,6 +8,14 @@ expression: "serde_json::to_value(launch(&w,\n&[\"-p\", \"say hi\", \"--no-sessi
     "value": "omp"
   },
   "args": [
+    {
+      "kind": "lit",
+      "value": "--config"
+    },
+    {
+      "kind": "temp-path",
+      "value": "config"
+    },
     {
       "kind": "lit",
       "value": "--provider"
@@ -58,16 +66,24 @@ expression: "serde_json::to_value(launch(&w,\n&[\"-p\", \"say hi\", \"--no-sessi
         "kind": "shadow-path",
         "value": "home"
       }
+    ],
+    [
+      "OMP_PROFILE",
+      {
+        "kind": "lit",
+        "value": "default"
+      }
     ]
   ],
   "env_remove": [
-    "OMP_PROFILE",
     "PI_PROFILE",
     "OMP_CODING_AGENT_DIR",
     "OMP_AUTH_BROKER_URL",
     "OMP_AUTH_BROKER_TOKEN",
+    "OMP_AUTH_BROKER_ACCOUNT_POOL_FILE",
     "PI_AUTH_BROKER_URL",
     "PI_AUTH_BROKER_TOKEN",
+    "PI_AUTH_BROKER_ACCOUNT_POOL_FILE",
     "OMP_CONFIG_FILES",
     "PI_CONFIG_FILES",
     "OMP_SMOL_MODEL",
@@ -77,7 +93,45 @@ expression: "serde_json::to_value(launch(&w,\n&[\"-p\", \"say hi\", \"--no-sessi
     "OMP_PLAN_MODEL",
     "PI_PLAN_MODEL"
   ],
-  "temp_files": [],
+  "temp_files": [
+    {
+      "id": "config",
+      "name": "omp-config.yml",
+      "contents": {
+        "advisor": {
+          "enabled": false
+        },
+        "enabledModels": [],
+        "extensions": [],
+        "images": {
+          "questionRouting": "active"
+        },
+        "launch": {
+          "enabled": false,
+          "persist": false
+        },
+        "modelRoles": {
+          "advisor": "kenari/claude-fable-5",
+          "commit": "kenari/claude-fable-5",
+          "default": "kenari/claude-fable-5",
+          "judge": "kenari/claude-fable-5",
+          "memory": "kenari/claude-fable-5",
+          "plan": "kenari/claude-fable-5",
+          "slow": "kenari/claude-fable-5",
+          "smol": "kenari/claude-fable-5",
+          "task": "kenari/claude-fable-5",
+          "tiny": "kenari/claude-fable-5",
+          "vision": "kenari/claude-fable-5",
+          "widget": "kenari/claude-fable-5"
+        },
+        "retry": {
+          "fallbackChains": null,
+          "modelFallback": false
+        }
+      },
+      "key_slots": 0
+    }
+  ],
   "shadows": [
     {
       "id": "home",
@@ -132,12 +186,135 @@ expression: "serde_json::to_value(launch(&w,\n&[\"-p\", \"say hi\", \"--no-sessi
                       "contextWindow": 256000,
                       "maxTokens": 16384,
                       "compat": {
+                        "reasoningEffortMap": {
+                          "high": "high",
+                          "low": "low",
+                          "max": "max",
+                          "medium": "medium",
+                          "minimal": "minimal",
+                          "xhigh": "xhigh"
+                        },
                         "supportsDeveloperRole": false,
-                        "supportsStore": false
+                        "supportsStore": false,
+                        "thinkingFormat": "openai"
                       }
                     }
                   ]
                 }
+              }
+            ]
+          }
+        },
+        {
+          "rel": ".env",
+          "content": {
+            "kind": "merge",
+            "format": "dotenv",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/KENARI_API_KEY"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_PROFILE"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_PROFILE"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_CODING_AGENT_DIR"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_CODING_AGENT_DIR"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_CONFIG_DIR"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_CONFIG_DIR"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_AUTH_BROKER_URL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_AUTH_BROKER_URL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_AUTH_BROKER_TOKEN"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_AUTH_BROKER_TOKEN"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_AUTH_BROKER_ACCOUNT_POOL_FILE"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_AUTH_BROKER_ACCOUNT_POOL_FILE"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_CONFIG_FILES"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_CONFIG_FILES"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_SMOL_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_SMOL_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_SLOW_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_SLOW_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_PLAN_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_PLAN_MODEL"
+              }
+            ]
+          }
+        },
+        {
+          "rel": "config.yml",
+          "content": {
+            "kind": "merge",
+            "format": "yaml",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/auth/broker"
+              },
+              {
+                "op": "remove",
+                "pointer": "/auth.broker.url"
+              },
+              {
+                "op": "remove",
+                "pointer": "/auth.broker.token"
               }
             ]
           }

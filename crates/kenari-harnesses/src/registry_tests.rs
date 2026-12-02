@@ -1011,7 +1011,7 @@ fn a_kept_dotenv_line_that_expands_the_injected_key_is_refused_wherever_kenari_o
     owners.sort_unstable();
     assert_eq!(
         owners,
-        ["hermes", "vibe"],
+        ["hermes", "omp", "vibe"],
         "a harness that edits a dotenv must wire common::refuse_dotenv_references and be listed here"
     );
 }
@@ -1055,7 +1055,7 @@ fn an_owned_dotenv_that_exists_and_was_not_read_refuses_the_launch_for_every_own
         }
     }
     owners.sort_unstable();
-    assert_eq!(owners, ["hermes", "vibe"]);
+    assert_eq!(owners, ["hermes", "omp", "vibe"]);
 }
 
 // R84: the locks a harness takes on its own files are declared by its plan, and only by
@@ -1347,6 +1347,8 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
                 "--plan",
                 "--prewalk-into",
                 "--plan-yolo-into",
+                "--advisor",
+                "--models",
                 "--continue",
                 "--resume",
                 "--restore",
@@ -1357,11 +1359,21 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
                 "--extension",
                 "--hook",
                 "--trusted-extension",
+                "--plugin-dir",
             ]));
             out.extend(short(&["-c", "-r", "-e"]));
-            out.push(vec!["auth", "list"]);
-            out.push(vec!["login"]);
-            out.push(vec!["plugin", "install"]);
+            // Non-args[0] flag placements (after ordinary flags / positionals).
+            out.push(vec!["--offline", "--provider", "openai"]);
+            out.push(vec!["-p", "hi", "--advisor"]);
+            out.push(vec!["--offline", "--plugin-dir", "/tmp/p"]);
+            out.push(vec!["--offline", "--models", "openai/gpt-4o"]);
+            // Every guarded subcommand and alias, both at args[0] and hoisted behind flags.
+            for &cmd in crate::omp::GUARD.commands {
+                out.push(vec![cmd]);
+                out.push(vec!["--offline", cmd]);
+            }
+            out.push(vec!["-p", "plugins", "install"]);
+            out.push(vec!["--approval-mode=yolo", "auth", "list"]);
         }
         "goose" => out.extend(long(&["--provider"])),
         "crush" => {
