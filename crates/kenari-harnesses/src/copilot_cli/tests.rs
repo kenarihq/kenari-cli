@@ -148,8 +148,8 @@ fn respects_explicit_copilot_home_and_does_not_skip_pending_xdg_migration() {
         .with_binary("copilot")
         .with_env("XDG_CONFIG_HOME", "/home/u/.custom-config")
         .with_file("/home/u/.custom-config/.copilot/config.json", "{}");
-    let mut w_xdg = world("rich", Some("claude-fable-5"))
-        .env("XDG_CONFIG_HOME", "/home/u/.custom-config");
+    let mut w_xdg =
+        world("rich", Some("claude-fable-5")).env("XDG_CONFIG_HOME", "/home/u/.custom-config");
     w_xdg.detection = CopilotCli.detect(&probe_xdg, Depth::Full);
     let plan_xdg = launch(&w_xdg, &[]);
     assert_eq!(env_val(&plan_xdg, "COPILOT_HOME"), None);
@@ -160,9 +160,10 @@ fn respects_explicit_copilot_home_and_does_not_skip_pending_xdg_migration() {
         .any(|n| n.level == NoticeLevel::Info && n.text.contains("XDG migration")));
 
     // 2. Unmigrated default ~/.local/state/.copilot without ~/.copilot also leaves COPILOT_HOME unset.
-    let probe_state = FakeProbe::new()
-        .with_binary("copilot")
-        .with_file("/home/u/.local/state/.copilot/session-state/s1/events.jsonl", "");
+    let probe_state = FakeProbe::new().with_binary("copilot").with_file(
+        "/home/u/.local/state/.copilot/session-state/s1/events.jsonl",
+        "",
+    );
     let mut w_state = world("rich", Some("claude-fable-5"));
     w_state.detection = CopilotCli.detect(&probe_state, Depth::Full);
     let plan_state = launch(&w_state, &[]);
@@ -182,7 +183,10 @@ fn respects_explicit_copilot_home_and_does_not_skip_pending_xdg_migration() {
         env_val(&plan_migrated, "COPILOT_HOME"),
         Some(&EnvValue::ShadowPath(ShadowId("home")))
     );
-    assert_eq!(plan_migrated.shadows[0].real, PathBuf::from("/home/u/.copilot"));
+    assert_eq!(
+        plan_migrated.shadows[0].real,
+        PathBuf::from("/home/u/.copilot")
+    );
 
     // 4. Explicit COPILOT_HOME always mirrors that directory (Copilot skips XDG migration when
     // COPILOT_HOME is set).
@@ -197,7 +201,10 @@ fn respects_explicit_copilot_home_and_does_not_skip_pending_xdg_migration() {
         env_val(&plan_explicit, "COPILOT_HOME"),
         Some(&EnvValue::ShadowPath(ShadowId("home")))
     );
-    assert_eq!(plan_explicit.shadows[0].real, PathBuf::from("/data/copilot"));
+    assert_eq!(
+        plan_explicit.shadows[0].real,
+        PathBuf::from("/data/copilot")
+    );
 }
 
 #[test]

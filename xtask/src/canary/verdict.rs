@@ -477,11 +477,7 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
         }
     }
 
-    let world_stand_in_hits: &[String] = if env_only {
-        e.world_stand_in_hits
-    } else {
-        &[]
-    };
+    let world_stand_in_hits: &[String] = if env_only { e.world_stand_in_hits } else { &[] };
     if e.world_hits.is_empty() && world_stand_in_hits.is_empty() {
         steps.push(Step::pass(
             "world-files",
@@ -1413,7 +1409,11 @@ mod tests {
         });
         let out_step = steps.iter().find(|s| s.name == "output").unwrap();
         assert_eq!(out_step.outcome, Outcome::Fail);
-        assert!(out_step.detail.contains("permission denied"), "{}", out_step.detail);
+        assert!(
+            out_step.detail.contains("permission denied"),
+            "{}",
+            out_step.detail
+        );
 
         // Negative fixture 6: stand-in written to a file anywhere in the scratch world.
         let leaked_world = ["home/.codewhale/history.log".to_string()];
