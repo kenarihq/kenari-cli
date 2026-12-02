@@ -12,7 +12,7 @@ Raw research (versions, config schemas and source links for 30+ harnesses, gathe
 
 The rewrite keeps the strengths of the current CLI and changes the shape:
 
-1. **Name and distribution.** It is called just **kenari**: repo `kenarihq/kenari`, crate `kenari`, npm `@kenarihq/kenari`, Homebrew `kenarihq/tap/kenari`, and the command `kenari`. It ships as a **single Rust binary** built with cargo-dist, the same toolchain kenari-worker uses. The npm package becomes a thin installer of that binary, so nobody needs Node.
+1. **Name and distribution.** It is called just **kenari**: repo `kenarihq/kenari-cli` (named `kenarihq/kenari` until 2026-12-02, §15), crate `kenari`, npm `@kenarihq/kenari`, Homebrew `kenarihq/tap/kenari`, and the command `kenari`. It ships as a **single Rust binary** built with cargo-dist, the same toolchain kenari-worker uses. The npm package becomes a thin installer of that binary, so nobody needs Node.
 2. **Harnesses are declarative plugins over one shared core.** Each harness is a small module that turns a typed context into a **Plan**: pure data describing the env vars, args, temp files, file edits, commands or instructions involved. One **executor** runs plans with dry-run, diffs, backups, an ownership record and rollback. Harness code never touches the disk.
 3. **One delivery taxonomy covers the whole ecosystem.** The research found ten ways harnesses accept a custom provider. They form a strict preference order (§5), with launch-time options first, so the default leaves the user's files alone. This generalizes the v2 rule that a session's config never touches the tool's own files.
 4. **The Kenari catalog is the single source of model truth.** No harness reads image, context or reasoning capabilities correctly from `/v1/models` (A §pitfalls, B §1.5/§4.5). So kenari normalizes the live catalog into a `ModelSpec` once, and each harness renders it into its own schema.
@@ -67,7 +67,7 @@ The full findings are in `research/`. These are the facts that shape this design
 | Thing | Value | Availability (checked 2026-10-07) |
 |---|---|---|
 | Command | `kenari` | unchanged |
-| Repo | `kenarihq/kenari` | new; `kenarihq/cli` archived after the sunset |
+| Repo | `kenarihq/kenari-cli` | new, named `kenarihq/kenari` until the rename of 2026-12-02 (§15); `kenarihq/cli` archived after the sunset |
 | Crate | `kenari` | free on crates.io |
 | npm | `@kenarihq/kenari` | free (unscoped `kenari` is an unrelated, dormant 2024 package) |
 | Homebrew | `kenarihq/tap/kenari` | free |
@@ -630,6 +630,7 @@ Items marked "to be verified" are the first canary run's job. They are not open 
    - **per-harness keys**, moved from "optional" into the plan: the server endpoint lands in M0/M1, and `setup` mints keys from M4 (§8, §12.4)
    - attribution header on by default with opt-out (§10). No other telemetry.
 5. **kenari Connect is the MCP server, and its tools run from the shell as `kenari tool` (operator, 2026-12-02).** kenari Connect means `https://kenari.id/mcp` and its tools (`GET /v1/tools`). The separate shell tool `kenari-connect` (`kenarihq/connect`) is retired: its tool commands fold into this CLI as `kenari tools` and `kenari tool <name>` (§7), so there is one CLI.
+6. **The repository is `kenarihq/kenari-cli` (renamed from `kenarihq/kenari`, 2026-12-02).** Only the repository's name changed: the command stays `kenari`, and so do the crate `kenari`, the npm package `@kenarihq/kenari` and the Homebrew formula `kenarihq/tap/kenari`. Decision 2 above keeps the name it was decided with.
 
 ## 16. Open questions for the first canary run
 

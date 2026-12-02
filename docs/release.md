@@ -31,7 +31,7 @@ Done on 2026-10-11: the token has the `workflow` scope, and `ci.yml`, `release.y
 `release.yml` checks out `kenarihq/homebrew-tap` with `HOMEBREW_TAP_TOKEN`, adds `Formula/kenari.rb` and pushes to the default branch. So:
 
 1. Create the public repository `kenarihq/homebrew-tap` with a first commit (a README is enough). A repository without a default branch cannot be checked out.
-2. Create a token that can write to that repository only (a fine-grained token with Contents: read and write is enough) and store it as the secret `HOMEBREW_TAP_TOKEN` of `kenarihq/kenari`.
+2. Create a token that can write to that repository only (a fine-grained token with Contents: read and write is enough) and store it as the secret `HOMEBREW_TAP_TOKEN` of `kenarihq/kenari-cli`.
 3. The default branch of the tap must accept a direct push from that token (no required pull request).
 
 Check: after the beta tag of item 5, `brew install kenarihq/tap/kenari` works on a Mac.
@@ -44,7 +44,7 @@ npm only lets a trusted publisher be configured on a package that exists, so the
 
 1. The npm scope `@kenarihq` must exist and belong to the organisation. `@kenarihq/kenari` is a new package; `@kenarihq/cli` (the Node CLI) is a different one and stays as it is until item 10.
 2. Publish `@kenarihq/kenari` once from a logged-in machine (`npm login`, then `npm publish --access public` of a placeholder `0.0.0` that only says the CLI is coming, or of the beta's npm package from the release artifacts).
-3. On npmjs.com, package `@kenarihq/kenari`, Settings, Trusted Publisher: GitHub Actions, organisation `kenarihq`, repository `kenari`, workflow `release.yml`, no environment.
+3. On npmjs.com, package `@kenarihq/kenari`, Settings, Trusted Publisher: GitHub Actions, organisation `kenarihq`, repository `kenari-cli`, workflow `release.yml`, no environment.
 4. Then set the package's publishing access to require two-factor authentication and disallow tokens, so only the trusted publisher can publish.
 
 Check: after the beta tag, the `publish-npm` job is green, `npm view @kenarihq/kenari version` shows the beta, the package page shows the provenance badge, and `npm install -g @kenarihq/kenari` installs a working `kenari`.
@@ -95,10 +95,10 @@ For each version:
 2. Merge, then tag the merge commit with the version and a leading `v` (for the first beta, `v1.0.0-beta.1`): `git tag v1.0.0-beta.1 && git push origin v1.0.0-beta.1`.
 3. Watch the Release workflow (once the release build has moved to the hub; the Release workflow is disabled). The GitHub release holds six archives, `kenari-installer.sh`, `kenari-installer.ps1`, the Homebrew formula and the npm package.
 
-`https://github.com/kenarihq/kenari/releases/latest/download/...`, the URL in the README, never points at a prerelease. While only prereleases exist it returns 404, so during the soak install from the tag:
+`https://github.com/kenarihq/kenari-cli/releases/latest/download/...`, the URL in the README, never points at a prerelease. While only prereleases exist it returns 404, so during the soak install from the tag:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/kenarihq/kenari/releases/download/v1.0.0-beta.1/kenari-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/kenarihq/kenari-cli/releases/download/v1.0.0-beta.1/kenari-installer.sh | sh
 ```
 
 The soak, on the beta (all of it, once):
@@ -112,7 +112,7 @@ The README and `docs/` change at 1.0.0, not before: the README says "1.0 is not 
 
 ## 6. The install redirects
 
-`https://kenari.id/install.sh` redirects to `https://github.com/kenarihq/kenari/releases/latest/download/kenari-installer.sh`, and `https://kenari.id/install.ps1` to `.../kenari-installer.ps1`. Both are served by the website, so this is a change in the Kenari site and an operator action. They need a non-prerelease to exist (see item 5), so switch them on at 1.0.0, not before. Until then the short commands in the docs site must not be advertised.
+`https://kenari.id/install.sh` redirects to `https://github.com/kenarihq/kenari-cli/releases/latest/download/kenari-installer.sh`, and `https://kenari.id/install.ps1` to `.../kenari-installer.ps1`. Both are served by the website, so this is a change in the Kenari site and an operator action. They need a non-prerelease to exist (see item 5), so switch them on at 1.0.0, not before. Until then the short commands in the docs site must not be advertised.
 
 Check: `curl -sI https://kenari.id/install.sh | head -n 5` shows a redirect (`301` or `302`) whose `location` is the GitHub URL above, and `curl -fsSL https://kenari.id/install.sh | sh` installs a working `kenari`.
 
@@ -143,7 +143,7 @@ Two checks cannot be made against a fake gateway and need the operator's go, wit
 
 ## 10. Thirty days later
 
-DESIGN §14, step 2: `npm deprecate @kenarihq/cli "moved to @kenarihq/kenari"`, archive `kenarihq/cli`, and point its README at `kenarihq/kenari`.
+DESIGN §14, step 2: `npm deprecate @kenarihq/cli "moved to @kenarihq/kenari"`, archive `kenarihq/cli`, and point its README at `kenarihq/kenari-cli`.
 
 ## Running the canary
 

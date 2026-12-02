@@ -16,13 +16,13 @@ use semver::Version;
 use crate::ctx::{say, Ctx};
 use crate::i18n::t;
 
-const RELEASES_URL: &str = "https://api.github.com/repos/kenarihq/kenari/releases/latest";
+const RELEASES_URL: &str = "https://api.github.com/repos/kenarihq/kenari-cli/releases/latest";
 /// Overrides [`RELEASES_URL`]. Exists so tests can serve the release list locally.
 const RELEASES_URL_ENV: &str = "KENARI_UPDATE_URL";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 const INSTALLER_SH: &str = "curl --proto '=https' --tlsv1.2 -LsSf \
-https://github.com/kenarihq/kenari/releases/latest/download/kenari-installer.sh | sh";
+https://github.com/kenarihq/kenari-cli/releases/latest/download/kenari-installer.sh | sh";
 
 /// How this copy of kenari got onto the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
