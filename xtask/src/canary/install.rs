@@ -95,6 +95,16 @@ impl Platform {
             Platform::MacX64 => "darwin-x64.tar.gz",
         }
     }
+
+    /// The prebuilt binary asset name of `can1357/oh-my-pi` for this platform.
+    pub fn omp_asset(self) -> &'static str {
+        match self {
+            Platform::LinuxX64 => "omp-linux-x64",
+            Platform::LinuxArm64 => "omp-linux-arm64",
+            Platform::MacArm64 => "omp-darwin-arm64",
+            Platform::MacX64 => "omp-darwin-x64",
+        }
+    }
 }
 
 /// The `node-v24...` archive and its checksum, from a `SHASUMS256.txt`.
@@ -847,6 +857,31 @@ impl InstallCx<'_> {
                 make_executable(&goose)?;
                 Ok(Installed {
                     bin_dirs: vec![goose.parent().map(Path::to_path_buf).unwrap_or(out)],
+                    env: Vec::new(),
+                    notes: Vec::new(),
+                })
+            }
+            Install::OmpRelease => {
+                let asset = Platform::current()?.omp_asset();
+                let base = "https://github.com/can1357/oh-my-pi/releases/latest/download";
+                let bin = dir.join("bin/omp");
+                self.download(id, &format!("{base}/{asset}"), &bin)?;
+                let sums = dir.join("SHA256SUMS.txt");
+                self.download(id, &format!("{base}/SHA256SUMS.txt"), &sums)?;
+                let text = std::fs::read_to_string(&sums).map_err(|e| e.to_string())?;
+                let line = text
+                    .lines()
+                    .find(|l| {
+                        l.split_whitespace()
+                            .nth(1)
+                            .map(|name| name.trim_start_matches('*'))
+                            == Some(asset)
+                    })
+                    .ok_or_else(|| format!("oh-my-pi SHA256SUMS.txt has no entry for {asset}"))?;
+                verify_sha256(&bin, line)?;
+                make_executable(&bin)?;
+                Ok(Installed {
+                    bin_dirs: vec![dir.join("bin")],
                     env: Vec::new(),
                     notes: Vec::new(),
                 })

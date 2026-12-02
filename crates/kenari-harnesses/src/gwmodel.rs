@@ -260,7 +260,7 @@ pub(crate) fn inert_for(harness: &str) -> Inert {
             dollar: true,
             ..NONE
         },
-        "pi" => Syntax {
+        "pi" | "omp" => Syntax {
             dollar: true,
             bang: true,
             ..NONE

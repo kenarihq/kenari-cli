@@ -786,7 +786,7 @@ fn effort_marker(id: &str) -> &'static str {
         "droid" => "reasoningEffort",
         "goose" => "GOOSE_THINKING_EFFORT",
         "crush" => "--provider-options",
-        "pi" => "--thinking",
+        "pi" | "omp" => "--thinking",
         "kimi" => "/thinking/effort",
         "vibe" => "\"thinking\":\"high\"",
         "qwen" => "\"reasoning\":{\"effort\"",
@@ -864,7 +864,7 @@ fn a_model_that_does_not_reason_is_sent_no_effort_by_any_harness() {
 // R80: an explicit effort the harness cannot express is refused; a saved one only warns and
 // is left out. Every harness that takes an effort is in exactly one of two documented
 // classes, so a new one has to be put in one on purpose.
-const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 10] = [
+const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 11] = [
     "cline",
     "copilot-cli",
     "droid",
@@ -872,6 +872,7 @@ const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 10] = [
     "goose",
     "hermes",
     "kimi",
+    "omp",
     "pi",
     "qwen",
     "vibe",
@@ -1107,7 +1108,7 @@ fn native_locks_are_declared_by_the_harnesses_that_have_them_and_name_a_file_of_
 #[test]
 fn an_anthropic_owned_model_goes_over_messages_wherever_the_harness_speaks_it() {
     let marker = |id: &str| match id {
-        "pi" => Some("\"api\":\"anthropic-messages\""),
+        "pi" | "omp" => Some("\"api\":\"anthropic-messages\""),
         "kimi" => Some("\"type\":\"anthropic\""),
         "vibe" => Some("\"api_style\":\"anthropic\""),
         "droid" => Some("\"provider\":\"anthropic\""),
@@ -1333,6 +1334,35 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
         "droid" => out.extend(long(&["--settings"])),
         "copilot-cli" => out.extend(long(&["--config-dir"])),
         "dsh" => out.extend(long(&["--patch"])),
+        "omp" => {
+            out.extend(long(&[
+                "--provider",
+                "--api-key",
+                "--profile",
+                "--alias",
+                "--config",
+                "--preset",
+                "--smol",
+                "--slow",
+                "--plan",
+                "--prewalk-into",
+                "--plan-yolo-into",
+                "--continue",
+                "--resume",
+                "--restore",
+                "--session",
+                "--fork",
+                "--from-claude",
+                "--from-codex",
+                "--extension",
+                "--hook",
+                "--trusted-extension",
+            ]));
+            out.extend(short(&["-c", "-r", "-e"]));
+            out.push(vec!["auth", "list"]);
+            out.push(vec!["login"]);
+            out.push(vec!["plugin", "install"]);
+        }
         "goose" => out.extend(long(&["--provider"])),
         "crush" => {
             out.extend(long(&["--data-dir", "--host"]));
@@ -1409,6 +1439,7 @@ fn ordinary_flags_still_pass_through_every_harness() {
         ("vibe", &["-p", "hi", "--max-turns", "3"]),
         ("copilot-cli", &["-p", "hi", "--silent"]),
         ("dsh", &["headless", "say hi"]),
+        ("omp", &["--model", "x", "--thinking", "high", "-p", "hi"]),
     ];
     for (id, args) in ordinary {
         let h = find(id).unwrap();
@@ -1676,6 +1707,7 @@ fn ranges_cover_the_releases_the_canary_passed() {
         ("openclaw", "2026.10.1", "2026.11.0"),
         ("dsh", "0.2.2-rc.5", "0.3.0"),
         ("copilot-cli", "1.0.119", "1.0.120"),
+        ("omp", "19.4.1", "19.5.0"),
     ] {
         let range = find(id).unwrap().tested().unwrap();
         assert!(
@@ -1790,7 +1822,7 @@ fn the_guard_of_each_harness_lists_every_flag_the_review_planted() {
 const PLANT: &str = KEY_PLACEHOLDER;
 
 /// Every harness module, as text, to find the environment variables each one names.
-const SOURCES: [&str; 19] = [
+const SOURCES: [&str; 20] = [
     include_str!("aider.rs"),
     include_str!("claude.rs"),
     include_str!("cline.rs"),
@@ -1805,6 +1837,7 @@ const SOURCES: [&str; 19] = [
     include_str!("kilo.rs"),
     include_str!("kimi.rs"),
     include_str!("ocfamily.rs"),
+    include_str!("omp.rs"),
     include_str!("opencode.rs"),
     include_str!("pi.rs"),
     include_str!("qwen.rs"),

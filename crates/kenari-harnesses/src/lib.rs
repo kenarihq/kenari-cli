@@ -24,6 +24,7 @@ pub mod jetbrains_ai;
 pub mod junie;
 pub mod kilo;
 pub mod kimi;
+pub mod omp;
 pub mod openclaw;
 pub mod opencode;
 pub mod pi;
@@ -85,6 +86,7 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &cline::Cline,
         &copilot_cli::CopilotCli,
         &dsh::Dsh,
+        &omp::Omp,
         &cline_vscode::ClineVsCode,
         &zoo_code::ZooCode,
         &continue_ide::Continue,
@@ -131,6 +133,7 @@ pub(crate) fn guard_of(id: &str) -> &'static common::Guard {
         "cline" => &cline::GUARD,
         "copilot-cli" => &copilot_cli::GUARD,
         "dsh" => &dsh::GUARD,
+        "omp" => &omp::GUARD,
         other => panic!("{other} declares no passthrough guard: add it to `guard_of`"),
     }
 }
