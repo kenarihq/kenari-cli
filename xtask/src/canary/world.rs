@@ -328,9 +328,9 @@ impl World {
         scan_for_key(&self.root, key, std::slice::from_ref(&self.kenari_home))
     }
 
-    /// Paths (relative to the world) of files that hold a per-launch stand-in, anywhere in
-    /// the world except kenari's own directory.
-    pub fn files_with_stand_in(&self) -> Vec<String> {
+    /// Scan the world (outside kenari's own directory) for files holding a per-launch
+    /// stand-in, recording any unreadable paths or oversized files as well.
+    pub fn files_with_stand_in(&self) -> WorldScan {
         scan_for_stand_in(&self.root, std::slice::from_ref(&self.kenari_home))
     }
 
@@ -409,62 +409,117 @@ fn wait_for_port(
     }
 }
 
+/// Files larger than this are not read into memory during a world scan.
+pub const MAX_WORLD_FILE: u64 = 128 << 20;
+
+/// Result of scanning a scratch world directory.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WorldScan {
+    pub hits: Vec<String>,
+    /// Directories or files that could not be inspected (unreadable or over the size cap).
+    pub unread: Vec<String>,
+}
+
 /// Files under `dir` (not following links, not entering `skip`) matching `predicate`,
-/// relative to `dir`, sorted. A file over 128 MiB is not read.
-fn scan_files(dir: &Path, skip: &[PathBuf], predicate: &impl Fn(&[u8]) -> bool) -> Vec<String> {
+/// relative to `dir`, sorted. Unreadable directories or files and files over `max_file`
+/// are recorded in `unread` rather than skipped silently.
+fn scan_files_with_cap(
+    dir: &Path,
+    skip: &[PathBuf],
+    max_file: u64,
+    predicate: &impl Fn(&[u8]) -> bool,
+) -> WorldScan {
+    fn rel(base: &Path, path: &Path) -> String {
+        let r = path
+            .strip_prefix(base)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if r.is_empty() {
+            ".".into()
+        } else {
+            r
+        }
+    }
     fn walk(
         base: &Path,
         dir: &Path,
         skip: &[PathBuf],
+        max_file: u64,
         predicate: &impl Fn(&[u8]) -> bool,
-        hits: &mut Vec<String>,
+        out: &mut WorldScan,
     ) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                out.unread.push(format!("{} ({err})", rel(base, dir)));
+                return;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    out.unread.push(format!("{} ({err})", rel(base, dir)));
+                    continue;
+                }
+            };
             let path = entry.path();
             if skip.iter().any(|s| path.starts_with(s)) {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(err) => {
+                    out.unread.push(format!("{} ({err})", rel(base, &path)));
+                    continue;
+                }
             };
             if meta.is_dir() {
-                walk(base, &path, skip, predicate, hits);
-            } else if meta.is_file() && meta.len() <= 128 << 20 {
-                if let Ok(bytes) = std::fs::read(&path) {
-                    if predicate(&bytes) {
-                        hits.push(
-                            path.strip_prefix(base)
-                                .unwrap_or(&path)
-                                .to_string_lossy()
-                                .into_owned(),
-                        );
+                walk(base, &path, skip, max_file, predicate, out);
+            } else if meta.is_file() {
+                if meta.len() > max_file {
+                    out.unread.push(format!(
+                        "{} ({} bytes, over {max_file}-byte cap)",
+                        rel(base, &path),
+                        meta.len()
+                    ));
+                } else {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            if predicate(&bytes) {
+                                out.hits.push(rel(base, &path));
+                            }
+                        }
+                        Err(err) => {
+                            out.unread.push(format!("{} ({err})", rel(base, &path)));
+                        }
                     }
                 }
             }
         }
     }
-    let mut hits = Vec::new();
-    walk(dir, dir, skip, predicate, &mut hits);
-    hits.sort();
-    hits
+    let mut out = WorldScan::default();
+    walk(dir, dir, skip, max_file, predicate, &mut out);
+    out.hits.sort();
+    out.unread.sort();
+    out
 }
 
 /// Files under `dir` (not following links, not entering `skip`) that hold `key` or its hex
 /// part, relative to `dir`, sorted. A file over 128 MiB is not read.
 pub fn scan_for_key(dir: &Path, key: &str, skip: &[PathBuf]) -> Vec<String> {
-    scan_files(dir, skip, &|bytes| {
+    scan_files_with_cap(dir, skip, MAX_WORLD_FILE, &|bytes| {
         let found = scan_bytes(bytes, key);
         found.key || found.tail
     })
+    .hits
 }
 
 /// Files under `dir` (not following links, not entering `skip`) that hold a per-launch
-/// stand-in, relative to `dir`, sorted. A file over 128 MiB is not read.
-pub fn scan_for_stand_in(dir: &Path, skip: &[PathBuf]) -> Vec<String> {
-    scan_files(dir, skip, &bytes_have_stand_in)
+/// stand-in, relative to `dir`, sorted, together with any unreadable or oversized entries.
+pub fn scan_for_stand_in(dir: &Path, skip: &[PathBuf]) -> WorldScan {
+    scan_files_with_cap(dir, skip, MAX_WORLD_FILE, &bytes_have_stand_in)
 }
 
 /// One HTTP request to 127.0.0.1:`port`; the status and the body.
@@ -752,7 +807,58 @@ mod tests {
         std::fs::create_dir_all(world.home.join(".dsh")).unwrap();
         std::fs::write(world.home.join(".dsh/leaked.yml"), stand_in).unwrap();
         std::fs::write(world.kenari_home.join("ignored.txt"), stand_in).unwrap();
-        assert_eq!(world.files_with_stand_in(), ["home/.dsh/leaked.yml"]);
+        let scan = world.files_with_stand_in();
+        assert_eq!(scan.hits, ["home/.dsh/leaked.yml"]);
+        assert!(scan.unread.is_empty(), "{:?}", scan.unread);
+    }
+
+    #[test]
+    fn world_scan_reports_oversized_files_and_unreadable_paths() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("small.txt"), "ok").unwrap();
+        std::fs::write(dir.path().join("big.bin"), vec![b'a'; 64]).unwrap();
+        let scan = scan_files_with_cap(dir.path(), &[], 16, &bytes_have_stand_in);
+        assert!(scan.hits.is_empty());
+        assert_eq!(scan.unread.len(), 1, "{:?}", scan.unread);
+        assert!(
+            scan.unread[0].contains("big.bin") && scan.unread[0].contains("16-byte cap"),
+            "{:?}",
+            scan.unread
+        );
+
+        let missing = scan_files_with_cap(
+            &dir.path().join("no-such-dir"),
+            &[],
+            MAX_WORLD_FILE,
+            &bytes_have_stand_in,
+        );
+        assert_eq!(missing.unread.len(), 1, "{:?}", missing.unread);
+
+        if !rustix::process::geteuid().is_root() {
+            let locked_dir = dir.path().join("locked_dir");
+            std::fs::create_dir(&locked_dir).unwrap();
+            let locked_file = dir.path().join("locked_file.txt");
+            std::fs::write(&locked_file, "secret").unwrap();
+            std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+            std::fs::set_permissions(&locked_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let scan = scan_files_with_cap(dir.path(), &[], MAX_WORLD_FILE, &bytes_have_stand_in);
+            std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&locked_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(
+                scan.unread.iter().any(|u| u.starts_with("locked_dir ")),
+                "{:?}",
+                scan.unread
+            );
+            assert!(
+                scan.unread
+                    .iter()
+                    .any(|u| u.starts_with("locked_file.txt ")),
+                "{:?}",
+                scan.unread
+            );
+        }
     }
 
     #[test]

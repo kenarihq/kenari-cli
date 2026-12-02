@@ -101,6 +101,9 @@ pub struct LaunchEvidence<'a> {
     pub world_hits: &'a [String],
     /// Files in the scratch world (outside kenari's own directory) that held a stand-in.
     pub world_stand_in_hits: &'a [String],
+    /// Directories or files in the scratch world that could not be inspected (unreadable or
+    /// over the size cap).
+    pub world_unread: &'a [String],
     /// What is left in kenari's run directory after the session ended: paths relative to it,
     /// a directory with a trailing `/`, in order. Empty when it is clean.
     pub run_dir_left: &'a [String],
@@ -510,7 +513,8 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
     }
 
     let world_stand_in_hits: &[String] = if env_only { e.world_stand_in_hits } else { &[] };
-    if e.world_hits.is_empty() && world_stand_in_hits.is_empty() {
+    let world_unread: &[String] = if env_only { e.world_unread } else { &[] };
+    if e.world_hits.is_empty() && world_stand_in_hits.is_empty() && world_unread.is_empty() {
         steps.push(Step::pass(
             "world-files",
             format!(
@@ -525,6 +529,9 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
         }
         if !world_stand_in_hits.is_empty() {
             parts.push(format!("the stand-in is in {}", named(world_stand_in_hits)));
+        }
+        if !world_unread.is_empty() {
+            parts.push(format!("could not inspect {}", named(world_unread)));
         }
         steps.push(Step::fail("world-files", parts.join(", ")));
     }
@@ -806,6 +813,7 @@ mod tests {
             watch: w,
             world_hits: world,
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: left,
             stand_in_policy: StandInPolicy::Any,
             output_scan: OutputScan::Clean,
@@ -1315,6 +1323,7 @@ mod tests {
             watch: &w,
             world_hits: &[],
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
@@ -1338,6 +1347,7 @@ mod tests {
             watch: &w_fixed,
             world_hits: &[],
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::Fixed(
                 "COPILOT_PROVIDER_API_KEY",
@@ -1367,6 +1377,7 @@ mod tests {
             watch: &w_file,
             world_hits: &[],
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
@@ -1391,6 +1402,7 @@ mod tests {
             watch: &w_file_only,
             world_hits: &[],
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
@@ -1410,6 +1422,7 @@ mod tests {
             watch: &w_argv,
             world_hits: &[],
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
@@ -1426,6 +1439,7 @@ mod tests {
             watch: &w_out,
             world_hits: &[],
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::HasStandIn,
@@ -1441,6 +1455,7 @@ mod tests {
             watch: &w_out,
             world_hits: &[],
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Unreadable("permission denied".into()),
@@ -1463,6 +1478,7 @@ mod tests {
             watch: &w_out,
             world_hits: &[],
             world_stand_in_hits: &leaked_world,
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
@@ -1490,6 +1506,7 @@ mod tests {
                 watch: &w_no_proc,
                 world_hits: &[],
                 world_stand_in_hits: &[],
+                world_unread: &[],
                 run_dir_left: &[],
                 stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
                 output_scan: OutputScan::Clean,
@@ -1506,6 +1523,7 @@ mod tests {
             watch: &w_no_proc,
             world_hits: &[],
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
@@ -1531,6 +1549,7 @@ mod tests {
             watch: &w_wrong_env,
             world_hits: &[],
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::Fixed(
                 "COPILOT_PROVIDER_API_KEY",
@@ -1548,6 +1567,7 @@ mod tests {
             watch: &w_out,
             world_hits: &[],
             world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
@@ -1558,5 +1578,29 @@ mod tests {
             os: "linux",
         });
         assert_eq!(outcome(&steps, "request-body"), Outcome::Fail);
+
+        // Negative fixture 10: unreadable or oversized world entry fails world-files under EnvOnly.
+        let unread = ["home/.dsh/huge.bin (200000000 bytes, over 134217728-byte cap)".to_string()];
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_out,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &unread,
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+            os: "linux",
+        });
+        let world_step = steps.iter().find(|s| s.name == "world-files").unwrap();
+        assert_eq!(world_step.outcome, Outcome::Fail);
+        assert!(
+            world_step.detail.contains("could not inspect")
+                && world_step.detail.contains("home/.dsh/huge.bin"),
+            "{}",
+            world_step.detail
+        );
     }
 }

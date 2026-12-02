@@ -542,7 +542,7 @@ fn launch_phase(
 
     let records = world.records();
     let world_hits = world.files_with_key(&world.key);
-    let world_stand_in_hits = world.files_with_stand_in();
+    let world_stand_in = world.files_with_stand_in();
     let run_dir_left = list_entries(&world.run_dir());
     let output_scan = match std::fs::read(world.log("run.log")) {
         Ok(bytes) if bytes_have_stand_in(&bytes) => OutputScan::HasStandIn,
@@ -554,7 +554,8 @@ fn launch_phase(
         records: &records,
         watch: &watch,
         world_hits: &world_hits,
-        world_stand_in_hits: &world_stand_in_hits,
+        world_stand_in_hits: &world_stand_in.hits,
+        world_unread: &world_stand_in.unread,
         run_dir_left: &run_dir_left,
         stand_in_policy: recipe.stand_in_policy(),
         output_scan,
