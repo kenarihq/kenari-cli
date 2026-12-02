@@ -16,7 +16,7 @@ use kenari_fakegw::Recorded;
 use super::prefix::Prefix;
 use super::proc::{self, MARKER};
 use super::verdict::Child as KeyChild;
-use super::watch::scan_bytes;
+use super::watch::{bytes_have_stand_in, scan_bytes};
 
 /// The two binaries under test.
 #[derive(Debug, Clone)]
@@ -328,6 +328,12 @@ impl World {
         scan_for_key(&self.root, key, std::slice::from_ref(&self.kenari_home))
     }
 
+    /// Paths (relative to the world) of files that hold a per-launch stand-in, anywhere in
+    /// the world except kenari's own directory.
+    pub fn files_with_stand_in(&self) -> Vec<String> {
+        scan_for_stand_in(&self.root, std::slice::from_ref(&self.kenari_home))
+    }
+
     /// The active child keys the gateway lists for the login key.
     pub fn children(&self) -> Result<Vec<KeyChild>, String> {
         let (status, body) = http(self.port, "GET", "/v1/account/keys", Some(&self.key), None)?;
@@ -403,10 +409,16 @@ fn wait_for_port(
     }
 }
 
-/// Files under `dir` (not following links, not entering `skip`) that hold `key` or its hex
-/// part, relative to `dir`, sorted. A file over 128 MiB is not read.
-pub fn scan_for_key(dir: &Path, key: &str, skip: &[PathBuf]) -> Vec<String> {
-    fn walk(base: &Path, dir: &Path, key: &str, skip: &[PathBuf], hits: &mut Vec<String>) {
+/// Files under `dir` (not following links, not entering `skip`) matching `predicate`,
+/// relative to `dir`, sorted. A file over 128 MiB is not read.
+fn scan_files(dir: &Path, skip: &[PathBuf], predicate: &impl Fn(&[u8]) -> bool) -> Vec<String> {
+    fn walk(
+        base: &Path,
+        dir: &Path,
+        skip: &[PathBuf],
+        predicate: &impl Fn(&[u8]) -> bool,
+        hits: &mut Vec<String>,
+    ) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
@@ -419,11 +431,10 @@ pub fn scan_for_key(dir: &Path, key: &str, skip: &[PathBuf]) -> Vec<String> {
                 continue;
             };
             if meta.is_dir() {
-                walk(base, &path, key, skip, hits);
+                walk(base, &path, skip, predicate, hits);
             } else if meta.is_file() && meta.len() <= 128 << 20 {
                 if let Ok(bytes) = std::fs::read(&path) {
-                    let found = scan_bytes(&bytes, key);
-                    if found.key || found.tail {
+                    if predicate(&bytes) {
                         hits.push(
                             path.strip_prefix(base)
                                 .unwrap_or(&path)
@@ -436,9 +447,24 @@ pub fn scan_for_key(dir: &Path, key: &str, skip: &[PathBuf]) -> Vec<String> {
         }
     }
     let mut hits = Vec::new();
-    walk(dir, dir, key, skip, &mut hits);
+    walk(dir, dir, skip, predicate, &mut hits);
     hits.sort();
     hits
+}
+
+/// Files under `dir` (not following links, not entering `skip`) that hold `key` or its hex
+/// part, relative to `dir`, sorted. A file over 128 MiB is not read.
+pub fn scan_for_key(dir: &Path, key: &str, skip: &[PathBuf]) -> Vec<String> {
+    scan_files(dir, skip, &|bytes| {
+        let found = scan_bytes(bytes, key);
+        found.key || found.tail
+    })
+}
+
+/// Files under `dir` (not following links, not entering `skip`) that hold a per-launch
+/// stand-in, relative to `dir`, sorted. A file over 128 MiB is not read.
+pub fn scan_for_stand_in(dir: &Path, skip: &[PathBuf]) -> Vec<String> {
+    scan_files(dir, skip, &bytes_have_stand_in)
 }
 
 /// One HTTP request to 127.0.0.1:`port`; the status and the body.
@@ -716,6 +742,17 @@ mod tests {
                 .unwrap()
                 .contains(&world.key)
         );
+    }
+
+    #[test]
+    fn a_stand_in_written_anywhere_in_the_world_is_found_outside_kenari_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_p, world) = start(dir.path(), "w4b");
+        let stand_in = "kenari-router-0123456789abcdef0123456789abcdef0123456789abcdef";
+        std::fs::create_dir_all(world.home.join(".codewhale")).unwrap();
+        std::fs::write(world.home.join(".codewhale/leaked.toml"), stand_in).unwrap();
+        std::fs::write(world.kenari_home.join("ignored.txt"), stand_in).unwrap();
+        assert_eq!(world.files_with_stand_in(), ["home/.codewhale/leaked.toml"]);
     }
 
     #[test]

@@ -70,19 +70,29 @@ pub fn first_failure(steps: &[Step]) -> Option<&Step> {
     steps.iter().find(|s| s.outcome == Outcome::Fail)
 }
 
+/// Outcome of scanning captured session output (`run.log`) for a stand-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputScan {
+    Clean,
+    HasStandIn,
+    Unreadable(String),
+}
+
 pub struct LaunchEvidence<'a> {
     pub exit: Exit,
     pub records: &'a [Recorded],
     pub watch: &'a WatchReport,
     /// Files in the scratch world (outside kenari's own directory) that held the key.
     pub world_hits: &'a [String],
+    /// Files in the scratch world (outside kenari's own directory) that held a stand-in.
+    pub world_stand_in_hits: &'a [String],
     /// What is left in kenari's run directory after the session ended: paths relative to it,
     /// a directory with a trailing `/`, in order. Empty when it is clean.
     pub run_dir_left: &'a [String],
     /// Where the stand-in is expected and where it must not appear.
     pub stand_in_policy: StandInPolicy,
-    /// Whether captured session output (`run.log`) contained a stand-in.
-    pub output_has_stand_in: bool,
+    /// Result of reading and scanning captured session output (`run.log`) for a stand-in.
+    pub output_scan: OutputScan,
     /// Assertions on the recorded POST body JSON (if any).
     pub body_expects: &'a [BodyExpect],
 }
@@ -301,9 +311,9 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
         }
         StandInPolicy::EnvOnly(expected) => {
             if !e.watch.proc_supported {
-                steps.push(Step::skipped(
+                steps.push(Step::fail(
                     "stand-in",
-                    "the process tree cannot be read on this OS",
+                    "process inspection is unavailable on this OS, so EnvOnly cannot verify the stand-in stayed in the expected environment variable",
                 ));
             } else {
                 let mut unexpected = Vec::new();
@@ -355,10 +365,17 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
     }
 
     if !e.watch.proc_supported {
-        steps.push(Step::skipped(
-            "env-argv",
-            "the process tree cannot be read on this OS",
-        ));
+        if env_only {
+            steps.push(Step::fail(
+                "env-argv",
+                "process inspection is unavailable on this OS, so EnvOnly cannot verify argv and environment",
+            ));
+        } else {
+            steps.push(Step::skipped(
+                "env-argv",
+                "the process tree cannot be read on this OS",
+            ));
+        }
     } else if procs.is_empty() {
         steps.push(Step::fail(
             "env-argv",
@@ -438,29 +455,50 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
     }
 
     if env_only {
-        if e.output_has_stand_in {
-            steps.push(Step::fail(
-                "output",
-                "captured session output contained the stand-in",
-            ));
-        } else {
-            steps.push(Step::pass(
-                "output",
-                "captured session output held no stand-in",
-            ));
+        match &e.output_scan {
+            OutputScan::Clean => {
+                steps.push(Step::pass(
+                    "output",
+                    "captured session output held no stand-in",
+                ));
+            }
+            OutputScan::HasStandIn => {
+                steps.push(Step::fail(
+                    "output",
+                    "captured session output contained the stand-in",
+                ));
+            }
+            OutputScan::Unreadable(err) => {
+                steps.push(Step::fail(
+                    "output",
+                    format!("captured session output could not be read: {err}"),
+                ));
+            }
         }
     }
 
-    if e.world_hits.is_empty() {
+    let world_stand_in_hits: &[String] = if env_only {
+        e.world_stand_in_hits
+    } else {
+        &[]
+    };
+    if e.world_hits.is_empty() && world_stand_in_hits.is_empty() {
         steps.push(Step::pass(
             "world-files",
-            "no file of the scratch world held the key",
+            format!(
+                "no file of the scratch world held the key{}",
+                if env_only { " or stand-in" } else { "" }
+            ),
         ));
     } else {
-        steps.push(Step::fail(
-            "world-files",
-            format!("the key is in {}", named(e.world_hits)),
-        ));
+        let mut parts = Vec::new();
+        if !e.world_hits.is_empty() {
+            parts.push(format!("the key is in {}", named(e.world_hits)));
+        }
+        if !world_stand_in_hits.is_empty() {
+            parts.push(format!("the stand-in is in {}", named(world_stand_in_hits)));
+        }
+        steps.push(Step::fail("world-files", parts.join(", ")));
     }
 
     if e.run_dir_left.is_empty() {
@@ -739,9 +777,10 @@ mod tests {
             records,
             watch: w,
             world_hits: world,
+            world_stand_in_hits: &[],
             run_dir_left: left,
             stand_in_policy: StandInPolicy::Any,
-            output_has_stand_in: false,
+            output_scan: OutputScan::Clean,
             body_expects: &[],
         })
     }
@@ -1246,9 +1285,10 @@ mod tests {
             records: &[good_post()],
             watch: &w,
             world_hits: &[],
+            world_stand_in_hits: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
-            output_has_stand_in: false,
+            output_scan: OutputScan::Clean,
             body_expects: &[BodyExpect {
                 pointer: "/model",
                 equals: "glm-5-2",
@@ -1258,6 +1298,7 @@ mod tests {
         assert_eq!(outcome(&steps, "stand-in"), Outcome::Pass);
         assert_eq!(outcome(&steps, "run-dir-files"), Outcome::Pass);
         assert_eq!(outcome(&steps, "output"), Outcome::Pass);
+        assert_eq!(outcome(&steps, "world-files"), Outcome::Pass);
         assert_eq!(outcome(&steps, "request-body"), Outcome::Pass);
 
         let w_fixed = watch(vec![proc(&[], &["COPILOT_PROVIDER_API_KEY"])]);
@@ -1266,18 +1307,19 @@ mod tests {
             records: &[good_post()],
             watch: &w_fixed,
             world_hits: &[],
+            world_stand_in_hits: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::Fixed(
                 "COPILOT_PROVIDER_API_KEY",
             )),
-            output_has_stand_in: false,
+            output_scan: OutputScan::Clean,
             body_expects: &[],
         });
         assert!(first_failure(&steps_fixed).is_none(), "{steps_fixed:#?}");
     }
 
     #[test]
-    fn env_only_policy_fails_on_stand_in_leak_in_file_argv_output_or_wrong_env() {
+    fn env_only_policy_fails_on_stand_in_leak_in_file_argv_output_world_or_wrong_env() {
         // Negative fixture 1: stand-in written to a run-dir file (e.g. kenari.patch.yml).
         let mut w_file = watch(vec![proc(&[], &["KENARI_KEY_0123456789ABCDEF"])]);
         w_file.files.insert(
@@ -1293,9 +1335,10 @@ mod tests {
             records: &[good_post()],
             watch: &w_file,
             world_hits: &[],
+            world_stand_in_hits: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
-            output_has_stand_in: false,
+            output_scan: OutputScan::Clean,
             body_expects: &[],
         });
         assert_eq!(outcome(&steps, "run-dir-files"), Outcome::Fail);
@@ -1315,9 +1358,10 @@ mod tests {
             records: &[good_post()],
             watch: &w_file_only,
             world_hits: &[],
+            world_stand_in_hits: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
-            output_has_stand_in: false,
+            output_scan: OutputScan::Clean,
             body_expects: &[],
         });
         assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail);
@@ -1332,9 +1376,10 @@ mod tests {
             records: &[good_post()],
             watch: &w_argv,
             world_hits: &[],
+            world_stand_in_hits: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
-            output_has_stand_in: false,
+            output_scan: OutputScan::Clean,
             body_expects: &[],
         });
         assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
@@ -1346,38 +1391,98 @@ mod tests {
             records: &[good_post()],
             watch: &w_out,
             world_hits: &[],
+            world_stand_in_hits: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
-            output_has_stand_in: true,
+            output_scan: OutputScan::HasStandIn,
             body_expects: &[],
         });
         assert_eq!(outcome(&steps, "output"), Outcome::Fail);
 
-        // Negative fixture 5: stand-in in an unexpected environment variable.
+        // Negative fixture 5: unreadable run.log fails output under EnvOnly.
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_out,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Unreadable("permission denied".into()),
+            body_expects: &[],
+        });
+        let out_step = steps.iter().find(|s| s.name == "output").unwrap();
+        assert_eq!(out_step.outcome, Outcome::Fail);
+        assert!(out_step.detail.contains("permission denied"), "{}", out_step.detail);
+
+        // Negative fixture 6: stand-in written to a file anywhere in the scratch world.
+        let leaked_world = ["home/.codewhale/history.log".to_string()];
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_out,
+            world_hits: &[],
+            world_stand_in_hits: &leaked_world,
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+        });
+        let world_step = steps.iter().find(|s| s.name == "world-files").unwrap();
+        assert_eq!(world_step.outcome, Outcome::Fail);
+        assert!(
+            world_step.detail.contains("home/.codewhale/history.log"),
+            "{}",
+            world_step.detail
+        );
+
+        // Negative fixture 7: process inspection unavailable fails under EnvOnly (never skips).
+        let w_no_proc = WatchReport {
+            proc_supported: false,
+            ..WatchReport::default()
+        };
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_no_proc,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+        });
+        assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail);
+        assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
+        assert!(first_failure(&steps).is_some());
+
+        // Negative fixture 8: stand-in in an unexpected environment variable.
         let w_wrong_env = watch(vec![proc(&[], &["OPENAI_API_KEY"])]);
         let steps = judge_launch(&LaunchEvidence {
             exit: Exit::Code(0),
             records: &[good_post()],
             watch: &w_wrong_env,
             world_hits: &[],
+            world_stand_in_hits: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::Fixed(
                 "COPILOT_PROVIDER_API_KEY",
             )),
-            output_has_stand_in: false,
+            output_scan: OutputScan::Clean,
             body_expects: &[],
         });
         assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail);
 
-        // Negative fixture 6: recorded request body misses expected field.
+        // Negative fixture 9: recorded request body misses expected field.
         let steps = judge_launch(&LaunchEvidence {
             exit: Exit::Code(0),
             records: &[good_post()],
             watch: &w_out,
             world_hits: &[],
+            world_stand_in_hits: &[],
             run_dir_left: &[],
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
-            output_has_stand_in: false,
+            output_scan: OutputScan::Clean,
             body_expects: &[BodyExpect {
                 pointer: "/thinking/type",
                 equals: "enabled",

@@ -14,7 +14,7 @@ use super::proc::{self, Proc};
 use super::recipe::{Cmd, Launch, Persist, Pre, Recipe};
 use super::report::HarnessReport;
 use super::verdict::{
-    diff_trees, judge_launch, judge_persist, named, Exit, FileState, LaunchEvidence,
+    diff_trees, judge_launch, judge_persist, named, Exit, FileState, LaunchEvidence, OutputScan,
     PersistEvidence, Step, Tree,
 };
 use super::watch::{bytes_have_stand_in, Watcher};
@@ -542,17 +542,22 @@ fn launch_phase(
 
     let records = world.records();
     let world_hits = world.files_with_key(&world.key);
+    let world_stand_in_hits = world.files_with_stand_in();
     let run_dir_left = list_entries(&world.run_dir());
-    let output_has_stand_in =
-        std::fs::read(world.log("run.log")).is_ok_and(|bytes| bytes_have_stand_in(&bytes));
+    let output_scan = match std::fs::read(world.log("run.log")) {
+        Ok(bytes) if bytes_have_stand_in(&bytes) => OutputScan::HasStandIn,
+        Ok(_) => OutputScan::Clean,
+        Err(e) => OutputScan::Unreadable(e.to_string()),
+    };
     let evidence = LaunchEvidence {
         exit,
         records: &records,
         watch: &watch,
         world_hits: &world_hits,
+        world_stand_in_hits: &world_stand_in_hits,
         run_dir_left: &run_dir_left,
         stand_in_policy: recipe.stand_in_policy(),
-        output_has_stand_in,
+        output_scan,
         body_expects: recipe.body_expects(),
     };
     report.steps.extend(judge_launch(&evidence));
@@ -566,6 +571,46 @@ fn launch_phase(
             "session output, last lines: {}",
             one_line(&proc::tail(&world.log("run.log"), 500))
         ));
+    }
+
+    if let Some(control) = recipe.precedence_control() {
+        let before = records.len();
+        let control_exit = run_cmd(&world, &control, ctx.app_timeout, "control.log", &[]);
+        let after = world.records();
+        let new_posts = after[before.min(after.len())..]
+            .iter()
+            .filter(|r| r.method == "POST" && !r.path.starts_with("/v1/account/"))
+            .count();
+        match control_exit {
+            Exit::TimedOut { seconds } => {
+                report.steps.push(Step::fail(
+                    "precedence-control",
+                    format!("control run without shadow timed out after {seconds} s"),
+                ));
+            }
+            Exit::NoCode => {
+                report.steps.push(Step::fail(
+                    "precedence-control",
+                    "control run without shadow ended without an exit status",
+                ));
+            }
+            Exit::Code(code) if new_posts > 0 => {
+                report.steps.push(Step::pass(
+                    "precedence-control",
+                    format!(
+                        "without shadow (exit {code}), COPILOT_PROVIDER_* beat populated providers.json ({new_posts} POST(s) reached the gateway); shadow neutralizes providers.json defensively"
+                    ),
+                ));
+            }
+            Exit::Code(code) => {
+                report.steps.push(Step::pass(
+                    "precedence-control",
+                    format!(
+                        "without shadow (exit {code}), populated providers.json beat COPILOT_PROVIDER_* (0 POSTs reached the gateway); shadow is required to neutralize it"
+                    ),
+                ));
+            }
+        }
     }
 }
 

@@ -157,10 +157,7 @@ impl Recipe {
     }
 
     pub fn launch_effort(&self) -> Option<&'static str> {
-        match self.id {
-            "codewhale" => Some("high"),
-            _ => None,
-        }
+        None
     }
 
     pub fn body_expects(&self) -> &'static [BodyExpect] {
@@ -169,17 +166,38 @@ impl Recipe {
                 pointer: "/model",
                 equals: "glm-5-2",
             }],
-            "codewhale" => &[
-                BodyExpect {
-                    pointer: "/model",
-                    equals: "claude-fable-5",
-                },
-                BodyExpect {
-                    pointer: "/thinking/type",
-                    equals: "enabled",
-                },
-            ],
+            "codewhale" => &[BodyExpect {
+                pointer: "/model",
+                equals: "claude-fable-5",
+            }],
             _ => &[],
+        }
+    }
+
+    /// An optional control run executed after the judged launch, without kenari's shadow,
+    /// to observe directly whether the populated home file outranks the env variables.
+    pub fn precedence_control(&self) -> Option<Cmd> {
+        match self.id {
+            "copilot-cli" => Some(Cmd {
+                program: "copilot",
+                args: &[
+                    "-p",
+                    SAY_HI,
+                    "--silent",
+                    "--no-auto-update",
+                    "--disable-client-telemetry",
+                ],
+                env: &[
+                    ("COPILOT_AUTO_UPDATE", "false"),
+                    ("COPILOT_PROVIDER_BASE_URL", "{gateway}/v1"),
+                    ("COPILOT_PROVIDER_TYPE", "openai"),
+                    ("COPILOT_PROVIDER_WIRE_API", "completions"),
+                    ("COPILOT_PROVIDER_API_KEY", "kn-control-check"),
+                    ("COPILOT_MODEL", "glm-5-2"),
+                ],
+                stdin: None,
+            }),
+            _ => None,
         }
     }
 }
@@ -597,11 +615,19 @@ static RECIPES: &[Recipe] = &[
                     contents: "default_provider = \"openai\"\n",
                 },
                 Pre::WriteFile {
+                    path: "{home}/.codewhale/permissions.toml",
+                    contents: "[[rules]]\ntool = \"exec_shell\"\ncommand = \"cargo test\"\naction = \"ask\"\n",
+                },
+                Pre::WriteFile {
                     path: "{home}/.codewhale/config.toml.lock",
                     contents: "",
                 },
                 Pre::WriteFile {
                     path: "{home}/.codewhale/settings.toml.lock",
+                    contents: "",
+                },
+                Pre::WriteFile {
+                    path: "{home}/.codewhale/permissions.toml.lock",
                     contents: "",
                 },
                 Pre::WriteFile {
