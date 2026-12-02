@@ -1645,7 +1645,10 @@ fn a_yaml_merge_with_only_removes_is_never_written_back() {
     let f = fixture();
     let original = "# keep my comment\ntheme: dark\nauth:\n  broker:\n    url: http://broker.local\n    token: secret\n";
     fs::write(f.real.join("config.yml"), original).unwrap();
-    let shadow = build(&f, vec![without("config.yml", Format::Yaml, &["/auth/broker"])]);
+    let shadow = build(
+        &f,
+        vec![without("config.yml", Format::Yaml, &["/auth/broker"])],
+    );
     // Session updates a setting and prunes the empty `auth: {}` left behind by removing broker.
     atomic_save(&f.root.join("config.yml"), "theme: light\n");
     assert!(write_back(&f, &shadow).is_empty());

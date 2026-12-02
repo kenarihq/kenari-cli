@@ -1176,7 +1176,9 @@ fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut Harne
     let global_ext = world.work.join("canary-global-ext.js");
     let proj_ext = world.work.join("canary-proj-ext.js");
     let proj_auto_ext = world.work.join(".omp/extensions/canary-proj-auto.js");
-    let agent_auto_ext = world.home.join(".omp/agent/extensions/canary-agent-auto.js");
+    let agent_auto_ext = world
+        .home
+        .join(".omp/agent/extensions/canary-agent-auto.js");
 
     let s_global = world.work.join("sentinel-global-cfg.txt");
     let s_proj = world.work.join("sentinel-proj-cfg.txt");
@@ -1275,9 +1277,8 @@ fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut Harne
     }
 
     // Control 2 (plain omp with auth.broker in global config.yml): must fail startup.
-    let global_yaml_with_broker = format!(
-        "{global_yaml_no_broker}auth:\n  broker:\n    url: http://127.0.0.1:9\n"
-    );
+    let global_yaml_with_broker =
+        format!("{global_yaml_no_broker}auth:\n  broker:\n    url: http://127.0.0.1:9\n");
     if let Err(e) = std::fs::write(&global_cfg, &global_yaml_with_broker) {
         cleanup();
         report.steps.push(Step::fail(

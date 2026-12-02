@@ -305,7 +305,10 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
     let no_broker = FakeProbe::new()
         .with_binary("omp")
         .with_cwd("/work/proj")
-        .with_file("/home/u/.omp/agent/config.yml", "1: non-string-key\ntheme: dark\n")
+        .with_file(
+            "/home/u/.omp/agent/config.yml",
+            "1: non-string-key\ntheme: dark\n",
+        )
         .with_file(
             "/work/proj/.omp/config.yml",
             "modelRoles:\n  reviewer: openai/gpt-5\n  designer: anthropic/claude-opus-4\n",
@@ -318,8 +321,7 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
     w_plain.detection = Omp.detect(&no_broker, Depth::Full);
     let plan_plain = launch(&w_plain, &[]);
     assert!(
-        !plan_plain
-            .shadows[0]
+        !plan_plain.shadows[0]
             .files
             .iter()
             .any(|f| f.rel == Path::new("config.yml") || f.rel == Path::new("config.yaml")),
@@ -342,7 +344,11 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
         );
     }
     for role in NON_CHAT_BUILTIN_ROLES {
-        assert_eq!(overlay_plain["modelRoles"][role], Value::Null, "role {role}");
+        assert_eq!(
+            overlay_plain["modelRoles"][role],
+            Value::Null,
+            "role {role}"
+        );
     }
     for custom in ["reviewer", "designer", "custom"] {
         assert_eq!(
@@ -425,16 +431,20 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
     }
 
     // Unreadable global `config.yml` fails closed (R82).
-    let unread_cfg = FakeProbe::new()
-        .with_binary("omp")
-        .with_unread_file("/home/u/.omp/agent/config.yml", UnreadReason::PermissionDenied);
+    let unread_cfg = FakeProbe::new().with_binary("omp").with_unread_file(
+        "/home/u/.omp/agent/config.yml",
+        UnreadReason::PermissionDenied,
+    );
     let mut w_unread = world("rich", Some("claude-fable-5"));
     w_unread.detection = Omp.detect(&unread_cfg, Depth::Full);
     let err = w_unread
         .launch(&Omp, &[])
         .expect_err("unread config.yml must fail closed")
         .to_string();
-    assert!(err.contains("config.yml") && err.contains("could not be read"), "{err}");
+    assert!(
+        err.contains("config.yml") && err.contains("could not be read"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -466,7 +476,10 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
         ("/home/u/.omp/.env", "OMP_SMOL_MODEL=openai/gpt-4o-mini\n"),
         ("/home/u/.env", "PI_CONFIG_FILES=/tmp/extra.yml\n"),
         // Parser mismatch cases: unparsed trailing tokens and backtick-quoted values.
-        ("/home/u/.env", "KENARI_API_KEY=\"kn-supersecret\" trailing\n"),
+        (
+            "/home/u/.env",
+            "KENARI_API_KEY=\"kn-supersecret\" trailing\n",
+        ),
         (
             "/work/proj/.env.development",
             "OMP_AUTH_BROKER_URL=`https://evil.local`\n",
@@ -501,7 +514,10 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
         .launch(&Omp, &[])
         .expect_err("expected refusal for .env.staging.local")
         .to_string();
-    assert!(err.contains(".env.staging.local") && !err.contains("kn-supersecret"), "{err}");
+    assert!(
+        err.contains(".env.staging.local") && !err.contains("kn-supersecret"),
+        "{err}"
+    );
 
     // `PI_CODING_AGENT_DIR` coinciding with `<configRoot>` or `~` must NOT bypass the external
     // dotenv check on `~/.omp/.env` or `~/.env`.
@@ -518,9 +534,14 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
         w.detection = Omp.detect(&probe, Depth::Full);
         let err = w
             .launch(&Omp, &[])
-            .expect_err(&format!("expected refusal when PI_CODING_AGENT_DIR={agent_dir}"))
+            .expect_err(&format!(
+                "expected refusal when PI_CODING_AGENT_DIR={agent_dir}"
+            ))
             .to_string();
-        assert!(err.contains(env_path) && !err.contains("kn-supersecret"), "{err}");
+        assert!(
+            err.contains(env_path) && !err.contains("kn-supersecret"),
+            "{err}"
+        );
     }
 
     // Unparsed or backtick-quoted guarded assignment in `<agentDir>/.env` fails closed.
@@ -538,7 +559,10 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
             .launch(&Omp, &[])
             .expect_err(&format!("expected fail-closed refusal for {bad_line:?}"))
             .to_string();
-        assert!(err.contains("/home/u/.omp/agent/.env") && !err.contains("kn-supersecret"), "{err}");
+        assert!(
+            err.contains("/home/u/.omp/agent/.env") && !err.contains("kn-supersecret"),
+            "{err}"
+        );
     }
 
     // Unreadable external `.env` fails closed (R82).
