@@ -1455,7 +1455,7 @@ fn ordinary_flags_still_pass_through_every_harness() {
         ("vibe", &["-p", "hi", "--max-turns", "3"]),
         ("copilot-cli", &["-p", "hi", "--silent"]),
         ("dsh", &["headless", "say hi"]),
-        ("omp", &["--model", "x", "--thinking", "high", "-p", "hi"]),
+        ("omp", &["--thinking", "high", "-p", "hi", "--no-session"]),
     ];
     for (id, args) in ordinary {
         let h = find(id).unwrap();
