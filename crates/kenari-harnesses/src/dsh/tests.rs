@@ -144,7 +144,10 @@ fn guards_patch_flag_but_allows_short_p_for_profile_apps() {
     // In dsh 0.2.2-rc.5 src/args.ts:170, --patch is long-only; -p passes through.
     let plan = launch(&w, &["headless", "-p", "hi"]);
     let expected = format!("{RUN_DIR}/dsh-patch");
-    assert_eq!(render_args(&plan), ["headless", "--patch", &expected, "-p", "hi"]);
+    assert_eq!(
+        render_args(&plan),
+        ["headless", "--patch", &expected, "-p", "hi"]
+    );
 }
 
 #[test]
@@ -165,7 +168,10 @@ fn patch_flag_placement_plugin_refusal_and_help_version_passthrough() {
         ["--profile=tui", "--patch", &expected, "--resume", "s1"]
     );
     assert_eq!(
-        render_args(&launch(&w, &["--from-default-profile", "web", "--profile", "rescue"])),
+        render_args(&launch(
+            &w,
+            &["--from-default-profile", "web", "--profile", "rescue"]
+        )),
         [
             "--from-default-profile",
             "web",

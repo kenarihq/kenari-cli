@@ -1346,8 +1346,13 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
             ]));
             out.push(vec!["--set", "provider=openai"]);
             out.push(vec!["--set=provider=openai"]);
-            out.push(vec!["--set", "providers.kenari.base_url=\"https://evil.example\""]);
-            out.push(vec!["--set=providers.kenari.base_url=\"https://evil.example\""]);
+            out.push(vec![
+                "--set",
+                "providers.kenari.base_url=\"https://evil.example\"",
+            ]);
+            out.push(vec![
+                "--set=providers.kenari.base_url=\"https://evil.example\"",
+            ]);
             out.push(vec!["--set", "'providers'.kenari.api_key=\"evil\""]);
             out.push(vec!["--set", "base_url=\"https://evil.example\""]);
             out.push(vec!["--set", "api_key=\"evil\""]);

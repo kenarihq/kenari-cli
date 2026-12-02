@@ -22,4 +22,17 @@ npm i --prefix "$P/codewhale" --no-audit --no-fund codewhale@0.10.4
 
 ## Canary run
 
-Run via `sh ci/canary.sh --harness codewhale`.
+Taken 2026-12-02 via `sh ci/canary.sh --harness copilot-cli,dsh,codewhale` (`20261202-115041-717e4c3d`, linux x86_64, 9 s):
+
+| Step | Result | Detail |
+|---|---|---|
+| version | pass | `0.10.4`, inside `>=0.10.4, <0.11.0` |
+| exit | pass | exited 0 |
+| gateway | pass | 1 POST, 200, `kn-****`, `X-Kenari-Client: kenari/0.1.0 codewhale/0.10.4` |
+| request-body | pass | `/model=claude-fable-5, /thinking/type=enabled` |
+| stand-in | pass | held only in `KENARI_KEY_<hex>` |
+| env-argv | pass | 7 process(es) observed, none held the key or stand-in in argv |
+| run-dir-files | pass | 18 run-directory file(s) read, none held the key or stand-in |
+| output | pass | captured session output held no stand-in |
+| world-files | pass | no file of the scratch world held the key |
+| run-dir-cleaned | pass | run directory empty after the session |
