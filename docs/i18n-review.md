@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-700 keys in 36 groups.
+703 keys in 36 groups.
 
 
 ## Judgement calls to confirm
@@ -801,6 +801,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `tool.why.too_many` | `too many files in {dir}` | `terlalu banyak file di {dir}` |
 | `tool.why.download_read` | `the download broke off: {cause}` | `unduhan terputus: {cause}` |
 | `tool.why.key_in_link` | `the link holds the API key, so it is not fetched` | `tautan ini memuat API key, jadi tidak diambil` |
+| `tool.file_label` | `file {n} ({kind})` | `file ke-{n} ({kind})` |
 | `tool.input.cannot_read` | `cannot read {what}: {why}` | `tidak dapat membaca {what}: {why}` |
 | `tool.input.too_large` | `{what} brings the local input of this call past 10 MiB` | `{what} membuat input lokal panggilan ini melebihi 10 MiB` |
 | `tool.input.not_a_file` | `{what} is not a file` | `{what} bukan file` |
@@ -820,6 +821,8 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `tool.input.flag_json` | `--{flag} needs JSON: {why}` | `--{flag} memerlukan JSON: {why}` |
 | `tool.input.flag_json_kind` | `--{flag} needs a JSON {kind}` | `--{flag} memerlukan JSON berupa {kind}` |
 | `tool.input.missing` | `the required input --{flag} is missing` | `input wajib --{flag} belum diisi` |
+| `tool.input.not_whole` | `--{flag} must be a whole number` | `--{flag} harus bilangan bulat` |
+| `tool.input.wrong_type` | `--{flag} must be a JSON {kind}` | `--{flag} harus berupa JSON {kind}` |
 | `tool.input.below_minimum` | `--{flag} must be at least {min}` | `--{flag} paling kecil {min}` |
 | `tool.input.above_maximum` | `--{flag} must be at most {max}` | `--{flag} paling besar {max}` |
 | `tool.input.not_in_enum` | `--{flag} must be one of: {values}` | `--{flag} harus salah satu dari: {values}` |

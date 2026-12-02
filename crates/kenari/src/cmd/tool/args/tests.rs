@@ -456,3 +456,34 @@ fn numbers_and_enums_are_checked_against_the_schema_whatever_gave_them() {
         .unwrap();
     assert_eq!(e.exit_code(), 2);
 }
+
+#[test]
+fn the_declared_type_is_checked_before_the_bounds_whatever_gave_the_value() {
+    for argv in [
+        &["--prompt", "x", "--n", "1.5"][..],
+        &["--args", r#"{"prompt":"x","n":1.5}"#],
+        &["--args", r#"{"prompt":"x","n":"2"}"#],
+        &["--args", r#"{"prompt":"x","preview":"yes"}"#],
+        &["--args", r#"{"prompt":3}"#],
+    ] {
+        let e = run("image-generate", argv).err().unwrap();
+        assert_eq!(e.exit_code(), 2, "{argv:?}");
+    }
+    let e = run("image-generate", &["--args", r#"{"prompt":"x","n":1.5}"#])
+        .err()
+        .unwrap();
+    assert!(e.to_string().contains("--n must be a whole number"), "{e}");
+    let e = run("image-generate", &["--args", r#"{"prompt":3}"#])
+        .err()
+        .unwrap();
+    assert!(
+        e.to_string().contains("--prompt must be a JSON string"),
+        "{e}"
+    );
+    // A whole number written as 2.0 is an integer.
+    assert!(run("image-generate", &["--args", r#"{"prompt":"x","n":2.0}"#]).is_ok());
+    let e = run_in("image-generate", &["--prompt", "x", "--stdin", "n"], "1.5")
+        .err()
+        .unwrap();
+    assert_eq!(e.exit_code(), 2);
+}

@@ -661,7 +661,12 @@ fn a_link_or_a_file_name_that_holds_the_key_is_not_used() {
         .assert()
         .success();
     let (out, err) = (stdout(&assert), stderr(&assert));
-    contains(&err, "the link holds the API key, so it is not fetched");
+    // The warning names the file by its place and kind, never by the link that holds the key.
+    contains(
+        &err,
+        "could not save file 1 (audio): the link holds the API key, so it is not fetched",
+    );
+    lacks(&err, "/media/");
     lacks(&err, KEY);
     lacks(&out, KEY);
     let media = home.path().join("kenari-media");

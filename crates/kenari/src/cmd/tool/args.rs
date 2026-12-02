@@ -453,8 +453,8 @@ fn arguments(
     Ok(args)
 }
 
-/// The merged arguments (flags, `--args` and `--stdin` together) against the bounds the
-/// schema gives: a number's `minimum` and `maximum`, and an `enum`. Whatever the schema does
+/// The merged arguments (flags, `--args` and `--stdin` together) against what the schema
+/// gives: the declared type first, then a number's `minimum` and `maximum`, and an `enum`. Whatever the schema does
 /// not bound is left to the server.
 fn check_against_schema(tool: &Value, args: &Map<String, Value>) -> Result<(), Bad> {
     for (prop, schema) in properties(tool) {
@@ -462,6 +462,32 @@ fn check_against_schema(tool: &Value, args: &Map<String, Value>) -> Result<(), B
             continue;
         };
         let flag = flag(prop);
+        let nullable = schema["type"]
+            .as_array()
+            .is_some_and(|types| types.iter().any(|t| t == "null"));
+        if value.is_null() && nullable {
+            continue;
+        }
+        // The type first, whatever gave the value: a flag, `--args` or `--stdin`.
+        let typed = match kind(schema) {
+            "integer" => {
+                value.as_i64().is_some()
+                    || value.as_u64().is_some()
+                    || value.as_f64().is_some_and(|f| f.fract() == 0.0)
+            }
+            "number" => value.is_number(),
+            "string" => value.is_string(),
+            "boolean" => value.is_boolean(),
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            _ => true,
+        };
+        if !typed {
+            return Err(invalid(match kind(schema) {
+                "integer" => t!("tool.input.not_whole", flag = flag),
+                other => t!("tool.input.wrong_type", flag = flag, kind = other),
+            }));
+        }
         if let Some(n) = value.as_f64() {
             if let Some(min) = schema
                 .get("minimum")

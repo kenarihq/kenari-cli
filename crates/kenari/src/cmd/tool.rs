@@ -336,23 +336,35 @@ fn print_result(ctx: &Ctx, client: &Client, key: Option<&str>, result: &Value, d
     let files = result["_meta"]["kenari.id/files"].as_array();
     let files = files.map(Vec::as_slice).unwrap_or_default();
     let mut all_saved = true;
-    for f in files {
+    for (index, f) in files.iter().enumerate() {
         let url = f["url"].as_str().unwrap_or("");
         let mime = f["mime"].as_str().unwrap_or("");
-        let name = f["name"].as_str().unwrap_or("");
-        let name = match key {
-            Some(key) if name.contains(key) => kind_of(mime),
-            _ => name,
+        let file = FileName {
+            name: f["name"].as_str().unwrap_or(""),
+            ext: ext_for(mime),
+            fallback: kind_of(mime),
+            key,
         };
-        let saved = client
-            .media(url)
-            .map_err(|e| reason(&e, client))
-            .and_then(|body| save(body, dir, name, ext_for(mime), DOWNLOAD_LIMIT));
+        // A link that holds the key is named by its place in the list, never by itself.
+        let what = match client.media(url) {
+            Err(ToolError::KeyInLink) => {
+                Err(t!("tool.file_label", n = index + 1, kind = kind_of(mime)))
+            }
+            other => Ok(other),
+        };
+        let (what, saved) = match what {
+            Err(label) => (label, Err(reason(&ToolError::KeyInLink, client))),
+            Ok(body) => (
+                url.to_string(),
+                body.map_err(|e| reason(&e, client))
+                    .and_then(|body| save(body, dir, file, DOWNLOAD_LIMIT)),
+            ),
+        };
         match saved {
             Ok(path) => say!("{}", t!("tool.saved", path = path.display())),
             Err(why) => {
                 all_saved = false;
-                warn(url, why);
+                warn(&what, why);
             }
         }
     }
@@ -382,15 +394,42 @@ fn kind_of(mime: &str) -> &'static str {
     }
 }
 
-/// Saves `r`, at most `limit` bytes, as a new file in `dir` named after `name` ([`publish`]).
+/// How a saved file is named: after `name` (made safe), with `ext` when it has none. When the
+/// name on disk would hold `key` (as sent, or as made safe), `fallback` is used instead.
+#[derive(Clone, Copy)]
+struct FileName<'a> {
+    name: &'a str,
+    ext: &'a str,
+    fallback: &'a str,
+    key: Option<&'a str>,
+}
+
+impl<'a> FileName<'a> {
+    /// A name with no key to keep out of it.
+    fn plain(name: &'a str, ext: &'a str) -> FileName<'a> {
+        FileName {
+            name,
+            ext,
+            fallback: "media",
+            key: None,
+        }
+    }
+
+    /// Whether the name `base` on disk holds the key.
+    fn holds_key(&self, base: &str) -> bool {
+        self.key
+            .is_some_and(|key| base.contains(key) || base.contains(&sanitise(key)))
+    }
+}
+
+/// Saves `r`, at most `limit` bytes, as a new file in `dir` named after `file` ([`publish`]).
 /// The bytes go to a temporary file of this run first, made with `create_new`, so a failed or
 /// oversized copy leaves only that behind, and it is removed. A file that has a final name is
 /// never removed. A failure to read (the network) and one to write (the disk) are told apart.
 fn save(
     mut r: impl Read,
     dir: &Path,
-    name: &str,
-    ext: &str,
+    file_name: FileName<'_>,
     limit: u64,
 ) -> std::result::Result<PathBuf, String> {
     std::fs::create_dir_all(dir)
@@ -414,7 +453,11 @@ fn save(
         }
     };
     drop(file);
-    let published = outcome.and_then(|()| publish(&temp, dir, name, ext));
+    let published = outcome.and_then(|()| {
+        publish(&temp, dir, file_name, &|from, to| {
+            std::fs::hard_link(from, to)
+        })
+    });
     let _ = std::fs::remove_file(&temp);
     published
 }
@@ -427,7 +470,7 @@ fn save_block(dir: &Path, name: &str, b: &Value) -> std::result::Result<PathBuf,
         .decode(data.trim())
         .map_err(|_| t!("tool.why.bad_data"))?;
     let ext = ext_for(b["mimeType"].as_str().unwrap_or(""));
-    save(&bytes[..], dir, name, ext, DOWNLOAD_LIMIT)
+    save(&bytes[..], dir, FileName::plain(name, ext), DOWNLOAD_LIMIT)
 }
 
 fn ext_for(mime: &str) -> &'static str {
@@ -485,12 +528,9 @@ fn free_names(name: &str, ext: &str) -> impl Iterator<Item = String> {
     })
 }
 
-/// `name` as a file name on every system: only ASCII letters, digits, `.`, `_` and `-`, no
-/// leading dot, and never a Windows device name (`CON`, `NUL`, `COM1`, `LPT9`, ..., in any
-/// case, with or without an extension), which gets a `_` in front. `(stem, extension)`.
-fn safe_name(name: &str, ext: &str) -> (String, String) {
-    let clean: String = name
-        .chars()
+/// `text` with every character but ASCII letters, digits, `.`, `_` and `-` made `_`.
+fn sanitise(text: &str) -> String {
+    text.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || "._-".contains(c) {
                 c
@@ -498,7 +538,14 @@ fn safe_name(name: &str, ext: &str) -> (String, String) {
                 '_'
             }
         })
-        .collect();
+        .collect()
+}
+
+/// `name` as a file name on every system: only ASCII letters, digits, `.`, `_` and `-`, no
+/// leading dot, and never a Windows device name (`CON`, `NUL`, `COM1`, `LPT9`, ..., in any
+/// case, with or without an extension), which gets a `_` in front. `(stem, extension)`.
+fn safe_name(name: &str, ext: &str) -> (String, String) {
+    let clean = sanitise(name);
     let clean = clean.trim_start_matches('.');
     let clean = if clean.is_empty() { "media" } else { clean };
     let device = clean.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -518,15 +565,48 @@ fn safe_name(name: &str, ext: &str) -> (String, String) {
 }
 
 /// Gives the finished `temp` a name in `dir` without ever replacing a file: a hard link
-/// under the first free name, the next one when a name is taken (a file or a link of any
-/// kind). The caller removes `temp`.
-fn publish(temp: &Path, dir: &Path, name: &str, ext: &str) -> std::result::Result<PathBuf, String> {
-    for file in free_names(name, ext) {
-        let path = dir.join(file);
-        match std::fs::hard_link(temp, &path) {
-            Ok(()) => return Ok(path),
+/// (`link`) under the first free name, the next one when a name is taken (a file or a link of
+/// any kind). Where the filesystem has no hard links (FAT32), the name is made with
+/// `create_new` and `temp` copied into it, the same names in the same order. A name that would
+/// hold the key is never used: the file takes `fallback` instead. The caller removes `temp`.
+fn publish(
+    temp: &Path,
+    dir: &Path,
+    file: FileName<'_>,
+    link: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::result::Result<PathBuf, String> {
+    let mut linking = true;
+    for base in free_names(file.name, file.ext) {
+        if file.holds_key(&base) {
+            let fallback = FileName {
+                name: file.fallback,
+                key: None,
+                ..file
+            };
+            return publish(temp, dir, fallback, link);
+        }
+        let path = dir.join(base);
+        let write_err = |e: std::io::Error| t!("tool.why.write", path = path.display(), cause = e);
+        if linking {
+            match link(temp, &path) {
+                Ok(()) => return Ok(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                // No hard links here: copy, from this same name on.
+                Err(_) => linking = false,
+            }
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut out) => {
+                let mut from = std::fs::File::open(temp).map_err(write_err)?;
+                std::io::copy(&mut from, &mut out).map_err(write_err)?;
+                return Ok(path);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(t!("tool.why.write", path = path.display(), cause = e)),
+            Err(e) => return Err(write_err(e)),
         }
     }
     Err(t!("tool.why.too_many", dir = dir.display()))
@@ -582,21 +662,27 @@ mod tests {
     fn safe_names_that_never_replace_a_file() {
         let dir = tempfile::TempDir::new().unwrap();
         let dir = dir.path();
-        let p = save(&b"y"[..], dir, "../../etc/passwd", "", LIMIT).unwrap();
+        let p = save(
+            &b"y"[..],
+            dir,
+            FileName::plain("../../etc/passwd", ""),
+            LIMIT,
+        )
+        .unwrap();
         assert_eq!(p.parent().unwrap(), dir);
         std::fs::write(dir.join("image.png"), b"x").unwrap();
-        let p = save(&b"y"[..], dir, "image", "png", LIMIT).unwrap();
+        let p = save(&b"y"[..], dir, FileName::plain("image", "png"), LIMIT).unwrap();
         assert_eq!(p, dir.join("image-1.png"));
         assert_eq!(std::fs::read(dir.join("image.png")).unwrap(), b"x");
         assert_eq!(std::fs::read(&p).unwrap(), b"y");
-        let p = save(&b"y"[..], dir, "", "", LIMIT).unwrap();
+        let p = save(&b"y"[..], dir, FileName::plain("", ""), LIMIT).unwrap();
         assert_eq!(p, dir.join("media"));
         // A planted link is never written through: the name counts as taken.
         #[cfg(unix)]
         {
             let target = dir.join("elsewhere");
             std::os::unix::fs::symlink(&target, dir.join("song.mp3")).unwrap();
-            let p = save(&b"y"[..], dir, "song.mp3", "", LIMIT).unwrap();
+            let p = save(&b"y"[..], dir, FileName::plain("song.mp3", ""), LIMIT).unwrap();
             assert_eq!(p, dir.join("song-1.mp3"));
             assert!(!target.exists());
         }
@@ -632,9 +718,21 @@ mod tests {
     #[test]
     fn an_oversized_download_leaves_no_file() {
         let dir = tempfile::TempDir::new().unwrap();
-        let p = save(&b"12345678"[..], dir.path(), "a.bin", "", 8).unwrap();
+        let p = save(
+            &b"12345678"[..],
+            dir.path(),
+            FileName::plain("a.bin", ""),
+            8,
+        )
+        .unwrap();
         assert_eq!(std::fs::read(p).unwrap(), b"12345678");
-        let err = save(&b"123456789"[..], dir.path(), "b.bin", "", 8).unwrap_err();
+        let err = save(
+            &b"123456789"[..],
+            dir.path(),
+            FileName::plain("b.bin", ""),
+            8,
+        )
+        .unwrap_err();
         assert!(err.contains("1 GiB"), "{err}");
         assert_eq!(names(dir.path()), ["a.bin"]);
     }
@@ -649,13 +747,59 @@ mod tests {
     #[test]
     fn a_download_that_breaks_off_and_a_disk_that_fails_are_told_apart() {
         let dir = tempfile::TempDir::new().unwrap();
-        let err = save(Broken, dir.path(), "a.bin", "", LIMIT).unwrap_err();
+        let err = save(Broken, dir.path(), FileName::plain("a.bin", ""), LIMIT).unwrap_err();
         assert!(err.starts_with("the download broke off: "), "{err}");
         assert!(names(dir.path()).is_empty());
         let file = dir.path().join("a-file");
         std::fs::write(&file, b"x").unwrap();
-        let err = save(&b"y"[..], &file.join("sub"), "a.bin", "", LIMIT).unwrap_err();
+        let err = save(
+            &b"y"[..],
+            &file.join("sub"),
+            FileName::plain("a.bin", ""),
+            LIMIT,
+        )
+        .unwrap_err();
         assert!(err.starts_with("cannot write "), "{err}");
+    }
+
+    #[test]
+    fn without_hard_links_the_file_is_copied_under_the_first_free_name() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let dir = dir.path();
+        let temp = dir.join(".kenari-test.part");
+        std::fs::write(&temp, b"new").unwrap();
+        std::fs::write(dir.join("song.mp3"), b"old").unwrap();
+        let no_links =
+            |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+        let p = publish(&temp, dir, FileName::plain("song.mp3", ""), &no_links).unwrap();
+        assert_eq!(p, dir.join("song-1.mp3"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        assert_eq!(std::fs::read(dir.join("song.mp3")).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_name_on_disk_that_would_hold_the_key_takes_the_neutral_name() {
+        const KEY: &str = "kn-f4kef4kef4kef4kef4ke1234";
+        let dir = tempfile::TempDir::new().unwrap();
+        for name in [
+            format!("{KEY}.mp3"),
+            format!("a {KEY}!.mp3"),
+            format!("../{KEY}"),
+        ] {
+            let file = FileName {
+                name: &name,
+                ext: "mp3",
+                fallback: "audio",
+                key: Some(KEY),
+            };
+            let p = save(&b"y"[..], dir.path(), file, LIMIT).unwrap();
+            let base = p.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(
+                base.starts_with("audio") && base.ends_with(".mp3"),
+                "{base}"
+            );
+        }
+        assert!(names(dir.path()).iter().all(|n| !n.contains(KEY)));
     }
 
     #[test]
