@@ -504,6 +504,23 @@ static RECIPES: &[Recipe] = &[
         persist: None,
     },
     Recipe {
+        id: "codewhale",
+        install: Install::Npm {
+            package: "codewhale",
+            entry: Entry::Bin("codewhale"),
+            ignore_scripts: false,
+            node24: false,
+        },
+        launch: Some(Launch {
+            pre: &[],
+            model: Some("glm-5-2"),
+            args: &["exec", "--no-tools", SAY_HI],
+            env: &[("CODEWHALE_TELEMETRY", "0")],
+            stdin: None,
+        }),
+        persist: None,
+    },
+    Recipe {
         id: "junie",
         install: Install::Script {
             url: "https://junie.jetbrains.com/install.sh",

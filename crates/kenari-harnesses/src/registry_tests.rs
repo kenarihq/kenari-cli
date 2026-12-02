@@ -791,6 +791,7 @@ fn effort_marker(id: &str) -> &'static str {
         "qwen" => "\"reasoning\":{\"effort\"",
         "copilot-cli" => "--reasoning-effort",
         "dsh" => "reasoningEffort",
+        "codewhale" => "/reasoning_effort",
         // OpenCode and Kilo pin nothing; their variants are the levels.
         _ => "",
     }
@@ -863,8 +864,9 @@ fn a_model_that_does_not_reason_is_sent_no_effort_by_any_harness() {
 // R80: an explicit effort the harness cannot express is refused; a saved one only warns and
 // is left out. Every harness that takes an effort is in exactly one of two documented
 // classes, so a new one has to be put in one on purpose.
-const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 10] = [
+const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 11] = [
     "cline",
+    "codewhale",
     "copilot-cli",
     "droid",
     "dsh",
@@ -1117,6 +1119,7 @@ fn an_anthropic_owned_model_goes_over_messages_wherever_the_harness_speaks_it() 
         "hermes" => Some("anthropic_messages"),
         "copilot-cli" => Some("\"value\":\"anthropic\""),
         "dsh" => Some("anthropic-messages"),
+        "codewhale" => Some("\"wire\":\"anthropic\""),
         _ => None,
     };
     let mut wrong = Vec::new();
@@ -1331,6 +1334,13 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
         "pi" => out.extend(long(&["--provider", "--api-key"])),
         "droid" => out.extend(long(&["--settings"])),
         "dsh" => out.extend(long(&["--patch"])),
+        "codewhale" => out.extend(long(&[
+            "--config",
+            "--profile",
+            "--provider",
+            "--api-key",
+            "--base-url",
+        ])),
         "goose" => out.extend(long(&["--provider"])),
         "crush" => {
             out.extend(long(&["--data-dir", "--host"]));
@@ -1407,6 +1417,7 @@ fn ordinary_flags_still_pass_through_every_harness() {
         ("vibe", &["-p", "hi", "--max-turns", "3"]),
         ("copilot-cli", &["-p", "hi", "--silent", "--model", "x"]),
         ("dsh", &["headless", "say hi"]),
+        ("codewhale", &["exec", "--no-tools", "say hi"]),
     ];
     for (id, args) in ordinary {
         let h = find(id).unwrap();
@@ -1764,11 +1775,12 @@ fn the_guard_of_each_harness_lists_every_flag_the_review_planted() {
 const PLANT: &str = KEY_PLACEHOLDER;
 
 /// Every harness module, as text, to find the environment variables each one names.
-const SOURCES: [&str; 19] = [
+const SOURCES: [&str; 20] = [
     include_str!("aider.rs"),
     include_str!("claude.rs"),
     include_str!("cline.rs"),
     include_str!("codex.rs"),
+    include_str!("codewhale.rs"),
     include_str!("copilot_cli.rs"),
     include_str!("crush.rs"),
     include_str!("droid.rs"),

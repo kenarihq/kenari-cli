@@ -1,0 +1,105 @@
+---
+source: crates/kenari-harnesses/src/codewhale/tests.rs
+expression: "launch(&w, &[])"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "codewhale"
+  },
+  "args": [],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "stand-in"
+      }
+    ],
+    [
+      "CODEWHALE_HOME",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ]
+  ],
+  "env_remove": [
+    "CODEWHALE_PROVIDER",
+    "DEEPSEEK_PROVIDER",
+    "CODEWHALE_MODEL",
+    "DEEPSEEK_MODEL",
+    "CODEWHALE_BASE_URL",
+    "DEEPSEEK_BASE_URL",
+    "CODEWHALE_CONFIG",
+    "CODEWHALE_CONFIG_PATH",
+    "CODEWHALE_PROFILE",
+    "CODEWHALE_AUTH_MODE",
+    "CODEWHALE_HTTP_HEADERS",
+    "DEEPSEEK_HTTP_HEADERS"
+  ],
+  "temp_files": [],
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.codewhale",
+      "files": [
+        {
+          "rel": "config.toml",
+          "content": {
+            "kind": "merge",
+            "format": "toml",
+            "edits": [
+              {
+                "op": "set",
+                "pointer": "/provider",
+                "value": "kenari-anthropic"
+              },
+              {
+                "op": "set",
+                "pointer": "/default_text_model",
+                "value": "claude-fable-5"
+              },
+              {
+                "op": "set",
+                "pointer": "/providers/kenari",
+                "value": {
+                  "wire": "openai",
+                  "base_url": "{{kenari:router-url}}/v1",
+                  "api_key_env": "KENARI_KEY_0123456789ABCDEF",
+                  "model": "agnes-2-0-flash:free",
+                  "context_window": 256000,
+                  "model_context_windows": {
+                    "agnes-2-0-flash:free": 256000
+                  }
+                }
+              },
+              {
+                "op": "set",
+                "pointer": "/providers/kenari-anthropic",
+                "value": {
+                  "wire": "anthropic",
+                  "base_url": "{{kenari:router-url}}",
+                  "api_key_env": "KENARI_KEY_0123456789ABCDEF",
+                  "model": "claude-fable-5",
+                  "context_window": 1000000,
+                  "model_context_windows": {
+                    "claude-fable-5": 1000000
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
+  "notices": []
+}
