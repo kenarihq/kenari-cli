@@ -33,9 +33,11 @@ fn set_at(plan: &LaunchPlan, pointer: &str) -> Option<Value> {
 
 #[test]
 fn detection_finds_codewhale_or_codew_and_respects_codewhale_home() {
-    let probe = FakeProbe::new()
-        .with_binary("codewhale")
-        .with_output("codewhale", "--version", "codewhale 0.10.4 (48669ad108fa)\n");
+    let probe = FakeProbe::new().with_binary("codewhale").with_output(
+        "codewhale",
+        "--version",
+        "codewhale 0.10.4 (48669ad108fa)\n",
+    );
     let detection = Codewhale.detect(&probe, Depth::Quick);
     assert!(detection.installed);
     assert_eq!(detection.version.unwrap().to_string(), "0.10.4");
@@ -47,9 +49,11 @@ fn detection_finds_codewhale_or_codew_and_respects_codewhale_home() {
         ]
     );
 
-    let short = FakeProbe::new()
-        .with_binary("codew")
-        .with_output("codew", "--version", "codewhale 0.10.4\n");
+    let short = FakeProbe::new().with_binary("codew").with_output(
+        "codew",
+        "--version",
+        "codewhale 0.10.4\n",
+    );
     assert!(Codewhale.detect(&short, Depth::Quick).installed);
 
     let moved = FakeProbe::new().with_env("CODEWHALE_HOME", "/data/cw");

@@ -97,7 +97,7 @@ fn patch_uses_launch_key_env_and_router_urls() {
 #[test]
 fn patch_flag_is_placed_after_profile_selector() {
     let w = world("rich", Some("agnes-2-0-flash:free"));
-    let expected = format!("{RUN_DIR}/kenari.patch.yml");
+    let expected = format!("{RUN_DIR}/dsh-patch");
     assert_eq!(render_args(&launch(&w, &[])), ["web", "--patch", &expected]);
     assert_eq!(
         render_args(&launch(&w, &["headless", "say hi"])),

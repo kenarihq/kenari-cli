@@ -114,7 +114,7 @@ impl Harness for Codewhale {
     }
 
     fn tested(&self) -> Option<VersionReq> {
-        None
+        Some(VersionReq::parse(">=0.10.4, <0.11.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {

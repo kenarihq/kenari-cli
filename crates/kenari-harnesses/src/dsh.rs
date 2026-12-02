@@ -120,7 +120,7 @@ impl Harness for Dsh {
     }
 
     fn tested(&self) -> Option<VersionReq> {
-        None
+        Some(VersionReq::parse(">=0.2.2-rc.5, <0.3.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
@@ -344,9 +344,7 @@ pub(crate) fn render_model(spec: &ModelSpec) -> Value {
         };
         model.insert("input".into(), input);
     }
-    if spec.reasoning.supported == Some(false)
-        || spec.reasoning.efforts.as_deref() == Some(&[])
-    {
+    if spec.reasoning.supported == Some(false) || spec.reasoning.efforts.as_deref() == Some(&[]) {
         model.insert("reasoningEfforts".into(), json!(false));
     } else if let Some(list) = efforts(spec) {
         let mut map = Map::new();

@@ -28,13 +28,11 @@ fn env_val<'a>(plan: &'a LaunchPlan, name: &str) -> Option<&'a EnvValue> {
 
 #[test]
 fn detection_reads_copilot_version_and_respects_copilot_home() {
-    let probe = FakeProbe::new()
-        .with_binary("copilot")
-        .with_output(
-            "copilot",
-            "--version",
-            "GitHub Copilot CLI 1.0.118.\nRun 'copilot update' to check for updates.\n",
-        );
+    let probe = FakeProbe::new().with_binary("copilot").with_output(
+        "copilot",
+        "--version",
+        "GitHub Copilot CLI 1.0.118.\nRun 'copilot update' to check for updates.\n",
+    );
     let detection = CopilotCli.detect(&probe, Depth::Quick);
     assert!(detection.installed);
     assert_eq!(detection.version.unwrap().to_string(), "1.0.118");
@@ -58,7 +56,13 @@ fn launching_without_a_model_returns_needs_model() {
     let err = world("rich", None)
         .launch(&CopilotCli, &[])
         .expect_err("Copilot CLI needs a model for BYOK");
-    assert!(matches!(err, PlanError::NeedsModel { id: "copilot-cli", .. }));
+    assert!(matches!(
+        err,
+        PlanError::NeedsModel {
+            id: "copilot-cli",
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -79,7 +83,10 @@ fn anthropic_model_uses_anthropic_type_and_root_router_url() {
         env_val(&plan, "COPILOT_PROVIDER_API_KEY"),
         Some(&EnvValue::StandIn)
     );
-    assert!(plan.env_remove.iter().any(|n| n == "COPILOT_PROVIDER_WIRE_API"));
+    assert!(plan
+        .env_remove
+        .iter()
+        .any(|n| n == "COPILOT_PROVIDER_WIRE_API"));
     assert_eq!(
         env_val(&plan, "COPILOT_PROVIDER_MAX_PROMPT_TOKENS"),
         Some(&EnvValue::Lit("1000000".into()))
@@ -99,7 +106,7 @@ fn responses_only_model_uses_responses_wire_api() {
     let model = serde_json::from_value(json!({
         "id": "resp-1",
         "endpoints": ["chat"],
-        "protocols": ["openai-responses"],
+        "protocols": ["open-ai-responses"],
         "context": 200000,
         "max_output": 32000
     }))

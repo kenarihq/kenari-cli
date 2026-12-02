@@ -790,7 +790,7 @@ fn effort_marker(id: &str) -> &'static str {
         "vibe" => "\"thinking\":\"high\"",
         "qwen" => "\"reasoning\":{\"effort\"",
         "copilot-cli" => "--reasoning-effort",
-        "dsh" => "reasoningEffort",
+        "dsh" => "reasoningEffort:",
         "codewhale" => "/reasoning_effort",
         // OpenCode and Kilo pin nothing; their variants are the levels.
         _ => "",
