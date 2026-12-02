@@ -1,0 +1,5 @@
+---
+source: crates/kenari-harnesses/src/copilot_cli/tests.rs
+expression: err
+---
+model `glm-5-2` is not in Kenari's catalog. Run: kenari models

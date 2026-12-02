@@ -1,0 +1,102 @@
+---
+source: crates/kenari-harnesses/src/copilot_cli/tests.rs
+expression: "launch(&w, &[\"-p\", \"say hi\"])"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "copilot"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "--reasoning-effort"
+    },
+    {
+      "kind": "lit",
+      "value": "high"
+    },
+    {
+      "kind": "lit",
+      "value": "-p"
+    },
+    {
+      "kind": "lit",
+      "value": "say hi"
+    }
+  ],
+  "env_set": [
+    [
+      "COPILOT_PROVIDER_BASE_URL",
+      {
+        "kind": "router-url",
+        "value": {
+          "suffix": ""
+        }
+      }
+    ],
+    [
+      "COPILOT_PROVIDER_TYPE",
+      {
+        "kind": "lit",
+        "value": "anthropic"
+      }
+    ],
+    [
+      "COPILOT_PROVIDER_API_KEY",
+      {
+        "kind": "stand-in"
+      }
+    ],
+    [
+      "COPILOT_MODEL",
+      {
+        "kind": "lit",
+        "value": "claude-fable-5"
+      }
+    ],
+    [
+      "COPILOT_PROVIDER_MAX_PROMPT_TOKENS",
+      {
+        "kind": "lit",
+        "value": "1000000"
+      }
+    ],
+    [
+      "COPILOT_PROVIDER_MAX_OUTPUT_TOKENS",
+      {
+        "kind": "lit",
+        "value": "128000"
+      }
+    ],
+    [
+      "COPILOT_PROVIDER_VISION",
+      {
+        "kind": "lit",
+        "value": "true"
+      }
+    ]
+  ],
+  "env_remove": [
+    "COPILOT_PROVIDERS_CONFIG",
+    "COPILOT_PROVIDER_WIRE_API",
+    "COPILOT_PROVIDER_API_KEY_COMMAND",
+    "COPILOT_PROVIDER_BEARER_TOKEN",
+    "COPILOT_PROVIDER_HEADERS",
+    "COPILOT_PROVIDER_TRANSPORT",
+    "COPILOT_PROVIDER_AZURE_API_VERSION",
+    "COPILOT_PROVIDER_MODEL_ID",
+    "COPILOT_PROVIDER_WIRE_MODEL"
+  ],
+  "temp_files": [],
+  "shadows": [],
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
+  "notices": []
+}

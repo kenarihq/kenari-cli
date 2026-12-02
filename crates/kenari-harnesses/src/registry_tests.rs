@@ -36,6 +36,8 @@ fn stand_in_envs(id: &str) -> &'static [&'static str] {
         "aider" => &["OPENAI_API_KEY", "AIDER_OPENAI_API_KEY"],
         // Cline reads the stand-in from a private temp file the executor fills in.
         "cline" => &[],
+        // GitHub Copilot CLI reads its fixed BYOK variable only.
+        "copilot-cli" => &["COPILOT_PROVIDER_API_KEY"],
         _ => &[crate::testkit::TEST_KEY_ENV],
     }
 }
@@ -787,6 +789,7 @@ fn effort_marker(id: &str) -> &'static str {
         "kimi" => "/thinking/effort",
         "vibe" => "\"thinking\":\"high\"",
         "qwen" => "\"reasoning\":{\"effort\"",
+        "copilot-cli" => "--reasoning-effort",
         // OpenCode and Kilo pin nothing; their variants are the levels.
         _ => "",
     }
@@ -859,8 +862,16 @@ fn a_model_that_does_not_reason_is_sent_no_effort_by_any_harness() {
 // R80: an explicit effort the harness cannot express is refused; a saved one only warns and
 // is left out. Every harness that takes an effort is in exactly one of two documented
 // classes, so a new one has to be put in one on purpose.
-const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 8] = [
-    "cline", "droid", "goose", "hermes", "kimi", "pi", "qwen", "vibe",
+const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 9] = [
+    "cline",
+    "copilot-cli",
+    "droid",
+    "goose",
+    "hermes",
+    "kimi",
+    "pi",
+    "qwen",
+    "vibe",
 ];
 /// Hand the level to the program verbatim (Aider's `--reasoning-effort`, Crush's provider
 /// options): what it does with a level it does not know is the provider's to say.
@@ -1102,6 +1113,7 @@ fn an_anthropic_owned_model_goes_over_messages_wherever_the_harness_speaks_it() 
         "crush" => Some("--type anthropic"),
         "opencode" | "kilo" => Some("@ai-sdk/anthropic"),
         "hermes" => Some("anthropic_messages"),
+        "copilot-cli" => Some("\"value\":\"anthropic\""),
         _ => None,
     };
     let mut wrong = Vec::new();
@@ -1389,6 +1401,7 @@ fn ordinary_flags_still_pass_through_every_harness() {
         ("claude", &["--model", "x", "-p", "hi"]),
         ("kimi", &["-m", "x", "-p", "hi"]),
         ("vibe", &["-p", "hi", "--max-turns", "3"]),
+        ("copilot-cli", &["-p", "hi", "--silent", "--model", "x"]),
     ];
     for (id, args) in ordinary {
         let h = find(id).unwrap();
@@ -1746,11 +1759,12 @@ fn the_guard_of_each_harness_lists_every_flag_the_review_planted() {
 const PLANT: &str = KEY_PLACEHOLDER;
 
 /// Every harness module, as text, to find the environment variables each one names.
-const SOURCES: [&str; 17] = [
+const SOURCES: [&str; 18] = [
     include_str!("aider.rs"),
     include_str!("claude.rs"),
     include_str!("cline.rs"),
     include_str!("codex.rs"),
+    include_str!("copilot_cli.rs"),
     include_str!("crush.rs"),
     include_str!("droid.rs"),
     include_str!("goose.rs"),
@@ -1864,6 +1878,9 @@ fn planted_codex_catalog(plant: &str) -> String {
 fn planted_probe(h: &dyn Harness, models: &[String], plant: Option<&str>) -> FakeProbe {
     let id = h.meta().id;
     let mut probe = FakeProbe::new().with_binary(id);
+    if id == "copilot-cli" {
+        probe = probe.with_binary("copilot");
+    }
     if id == "codex" {
         probe = probe.with_output("codex", "login status", "Logged in using ChatGPT\n");
         if let Some(plant) = plant {

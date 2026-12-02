@@ -464,6 +464,29 @@ static RECIPES: &[Recipe] = &[
         persist: None,
     },
     Recipe {
+        id: "copilot-cli",
+        install: Install::Npm {
+            package: "@github/copilot",
+            entry: Entry::Bin("copilot"),
+            ignore_scripts: false,
+            node24: false,
+        },
+        launch: Some(Launch {
+            pre: &[],
+            model: Some("glm-5-2"),
+            args: &[
+                "-p",
+                SAY_HI,
+                "--silent",
+                "--no-auto-update",
+                "--disable-client-telemetry",
+            ],
+            env: &[("COPILOT_AUTO_UPDATE", "false")],
+            stdin: None,
+        }),
+        persist: None,
+    },
+    Recipe {
         id: "junie",
         install: Install::Script {
             url: "https://junie.jetbrains.com/install.sh",
