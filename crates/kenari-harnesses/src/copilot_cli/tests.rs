@@ -141,6 +141,66 @@ fn shadows_copilot_home_and_neutralizes_providers_json() {
 }
 
 #[test]
+fn respects_explicit_copilot_home_and_does_not_skip_pending_xdg_migration() {
+    // 1. Unmigrated XDG_CONFIG_HOME/.copilot without ~/.copilot: leave COPILOT_HOME unset so
+    // Copilot CLI runs its own startup migration and finds the user's login and sessions.
+    let probe_xdg = FakeProbe::new()
+        .with_binary("copilot")
+        .with_env("XDG_CONFIG_HOME", "/home/u/.custom-config")
+        .with_file("/home/u/.custom-config/.copilot/config.json", "{}");
+    let mut w_xdg = world("rich", Some("claude-fable-5"))
+        .env("XDG_CONFIG_HOME", "/home/u/.custom-config");
+    w_xdg.detection = CopilotCli.detect(&probe_xdg, Depth::Full);
+    let plan_xdg = launch(&w_xdg, &[]);
+    assert_eq!(env_val(&plan_xdg, "COPILOT_HOME"), None);
+    assert!(plan_xdg.shadows.is_empty());
+    assert!(plan_xdg
+        .notices
+        .iter()
+        .any(|n| n.level == NoticeLevel::Info && n.text.contains("XDG migration")));
+
+    // 2. Unmigrated default ~/.local/state/.copilot without ~/.copilot also leaves COPILOT_HOME unset.
+    let probe_state = FakeProbe::new()
+        .with_binary("copilot")
+        .with_file("/home/u/.local/state/.copilot/session-state/s1/events.jsonl", "");
+    let mut w_state = world("rich", Some("claude-fable-5"));
+    w_state.detection = CopilotCli.detect(&probe_state, Depth::Full);
+    let plan_state = launch(&w_state, &[]);
+    assert_eq!(env_val(&plan_state, "COPILOT_HOME"), None);
+    assert!(plan_state.shadows.is_empty());
+
+    // 3. Once ~/.copilot already exists, Copilot keeps legacy XDG files around after copying,
+    // so kenari mirrors ~/.copilot in a shadow home as usual.
+    let probe_migrated = FakeProbe::new()
+        .with_binary("copilot")
+        .with_file("/home/u/.config/.copilot/config.json", "{}")
+        .with_file("/home/u/.copilot/config.json", "{}");
+    let mut w_migrated = world("rich", Some("claude-fable-5"));
+    w_migrated.detection = CopilotCli.detect(&probe_migrated, Depth::Full);
+    let plan_migrated = launch(&w_migrated, &[]);
+    assert_eq!(
+        env_val(&plan_migrated, "COPILOT_HOME"),
+        Some(&EnvValue::ShadowPath(ShadowId("home")))
+    );
+    assert_eq!(plan_migrated.shadows[0].real, PathBuf::from("/home/u/.copilot"));
+
+    // 4. Explicit COPILOT_HOME always mirrors that directory (Copilot skips XDG migration when
+    // COPILOT_HOME is set).
+    let probe_explicit = FakeProbe::new()
+        .with_binary("copilot")
+        .with_env("COPILOT_HOME", "/data/copilot")
+        .with_file("/home/u/.config/.copilot/config.json", "{}");
+    let mut w_explicit = world("rich", Some("claude-fable-5")).env("COPILOT_HOME", "/data/copilot");
+    w_explicit.detection = CopilotCli.detect(&probe_explicit, Depth::Full);
+    let plan_explicit = launch(&w_explicit, &[]);
+    assert_eq!(
+        env_val(&plan_explicit, "COPILOT_HOME"),
+        Some(&EnvValue::ShadowPath(ShadowId("home")))
+    );
+    assert_eq!(plan_explicit.shadows[0].real, PathBuf::from("/data/copilot"));
+}
+
+#[test]
 fn anthropic_model_uses_anthropic_type_and_root_router_url() {
     let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
     assert_eq!(

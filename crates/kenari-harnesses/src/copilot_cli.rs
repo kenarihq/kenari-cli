@@ -23,33 +23,47 @@
 //!   `COPILOT_PROVIDER_VISION`: populated from `ModelSpec` when published (silence from the
 //!   gateway leaves them unset so Copilot's own catalog defaults stay in charge).
 //!
-//! # Precedence, `providers.json`, and inherited variables
+//! # Precedence, `providers.json`, XDG migration, and inherited variables
 //!
-//! Per GitHub's Copilot CLI configuration reference, a `$COPILOT_HOME/providers.json` that
-//! declares any custom provider or model takes precedence over the legacy `COPILOT_PROVIDER_*`
-//! environment variables. To neutralize any existing `providers.json` without touching
-//! `~/.copilot` or writing credentials to disk, kenari mirrors `COPILOT_HOME` in a shadow home
-//! whose `providers.json` is replaced with `{}` (`key_slots = 0`) while symlinking sessions,
-//! settings, and history. `COPILOT_PROVIDERS_CONFIG`, `COPILOT_PROVIDER_BEARER_TOKEN`,
-//! `COPILOT_PROVIDER_API_KEY_COMMAND`, `COPILOT_PROVIDER_MODEL_ID`,
-//! `COPILOT_PROVIDER_WIRE_MODEL`, `COPILOT_PROVIDER_HEADERS`, `COPILOT_PROVIDER_TRANSPORT`, and
-//! `COPILOT_PROVIDER_AZURE_API_VERSION` are removed from the child with a notice if inherited.
+//! In Copilot CLI 1.0.118 (`copilot help providers-env`, verified by the canary's
+//! `precedence-control` run), `COPILOT_PROVIDER_*` variables take precedence over
+//! `$COPILOT_HOME/providers.json` and print a warning about ignored models, while
+//! `COPILOT_PROVIDERS_CONFIG` outranks `COPILOT_PROVIDER_*`. To neutralize any existing
+//! `providers.json` whichever side wins across versions (and suppress the warning) without
+//! touching `~/.copilot` or writing credentials to disk, kenari mirrors `COPILOT_HOME` in a
+//! shadow home whose `providers.json` is replaced with `{}` (`key_slots = 0`) while
+//! symlinking sessions, settings, and history.
+//!
+//! Per `copilot help environment`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` do not relocate
+//! Copilot CLI 1.0.118's home (`$COPILOT_HOME`, default `~/.copilot`), but when
+//! `COPILOT_HOME` is unset, Copilot migrates legacy `.copilot` data from those XDG
+//! directories into `~/.copilot` at startup. Setting `COPILOT_HOME` to a shadow directory
+//! skips that migration, so when `COPILOT_HOME` is unset and legacy XDG `.copilot` data
+//! exists without `~/.copilot`, kenari leaves `COPILOT_HOME` unset so Copilot completes its
+//! migration and preserves the user's login and sessions. `COPILOT_PROVIDERS_CONFIG`,
+//! `COPILOT_PROVIDER_BEARER_TOKEN`, `COPILOT_PROVIDER_API_KEY_COMMAND`,
+//! `COPILOT_PROVIDER_MODEL_ID`, `COPILOT_PROVIDER_WIRE_MODEL`, `COPILOT_PROVIDER_HEADERS`,
+//! `COPILOT_PROVIDER_TRANSPORT`, and `COPILOT_PROVIDER_AZURE_API_VERSION` are removed from
+//! the child with a notice if inherited.
 
+use kenari_core::paths::Os;
 use kenari_core::Protocol;
 use semver::{Version, VersionReq};
+use serde_json::json;
 
 use kenari_plan::{
     Arg, Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
-    OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, ShadowContent, ShadowFile,
-    ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
+    NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, ShadowContent,
+    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
 use crate::common::{
-    guard_passthrough, override_notice, program, tidy_env, unexpressed_effort, Guard,
+    guard_passthrough, has_model_flag, notice, override_notice, program, tidy_env,
+    unexpressed_effort, Guard,
 };
 use crate::gwmodel::{
-    base_url, detect_binary, effort_use, guide_model, probe_home, published, real_home,
-    required_model, select, takes_images, tool_notice, url_style, CHAT_FIRST,
+    base_url, detect_binary, effort_use, expand_home, guide_model, probe_home, published,
+    real_home, required_model, select, takes_images, tool_notice, url_style, CHAT_FIRST,
 };
 
 pub struct CopilotCli;
@@ -70,6 +84,18 @@ static META: Meta = Meta {
 
 const HOME_VAR: &str = "COPILOT_HOME";
 const HOME_DEFAULT: &str = ".copilot";
+const NEEDS_XDG_MIGRATION: &str = "needs_xdg_migration";
+
+fn xdg_copilot_dir(probe: &dyn Probe, var: &str, default_rel: &str) -> std::path::PathBuf {
+    match probe
+        .env(var)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        Some(dir) => expand_home(&dir, probe.home()).join(HOME_DEFAULT),
+        None => probe.home().join(default_rel).join(HOME_DEFAULT),
+    }
+}
 
 /// R61. GitHub Copilot CLI 1.0.118 (`copilot --help`): `--config-dir` redirects the config
 /// directory away from the shadowed `COPILOT_HOME`, which can load an arbitrary `providers.json`
@@ -103,30 +129,31 @@ const OVERRIDE_VARS: [&str; 16] = [
     "COPILOT_PROVIDER_VISION",
 ];
 
-fn has_child_model_flag(args: &[String]) -> bool {
-    for arg in args {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--model" || arg.starts_with("--model=") {
-            return true;
-        }
-    }
-    false
-}
-
 impl Harness for CopilotCli {
     fn meta(&self) -> &'static Meta {
         &META
     }
 
-    fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
+    fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
+        let explicit_home = probe
+            .env(HOME_VAR)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
         let home = probe_home(probe, HOME_VAR, HOME_DEFAULT);
-        detect_binary(
+        let mut detection = detect_binary(
             probe,
             "copilot",
             vec![home.join("config.json"), home.join("providers.json")],
-        )
+        );
+        if depth == Depth::Full && explicit_home.is_none() && probe.os() != Os::Windows {
+            let has_legacy_xdg =
+                probe.exists(&xdg_copilot_dir(probe, "XDG_CONFIG_HOME", ".config"))
+                    || probe.exists(&xdg_copilot_dir(probe, "XDG_STATE_HOME", ".local/state"));
+            if has_legacy_xdg && !probe.exists(&home) {
+                detection.extra = json!({ NEEDS_XDG_MIGRATION: true });
+            }
+        }
+        detection
     }
 
     fn protocols(&self) -> &'static [Protocol] {
@@ -172,7 +199,7 @@ impl Harness for CopilotCli {
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
         guard_passthrough(META.name, cx.args, &GUARD)?;
-        if has_child_model_flag(cx.args) {
+        if has_model_flag(cx.args) {
             return Err(PlanError::Invalid(
                 "GitHub Copilot CLI's `--model` outranks `COPILOT_MODEL` and can pair one model id with another model's wire protocol, limits, and vision setting. Choose the model with kenari instead: `kenari run copilot-cli --model <id>`.".into(),
             ));
@@ -198,12 +225,24 @@ impl Harness for CopilotCli {
             plan = plan.unset(name);
         }
 
+        let explicit_home = shared
+            .env(HOME_VAR)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .is_some();
+        let needs_migration = !explicit_home
+            && cx.detection.extra[NEEDS_XDG_MIGRATION]
+                .as_bool()
+                .unwrap_or(false);
+
         let provider_type = match protocol {
             Protocol::OpenAiChat | Protocol::OpenAiResponses => "openai",
             Protocol::AnthropicMessages => "anthropic",
         };
+        if !needs_migration {
+            plan = plan.env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
+        }
         plan = plan
-            .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")))
             .env(
                 "COPILOT_PROVIDER_BASE_URL",
                 EnvValue::router_url(protocol, url_style(protocol)),
@@ -237,19 +276,26 @@ impl Harness for CopilotCli {
 
         tidy_env(&mut plan);
 
-        // Neutralize any populated `$COPILOT_HOME/providers.json` (which outranks
-        // `COPILOT_PROVIDER_*`) without modifying `~/.copilot` or writing credentials to disk.
-        plan.shadows.push(ShadowSpec {
-            id: ShadowId("home"),
-            real: real_home(shared, HOME_VAR, HOME_DEFAULT),
-            files: vec![ShadowFile {
-                rel: "providers.json".into(),
-                content: ShadowContent::Replace {
-                    contents: "{}\n".into(),
-                    key_slots: 0,
-                },
-            }],
-        });
+        if needs_migration {
+            plan.notices.push(notice(
+                NoticeLevel::Info,
+                "leaving COPILOT_HOME unset so GitHub Copilot CLI can complete its XDG migration into ~/.copilot",
+            ));
+        } else {
+            // Neutralize any `$COPILOT_HOME/providers.json` whichever side wins across versions
+            // without modifying `~/.copilot` or writing credentials to disk.
+            plan.shadows.push(ShadowSpec {
+                id: ShadowId("home"),
+                real: real_home(shared, HOME_VAR, HOME_DEFAULT),
+                files: vec![ShadowFile {
+                    rel: "providers.json".into(),
+                    content: ShadowContent::Replace {
+                        contents: "{}\n".into(),
+                        key_slots: 0,
+                    },
+                }],
+            });
+        }
 
         if let Some(effort) = &shared.choices.effort {
             let level = effort.as_str();
