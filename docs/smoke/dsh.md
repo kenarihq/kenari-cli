@@ -20,7 +20,7 @@ npm i --prefix "$P/dsh" --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
 
 ## Canary run
 
-Taken 2026-12-02 via `sh ci/canary.sh --harness copilot-cli,dsh,codewhale` (`20261202-115041-717e4c3d`, linux x86_64, 145 s):
+Taken 2026-12-02 via `sh ci/canary.sh --harness copilot-cli,dsh` (`20261202-153717-123c6f5d`, linux x86_64, 69 s):
 
 | Step | Result | Detail |
 |---|---|---|
@@ -32,5 +32,5 @@ Taken 2026-12-02 via `sh ci/canary.sh --harness copilot-cli,dsh,codewhale` (`202
 | env-argv | pass | 2 process(es) observed, none held the key or stand-in in argv |
 | run-dir-files | pass | 2 run-directory file(s) read, none held the key or stand-in |
 | output | pass | captured session output held no stand-in |
-| world-files | pass | no file of the scratch world held the key |
+| world-files | pass | no file of the scratch world held the key or stand-in |
 | run-dir-cleaned | pass | run directory empty after the session |
