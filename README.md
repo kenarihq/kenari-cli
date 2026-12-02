@@ -11,13 +11,13 @@ Every method installs the same single static binary. None of them needs Node, Py
 macOS and Linux:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/kenarihq/kenari/releases/latest/download/kenari-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/kenarihq/kenari-cli/releases/latest/download/kenari-installer.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/kenarihq/kenari/releases/latest/download/kenari-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/kenarihq/kenari-cli/releases/latest/download/kenari-installer.ps1 | iex"
 ```
 
 npm:

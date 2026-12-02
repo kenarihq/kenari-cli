@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::{FakeGateway, Handle, Options, Script};
 
-const KEY: &str = "kn-test-key";
+pub(crate) const KEY: &str = "kn-test-key";
 
 fn fixture() -> Value {
     json!({"object": "list", "data": [
@@ -18,33 +18,33 @@ fn fixture() -> Value {
     ]})
 }
 
-fn gateway(script: Script) -> Handle {
+pub(crate) fn gateway(script: Script) -> Handle {
     FakeGateway::start(Options {
         models_fixture: fixture(),
         script,
     })
 }
 
-struct Resp {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: String,
+pub(crate) struct Resp {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
 }
 
 impl Resp {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
 
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("not JSON ({e}): {}", self.body))
     }
 
     /// `(event name, data)` per frame.
-    fn sse(&self) -> Vec<(Option<String>, String)> {
+    pub fn sse(&self) -> Vec<(Option<String>, String)> {
         self.body
             .split("\n\n")
             .filter(|f| !f.trim().is_empty())
@@ -87,7 +87,7 @@ fn dechunk(raw: &str) -> String {
     }
 }
 
-fn request(
+pub(crate) fn request(
     gw: &Handle,
     method: &str,
     path: &str,

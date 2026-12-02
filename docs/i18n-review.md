@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-639 keys in 35 groups.
+703 keys in 36 groups.
 
 
 ## Judgement calls to confirm
@@ -773,6 +773,68 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `launch.dropped_env` | `note: not passing {name} to {who}: its value contains your Kenari key. The tool is given a stand-in for this run, not the key` | `catatan: {name} tidak diteruskan ke {who}: nilainya memuat API key Kenari kamu. Tool diberi stand-in khusus untuk sesi ini, bukan API key` |
 | `launch.trace_at` | `note: trace of this session (redacted, private): {path}` | `catatan: trace sesi ini (disamarkan, privat): {path}` |
 
+### kenari tools and kenari tool
+
+| Key | English | Bahasa Indonesia |
+|---|---|---|
+| `tool.none` | `{gateway} lists no tools` | `{gateway} tidak memiliki tool` |
+| `tool.no_match` | `no tool matches "{query}"` | `tidak ada tool yang cocok dengan "{query}"` |
+| `tool.unknown` | ``unknown tool `{name}`. Run: kenari tools to list them`` | ``tool `{name}` tidak dikenal. Jalankan: kenari tools untuk melihat daftarnya`` |
+| `tool.list_failed` | `cannot read the tool list from {gateway}: {why}` | `tidak dapat membaca daftar tool dari {gateway}: {why}` |
+| `tool.using_cached_list` | `cannot refresh the tool list ({why}), so the cached one is used` | `daftar tool tidak dapat diperbarui ({why}), jadi daftar dari cache yang dipakai` |
+| `tool.needs_key` | `this tool needs a Kenari API key. Run: kenari login, or set KENARI_API_KEY` | `tool ini memerlukan API key Kenari. Jalankan: kenari login, atau atur KENARI_API_KEY` |
+| `tool.key_rejected` | `Kenari did not accept the API key (HTTP 401). Run: kenari login` | `Kenari tidak menerima API key ini (HTTP 401). Jalankan: kenari login` |
+| `tool.key_refused_hint` | `Run: kenari login to sign in again, or check KENARI_API_KEY` | `Jalankan: kenari login untuk login lagi, atau periksa KENARI_API_KEY` |
+| `tool.failed` | `the tool failed` | `tool gagal dijalankan` |
+| `tool.call_failed` | `the call to {gateway} failed: {why}` | `panggilan ke {gateway} gagal: {why}` |
+| `tool.saved` | `saved: {path}` | `disimpan: {path}` |
+| `tool.save_failed` | `could not save {what}: {why}` | `tidak dapat menyimpan {what}: {why}` |
+| `tool.why.unreachable` | `the connection failed: {cause}` | `koneksi gagal: {cause}` |
+| `tool.why.status` | `HTTP {status}` | `HTTP {status}` |
+| `tool.why.status_detail` | `HTTP {status}: {detail}` | `HTTP {status}: {detail}` |
+| `tool.why.bad_reply` | `the reply is not what it should be: {detail}` | `balasan tidak sesuai dengan yang seharusnya: {detail}` |
+| `tool.why.stream_ended` | `the stream ended without an answer` | `stream berakhir tanpa jawaban` |
+| `tool.why.not_media` | `not a link under {prefix}` | `bukan tautan di bawah {prefix}` |
+| `tool.why.too_large` | `larger than the 1 GiB download limit` | `lebih besar dari batas unduhan 1 GiB` |
+| `tool.why.bad_data` | `the data in the result is not base64` | `data di dalam hasil bukan base64` |
+| `tool.why.write` | `cannot write {path}: {cause}` | `tidak dapat menulis {path}: {cause}` |
+| `tool.why.too_many` | `too many files in {dir}` | `terlalu banyak file di {dir}` |
+| `tool.why.download_read` | `the download broke off: {cause}` | `unduhan terputus: {cause}` |
+| `tool.why.key_in_link` | `the link holds the API key, so it is not fetched` | `tautan ini memuat API key, jadi tidak diambil` |
+| `tool.file_label` | `file {n} ({kind})` | `file ke-{n} ({kind})` |
+| `tool.input.cannot_read` | `cannot read {what}: {why}` | `tidak dapat membaca {what}: {why}` |
+| `tool.input.too_large` | `{what} brings the local input of this call past 10 MiB` | `{what} membuat input lokal panggilan ini melebihi 10 MiB` |
+| `tool.input.not_a_file` | `{what} is not a file` | `{what} bukan file` |
+| `tool.input.file_value` | `needs @FILE, a URL or JSON: {why}` | `memerlukan @FILE, URL, atau JSON: {why}` |
+| `tool.input.finite` | `needs a finite number` | `memerlukan angka yang terhingga` |
+| `tool.input.not_text` | `stdin is not UTF-8 text` | `stdin bukan teks UTF-8` |
+| `tool.input.needs_json` | `needs JSON: {why}` | `memerlukan JSON: {why}` |
+| `tool.input.stdin_with_args` | `--stdin cannot be used with --args -` | `--stdin tidak dapat dipakai bersama --args -` |
+| `tool.input.args` | `--args: {why}` | `--args: {why}` |
+| `tool.input.args_object` | `--args needs a JSON object` | `--args memerlukan objek JSON` |
+| `tool.input.args_object_why` | `--args needs a JSON object: {why}` | `--args memerlukan objek JSON: {why}` |
+| `tool.input.stdin_unknown` | `` --stdin: the tool has no input `{name}` `` | `` --stdin: tool ini tidak memiliki input `{name}` `` |
+| `tool.input.stdin_conflict` | `--stdin {name} cannot be used with --{other}` | `--stdin {name} tidak dapat dipakai bersama --{other}` |
+| `tool.input.stdin` | `--stdin {name}: {why}` | `--stdin {name}: {why}` |
+| `tool.input.flag` | `--{flag}: {why}` | `--{flag}: {why}` |
+| `tool.input.flag_file_object` | `--{flag} needs @FILE, a URL or a JSON object` | `--{flag} memerlukan @FILE, URL, atau objek JSON` |
+| `tool.input.flag_json` | `--{flag} needs JSON: {why}` | `--{flag} memerlukan JSON: {why}` |
+| `tool.input.flag_json_kind` | `--{flag} needs a JSON {kind}` | `--{flag} memerlukan JSON berupa {kind}` |
+| `tool.input.missing` | `the required input --{flag} is missing` | `input wajib --{flag} belum diisi` |
+| `tool.input.not_whole` | `--{flag} must be a whole number` | `--{flag} harus bilangan bulat` |
+| `tool.input.wrong_type` | `--{flag} must be a JSON {kind}` | `--{flag} harus berupa JSON {kind}` |
+| `tool.input.below_minimum` | `--{flag} must be at least {min}` | `--{flag} paling kecil {min}` |
+| `tool.input.above_maximum` | `--{flag} must be at most {max}` | `--{flag} paling besar {max}` |
+| `tool.input.not_in_enum` | `--{flag} must be one of: {values}` | `--{flag} harus salah satu dari: {values}` |
+| `tool.help.required` | `(required)` | `(wajib)` |
+| `tool.help.keys` | `Keys: {keys}.` | `Key: {keys}.` |
+| `tool.help.billing` | `Billing: {billing}` | `Biaya: {billing}` |
+| `tool.help.file` | `Send this local file (10 MiB at most) as the tool's data` | `Kirim file lokal ini (paling besar 10 MiB) sebagai data tool` |
+| `tool.help.args` | `All inputs as one JSON object: inline, from a file (@PATH) or from stdin (-). A flag wins over the same key` | `Semua input sebagai satu objek JSON: langsung, dari file (@PATH), atau dari stdin (-). Flag menggantikan key yang sama` |
+| `tool.help.stdin` | `Read this input from stdin: text for a text input, the bytes for a file input, JSON otherwise` | `Baca input ini dari stdin: teks untuk input teks, byte untuk input file, dan JSON untuk lainnya` |
+| `tool.help.out` | `Save the result's files in this directory` | `Simpan file hasil di direktori ini` |
+| `tool.help.json` | `Print the raw result as JSON and save no files` | `Cetak hasil mentah sebagai JSON dan jangan simpan file apa pun` |
+
 ### Help text of the commands and flags (kenari --help)
 
 | Key | English | Bahasa Indonesia |
@@ -856,6 +918,13 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `help.arg.kenari_reset.harness` | `A harness id. Without one, every configured harness is reset` | `Id harness. Tanpa id, semua harness yang sudah dikonfigurasi direset` |
 | `help.cmd.kenari_update` | `Update kenari to the latest release` | `Perbarui kenari ke rilis terbaru` |
 | `help.arg.kenari_update.check` | `Report the current and latest versions without changing anything` | `Tampilkan versi saat ini dan versi terbaru tanpa mengubah apa pun` |
+| `help.cmd.kenari_tools` | `List the tools of kenari Connect, the MCP server: web search, documents, images, audio, video and the account` | `Tampilkan tool kenari Connect, server MCP: pencarian web, dokumen, gambar, audio, video, dan akun` |
+| `help.arg.kenari_tools.query` | `Only the tools whose name, title or description holds this text` | `Hanya tool yang nama, judul, atau deskripsinya memuat teks ini` |
+| `help.arg.kenari_tools.json` | `Print the matching tool records, input schemas included, as JSON` | `Cetak data tool yang cocok, termasuk skema inputnya, sebagai JSON` |
+| `help.arg.kenari_tools.refresh` | `Fetch the list from the gateway even when the cache is fresh` | `Ambil daftar dari gateway meskipun cache masih baru` |
+| `help.cmd.kenari_tool` | ``Run one of kenari Connect's tools: `kenari tool <name> --help` shows its flags`` | ``Jalankan salah satu tool kenari Connect: `kenari tool <name> --help` menampilkan flag-nya`` |
+| `help.after.kenari_tool` | `Exit codes: 0 ok, 1 error, 2 bad arguments or an unknown tool, 3 no key or a rejected one, 4 out of balance or over a spend cap.` | `Kode keluar: 0 berhasil, 1 galat, 2 argumen salah atau tool tidak dikenal, 3 tidak ada key atau key ditolak, 4 saldo tidak cukup atau batas pengeluaran tercapai.` |
+| `help.arg.kenari_tool.words` | ``The tool, as `kenari tools` lists it (`web-search`, or `kenari_web_search`), then its flags`` | ``Tool sesuai daftar `kenari tools` (`web-search`, atau `kenari_web_search`), lalu flag-nya`` |
 | `help.cmd.kenari_completions` | `Print a shell completion script` | `Cetak skrip completion untuk shell` |
 
 ### Refusals from a harness module's plan

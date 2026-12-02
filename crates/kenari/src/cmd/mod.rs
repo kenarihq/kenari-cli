@@ -16,5 +16,6 @@ pub mod shim;
 pub mod status;
 pub mod statusline;
 pub mod sync;
+pub mod tool;
 pub mod trace;
 pub mod update;

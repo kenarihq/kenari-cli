@@ -1,0 +1,1230 @@
+{
+  "data": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Search kenari docs"
+      },
+      "billing": "free",
+      "description": "Search the kenari documentation (getting started, API reference, billing, routing, providers, integrations) and return the most relevant sections. Use it for any question about how kenari works.",
+      "group": "search",
+      "input_schema": {
+        "properties": {
+          "query": {
+            "description": "What to search for, e.g. 'streaming', 'named routes', 'error codes'.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_search_docs",
+      "object": "tool",
+      "title": "Search kenari docs"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List models and prices"
+      },
+      "billing": "free",
+      "description": "List the models kenari offers, with live prices in Indonesian Rupiah (IDR) per 1,000,000 tokens. Optionally filter by model id or provider.",
+      "group": "models",
+      "input_schema": {
+        "properties": {
+          "search": {
+            "description": "Optional substring to filter by model id or provider.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "kenari_list_models",
+      "object": "tool",
+      "title": "List models and prices"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Get model details"
+      },
+      "billing": "free",
+      "description": "Get the full catalog record of one model: the price of each token type, context length, input and output types, and supported endpoints.",
+      "group": "models",
+      "input_schema": {
+        "properties": {
+          "model": {
+            "description": "A model id from kenari_list_models.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_model_get",
+      "object": "tool",
+      "title": "Get model details"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Ask a model"
+      },
+      "billing": "per_token",
+      "description": "Send one prompt to a kenari model and return its answer. Charged to the account at the model's price per token, like a chat completion. The answer stops at 4,096 output tokens unless max_tokens asks for more, up to 32,768.",
+      "group": "models",
+      "input_schema": {
+        "properties": {
+          "max_tokens": {
+            "description": "Most output tokens to generate. Default 4096, at most 32768.",
+            "maximum": 32768,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "model": {
+            "description": "A model id from kenari_list_models.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "prompt": {
+            "description": "The question or task for the model.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "system": {
+            "description": "Optional system instruction.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_ask",
+      "object": "tool",
+      "title": "Ask a model"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Check balance"
+      },
+      "billing": "free",
+      "description": "Show the account's balance in Indonesian Rupiah (IDR). Not available to a shared API key or to one with a model restriction, spend cap or token cap.",
+      "group": "account",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "kenari_balance",
+      "object": "tool",
+      "title": "Check balance"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Check usage"
+      },
+      "billing": "free",
+      "description": "Show the account's usage for the last 30 days: requests, tokens and cost per model. A restricted API key sees only its own usage. Not available to a shared API key.",
+      "group": "account",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "kenari_usage",
+      "object": "tool",
+      "title": "Check usage"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Check daily usage"
+      },
+      "billing": "free",
+      "description": "Show the account's requests and cost per day over a window, the last 30 days by default. A restricted API key sees only its own usage. Not available to a shared API key.",
+      "group": "account",
+      "input_schema": {
+        "properties": {
+          "end": {
+            "description": "Optional end of the window, in unix seconds. Default now.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "description": "Optional model id to read only that model's usage.",
+            "type": "string"
+          },
+          "range": {
+            "description": "The window: today (UTC), 24h, 7d or 30d (default). start and end win over it.",
+            "enum": [
+              "today",
+              "24h",
+              "7d",
+              "30d"
+            ],
+            "type": "string"
+          },
+          "start": {
+            "description": "Optional start of the window, in unix seconds.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "kenari_usage_daily",
+      "object": "tool",
+      "title": "Check daily usage"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Check the usage log"
+      },
+      "billing": "free",
+      "description": "List the account's calls one by one, newest first, with the model, its maker, how each one was paid, the tokens and the cost, a page at a time. A restricted API key sees only its own calls. Not available to a shared API key.",
+      "group": "account",
+      "input_schema": {
+        "properties": {
+          "billing_kind": {
+            "description": "Optional: only the calls paid this way.",
+            "enum": [
+              "payg",
+              "plan",
+              "coupon",
+              "token_alloc",
+              "free",
+              "byok"
+            ],
+            "type": "string"
+          },
+          "end": {
+            "description": "Optional end of the window, in unix seconds. Default now.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limit": {
+            "description": "Calls a page, 1 to 200. Default 50.",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "model": {
+            "description": "Optional model id to read only that model's usage.",
+            "type": "string"
+          },
+          "page": {
+            "description": "The page, from 0. Default 0.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "range": {
+            "description": "The window: today (UTC), 24h, 7d or 30d (default). start and end win over it.",
+            "enum": [
+              "today",
+              "24h",
+              "7d",
+              "30d"
+            ],
+            "type": "string"
+          },
+          "start": {
+            "description": "Optional start of the window, in unix seconds.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "kenari_usage_log",
+      "object": "tool",
+      "title": "Check the usage log"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Check plan quota"
+      },
+      "billing": "free",
+      "description": "Show the account's plan and coupon quota in Indonesian Rupiah (IDR): what is used, what is left and when it resets. Not available to a shared or restricted API key.",
+      "group": "account",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "kenari_quota",
+      "object": "tool",
+      "title": "Check plan quota"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List workspace members"
+      },
+      "billing": "free",
+      "description": "List the members of a team workspace with their roles, seats and PAYG limits. Needs a kenari API key created with workspace access. Not available over a sign-in connection.",
+      "group": "account",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "kenari_workspace_members",
+      "object": "tool",
+      "title": "List workspace members"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List workspace seats"
+      },
+      "billing": "free",
+      "description": "List the seats of a team workspace and who holds each one. Needs a kenari API key created with workspace access. Not available over a sign-in connection.",
+      "group": "account",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "kenari_workspace_seats",
+      "object": "tool",
+      "title": "List workspace seats"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List workspace invites"
+      },
+      "billing": "free",
+      "description": "List the pending invites of a team workspace. Needs a kenari API key created with workspace access, held by an Owner or Admin. Not available over a sign-in connection.",
+      "group": "account",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "kenari_workspace_invites",
+      "object": "tool",
+      "title": "List workspace invites"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Search the web"
+      },
+      "billing": "per_call",
+      "description": "Search the live web and return ranked results with a title, URL and snippet. Charged per search, from the account's daily plan allowance or its balance.",
+      "group": "search",
+      "input_schema": {
+        "properties": {
+          "max_results": {
+            "description": "Number of results to return, 1-10. Default 5.",
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "Search query.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_web_search",
+      "object": "tool",
+      "title": "Search the web"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Read a web page"
+      },
+      "billing": "per_call",
+      "description": "Fetch one URL and return the page as clean text, with the links found on it. Charged per page, from the account's daily plan allowance or its balance.",
+      "group": "search",
+      "input_schema": {
+        "properties": {
+          "url": {
+            "description": "URL to fetch.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_web_fetch",
+      "object": "tool",
+      "title": "Read a web page"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Search X"
+      },
+      "billing": "per_call",
+      "description": "Search live posts on X (formerly Twitter) and return a short answer with links to its sources. Charged per search to the account's balance.",
+      "group": "search",
+      "input_schema": {
+        "properties": {
+          "query": {
+            "description": "The X search query.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "x_search_filter": {
+            "additionalProperties": false,
+            "description": "Optional filters matching POST /v1/x/search.",
+            "properties": {
+              "allowed_x_handles": {
+                "description": "Only include these X handles. Cannot be combined with excluded_x_handles.",
+                "items": {
+                  "pattern": "^[A-Za-z0-9_]{1,40}$",
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "enable_image_understanding": {
+                "type": "boolean"
+              },
+              "enable_video_understanding": {
+                "type": "boolean"
+              },
+              "excluded_x_handles": {
+                "description": "Exclude these X handles. Cannot be combined with allowed_x_handles.",
+                "items": {
+                  "pattern": "^[A-Za-z0-9_]{1,40}$",
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "from_date": {
+                "description": "Start date in YYYY-MM-DD format.",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "to_date": {
+                "description": "End date in YYYY-MM-DD format.",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_x_search",
+      "object": "tool",
+      "title": "Search X"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Read a document"
+      },
+      "billing": "per_page",
+      "description": "Read a PDF or an image (PNG, JPEG, WebP, GIF or TIFF) and return its text as Markdown. Give the file as a public URL (up to 15 MiB) or as base64 data (up to 10 MiB). Charged per page to the account's balance. The result carries a reuse_id that reads the same document again at no charge.",
+      "group": "search",
+      "input_schema": {
+        "description": "Give exactly one of url, data or reuse_id.",
+        "properties": {
+          "data": {
+            "description": "The file's contents as base64, up to 10 MiB before encoding. Use url for a larger file.",
+            "type": "string"
+          },
+          "mime_type": {
+            "description": "Optional, with data only: the file's media type, such as application/pdf. kenari reads the type from the file itself.",
+            "type": "string"
+          },
+          "reuse_id": {
+            "description": "The reuse_id of an earlier kenari_ocr result, to read the same document again at no charge.",
+            "type": "string"
+          },
+          "url": {
+            "description": "A public http or https URL of the file, up to 15 MiB. Up to 3 redirects are followed.",
+            "maxLength": 2048,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "kenari_ocr",
+      "object": "tool",
+      "title": "Read a document"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Transcribe audio"
+      },
+      "billing": "per_second",
+      "description": "Turn the speech in an audio or video file (mp3, m4a, mp4, wav, webm, ogg or flac) into text, subtitles or timestamped JSON. Give the file as a public URL (up to 25 MiB) or as base64 data (up to 10 MiB). Charged to the account per second of audio. The call first holds an estimate from the file size, and the hold is refunded down to the audio's actual length.",
+      "group": "search",
+      "input_schema": {
+        "description": "Give exactly one of url or data.",
+        "properties": {
+          "data": {
+            "description": "The file's contents as base64, up to 10 MiB before encoding. Use url for a larger file.",
+            "type": "string"
+          },
+          "format": {
+            "description": "text (default), srt or vtt subtitles, or verbose_json with segment timestamps.",
+            "enum": [
+              "text",
+              "srt",
+              "vtt",
+              "verbose_json"
+            ],
+            "type": "string"
+          },
+          "language": {
+            "description": "Optional ISO-639-1 code of the spoken language, such as id or en. Detected when left out.",
+            "type": "string"
+          },
+          "mime_type": {
+            "description": "Optional, with data only: the file's media type, such as audio/mpeg. kenari reads the type from the file itself.",
+            "type": "string"
+          },
+          "model": {
+            "description": "A transcription model id from kenari_list_models. Default: the lowest-priced one.",
+            "type": "string"
+          },
+          "url": {
+            "description": "A public http or https URL of the audio or video file, up to 25 MiB. Up to 3 redirects are followed.",
+            "maxLength": 2048,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "kenari_transcribe",
+      "object": "tool",
+      "title": "Transcribe audio"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Generate an image"
+      },
+      "billing": "per_image",
+      "description": "Generate 1 to 4 images from a text prompt. The result shows a small preview of each image and a download link to the full file that works for 24 hours. Charged per image to the account's balance, like an image generation through the kenari API.",
+      "group": "create",
+      "input_schema": {
+        "properties": {
+          "model": {
+            "description": "An image model id from kenari_list_models. Default: the model kenari Studio uses for images.",
+            "type": "string"
+          },
+          "n": {
+            "description": "How many images, 1 to 4. Default 1. Each one is charged.",
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "preview": {
+            "description": "Show a small JPEG preview of each image in the result. Default true.",
+            "type": "boolean"
+          },
+          "prompt": {
+            "description": "What the image shows.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "quality": {
+            "description": "Optional quality, such as low, medium or high, where the model takes it.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Optional size, such as 1024x1024. The model's default when left out.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_image_generate",
+      "object": "tool",
+      "title": "Generate an image"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Edit an image"
+      },
+      "billing": "per_image",
+      "description": "Edit or combine 1 to 4 images with a text prompt. Give each image as a public URL, as base64 data, or as a kenari link from an earlier result. The result shows a small preview of each new image and a download link that works for 24 hours. Charged per image made to the account's balance.",
+      "group": "create",
+      "input_schema": {
+        "properties": {
+          "images": {
+            "description": "1 to 4 PNG, JPEG or WebP images to edit or combine.",
+            "items": {
+              "description": "One image to edit: give exactly one of url or data.",
+              "properties": {
+                "data": {
+                  "description": "The image as base64, up to 10 MiB before encoding.",
+                  "type": "string"
+                },
+                "mime_type": {
+                  "description": "Optional, with data only: image/png, image/jpeg or image/webp.",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "A public http or https URL of the image, up to 25 MiB, or a kenari link from an earlier result of this account.",
+                  "maxLength": 2048,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          },
+          "mask": {
+            "description": "Optional PNG mask: its transparent area is where the edit applies.",
+            "properties": {
+              "data": {
+                "description": "The image as base64, up to 10 MiB before encoding.",
+                "type": "string"
+              },
+              "mime_type": {
+                "description": "Optional, with data only: image/png, image/jpeg or image/webp.",
+                "type": "string"
+              },
+              "url": {
+                "description": "A public http or https URL of the image, up to 25 MiB, or a kenari link from an earlier result of this account.",
+                "maxLength": 2048,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "model": {
+            "description": "An image model id from kenari_list_models. Default: the model kenari Studio uses for images.",
+            "type": "string"
+          },
+          "n": {
+            "description": "How many results, 1 to 4. Default 1. Each one is charged.",
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "preview": {
+            "description": "Show a small JPEG preview of each result. Default true.",
+            "type": "boolean"
+          },
+          "prompt": {
+            "description": "The edit to make.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "quality": {
+            "description": "Optional quality, such as low, medium or high, where the model takes it.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Optional size, such as 1024x1024.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt",
+          "images"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_image_edit",
+      "object": "tool",
+      "title": "Edit an image"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Make speech"
+      },
+      "billing": "per_1k_chars",
+      "description": "Turn text of up to 4,000 characters into speech and return a download link to the audio file that works for 24 hours. Charged per 1,000 characters to the account's balance, like a speech request through the kenari API.",
+      "group": "create",
+      "input_schema": {
+        "properties": {
+          "format": {
+            "description": "mp3 (default), or wav, pcm, opus, aac or flac where the model makes it. wav and pcm take at most 2,000 characters.",
+            "enum": [
+              "mp3",
+              "wav",
+              "pcm",
+              "opus",
+              "aac",
+              "flac"
+            ],
+            "type": "string"
+          },
+          "language": {
+            "description": "Optional language hint, such as id or en.",
+            "type": "string"
+          },
+          "model": {
+            "description": "A speech model id from kenari_list_models. Default: the model kenari Studio uses for speech.",
+            "type": "string"
+          },
+          "speed": {
+            "description": "Optional speaking speed, 1 is normal.",
+            "maximum": 4,
+            "minimum": 0.25,
+            "type": "number"
+          },
+          "text": {
+            "description": "The text to speak, at most 4,000 characters.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "voice": {
+            "description": "Optional voice name. The model's voices are listed by kenari_model_get.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_speech",
+      "object": "tool",
+      "title": "Make speech"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Make a song"
+      },
+      "billing": "per_call",
+      "description": "Make a song from a prompt, lyrics or both, and return a download link to the audio file that works for 24 hours. A song takes about two minutes. Charged per song to the account's balance.",
+      "group": "create",
+      "input_schema": {
+        "description": "Give a prompt, lyrics, or both.",
+        "properties": {
+          "format": {
+            "description": "Leave this out to get the model's own format. Each model makes one of mp3 or m4a and refuses the other.",
+            "enum": [
+              "mp3",
+              "m4a"
+            ],
+            "type": "string"
+          },
+          "instrumental": {
+            "description": "Make a song with no vocals. Default false.",
+            "type": "boolean"
+          },
+          "lyrics": {
+            "description": "The words to sing. Leave out for an instrumental.",
+            "type": "string"
+          },
+          "model": {
+            "description": "A music model id from kenari_list_models. Default: the model kenari Studio uses for music.",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "The style and mood of the song.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "kenari_music",
+      "object": "tool",
+      "title": "Make a song"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Generate a video"
+      },
+      "billing": "per_second",
+      "description": "Start a video from a text prompt, with optional first, last and reference images, and wait up to 2 minutes for it. A finished video comes back as a download link that works for 6 hours. A longer render comes back as an id for kenari_video_status. Charged per second of video to the account's balance when it starts, and refunded if it fails.",
+      "group": "create",
+      "input_schema": {
+        "properties": {
+          "aspect_ratio": {
+            "description": "Optional, such as 16:9 or 9:16.",
+            "type": "string"
+          },
+          "duration": {
+            "description": "Length in seconds. The model's default when left out. Charged per second.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "end_image": {
+            "description": "Optional last frame, with image.",
+            "properties": {
+              "data": {
+                "description": "The image as base64, up to 10 MiB before encoding.",
+                "type": "string"
+              },
+              "mime_type": {
+                "description": "Optional, with data only: image/png, image/jpeg or image/webp.",
+                "type": "string"
+              },
+              "url": {
+                "description": "A public https URL of the image, passed to the model as it is, or a kenari link from an earlier result of this account.",
+                "maxLength": 2048,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "image": {
+            "description": "Optional first frame: give exactly one of url or data.",
+            "properties": {
+              "data": {
+                "description": "The image as base64, up to 10 MiB before encoding.",
+                "type": "string"
+              },
+              "mime_type": {
+                "description": "Optional, with data only: image/png, image/jpeg or image/webp.",
+                "type": "string"
+              },
+              "url": {
+                "description": "A public https URL of the image, passed to the model as it is, or a kenari link from an earlier result of this account.",
+                "maxLength": 2048,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "model": {
+            "description": "A video model id from kenari_list_models. Required: each model makes a different clip at a different price.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "prompt": {
+            "description": "What happens in the video.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "reference_images": {
+            "description": "Up to 4 images the model keeps consistent, such as a character or a product.",
+            "items": {
+              "description": "A reference image: give exactly one of url or data.",
+              "properties": {
+                "data": {
+                  "description": "The image as base64, up to 10 MiB before encoding.",
+                  "type": "string"
+                },
+                "mime_type": {
+                  "description": "Optional, with data only: image/png, image/jpeg or image/webp.",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "A public https URL of the image, passed to the model as it is, or a kenari link from an earlier result of this account.",
+                  "maxLength": 2048,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "resolution": {
+            "description": "Optional, such as 720p or 1080p, where the model offers several.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt",
+          "model"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_video_generate",
+      "object": "tool",
+      "title": "Generate a video"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Extend a video"
+      },
+      "billing": "per_second",
+      "description": "Continue a finished video from its last frame, and wait up to 2 minutes for it. Answers like kenari_video_generate. Charged per second of the added part to the account's balance, and refunded if it fails.",
+      "group": "create",
+      "input_schema": {
+        "properties": {
+          "duration": {
+            "description": "Length of the added part in seconds. Charged per second.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "id": {
+            "description": "The id of a finished video from kenari_video_generate.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "model": {
+            "description": "A video model id from kenari_list_models that extends clips. Required.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "prompt": {
+            "description": "Optional: what happens next.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "model"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_video_extend",
+      "object": "tool",
+      "title": "Extend a video"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Check video status"
+      },
+      "billing": "free",
+      "description": "Check a video by its id. A finished video comes back with a fresh download link that works for 6 hours, a running one with its status, a failed one with the reason.",
+      "group": "create",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "description": "The video id from kenari_video_generate or kenari_video_extend.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_video_status",
+      "object": "tool",
+      "title": "Check video status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Translate audio"
+      },
+      "billing": "per_second",
+      "description": "Turn the speech in an audio or video file (mp3, m4a, mp4, wav, webm, ogg or flac) into English text, subtitles or timestamped JSON. Give the file as a public URL (up to 25 MiB) or as base64 data (up to 10 MiB). Charged to the account per second of audio. The call first holds an estimate from the file size, and the hold is refunded down to the audio's actual length.",
+      "group": "search",
+      "input_schema": {
+        "description": "Give exactly one of url or data.",
+        "properties": {
+          "data": {
+            "description": "The file's contents as base64, up to 10 MiB before encoding. Use url for a larger file.",
+            "type": "string"
+          },
+          "format": {
+            "description": "text (default), srt or vtt subtitles, or verbose_json with segment timestamps.",
+            "enum": [
+              "text",
+              "srt",
+              "vtt",
+              "verbose_json"
+            ],
+            "type": "string"
+          },
+          "mime_type": {
+            "description": "Optional, with data only: the file's media type, such as audio/mpeg. kenari reads the type from the file itself.",
+            "type": "string"
+          },
+          "model": {
+            "description": "A transcription model id from kenari_list_models that translates. Default: the model kenari Studio uses for transcription when it translates, else the lowest-priced one that does.",
+            "type": "string"
+          },
+          "url": {
+            "description": "A public http or https URL of the audio or video file, up to 25 MiB. Up to 3 redirects are followed.",
+            "maxLength": 2048,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "kenari_translate_audio",
+      "object": "tool",
+      "title": "Translate audio"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Embed text"
+      },
+      "billing": "per_token",
+      "description": "Turn up to 64 texts into embedding vectors with one model. The vectors come back as JSON, or as a download link to a JSON file that works for 24 hours when they are too large to show. Charged per token to the account's balance, like an embeddings request through the kenari API.",
+      "group": "models",
+      "input_schema": {
+        "properties": {
+          "input": {
+            "description": "The texts to embed, 1 to 64 strings.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
+          "model": {
+            "description": "An embedding model id from kenari_list_models. Required: vectors from two models do not compare.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_embed",
+      "object": "tool",
+      "title": "Embed text"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Rerank documents"
+      },
+      "billing": "per_token",
+      "description": "Rank up to 100 documents by how well each one answers a query, best first, with a score for each. Charged per token to the account's balance, like a rerank request through the kenari API.",
+      "group": "models",
+      "input_schema": {
+        "properties": {
+          "documents": {
+            "description": "The texts to rank: up to 100, each up to 8 KB, 512 KB together.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          },
+          "model": {
+            "description": "A rerank model id from kenari_list_models. Default: the lowest-priced one.",
+            "type": "string"
+          },
+          "query": {
+            "description": "What to rank the documents against.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "top_n": {
+            "description": "Optional: how many of the best documents to return. Default all.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query",
+          "documents"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_rerank",
+      "object": "tool",
+      "title": "Rerank documents"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Ask System One"
+      },
+      "billing": "per_token",
+      "description": "Answer typed questions about a state, or extract typed fields from it, with a System One model, and return the answers as JSON. Charged per input token to the account's balance, like a System One request through the kenari API.",
+      "group": "models",
+      "input_schema": {
+        "properties": {
+          "assets": {
+            "description": "Optional images by name, for a model that reads images.",
+            "type": "object"
+          },
+          "audio": {
+            "description": "Optional audio clips, for a model that reads audio.",
+            "type": "array"
+          },
+          "fields": {
+            "description": "The fields to extract, by name, each with a type, for a model that extracts fields.",
+            "type": "object"
+          },
+          "images": {
+            "description": "Optional images, for a model that reads them.",
+            "type": "array"
+          },
+          "model": {
+            "description": "A System One model id from kenari_list_models. Required.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "options": {
+            "description": "Optional model options, such as return_state_text.",
+            "type": "object"
+          },
+          "questions": {
+            "description": "The questions, by id, each with a type and instructions. Give questions or fields, not both.",
+            "type": "object"
+          },
+          "reference_date": {
+            "description": "Optional date the fields are read against, such as 2026-10-30.",
+            "type": "string"
+          },
+          "state": {
+            "description": "What the model reads: a string, an object or an array."
+          },
+          "videos": {
+            "description": "Optional videos, for a model that reads video.",
+            "type": "array"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "name": "kenari_systemone",
+      "object": "tool",
+      "title": "Ask System One"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List model changes"
+      },
+      "billing": "free",
+      "description": "List recent changes to the models kenari offers: new and removed models, price changes and scheduled retirements, newest first. No account needed.",
+      "group": "models",
+      "input_schema": {
+        "properties": {
+          "limit": {
+            "description": "How many changes, 1 to 200. Default 50.",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "since": {
+            "description": "Optional: only changes confirmed at or after this unix time.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "kenari_model_changes",
+      "object": "tool",
+      "title": "List model changes"
+    }
+  ],
+  "object": "list"
+}

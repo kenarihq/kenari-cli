@@ -13,6 +13,8 @@
 //! - `GET /v1/account/balance` and `GET /v1/account/quota` for `kenari whoami`. The
 //!   gateway documents no identity endpoint (no name or email), so "who am I" is the
 //!   masked key, the plan and the balance.
+//! - `GET /v1/tools` and `tools/call` over `POST /mcp` for `kenari tools` and `kenari tool`
+//!   (the `tools` module), with longer limits of their own.
 //!
 //! Redirects are never followed: the gateway does not redirect, and following one
 //! would send the key to whatever host the response names.
@@ -27,6 +29,18 @@ use crate::credentials::{ApiKey, KEYS_URL};
 use crate::endpoint::Gateway;
 use crate::redact::redact_capped;
 use crate::{Error, Result};
+
+mod tools;
+pub use tools::ToolError;
+
+/// What went wrong with a request, for a person: `timed out`, or the transport's own words.
+/// Every caller redacts it (an [`Error`] does on construction, a [`ToolError`] where it is made).
+fn cause(error: &ureq::Error) -> String {
+    match error {
+        ureq::Error::Timeout(_) => "timed out".to_string(),
+        other => other.to_string(),
+    }
+}
 
 /// The verbs the account endpoints use.
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +77,8 @@ pub struct Client {
     agent: ureq::Agent,
     gateway: Gateway,
     key: Option<ApiKey>,
+    /// The `X-Kenari-Client` value the tool requests send ([`Client::with_attribution`]).
+    attribution: Option<String>,
 }
 
 impl Client {
@@ -127,6 +143,7 @@ impl Client {
             agent: config.build().into(),
             gateway,
             key,
+            attribution: None,
         }
     }
 
@@ -139,11 +156,11 @@ impl Client {
     }
 
     fn unreachable(&self, error: &ureq::Error) -> Error {
-        let cause = match error {
-            ureq::Error::Timeout(_) => "timed out".to_string(),
-            other => other.to_string(),
-        };
-        Error::msg(format!("cannot reach {}: {cause}", self.gateway.origin()))
+        Error::msg(format!(
+            "cannot reach {}: {}",
+            self.gateway.origin(),
+            cause(error)
+        ))
     }
 
     /// GET `path` as JSON. `what` names the thing in errors ("catalog", "account").
@@ -185,10 +202,7 @@ impl Client {
         };
         let url = self.url(path);
         let auth = format!("Bearer {}", key.expose());
-        let cause = |e: ureq::Error| match e {
-            ureq::Error::Timeout(_) => "timed out".to_string(),
-            other => other.to_string(),
-        };
+        let why = |e: ureq::Error| cause(&e);
         let result = match verb {
             Verb::Get => self
                 .agent
@@ -209,9 +223,9 @@ impl Client {
                 .header("authorization", &auth)
                 .send_json(body.unwrap_or(&Value::Null)),
         };
-        let mut response = result.map_err(cause)?;
+        let mut response = result.map_err(why)?;
         let status = response.status().as_u16();
-        let text = response.body_mut().read_to_string().map_err(cause)?;
+        let text = response.body_mut().read_to_string().map_err(why)?;
         Ok((status, text))
     }
 

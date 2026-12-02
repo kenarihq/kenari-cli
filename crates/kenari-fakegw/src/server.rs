@@ -26,7 +26,7 @@ use crate::{Options, Script};
 const MAX_BODY: usize = 32 * 1024 * 1024;
 
 pub struct Shared {
-    accounts: Mutex<Accounts>,
+    pub(crate) accounts: Mutex<Accounts>,
     options: Options,
     model_ids: HashSet<String>,
     counter: AtomicU64,
@@ -38,6 +38,8 @@ pub struct Shared {
     mint_delay_ms: AtomicU64,
     /// The body of `GET /v1/account/quota`. A plan-less account unless a test sets one.
     quota: Mutex<Value>,
+    /// The levers of kenari Connect's routes (`mcp.rs`).
+    pub(crate) tools: crate::mcp::ToolsState,
 }
 
 impl Shared {
@@ -68,6 +70,7 @@ impl Shared {
             revoke_failure: AtomicU16::new(0),
             mint_delay_ms: AtomicU64::new(0),
             quota: Mutex::new(json!({"plan": null, "coupon": null})),
+            tools: crate::mcp::ToolsState::new(),
         })
     }
 
@@ -100,7 +103,7 @@ impl Shared {
         lock(&self.accounts).revoke_child(id)
     }
 
-    fn next_id(&self) -> String {
+    pub(crate) fn next_id(&self) -> String {
         format!("fakegw{:010}", self.counter.fetch_add(1, Ordering::Relaxed))
     }
 
@@ -113,7 +116,7 @@ impl Shared {
 }
 
 /// A poisoned lock only means a handler panicked; the log itself is still valid.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -188,6 +191,9 @@ fn route(
     }
     if method == Method::GET && matches!(path, "/v1/account/balance" | "/v1/account/quota") {
         return account_read(shared, path, headers, key_id);
+    }
+    if let Some(answer) = crate::mcp::route(shared, method, path, headers, body, key_id) {
+        return answer;
     }
     let wire = match (method, path) {
         // The catalog is public on the real gateway; clients fetch it before login.
@@ -505,7 +511,7 @@ fn account_keys(
 }
 
 /// `Err` carries the plain-text body the real gateway sends with its 401. `Ok` is the key.
-fn check_auth(headers: &HeaderMap) -> Result<String, &'static str> {
+pub(crate) fn check_auth(headers: &HeaderMap) -> Result<String, &'static str> {
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -536,7 +542,7 @@ fn check_auth(headers: &HeaderMap) -> Result<String, &'static str> {
     }
 }
 
-fn ok_json(v: &Value) -> (StatusCode, Response) {
+pub(crate) fn ok_json(v: &Value) -> (StatusCode, Response) {
     let mut r = Response::new(Body::from(v.to_string()));
     r.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -545,7 +551,7 @@ fn ok_json(v: &Value) -> (StatusCode, Response) {
     (StatusCode::OK, r)
 }
 
-fn plain(status: StatusCode, text: &'static str) -> Response {
+pub(crate) fn plain(status: StatusCode, text: &'static str) -> Response {
     let mut r = Response::new(Body::from(text));
     *r.status_mut() = status;
     r.headers_mut().insert(
@@ -572,7 +578,7 @@ fn error(wire: Wire, status: StatusCode, code: &str, message: &str) -> (StatusCo
     (status, r)
 }
 
-fn sse(frames: Vec<String>) -> Response {
+pub(crate) fn sse(frames: Vec<String>) -> Response {
     // One body chunk per frame, so clients are exercised against real chunk boundaries.
     let body = Body::from_stream(stream::iter(
         frames
