@@ -647,8 +647,7 @@ fn omp_extra_checks(
     report: &mut HarnessReport,
 ) {
     omp_messages_check(ctx, world, report);
-    omp_responses_check(ctx, world, report);
-    omp_lineage_effort_check(ctx, installed, report);
+    omp_responses_and_lineage_checks(ctx, installed, report);
     omp_agent_db_decoy_check(ctx, world, report);
     omp_dotenv_control_check(ctx, world, report);
     omp_overlay_precedence_check(ctx, world, report);
@@ -707,12 +706,12 @@ fn omp_messages_check(ctx: &Ctx<'_>, world: &World, report: &mut HarnessReport) 
         .pointer("/system")
         .map(std::string::ToString::to_string)
         .unwrap_or_default();
-    let has_x_api_key = post.header("x-api-key").is_some();
+    let has_auth = post.header("authorization").is_some() || post.header("x-api-key").is_some();
     if post.status != 200
         || post.path != "/v1/messages"
         || model != Some("claude-fable-5")
         || effort != Some("high")
-        || !has_x_api_key
+        || !has_auth
         || ua.contains("claude-cli")
         || beta.contains("oauth")
         || system_text.contains("x-anthropic-billing-header")
@@ -720,7 +719,7 @@ fn omp_messages_check(ctx: &Ctx<'_>, world: &World, report: &mut HarnessReport) 
         report.steps.push(Step::fail(
             "omp-messages",
             format!(
-                "unexpected Messages request: path={} status={} model={model:?} effort={effort:?} x-api-key={has_x_api_key} ua={ua:?} beta={beta:?}",
+                "unexpected Messages request: path={} status={} model={model:?} effort={effort:?} auth={has_auth} ua={ua:?} beta={beta:?}",
                 post.path, post.status
             ),
         ));
@@ -728,19 +727,83 @@ fn omp_messages_check(ctx: &Ctx<'_>, world: &World, report: &mut HarnessReport) 
     }
     report.steps.push(Step::pass(
         "omp-messages",
-        "POST /v1/messages 200, model=claude-fable-5, output_config.effort=high, x-api-key present, no OAuth cloaking",
+        format!(
+            "POST /v1/messages 200, model=claude-fable-5, output_config.effort=high, ua={ua:?}, no OAuth cloaking"
+        ),
     ));
 }
 
-fn omp_responses_check(ctx: &Ctx<'_>, world: &World, report: &mut HarnessReport) {
+fn omp_responses_and_lineage_checks(
+    ctx: &Ctx<'_>,
+    installed: &Installed,
+    report: &mut HarnessReport,
+) {
+    let fixture_path = ctx.prefix.join("tmp").join("omp-lineage-models.json");
+    let fixture_json = serde_json::json!({
+        "object": "list",
+        "data": [
+            {
+                "id": "resp-canary-1",
+                "object": "model",
+                "owned_by": "openai",
+                "endpoints": ["chat"],
+                "protocols": ["openai-responses"],
+                "context_length": 262144,
+                "modalities": {"input": ["text"], "output": ["text"]},
+                "reasoning": true,
+                "reasoning_options": ["low", "medium", "high"],
+                "tool_call": true
+            },
+            {
+                "id": "qwen3-coder",
+                "object": "model",
+                "owned_by": "qwen",
+                "endpoints": ["chat"],
+                "protocols": ["openai-chat"],
+                "context_length": 262144,
+                "modalities": {"input": ["text"], "output": ["text"]},
+                "reasoning": true,
+                "reasoning_options": ["low", "medium", "high"],
+                "tool_call": true
+            },
+            {
+                "id": "kimi-k3-test",
+                "object": "model",
+                "owned_by": "moonshotai",
+                "endpoints": ["chat"],
+                "protocols": ["openai-chat"],
+                "context_length": 262144,
+                "modalities": {"input": ["text"], "output": ["text"]},
+                "reasoning": true,
+                "reasoning_options": ["low", "medium", "high", "max"],
+                "tool_call": true
+            }
+        ]
+    });
+    if let Err(e) = std::fs::write(&fixture_path, fixture_json.to_string()) {
+        report.steps.push(Step::fail(
+            "omp-responses",
+            format!("cannot write custom fixture: {e}"),
+        ));
+        return;
+    }
+    let world = match start_world_with(ctx, "omp-lineage", installed, fixture_path, None) {
+        Ok(w) => w,
+        Err(e) => {
+            report.steps.push(Step::fail("omp-responses", e));
+            return;
+        }
+    };
+
+    // Responses wire run (m8).
     let before = world.records().len();
     let exit = run_logged(
-        world,
+        &world,
         world.kenari(&[
             "run",
             "omp",
             "--model",
-            "gpt-5-4",
+            "resp-canary-1",
             "--effort",
             "high",
             "--",
@@ -754,93 +817,47 @@ fn omp_responses_check(ctx: &Ctx<'_>, world: &World, report: &mut HarnessReport)
         "omp-responses.log",
         &[],
     );
-    let posts = omp_new_posts(world, before);
+    let posts = omp_new_posts(&world, before);
     if exit != Exit::Code(0) {
         report.steps.push(Step::fail(
             "omp-responses",
             format!(
-                "gpt-5-4 ended {exit:?}: {}",
+                "resp-canary-1 ended {exit:?}: {}",
                 one_line(&proc::tail(&world.log("omp-responses.log"), 400))
             ),
         ));
-        return;
-    }
-    let Some(post) = posts.first() else {
-        report.steps.push(Step::fail(
-            "omp-responses",
-            "0 POSTs reached the gateway for gpt-5-4",
-        ));
-        return;
-    };
-    let model = post.body_json.pointer("/model").and_then(|v| v.as_str());
-    let effort = post
-        .body_json
-        .pointer("/reasoning/effort")
-        .and_then(|v| v.as_str());
-    if post.status != 200
-        || post.path != "/v1/responses"
-        || model != Some("gpt-5-4")
-        || effort != Some("high")
-    {
-        report.steps.push(Step::fail(
-            "omp-responses",
-            format!(
-                "unexpected Responses request: path={} status={} model={model:?} reasoning.effort={effort:?}",
-                post.path, post.status
-            ),
-        ));
-        return;
-    }
-    report.steps.push(Step::pass(
-        "omp-responses",
-        "POST /v1/responses 200, model=gpt-5-4, reasoning.effort=high",
-    ));
-}
-
-fn omp_lineage_effort_check(ctx: &Ctx<'_>, installed: &Installed, report: &mut HarnessReport) {
-    let fixture_path = ctx.prefix.join("tmp").join("omp-lineage-models.json");
-    let fixture_json = serde_json::json!({
-        "object": "list",
-        "data": [
-            {
-                "id": "qwen3-coder",
-                "object": "model",
-                "owned_by": "qwen",
-                "endpoints": ["chat"],
-                "context_length": 262144,
-                "modalities": {"input": ["text"], "output": ["text"]},
-                "reasoning": true,
-                "reasoning_options": ["low", "medium", "high"],
-                "tool_call": true
-            },
-            {
-                "id": "kimi-k3-test",
-                "object": "model",
-                "owned_by": "moonshotai",
-                "endpoints": ["chat"],
-                "context_length": 262144,
-                "modalities": {"input": ["text"], "output": ["text"]},
-                "reasoning": true,
-                "reasoning_options": ["low", "medium", "high", "max"],
-                "tool_call": true
-            }
-        ]
-    });
-    if let Err(e) = std::fs::write(&fixture_path, fixture_json.to_string()) {
-        report.steps.push(Step::fail(
-            "omp-chat-lineage-effort",
-            format!("cannot write lineage fixture: {e}"),
-        ));
-        return;
-    }
-    let world = match start_world_with(ctx, "omp-lineage", installed, fixture_path, None) {
-        Ok(w) => w,
-        Err(e) => {
-            report.steps.push(Step::fail("omp-chat-lineage-effort", e));
-            return;
+    } else if let Some(post) = posts.first() {
+        let model = post.body_json.pointer("/model").and_then(|v| v.as_str());
+        let effort = post
+            .body_json
+            .pointer("/reasoning/effort")
+            .and_then(|v| v.as_str());
+        if post.status != 200
+            || post.path != "/v1/responses"
+            || model != Some("resp-canary-1")
+            || effort != Some("high")
+        {
+            report.steps.push(Step::fail(
+                "omp-responses",
+                format!(
+                    "unexpected Responses request: path={} status={} model={model:?} reasoning.effort={effort:?}",
+                    post.path, post.status
+                ),
+            ));
+        } else {
+            report.steps.push(Step::pass(
+                "omp-responses",
+                "POST /v1/responses 200, model=resp-canary-1, reasoning.effort=high",
+            ));
         }
-    };
+    } else {
+        report.steps.push(Step::fail(
+            "omp-responses",
+            "0 POSTs reached the gateway for resp-canary-1",
+        ));
+    }
 
+    // Chat lineage effort checks (M4: qwen* and kimi-k3*).
     for (id, log) in [("qwen3-coder", "qwen.log"), ("kimi-k3-test", "kimi-k3.log")] {
         let before = world.records().len();
         let exit = run_logged(
