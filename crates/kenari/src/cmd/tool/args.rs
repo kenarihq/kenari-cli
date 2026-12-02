@@ -15,8 +15,18 @@ use serde_json::{json, Map, Number, Value};
 
 use crate::i18n::t;
 
-/// The most local input a call takes: a file, or what is read from stdin.
+/// The most local input one call takes, all of it together: every `@PATH`, `--file`,
+/// `--args @PATH` or `-`, and `--stdin`.
 pub const MAX_INPUT: u64 = 10 * 1024 * 1024;
+
+/// What is left of [`MAX_INPUT`] for the rest of one call's local input.
+struct Budget(std::cell::Cell<u64>);
+
+impl Budget {
+    fn new() -> Budget {
+        Budget(std::cell::Cell::new(MAX_INPUT))
+    }
+}
 
 /// Where a result's files are saved when `--out` is not given.
 pub const MEDIA_DIR: &str = "kenari-media";
@@ -105,34 +115,36 @@ fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// All of `r`, [`MAX_INPUT`] at most. `what` names it in an error.
-fn read_capped(r: impl Read, what: &str) -> Result<Vec<u8>, String> {
+/// All of `r`, as much as is left of the call's budget at most. `what` names it in an error.
+fn read_capped(r: impl Read, what: &str, budget: &Budget) -> Result<Vec<u8>, String> {
+    let left = budget.0.get();
     let mut buf = Vec::new();
-    r.take(MAX_INPUT + 1)
+    r.take(left + 1)
         .read_to_end(&mut buf)
         .map_err(|e| t!("tool.input.cannot_read", what = what, why = e))?;
-    if buf.len() as u64 > MAX_INPUT {
+    if buf.len() as u64 > left {
         return Err(t!("tool.input.too_large", what = what));
     }
+    budget.0.set(left - buf.len() as u64);
     Ok(buf)
 }
 
 /// A local file, [`MAX_INPUT`] at most.
-fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+fn read_file(path: &Path, budget: &Budget) -> Result<Vec<u8>, String> {
     let what = path.display().to_string();
     let f = std::fs::File::open(path)
         .map_err(|e| t!("tool.input.cannot_read", what = what, why = e))?;
     if !f.metadata().is_ok_and(|m| m.is_file()) {
         return Err(t!("tool.input.not_a_file", what = what));
     }
-    read_capped(f, &what)
+    read_capped(f, &what, budget)
 }
 
 /// One value of a file input: `@PATH` is a local file, a URL is sent as the url, anything
 /// else is JSON.
-fn file_value(raw: &str) -> Result<Value, String> {
+fn file_value(raw: &str, budget: &Budget) -> Result<Value, String> {
     if let Some(path) = raw.strip_prefix('@') {
-        return Ok(json!({ "data": b64(&read_file(Path::new(path))?) }));
+        return Ok(json!({ "data": b64(&read_file(Path::new(path), budget)?) }));
     }
     if raw.starts_with("https://") || raw.starts_with("http://") {
         return Ok(json!({ "url": raw }));
@@ -316,6 +328,7 @@ fn arguments(
     m: &ArgMatches,
     mut stdin: impl Read,
 ) -> Result<Map<String, Value>, Bad> {
+    let budget = Budget::new();
     let args_raw = m.get_one::<String>("args").map(String::as_str);
     let conflict = |msg: String| (ErrorKind::ArgumentConflict, msg);
     if args_raw == Some("-") && given(m, "stdin") {
@@ -325,8 +338,8 @@ fn arguments(
         None => Map::new(),
         Some(raw) => {
             let bytes = match (raw, raw.strip_prefix('@')) {
-                ("-", _) => read_capped(&mut stdin, "stdin"),
-                (_, Some(path)) => read_file(Path::new(path)),
+                ("-", _) => read_capped(&mut stdin, "stdin", &budget),
+                (_, Some(path)) => read_file(Path::new(path), &budget),
                 _ => Ok(raw.as_bytes().to_vec()),
             };
             let bytes = bytes.map_err(|e| invalid(t!("tool.input.args", why = e)))?;
@@ -354,7 +367,7 @@ fn arguments(
                 other = other
             )));
         }
-        let bytes = read_capped(&mut stdin, "stdin").map_err(invalid)?;
+        let bytes = read_capped(&mut stdin, "stdin", &budget).map_err(invalid)?;
         let v = stdin_value(prop, schema, bytes)
             .map_err(|e| invalid(t!("tool.input.stdin", name = field, why = e)))?;
         args.insert(prop.clone(), v);
@@ -370,7 +383,7 @@ fn arguments(
                 Some(values) => {
                     let mut items = Vec::new();
                     for raw in values {
-                        match file_value(raw) {
+                        match file_value(raw, &budget) {
                             // A JSON array gives several items at once.
                             Ok(Value::Array(a)) => items.extend(a),
                             Ok(v) => items.push(v),
@@ -384,7 +397,7 @@ fn arguments(
             },
             "object" if is_file_input(schema) => match m.get_one::<String>(prop) {
                 None => None,
-                Some(raw) => match file_value(raw) {
+                Some(raw) => match file_value(raw, &budget) {
                     Ok(v) if v.is_object() => Some(v),
                     Ok(_) => return Err(invalid(t!("tool.input.flag_file_object", flag = flag))),
                     Err(e) => return Err(invalid(t!("tool.input.flag", flag = flag, why = e))),
@@ -424,9 +437,10 @@ fn arguments(
     }
     // `--file` only exists on a tool with a top-level string `data` input.
     if let Some(path) = m.try_get_one::<PathBuf>("file").ok().flatten() {
-        let data = read_file(path).map_err(invalid)?;
+        let data = read_file(path, &budget).map_err(invalid)?;
         args.insert("data".into(), Value::String(b64(&data)));
     }
+    check_against_schema(tool, &args)?;
     // Inputs can come from --args, so the required ones are checked here, not by clap.
     for prop in required(tool) {
         if !args.contains_key(prop) {
@@ -437,6 +451,54 @@ fn arguments(
         }
     }
     Ok(args)
+}
+
+/// The merged arguments (flags, `--args` and `--stdin` together) against the bounds the
+/// schema gives: a number's `minimum` and `maximum`, and an `enum`. Whatever the schema does
+/// not bound is left to the server.
+fn check_against_schema(tool: &Value, args: &Map<String, Value>) -> Result<(), Bad> {
+    for (prop, schema) in properties(tool) {
+        let Some(value) = args.get(prop) else {
+            continue;
+        };
+        let flag = flag(prop);
+        if let Some(n) = value.as_f64() {
+            if let Some(min) = schema
+                .get("minimum")
+                .filter(|m| m.as_f64().is_some_and(|m| n < m))
+            {
+                return Err(invalid(t!(
+                    "tool.input.below_minimum",
+                    flag = flag,
+                    min = min
+                )));
+            }
+            if let Some(max) = schema
+                .get("maximum")
+                .filter(|m| m.as_f64().is_some_and(|m| n > m))
+            {
+                return Err(invalid(t!(
+                    "tool.input.above_maximum",
+                    flag = flag,
+                    max = max
+                )));
+            }
+        }
+        if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+            if !values.contains(value) {
+                let shown: Vec<String> = values
+                    .iter()
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                    .collect();
+                return Err(invalid(t!(
+                    "tool.input.not_in_enum",
+                    flag = flag,
+                    values = shown.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

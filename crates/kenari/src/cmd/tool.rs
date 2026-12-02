@@ -16,7 +16,6 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use kenari_core::credentials::ApiKey;
 use kenari_core::fsx::{self, Mode};
 use kenari_core::gateway::{Client, ToolError};
 use kenari_core::{Error, Result};
@@ -30,6 +29,8 @@ use crate::i18n::t;
 const EXIT_USAGE: i32 = 2;
 /// No key, or a key the gateway did not accept.
 const EXIT_KEY: i32 = 3;
+/// The JSON-RPC code of an unknown tool or arguments it does not take.
+const INVALID_PARAMS: i64 = -32602;
 /// Not enough balance, or a spend cap was reached.
 const EXIT_MONEY: i32 = 4;
 
@@ -40,7 +41,7 @@ const DOWNLOAD_LIMIT: u64 = 1024 * 1024 * 1024;
 
 /// `kenari tools [QUERY] [--json] [--refresh]`.
 pub fn tools(ctx: &Ctx, query: Option<&str>, json: bool, refresh: bool) -> Result<i32> {
-    let client = tool_client(ctx, None)?;
+    let client = ctx.client(None).with_attribution(attribution(ctx)?);
     let (tools, _) = load_list(ctx, &client, refresh)?;
     let q = query.map(str::to_lowercase);
     let found: Vec<&Value> = tools
@@ -83,21 +84,26 @@ pub fn tools(ctx: &Ctx, query: Option<&str>, json: bool, refresh: bool) -> Resul
     Ok(0)
 }
 
-/// `kenari tool <name> [flags...]`: `words` is the name and everything after it.
+/// `kenari tool <name> [flags...]`: `words` is the name and everything after it (clap
+/// requires the name, so there is one).
 pub fn tool(ctx: &Ctx, words: &[String]) -> Result<i32> {
-    let Some(name) = words.first() else {
-        return Ok(help_of_tool_command());
-    };
-    if matches!(name.as_str(), "--help" | "-h") {
+    if words.iter().any(|w| w == "--json") {
+        // A `--json` document, and every error of a command that prints one, is English:
+        // decided before anything is printed, an unknown tool or a bad flag included.
+        crate::i18n::force_english();
+    }
+    let name = words.first().map_or("--help", String::as_str);
+    if matches!(name, "--help" | "-h") {
         return Ok(help_of_tool_command());
     }
-    let key = ctx.key()?.map(|(key, _)| key);
-    let has_key = key.is_some();
-    let client = tool_client(ctx, key)?;
-    let (mut tools, cached) = load_list(ctx, &client, false)?;
+    // The list, the help and the arguments need no key, so the key is resolved after them:
+    // a tool's help and a bad command line work with no login.
+    let attribution = attribution(ctx)?;
+    let lister = ctx.client(None).with_attribution(attribution.clone());
+    let (mut tools, cached) = load_list(ctx, &lister, false)?;
     // A cached list can be older than a new tool: ask the gateway once more.
     if cached && args::find_tool(&tools, name).is_none() {
-        tools = load_list(ctx, &client, true)?.0;
+        tools = load_list(ctx, &lister, true)?.0;
     }
     let Some(tool) = args::find_tool(&tools, name) else {
         return Ok(fail(ctx, EXIT_USAGE, &t!("tool.unknown", name = name)));
@@ -107,22 +113,30 @@ pub fn tool(ctx: &Ctx, words: &[String]) -> Result<i32> {
         Ok(parsed) => parsed,
         Err(e) => return Ok(clap_error(&e)),
     };
-    if parsed.json {
-        // A `--json` document, and the error of a command that prints one, is English.
-        crate::i18n::force_english();
-    }
+    let key = ctx.key()?.map(|(key, _)| key);
+    let key_text = key.as_ref().map(|k| k.expose().to_string());
+    let client = ctx.client(key).with_attribution(attribution);
     let full_name = tool["name"].as_str().unwrap_or(name);
     let result = match client.call_tool(full_name, Value::Object(parsed.args)) {
         Ok(result) => result,
         Err(ToolError::Unauthorized) => {
-            let text = if has_key {
+            let text = if key_text.is_some() {
                 t!("tool.key_rejected")
             } else {
                 t!("tool.needs_key")
             };
             return Ok(fail(ctx, EXIT_KEY, &text));
         }
-        Err(ToolError::Rpc(message)) => return Ok(fail(ctx, 1, &message)),
+        // An unknown tool or arguments the tool does not take: the list in the cache may be
+        // older than the server's, so it goes, and the next command reads a fresh one.
+        Err(ToolError::Rpc {
+            code: Some(INVALID_PARAMS),
+            message,
+        }) => {
+            let _ = std::fs::remove_file(ctx.paths.tools_cache());
+            return Ok(fail(ctx, EXIT_USAGE, &message));
+        }
+        Err(ToolError::Rpc { message, .. }) => return Ok(fail(ctx, 1, &message)),
         Err(e) => {
             let text = t!(
                 "tool.call_failed",
@@ -136,7 +150,7 @@ pub fn tool(ctx: &Ctx, words: &[String]) -> Result<i32> {
     if parsed.json {
         say!("{}", fmt::json(&result));
     } else if failed.is_none() {
-        print_result(ctx, &client, &result, &parsed.out);
+        print_result(ctx, &client, key_text.as_deref(), &result, &parsed.out);
     }
     Ok(match failed {
         Some((code, text)) => fail(ctx, code, &text),
@@ -144,12 +158,10 @@ pub fn tool(ctx: &Ctx, words: &[String]) -> Result<i32> {
     })
 }
 
-/// The client of the tool requests: the login key when there is one, and the attribution
-/// header unless `[defaults] attribution = false`.
-fn tool_client(ctx: &Ctx, key: Option<ApiKey>) -> Result<Client> {
-    let attribution = ctx.load_config()?.defaults.attribution.unwrap_or(true);
-    let value = attribution.then(|| format!("kenari/{}", env!("CARGO_PKG_VERSION")));
-    Ok(ctx.client(key).with_attribution(value))
+/// The `X-Kenari-Client` value of the tool requests, unless `[defaults] attribution = false`.
+fn attribution(ctx: &Ctx) -> Result<Option<String>> {
+    let on = ctx.load_config()?.defaults.attribution.unwrap_or(true);
+    Ok(on.then(|| format!("kenari/{}", env!("CARGO_PKG_VERSION"))))
 }
 
 /// `error: <text>` on stderr, and the exit code to return.
@@ -197,12 +209,13 @@ fn reason(error: &ToolError, client: &Client) -> String {
             t!("tool.why.status_detail", status = status, detail = detail)
         }
         ToolError::BadReply(detail) => t!("tool.why.bad_reply", detail = detail),
-        ToolError::Rpc(message) => message.clone(),
+        ToolError::Rpc { message, .. } => message.clone(),
         ToolError::StreamEnded => t!("tool.why.stream_ended"),
         ToolError::NotMedia => t!(
             "tool.why.not_media",
             prefix = format!("{}/media/", client.gateway().origin())
         ),
+        ToolError::KeyInLink => t!("tool.why.key_in_link"),
     }
 }
 
@@ -306,8 +319,9 @@ fn shown(text: &str, terminal: bool) -> Cow<'_, str> {
 
 /// Prints the text blocks and saves the result's files in `dir`, printing each saved path.
 /// The tool has already run (and may have been charged) by now, so a failed save is a
-/// warning and never an error: an error exit could make a caller retry and pay twice.
-fn print_result(ctx: &Ctx, client: &Client, result: &Value, dir: &Path) {
+/// warning and never an error: an error exit could make a caller retry and pay twice. `key`
+/// is the key of the call: a file name that holds it is not used.
+fn print_result(ctx: &Ctx, client: &Client, key: Option<&str>, result: &Value, dir: &Path) {
     let terminal = stdout_is_tty();
     let warn = |what: &str, why: String| {
         let message = t!("tool.save_failed", what = what, why = why);
@@ -324,12 +338,16 @@ fn print_result(ctx: &Ctx, client: &Client, result: &Value, dir: &Path) {
     let mut all_saved = true;
     for f in files {
         let url = f["url"].as_str().unwrap_or("");
-        let ext = ext_for(f["mime"].as_str().unwrap_or(""));
+        let mime = f["mime"].as_str().unwrap_or("");
         let name = f["name"].as_str().unwrap_or("");
+        let name = match key {
+            Some(key) if name.contains(key) => kind_of(mime),
+            _ => name,
+        };
         let saved = client
             .media(url)
             .map_err(|e| reason(&e, client))
-            .and_then(|body| save(body, dir, name, ext, DOWNLOAD_LIMIT));
+            .and_then(|body| save(body, dir, name, ext_for(mime), DOWNLOAD_LIMIT));
         match saved {
             Ok(path) => say!("{}", t!("tool.saved", path = path.display())),
             Err(why) => {
@@ -354,24 +372,51 @@ fn print_result(ctx: &Ctx, client: &Client, result: &Value, dir: &Path) {
     }
 }
 
-/// Writes `r` to a new file in `dir`, at most `limit` bytes. A failed or oversized copy
-/// leaves no file behind.
+/// The neutral name of a file of type `mime`: `image`, `audio`, `video` or `media`.
+fn kind_of(mime: &str) -> &'static str {
+    match mime.split('/').next().unwrap_or("") {
+        "image" => "image",
+        "audio" => "audio",
+        "video" => "video",
+        _ => "media",
+    }
+}
+
+/// Saves `r`, at most `limit` bytes, as a new file in `dir` named after `name` ([`publish`]).
+/// The bytes go to a temporary file of this run first, made with `create_new`, so a failed or
+/// oversized copy leaves only that behind, and it is removed. A file that has a final name is
+/// never removed. A failure to read (the network) and one to write (the disk) are told apart.
 fn save(
-    r: impl Read,
+    mut r: impl Read,
     dir: &Path,
     name: &str,
     ext: &str,
     limit: u64,
 ) -> std::result::Result<PathBuf, String> {
-    let (path, mut f) = create_free(dir, name, ext)?;
-    let err = match std::io::copy(&mut r.take(limit + 1), &mut f) {
-        Ok(n) if n > limit => t!("tool.why.too_large"),
-        Ok(_) => return Ok(path),
-        Err(e) => t!("tool.why.write", path = path.display(), cause = e),
+    std::fs::create_dir_all(dir)
+        .map_err(|e| t!("tool.why.write", path = dir.display(), cause = e))?;
+    let (temp, mut file) = create_temp(dir)?;
+    let mut copied = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    let outcome = loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) => break Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => break Err(t!("tool.why.download_read", cause = e)),
+        };
+        copied += n as u64;
+        if copied > limit {
+            break Err(t!("tool.why.too_large"));
+        }
+        if let Err(e) = file.write_all(&buf[..n]) {
+            break Err(t!("tool.why.write", path = temp.display(), cause = e));
+        }
     };
-    drop(f);
-    let _ = std::fs::remove_file(&path);
-    Err(err)
+    drop(file);
+    let published = outcome.and_then(|()| publish(&temp, dir, name, ext));
+    let _ = std::fs::remove_file(&temp);
+    published
 }
 
 /// Saves an `image` or `audio` block of the result, whose data is base64.
@@ -382,13 +427,7 @@ fn save_block(dir: &Path, name: &str, b: &Value) -> std::result::Result<PathBuf,
         .decode(data.trim())
         .map_err(|_| t!("tool.why.bad_data"))?;
     let ext = ext_for(b["mimeType"].as_str().unwrap_or(""));
-    let (path, mut f) = create_free(dir, name, ext)?;
-    if let Err(e) = f.write_all(&bytes) {
-        drop(f);
-        let _ = std::fs::remove_file(&path);
-        return Err(t!("tool.why.write", path = path.display(), cause = e));
-    }
-    Ok(path)
+    save(&bytes[..], dir, name, ext, DOWNLOAD_LIMIT)
 }
 
 fn ext_for(mime: &str) -> &'static str {
@@ -410,16 +449,46 @@ fn ext_for(mime: &str) -> &'static str {
     }
 }
 
-/// Creates a new file in `dir` named after `name` (made safe). It never replaces or follows
-/// a file that is already there: a taken name gets `-1`, `-2` and so on, which also keeps two
-/// runs at once from sharing a file. `ext` is added when `name` has none.
-fn create_free(
-    dir: &Path,
-    name: &str,
-    ext: &str,
-) -> std::result::Result<(PathBuf, std::fs::File), String> {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| t!("tool.why.write", path = dir.display(), cause = e))?;
+/// A new temporary file in `dir` for one download: `.kenari-<pid>-<n>.part`, made with
+/// `create_new`, so it is this run's own. A saved name never starts with a dot.
+fn create_temp(dir: &Path) -> std::result::Result<(PathBuf, std::fs::File), String> {
+    for n in 0..10_000 {
+        let path = dir.join(format!(".kenari-{}-{n}.part", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(f) => return Ok((path, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(t!("tool.why.write", path = path.display(), cause = e)),
+        }
+    }
+    Err(t!("tool.why.too_many", dir = dir.display()))
+}
+
+/// The names a file named after `name` (made safe) may take in turn: `name`, then `-1`, `-2`
+/// and so on before the extension. `ext` is added when `name` has none.
+fn free_names(name: &str, ext: &str) -> impl Iterator<Item = String> {
+    let (stem, ext) = safe_name(name, ext);
+    (0..10_000).map(move |n| {
+        let s = if n == 0 {
+            stem.clone()
+        } else {
+            format!("{stem}-{n}")
+        };
+        if ext.is_empty() {
+            s
+        } else {
+            format!("{s}.{ext}")
+        }
+    })
+}
+
+/// `name` as a file name on every system: only ASCII letters, digits, `.`, `_` and `-`, no
+/// leading dot, and never a Windows device name (`CON`, `NUL`, `COM1`, `LPT9`, ..., in any
+/// case, with or without an extension), which gets a `_` in front. `(stem, extension)`.
+fn safe_name(name: &str, ext: &str) -> (String, String) {
     let clean: String = name
         .chars()
         .map(|c| {
@@ -432,30 +501,30 @@ fn create_free(
         .collect();
     let clean = clean.trim_start_matches('.');
     let clean = if clean.is_empty() { "media" } else { clean };
-    let (stem, ext) = match clean.rsplit_once('.') {
+    let device = clean.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((device.starts_with("COM") || device.starts_with("LPT"))
+            && device.len() == 4
+            && matches!(device.as_bytes()[3], b'1'..=b'9'));
+    let clean = if reserved {
+        format!("_{clean}")
+    } else {
+        clean.to_string()
+    };
+    match clean.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_string(), e.to_string()),
-        _ => (clean.to_string(), ext.to_string()),
-    };
-    let file = |n: usize| {
-        let s = if n == 0 {
-            stem.clone()
-        } else {
-            format!("{stem}-{n}")
-        };
-        if ext.is_empty() {
-            s
-        } else {
-            format!("{s}.{ext}")
-        }
-    };
-    for n in 0..10_000 {
-        let path = dir.join(file(n));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(f) => return Ok((path, f)),
+        _ => (clean, ext.to_string()),
+    }
+}
+
+/// Gives the finished `temp` a name in `dir` without ever replacing a file: a hard link
+/// under the first free name, the next one when a name is taken (a file or a link of any
+/// kind). The caller removes `temp`.
+fn publish(temp: &Path, dir: &Path, name: &str, ext: &str) -> std::result::Result<PathBuf, String> {
+    for file in free_names(name, ext) {
+        let path = dir.join(file);
+        match std::fs::hard_link(temp, &path) {
+            Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(t!("tool.why.write", path = path.display(), cause = e)),
         }
@@ -497,26 +566,66 @@ mod tests {
         assert_eq!(failure(&empty).unwrap().1, "the tool failed");
     }
 
+    const LIMIT: u64 = 1024;
+
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
     #[test]
     fn safe_names_that_never_replace_a_file() {
         let dir = tempfile::TempDir::new().unwrap();
         let dir = dir.path();
-        let (p, _) = create_free(dir, "../../etc/passwd", "").unwrap();
+        let p = save(&b"y"[..], dir, "../../etc/passwd", "", LIMIT).unwrap();
         assert_eq!(p.parent().unwrap(), dir);
         std::fs::write(dir.join("image.png"), b"x").unwrap();
-        let (p, _) = create_free(dir, "image", "png").unwrap();
+        let p = save(&b"y"[..], dir, "image", "png", LIMIT).unwrap();
         assert_eq!(p, dir.join("image-1.png"));
         assert_eq!(std::fs::read(dir.join("image.png")).unwrap(), b"x");
-        let (p, _) = create_free(dir, "", "").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"y");
+        let p = save(&b"y"[..], dir, "", "", LIMIT).unwrap();
         assert_eq!(p, dir.join("media"));
         // A planted link is never written through: the name counts as taken.
         #[cfg(unix)]
         {
             let target = dir.join("elsewhere");
             std::os::unix::fs::symlink(&target, dir.join("song.mp3")).unwrap();
-            let (p, _) = create_free(dir, "song.mp3", "").unwrap();
+            let p = save(&b"y"[..], dir, "song.mp3", "", LIMIT).unwrap();
             assert_eq!(p, dir.join("song-1.mp3"));
             assert!(!target.exists());
+        }
+        // No temporary file is left behind.
+        assert!(
+            names(dir).iter().all(|n| !n.starts_with('.')),
+            "{:?}",
+            names(dir)
+        );
+    }
+
+    #[test]
+    fn windows_device_names_are_never_a_file_name() {
+        for (name, stem, ext) in [
+            ("con", "_con", ""),
+            ("NUL.txt", "_NUL", "txt"),
+            ("Aux.tar.gz", "_Aux.tar", "gz"),
+            ("com1", "_com1", ""),
+            ("LPT9.png", "_LPT9", "png"),
+            ("prn", "_prn", ""),
+            ("com0", "com0", ""),
+            ("console", "console", ""),
+            ("com10.png", "com10", "png"),
+        ] {
+            assert_eq!(
+                safe_name(name, ""),
+                (stem.to_string(), ext.to_string()),
+                "{name}"
+            );
         }
     }
 
@@ -525,8 +634,36 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let p = save(&b"12345678"[..], dir.path(), "a.bin", "", 8).unwrap();
         assert_eq!(std::fs::read(p).unwrap(), b"12345678");
-        assert!(save(&b"123456789"[..], dir.path(), "b.bin", "", 8).is_err());
-        assert!(!dir.path().join("b.bin").exists());
+        let err = save(&b"123456789"[..], dir.path(), "b.bin", "", 8).unwrap_err();
+        assert!(err.contains("1 GiB"), "{err}");
+        assert_eq!(names(dir.path()), ["a.bin"]);
+    }
+
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("connection reset"))
+        }
+    }
+
+    #[test]
+    fn a_download_that_breaks_off_and_a_disk_that_fails_are_told_apart() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let err = save(Broken, dir.path(), "a.bin", "", LIMIT).unwrap_err();
+        assert!(err.starts_with("the download broke off: "), "{err}");
+        assert!(names(dir.path()).is_empty());
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        let err = save(&b"y"[..], &file.join("sub"), "a.bin", "", LIMIT).unwrap_err();
+        assert!(err.starts_with("cannot write "), "{err}");
+    }
+
+    #[test]
+    fn a_files_kind_is_its_neutral_name() {
+        assert_eq!(kind_of("image/png"), "image");
+        assert_eq!(kind_of("audio/mpeg"), "audio");
+        assert_eq!(kind_of("video/mp4"), "video");
+        assert_eq!(kind_of(""), "media");
     }
 
     #[test]

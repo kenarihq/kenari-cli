@@ -283,7 +283,7 @@ fn file_becomes_base64_data() {
     let e = run("ocr", &["--file", big.to_str().unwrap()])
         .err()
         .unwrap();
-    assert!(e.to_string().contains("larger than 10 MiB"), "{e}");
+    assert!(e.to_string().contains("past 10 MiB"), "{e}");
     let e = run("ocr", &["--file", dir.path().to_str().unwrap()])
         .err()
         .unwrap();
@@ -364,4 +364,95 @@ fn text_can_start_with_a_dash() {
     assert_eq!(p.args["prompt"], json!("- a cat\n- a dog"));
     let p = run("embed", &["--model", "m", "--input", r#"["-a"]"#]).unwrap();
     assert_eq!(p.args["input"], json!(["-a"]));
+}
+
+#[test]
+fn the_10_mib_are_one_budget_for_all_the_local_input_of_a_call() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let six = dir.path().join("six.png");
+    std::fs::File::create(&six)
+        .unwrap()
+        .set_len(6 * 1024 * 1024)
+        .unwrap();
+    let at = format!("@{}", six.display());
+    assert!(run("image-edit", &["--prompt", "x", "--images", &at]).is_ok());
+    // Two files that each fit do not fit together.
+    let e = run(
+        "image-edit",
+        &["--prompt", "x", "--images", &at, "--images", &at],
+    )
+    .err()
+    .unwrap();
+    assert_eq!(e.exit_code(), 2);
+    assert!(e.to_string().contains("past 10 MiB"), "{e}");
+    let e = run(
+        "image-edit",
+        &["--prompt", "x", "--images", &at, "--mask", &at],
+    )
+    .err()
+    .unwrap();
+    assert_eq!(e.exit_code(), 2);
+    // stdin counts against the same budget as a file.
+    let five = "x".repeat(5 * 1024 * 1024);
+    let e = run_in(
+        "image-edit",
+        &["--prompt", "x", "--images", &at, "--stdin", "mask"],
+        &five,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(e.exit_code(), 2);
+    let args = dir.path().join("args.json");
+    std::fs::write(
+        &args,
+        format!(r#"{{"prompt":"{}"}}"#, "y".repeat(5 * 1024 * 1024)),
+    )
+    .unwrap();
+    let e = run(
+        "image-edit",
+        &["--args", &format!("@{}", args.display()), "--images", &at],
+    )
+    .err()
+    .unwrap();
+    assert_eq!(e.exit_code(), 2);
+}
+
+#[test]
+fn numbers_and_enums_are_checked_against_the_schema_whatever_gave_them() {
+    assert_eq!(
+        run("image-generate", &["--prompt", "x", "--n", "4"])
+            .unwrap()
+            .args["n"],
+        json!(4)
+    );
+    for argv in [
+        &["--prompt", "x", "--n", "5"][..],
+        &["--prompt", "x", "--n", "0"],
+        &["--args", r#"{"prompt":"x","n":9}"#],
+    ] {
+        let e = run("image-generate", argv).err().unwrap();
+        assert_eq!(e.kind(), ErrorKind::ValueValidation, "{argv:?}");
+    }
+    let e = run("image-generate", &["--prompt", "x", "--n", "5"])
+        .err()
+        .unwrap();
+    assert!(e.to_string().contains("--n must be at most 4"), "{e}");
+    let e = run("speech", &["--text", "hi", "--speed", "0.1"])
+        .err()
+        .unwrap();
+    assert!(
+        e.to_string().contains("--speed must be at least 0.25"),
+        "{e}"
+    );
+    let e = run("speech", &["--args", r#"{"text":"hi","format":"midi"}"#])
+        .err()
+        .unwrap();
+    assert!(
+        e.to_string().contains("--format must be one of: mp3, wav"),
+        "{e}"
+    );
+    let e = run_in("speech", &["--text", "hi", "--stdin", "speed"], "9")
+        .err()
+        .unwrap();
+    assert_eq!(e.exit_code(), 2);
 }

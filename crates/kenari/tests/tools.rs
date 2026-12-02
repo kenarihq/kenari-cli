@@ -224,8 +224,19 @@ fn public_tools_need_no_key_and_the_others_exit_3() {
     contains(&err, "this tool needs a Kenari API key");
     contains(&err, "kenari login");
 
+    // A `kn-` key the gateway does not accept is the coded refusal `invalid_api_key`, as the
+    // real server answers it.
     home.login();
     gw.revoke_login_key(KEY);
+    let err = stderr(&home.kenari(&["tool", "balance"]).assert().code(3));
+    contains(&err, "the API key sent was not accepted");
+    contains(&err, "Run: kenari login to sign in again");
+
+    // A transport 401 with a key (a gateway in front that refuses it).
+    let url = canned_server(|_| (401, "{}".to_string()));
+    let mut home = logged_in(&gw);
+    home.set_gateway(&url);
+    write_cache(&home, &url, json!([{"name": "kenari_balance"}]));
     let err = stderr(&home.kenari(&["tool", "balance"]).assert().code(3));
     contains(&err, "did not accept the API key (HTTP 401)");
 }
@@ -260,17 +271,22 @@ fn a_refusal_exits_with_the_code_its_error_code_names() {
 }
 
 #[test]
-fn a_json_rpc_error_and_a_server_error_exit_1() {
+fn an_unknown_tool_on_the_server_exits_2_and_drops_the_cache_and_a_server_error_exits_1() {
     let gw = fake_gateway();
     let home = logged_in(&gw);
-    // A tool the cached list has and the server does not know: a JSON-RPC error.
+    // A tool the cached list has and the server does not know: JSON-RPC -32602.
     write_cache(
         &home,
         &gw.url(),
         json!([{"name": "kenari_ghost", "input_schema": {"type": "object"}}]),
     );
-    let err = stderr(&home.kenari(&["tool", "ghost"]).assert().code(1));
+    let err = stderr(&home.kenari(&["tool", "ghost"]).assert().code(2));
     contains(&err, "unknown tool: kenari_ghost");
+    assert!(!cache_file(&home).exists());
+    // The next command reads a fresh list, which has no ghost.
+    home.kenari(&["tool", "ghost"]).assert().code(2);
+    assert_eq!(requests_to(&gw, "/v1/tools").len(), 1);
+    assert_eq!(requests_to(&gw, "/mcp").len(), 1);
 
     let url = canned_server(|_| (500, "boom".to_string()));
     let mut home = logged_in(&gw);
@@ -531,4 +547,130 @@ fn indonesian_is_spoken_and_json_errors_stay_english() {
             .code(3),
     );
     contains(&err, "this tool needs a Kenari API key");
+}
+
+#[test]
+fn help_and_bad_arguments_need_no_key_and_never_read_one() {
+    let gw = fake_gateway();
+    let home = Home::with_gateway(&gw.url());
+    // A KENARI_API_KEY that is not a key fails any command that resolves the key.
+    let bad = |args: &[&str]| {
+        let mut cmd = home.kenari(args);
+        cmd.env("KENARI_API_KEY", "not-a-key");
+        cmd
+    };
+    let out = stdout(&bad(&["tool", "web-search", "--help"]).assert().success());
+    contains(&out, "--max-results");
+    bad(&["tool", "web-search", "--nope"]).assert().code(2);
+    bad(&["tool", "no-such-tool"]).assert().code(2);
+    let err = stderr(
+        &bad(&["tool", "web-search", "--query", "q"])
+            .assert()
+            .code(1),
+    );
+    contains(
+        &err,
+        "KENARI_API_KEY is set but does not look like a Kenari key",
+    );
+    assert!(requests_to(&gw, "/mcp").is_empty());
+}
+
+#[test]
+fn json_makes_every_error_english_from_the_start() {
+    let gw = fake_gateway();
+    let home = Home::with_gateway(&gw.url());
+    for args in [
+        &["tool", "no-such-tool", "--json"][..],
+        &["tool", "web-search", "--json", "--max-results", "x"],
+        &[
+            "tool",
+            "image-generate",
+            "--prompt",
+            "x",
+            "--n",
+            "9",
+            "--json",
+        ],
+    ] {
+        let err = stderr(&home.kenari(args).env("KENARI_LANG", "id").assert().code(2));
+        lacks(&err, "tidak");
+        lacks(&err, "galat");
+    }
+    let err = stderr(
+        &home
+            .kenari(&["tool", "no-such-tool", "--json"])
+            .env("KENARI_LANG", "id")
+            .assert()
+            .code(2),
+    );
+    contains(&err, "unknown tool `no-such-tool`");
+}
+
+#[test]
+fn a_bound_the_schema_gives_is_checked_before_the_call() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+    let err = stderr(
+        &home
+            .kenari(&["tool", "image-generate", "--prompt", "x", "--n", "5"])
+            .assert()
+            .code(2),
+    );
+    contains(&err, "--n must be at most 4");
+    assert!(requests_to(&gw, "/mcp").is_empty());
+}
+
+#[test]
+fn the_local_input_of_a_call_is_one_10_mib_budget() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+    std::fs::write(home.path().join("six.png"), vec![1u8; 6 * 1024 * 1024]).unwrap();
+    let err = stderr(
+        &home
+            .kenari(&[
+                "tool",
+                "image-edit",
+                "--prompt",
+                "x",
+                "--images",
+                "@six.png",
+                "--mask",
+                "@six.png",
+            ])
+            .assert()
+            .code(2),
+    );
+    contains(&err, "past 10 MiB");
+    assert!(requests_to(&gw, "/mcp").is_empty());
+}
+
+#[test]
+fn a_link_or_a_file_name_that_holds_the_key_is_not_used() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+    let origin = gw.url();
+    gw.set_tool_result(Some(json!({
+        "content": [{"type": "text", "text": "two files"}],
+        "_meta": {"kenari.id/files": [
+            {"url": format!("{origin}/media/{KEY}/a.mp3"), "name": "a.mp3", "mime": "audio/mpeg"},
+            {"url": format!("{origin}/media/tok/b"), "name": format!("{KEY}.mp3"), "mime": "audio/mpeg"},
+        ]},
+    })));
+    let assert = home
+        .kenari(&["tool", "music", "--prompt", "x"])
+        .assert()
+        .success();
+    let (out, err) = (stdout(&assert), stderr(&assert));
+    contains(&err, "the link holds the API key, so it is not fetched");
+    lacks(&err, KEY);
+    lacks(&out, KEY);
+    let media = home.path().join("kenari-media");
+    assert_eq!(files_in(&media), ["audio.mp3"]);
+    let fetched: Vec<String> = gw
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.starts_with("/media/"))
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(fetched, ["/media/tok/b"]);
 }

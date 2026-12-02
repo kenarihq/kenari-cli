@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-695 keys in 36 groups.
+700 keys in 36 groups.
 
 
 ## Judgement calls to confirm
@@ -799,8 +799,10 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `tool.why.bad_data` | `the data in the result is not base64` | `data di dalam hasil bukan base64` |
 | `tool.why.write` | `cannot write {path}: {cause}` | `tidak dapat menulis {path}: {cause}` |
 | `tool.why.too_many` | `too many files in {dir}` | `terlalu banyak file di {dir}` |
+| `tool.why.download_read` | `the download broke off: {cause}` | `unduhan terputus: {cause}` |
+| `tool.why.key_in_link` | `the link holds the API key, so it is not fetched` | `tautan ini memuat API key, jadi tidak diambil` |
 | `tool.input.cannot_read` | `cannot read {what}: {why}` | `tidak dapat membaca {what}: {why}` |
-| `tool.input.too_large` | `{what} is larger than 10 MiB` | `{what} lebih besar dari 10 MiB` |
+| `tool.input.too_large` | `{what} brings the local input of this call past 10 MiB` | `{what} membuat input lokal panggilan ini melebihi 10 MiB` |
 | `tool.input.not_a_file` | `{what} is not a file` | `{what} bukan file` |
 | `tool.input.file_value` | `needs @FILE, a URL or JSON: {why}` | `memerlukan @FILE, URL, atau JSON: {why}` |
 | `tool.input.finite` | `needs a finite number` | `memerlukan angka yang terhingga` |
@@ -818,6 +820,9 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `tool.input.flag_json` | `--{flag} needs JSON: {why}` | `--{flag} memerlukan JSON: {why}` |
 | `tool.input.flag_json_kind` | `--{flag} needs a JSON {kind}` | `--{flag} memerlukan JSON berupa {kind}` |
 | `tool.input.missing` | `the required input --{flag} is missing` | `input wajib --{flag} belum diisi` |
+| `tool.input.below_minimum` | `--{flag} must be at least {min}` | `--{flag} paling kecil {min}` |
+| `tool.input.above_maximum` | `--{flag} must be at most {max}` | `--{flag} paling besar {max}` |
+| `tool.input.not_in_enum` | `--{flag} must be one of: {values}` | `--{flag} harus salah satu dari: {values}` |
 | `tool.help.required` | `(required)` | `(wajib)` |
 | `tool.help.keys` | `Keys: {keys}.` | `Key: {keys}.` |
 | `tool.help.billing` | `Billing: {billing}` | `Biaya: {billing}` |
