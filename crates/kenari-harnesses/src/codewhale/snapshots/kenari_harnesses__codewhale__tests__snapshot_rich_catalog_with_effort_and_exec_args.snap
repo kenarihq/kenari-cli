@@ -10,6 +10,14 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
   "args": [
     {
       "kind": "lit",
+      "value": "--model"
+    },
+    {
+      "kind": "lit",
+      "value": "claude-fable-5"
+    },
+    {
+      "kind": "lit",
       "value": "exec"
     },
     {
@@ -41,12 +49,21 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
     "DEEPSEEK_PROVIDER",
     "CODEWHALE_MODEL",
     "DEEPSEEK_MODEL",
+    "DEEPSEEK_DEFAULT_TEXT_MODEL",
     "CODEWHALE_BASE_URL",
     "DEEPSEEK_BASE_URL",
-    "CODEWHALE_CONFIG",
+    "CODEWHALE_API_BASE",
     "CODEWHALE_CONFIG_PATH",
+    "DEEPSEEK_CONFIG_PATH",
     "CODEWHALE_PROFILE",
+    "DEEPSEEK_PROFILE",
     "CODEWHALE_AUTH_MODE",
+    "DEEPSEEK_AUTH_MODE",
+    "CODEWHALE_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "CODEWHALE_CLI_API_KEY",
+    "CODEWHALE_CLI_API_KEY_SOURCE",
+    "DEEPSEEK_CLI_API_KEY_SOURCE",
     "CODEWHALE_HTTP_HEADERS",
     "DEEPSEEK_HTTP_HEADERS"
   ],
@@ -62,6 +79,27 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
             "kind": "merge",
             "format": "toml",
             "edits": [
+              {
+                "op": "remove",
+                "pointer": "/profile"
+              },
+              {
+                "op": "remove",
+                "pointer": "/base_url"
+              },
+              {
+                "op": "remove",
+                "pointer": "/api_key"
+              },
+              {
+                "op": "remove",
+                "pointer": "/auth_mode"
+              },
+              {
+                "op": "set",
+                "pointer": "/route_preferences_version",
+                "value": 1
+              },
               {
                 "op": "set",
                 "pointer": "/provider",
@@ -108,6 +146,22 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
                 "value": "high"
               }
             ]
+          }
+        },
+        {
+          "rel": "config.toml.lock",
+          "content": {
+            "kind": "replace",
+            "contents": "",
+            "key_slots": 0
+          }
+        },
+        {
+          "rel": "settings.toml.lock",
+          "content": {
+            "kind": "replace",
+            "contents": "",
+            "key_slots": 0
           }
         }
       ]

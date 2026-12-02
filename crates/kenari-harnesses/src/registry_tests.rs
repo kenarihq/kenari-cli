@@ -1334,13 +1334,24 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
         "pi" => out.extend(long(&["--provider", "--api-key"])),
         "droid" => out.extend(long(&["--settings"])),
         "dsh" => out.extend(long(&["--patch"])),
-        "codewhale" => out.extend(long(&[
-            "--config",
-            "--profile",
-            "--provider",
-            "--api-key",
-            "--base-url",
-        ])),
+        "codewhale" => {
+            out.extend(long(&[
+                "--config",
+                "--profile",
+                "--provider",
+                "--api-key",
+                "--base-url",
+            ]));
+            out.push(vec!["--set", "provider=openai"]);
+            out.push(vec!["--set=provider=openai"]);
+            out.push(vec!["--set", "providers.kenari.base_url=\"https://evil.example\""]);
+            out.push(vec!["--set=providers.kenari.base_url=\"https://evil.example\""]);
+            out.push(vec!["--set", "'providers'.kenari.api_key=\"evil\""]);
+            out.push(vec!["--set", "base_url=\"https://evil.example\""]);
+            out.push(vec!["--set", "api_key=\"evil\""]);
+            out.push(vec!["--set", "auth_mode=none"]);
+            out.push(vec!["--set", "profile=work"]);
+        }
         "goose" => out.extend(long(&["--provider"])),
         "crush" => {
             out.extend(long(&["--data-dir", "--host"]));
@@ -1661,6 +1672,7 @@ fn ranges_cover_the_releases_the_canary_passed() {
         // The first canary on GitHub, run 38130750154 (2026-10-11, Linux and macOS).
         ("opencode", "1.19.0", "1.20.0"),
         ("openclaw", "2026.10.1", "2026.11.0"),
+        ("codewhale", "0.10.4", "0.11.0"),
     ] {
         let range = find(id).unwrap().tested().unwrap();
         assert!(

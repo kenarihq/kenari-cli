@@ -7,7 +7,16 @@ expression: "launch(&w, &[])"
     "kind": "name",
     "value": "codewhale"
   },
-  "args": [],
+  "args": [
+    {
+      "kind": "lit",
+      "value": "--model"
+    },
+    {
+      "kind": "lit",
+      "value": "glm-5-2"
+    }
+  ],
   "env_set": [
     [
       "KENARI_KEY_0123456789ABCDEF",
@@ -28,12 +37,21 @@ expression: "launch(&w, &[])"
     "DEEPSEEK_PROVIDER",
     "CODEWHALE_MODEL",
     "DEEPSEEK_MODEL",
+    "DEEPSEEK_DEFAULT_TEXT_MODEL",
     "CODEWHALE_BASE_URL",
     "DEEPSEEK_BASE_URL",
-    "CODEWHALE_CONFIG",
+    "CODEWHALE_API_BASE",
     "CODEWHALE_CONFIG_PATH",
+    "DEEPSEEK_CONFIG_PATH",
     "CODEWHALE_PROFILE",
+    "DEEPSEEK_PROFILE",
     "CODEWHALE_AUTH_MODE",
+    "DEEPSEEK_AUTH_MODE",
+    "CODEWHALE_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "CODEWHALE_CLI_API_KEY",
+    "CODEWHALE_CLI_API_KEY_SOURCE",
+    "DEEPSEEK_CLI_API_KEY_SOURCE",
     "CODEWHALE_HTTP_HEADERS",
     "DEEPSEEK_HTTP_HEADERS"
   ],
@@ -49,6 +67,27 @@ expression: "launch(&w, &[])"
             "kind": "merge",
             "format": "toml",
             "edits": [
+              {
+                "op": "remove",
+                "pointer": "/profile"
+              },
+              {
+                "op": "remove",
+                "pointer": "/base_url"
+              },
+              {
+                "op": "remove",
+                "pointer": "/api_key"
+              },
+              {
+                "op": "remove",
+                "pointer": "/auth_mode"
+              },
+              {
+                "op": "set",
+                "pointer": "/route_preferences_version",
+                "value": 1
+              },
               {
                 "op": "set",
                 "pointer": "/provider",
@@ -71,6 +110,22 @@ expression: "launch(&w, &[])"
                 }
               }
             ]
+          }
+        },
+        {
+          "rel": "config.toml.lock",
+          "content": {
+            "kind": "replace",
+            "contents": "",
+            "key_slots": 0
+          }
+        },
+        {
+          "rel": "settings.toml.lock",
+          "content": {
+            "kind": "replace",
+            "contents": "",
+            "key_slots": 0
           }
         }
       ]
