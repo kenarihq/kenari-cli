@@ -322,7 +322,7 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
     let cfg = plan.shadows[0]
         .files
         .iter()
-        .find(|f| f.rel == PathBuf::from("config.yaml"))
+        .find(|f| f.rel == Path::new("config.yaml"))
         .expect("shadow config.yaml");
     let ShadowContent::Merge { format, edits } = &cfg.content else {
         panic!("config.yaml merged");
@@ -390,7 +390,7 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
     let env_file = plan.shadows[0]
         .files
         .iter()
-        .find(|f| f.rel == PathBuf::from(".env"))
+        .find(|f| f.rel == Path::new(".env"))
         .expect("shadow .env");
     let ShadowContent::Merge { format, edits } = &env_file.content else {
         panic!(".env merged");

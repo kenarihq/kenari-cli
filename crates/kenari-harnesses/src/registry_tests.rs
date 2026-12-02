@@ -2123,7 +2123,7 @@ fn a_placeholder_planted_in_anything_inherited_never_becomes_a_second_key_slot()
         "only {checked} planted launches ran: {refused:#?}"
     );
     assert!(
-        refused.len() <= 4,
+        refused.len() <= 6,
         "{} planted launches were refused: {refused:#?}",
         refused.len()
     );
@@ -2563,13 +2563,17 @@ fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
         checked >= 40,
         "only {checked} planted launches ran: {refused:#?}"
     );
-    // Refusing is the other safe answer, and only three kinds are expected: a dotenv kenari
-    // owns that expands the name (Hermes, Vibe, R74), a variant name the overlay cannot
-    // write on a model that has no such level (OpenCode, Kilo, R85), and an Aider settings
-    // file that sets an organization (R69), which the plant always does.
+    // Refusing is the other safe answer, and only four kinds are expected: a dotenv kenari
+    // owns that expands the name (Hermes, Vibe, omp, R74), an external dotenv omp refuses
+    // because it carries a key or override, a variant name the overlay cannot write on a
+    // model that has no such level (OpenCode, Kilo, R85), and an Aider settings file that
+    // sets an organization (R69), which the plant always does.
     for line in &refused {
-        let expected = (line.starts_with("hermes") || line.starts_with("vibe"))
+        let expected = (line.starts_with("hermes")
+            || line.starts_with("vibe")
+            || line.starts_with("omp"))
             && line.contains("would take a different value")
+            || line.starts_with("omp") && line.contains("loads into its environment")
             || (line.starts_with("opencode") || line.starts_with("kilo"))
                 && line.contains("reasoning variant")
             || line.starts_with("aider") && line.contains("set-env");
