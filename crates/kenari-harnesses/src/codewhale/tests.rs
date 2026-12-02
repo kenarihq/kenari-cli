@@ -97,10 +97,7 @@ fn plan_uses_shadow_home_lock_files_and_launch_key_env() {
         ]
     );
     assert_eq!(plan.shadows[0].real, PathBuf::from("/home/u/.codewhale"));
-    assert_eq!(
-        set_at(&plan, "/route_preferences_version"),
-        Some(json!(1))
-    );
+    assert_eq!(set_at(&plan, "/route_preferences_version"), Some(json!(1)));
     assert_eq!(set_at(&plan, "/provider"), Some(json!("kenari-anthropic")));
     assert_eq!(
         set_at(&plan, "/default_text_model"),
@@ -165,10 +162,10 @@ fn guard_refuses_routing_flags_and_set_keys_while_allowing_continue_and_prompt()
         &["--set", "auth_mode=none"],
         &["--set", "profile=work"],
     ] {
-        let err = w
-            .launch(&Codewhale, bad)
-            .expect_err(&format!("expected refusal for {bad:?}"))
-            .to_string();
+        let Err(err) = w.launch(&Codewhale, bad) else {
+            panic!("expected refusal for {bad:?}");
+        };
+        let err = err.to_string();
         assert!(err.contains("unsafe"), "{bad:?}: {err}");
     }
     // In Codewhale 0.10.4, -c is --continue and -p is --prompt (not --config / --profile).

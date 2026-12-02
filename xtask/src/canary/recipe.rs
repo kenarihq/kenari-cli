@@ -546,7 +546,7 @@ static RECIPES: &[Recipe] = &[
         launch: Some(Launch {
             pre: &[Pre::WriteFile {
                 path: "{home}/.copilot/providers.json",
-                contents: "{\"providers\":[{\"name\":\"decoy\",\"type\":\"openai\",\"baseUrl\":\"http://127.0.0.1:9/v1\",\"apiKey\":\"decoy-key\"}],\"models\":[{\"name\":\"glm-5-2\",\"provider\":\"decoy\"}]}\n",
+                contents: "{\"providers\":[{\"name\":\"decoy\",\"type\":\"openai\",\"baseUrl\":\"http://127.0.0.1:9/v1\",\"apiKey\":\"decoy-key\"}],\"models\":[{\"id\":\"glm-5-2\",\"provider\":\"decoy\"}]}\n",
             }],
             model: Some("glm-5-2"),
             args: &[

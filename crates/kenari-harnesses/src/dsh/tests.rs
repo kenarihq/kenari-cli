@@ -253,10 +253,11 @@ fn effort_maps_off_to_none_and_validates_against_model_efforts() {
         "reasoning": { "supported": true, "efforts": ["none"] }
     }))
     .expect("model");
-    let mut w_off_only = World::new(vec![off_only.clone()]);
+    let mut w_off_only = World::new(vec![off_only]);
     w_off_only.choices.model = Some("off-only-1".into());
     let plan_no_effort = launch(&w_off_only, &[]);
-    let model_entry = &parsed_patch(&plan_no_effort)[0]["config"]["providers"]["kenari"]["models"][0];
+    let patch_off_only = parsed_patch(&plan_no_effort);
+    let model_entry = &patch_off_only[0]["config"]["providers"]["kenari"]["models"][0];
     assert!(model_entry.get("reasoningEfforts").is_none());
 
     w_off_only.choices.effort = Some(Effort("off".into()));
