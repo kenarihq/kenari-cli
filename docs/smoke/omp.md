@@ -24,7 +24,7 @@ chmod +x "$P/omp"
 
 ## Canary run
 
-Taken 2026-12-02 via `sh ci/canary.sh --harness omp` (`20261202-181520-514877c3`, linux x86_64, 47 s), against a populated home (`omp models` creating `agent.db` and `models.db`, a colliding decoy `~/.omp/agent/models.yml` pointing at `http://127.0.0.1:9/v1`, and `OMP_PROFILE=decoy-profile` in the launch environment), plus wire, lineage effort, `agent.db` decoy, dotenv, config overlay precedence, and launch-daemon checks:
+Taken 2026-12-02 via `sh ci/canary.sh --harness omp` (`20261202-233515-9c11fd02`, linux x86_64, 90 s), against a populated home (`omp models` creating `agent.db` and `models.db`, a colliding decoy `~/.omp/agent/models.yml` pointing at `http://127.0.0.1:9/v1`, and `OMP_PROFILE=decoy-profile` in the launch environment), plus wire, lineage effort, `agent.db` decoy, dotenv, config overlay/extension/broker precedence, launch-daemon, and passthrough guard checks:
 
 | Step | Result | Detail |
 |---|---|---|
@@ -34,8 +34,8 @@ Taken 2026-12-02 via `sh ci/canary.sh --harness omp` (`20261202-181520-514877c3`
 | gateway | pass | 1 POST, 200, `kn-****`, `X-Kenari-Client: kenari/0.1.0 omp/19.4.1` |
 | request-body | pass | `/model=glm-5-2`, `/reasoning_effort=high` |
 | stand-in | pass | held only in `KENARI_KEY_<hex>` |
-| env-argv | pass | 1 process observed, none held the key or stand-in in argv |
-| run-dir-files | pass | 9 run-directory files read, none held the key or stand-in |
+| env-argv | pass | 2 processes observed, none held the key or stand-in in argv |
+| run-dir-files | pass | 8 run-directory files read, none held the key or stand-in |
 | output | pass | captured session output held no stand-in |
 | world-files | pass | no file of the scratch world held the key or stand-in |
 | run-dir-cleaned | pass | run directory empty after the session |
@@ -43,6 +43,7 @@ Taken 2026-12-02 via `sh ci/canary.sh --harness omp` (`20261202-181520-514877c3`
 | omp-responses | pass | POST `/v1/responses` 200, `model=resp-canary-1`, `reasoning.effort=high` |
 | omp-chat-lineage-effort | pass | `qwen3-coder` and `kimi-k3-test` both sent POST `/v1/chat/completions` 200 with `reasoning_effort=medium` and no `enable_thinking` |
 | omp-agent-db-decoy | pass | `models.yml` `setConfig` beat planted `kenari` row (`decoy-sqlite-key`) in `agent.db` (POST 200) |
-| omp-dotenv-control | pass | agent `.env` filtered in shadow (POST 200); external `~/.env` with `KENARI_API_KEY` refused before launch (0 POSTs) |
-| omp-overlay-precedence | pass | plain `omp` failed against hostile global/project `config.yml` (`Code(1)`); kenari `--config` overlay + shadow `config.yml` beat both (POST 200 `model=glm-5-2`) |
-| omp-launch-daemon | pass | tool call `bash(name=canary-probe)` refused by overlay (`Service launch is disabled`); `~/.omp/run` has no `daemon.db` and zero key/stand-in hits |
+| omp-dotenv-control | pass | plain `omp` failed on agent `.env` `OMP_AUTH_BROKER_URL`; kenari stripped both broker and `KENARI_API_KEY` (`DOTENV_CHECK key=unset broker=unset`); `~/.env`, `.env.development`, and unparsed agent `.env` refused (0 POSTs) |
+| omp-overlay-precedence | pass | plain `omp` loaded all 4 extensions and failed on `auth.broker`; kenari `--config` + `--no-extensions` + shadow `config.yml` blocked all 4 extensions, tombstoned custom roles, kept real `config.yml` byte-for-byte intact, and warned (POST 200 `model=glm-5-2`) |
+| omp-launch-daemon | pass | tool call `bash(name=canary-probe)` refused by `--config` overlay over both global and project `config.yml` (`Service launch is disabled`); `~/.omp/run` has no `daemon.db`, zero key/stand-in hits, and no broker warning when `config.yml` has no `auth.broker` |
+| omp-guards-control | pass | passthrough `--model` and `--cwd` refused before launch (0 POSTs) |
