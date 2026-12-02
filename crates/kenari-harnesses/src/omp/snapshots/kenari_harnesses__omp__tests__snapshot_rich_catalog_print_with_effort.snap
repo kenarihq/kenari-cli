@@ -101,32 +101,32 @@ expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
         "advisor": {
           "enabled": false
         },
-        "enabledModels": [],
-        "extensions": [],
-        "images": {
-          "questionRouting": "active"
-        },
         "launch": {
           "enabled": false,
           "persist": false
         },
-        "modelRoles": {
-          "advisor": "kenari/claude-fable-5",
-          "commit": "kenari/claude-fable-5",
-          "default": "kenari/claude-fable-5",
-          "judge": "kenari/claude-fable-5",
-          "memory": "kenari/claude-fable-5",
-          "plan": "kenari/claude-fable-5",
-          "slow": "kenari/claude-fable-5",
-          "smol": "kenari/claude-fable-5",
-          "task": "kenari/claude-fable-5",
-          "tiny": "kenari/claude-fable-5",
-          "vision": "kenari/claude-fable-5",
-          "widget": "kenari/claude-fable-5"
-        },
         "retry": {
-          "fallbackChains": null,
-          "modelFallback": false
+          "modelFallback": false,
+          "fallbackChains": null
+        },
+        "extensions": [],
+        "enabledModels": [],
+        "images": {
+          "questionRouting": "active"
+        },
+        "modelRoles": {
+          "default": "kenari/claude-fable-5",
+          "smol": "kenari/claude-fable-5",
+          "slow": "kenari/claude-fable-5",
+          "vision": "kenari/claude-fable-5",
+          "plan": "kenari/claude-fable-5",
+          "commit": "kenari/claude-fable-5",
+          "tiny": "kenari/claude-fable-5",
+          "memory": "kenari/claude-fable-5",
+          "task": "kenari/claude-fable-5",
+          "advisor": "kenari/claude-fable-5",
+          "widget": "kenari/claude-fable-5",
+          "judge": "kenari/claude-fable-5"
         }
       },
       "key_slots": 0
@@ -186,17 +186,17 @@ expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
                       "contextWindow": 256000,
                       "maxTokens": 16384,
                       "compat": {
-                        "reasoningEffortMap": {
-                          "high": "high",
-                          "low": "low",
-                          "max": "max",
-                          "medium": "medium",
-                          "minimal": "minimal",
-                          "xhigh": "xhigh"
-                        },
                         "supportsDeveloperRole": false,
                         "supportsStore": false,
-                        "thinkingFormat": "openai"
+                        "thinkingFormat": "openai",
+                        "reasoningEffortMap": {
+                          "minimal": "minimal",
+                          "low": "low",
+                          "medium": "medium",
+                          "high": "high",
+                          "xhigh": "xhigh",
+                          "max": "max"
+                        }
                       }
                     }
                   ]
@@ -209,7 +209,7 @@ expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
           "rel": ".env",
           "content": {
             "kind": "merge",
-            "format": "dotenv",
+            "format": "dot-env",
             "edits": [
               {
                 "op": "remove",

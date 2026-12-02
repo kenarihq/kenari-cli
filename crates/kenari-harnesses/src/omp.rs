@@ -667,7 +667,8 @@ impl Harness for Omp {
         let mut agent_dir = initial_agent_dir.clone();
         let mut detection = detect_binary_reading(probe, "omp", Vec::new(), parse_omp_version);
 
-        if depth == Depth::Full {
+        let mut main_config_name = "config.yml";
+        if depth == Depth::Full && detection.installed {
             let mut ext_paths: Vec<PathBuf> = Vec::new();
             let mut ext_hits: Vec<Value> = Vec::new();
             let mut dotenv_texts: Vec<(&str, Option<String>)> = Vec::new();
@@ -745,17 +746,15 @@ impl Harness for Omp {
                 detection.read(probe, &final_agent_env)
             };
 
-            let main_config = if !probe.exists(&agent_dir.join("config.yml"))
+            if !probe.exists(&agent_dir.join("config.yml"))
                 && probe.exists(&agent_dir.join("config.yaml"))
             {
-                "config.yaml"
-            } else {
-                "config.yml"
-            };
+                main_config_name = "config.yaml";
+            }
 
             detection.extra = json!({
                 FACT_AGENT_DIR: agent_dir.display().to_string(),
-                FACT_MAIN_CONFIG: main_config,
+                FACT_MAIN_CONFIG: main_config_name,
                 FACT_AGENT_DOTENV: final_agent_dotenv.as_deref().map_or(Value::Null, |text| {
                     dotenv_facts(&final_agent_env.display().to_string(), text)
                 }),
@@ -765,34 +764,8 @@ impl Harness for Omp {
                     .collect::<Vec<_>>(),
                 FACT_EXTERNAL_DOTENV_HITS: ext_hits,
             });
-        } else if profile.is_none() && non_empty(pi_agent.as_deref()).is_none() {
-            // Quick depth: still honor a dotenv-supplied `PI_CODING_AGENT_DIR` if readable.
-            let candidates = [
-                probe.cwd().map(|c| c.join(".env")),
-                Some(initial_agent_dir.join(".env")),
-                Some(profile_root.join(".env")),
-                Some(probe.home().join(".env")),
-            ];
-            for path in candidates.into_iter().flatten() {
-                if let Some(dir) = probe
-                    .read_to_string(&path)
-                    .and_then(|t| dotenv_agent_dir(&t))
-                {
-                    let expanded = expand_home(&dir, probe.home());
-                    is_default = expanded == profile_root.join("agent");
-                    agent_dir = expanded;
-                    break;
-                }
-            }
         }
 
-        let main_config_name = if !probe.exists(&agent_dir.join("config.yml"))
-            && probe.exists(&agent_dir.join("config.yaml"))
-        {
-            "config.yaml"
-        } else {
-            "config.yml"
-        };
         let db_dir = xdg_data_dir(probe, is_default, profile.as_deref())
             .unwrap_or_else(|| agent_dir.clone());
         detection.config_paths = vec![

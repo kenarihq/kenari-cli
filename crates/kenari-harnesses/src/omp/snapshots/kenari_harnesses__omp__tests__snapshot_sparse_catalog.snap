@@ -93,32 +93,32 @@ expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
         "advisor": {
           "enabled": false
         },
-        "enabledModels": [],
-        "extensions": [],
-        "images": {
-          "questionRouting": "active"
-        },
         "launch": {
           "enabled": false,
           "persist": false
         },
-        "modelRoles": {
-          "advisor": "kenari/glm-5-2",
-          "commit": "kenari/glm-5-2",
-          "default": "kenari/glm-5-2",
-          "judge": "kenari/glm-5-2",
-          "memory": "kenari/glm-5-2",
-          "plan": "kenari/glm-5-2",
-          "slow": "kenari/glm-5-2",
-          "smol": "kenari/glm-5-2",
-          "task": "kenari/glm-5-2",
-          "tiny": "kenari/glm-5-2",
-          "vision": "kenari/glm-5-2",
-          "widget": "kenari/glm-5-2"
-        },
         "retry": {
-          "fallbackChains": null,
-          "modelFallback": false
+          "modelFallback": false,
+          "fallbackChains": null
+        },
+        "extensions": [],
+        "enabledModels": [],
+        "images": {
+          "questionRouting": "active"
+        },
+        "modelRoles": {
+          "default": "kenari/glm-5-2",
+          "smol": "kenari/glm-5-2",
+          "slow": "kenari/glm-5-2",
+          "vision": "kenari/glm-5-2",
+          "plan": "kenari/glm-5-2",
+          "commit": "kenari/glm-5-2",
+          "tiny": "kenari/glm-5-2",
+          "memory": "kenari/glm-5-2",
+          "task": "kenari/glm-5-2",
+          "advisor": "kenari/glm-5-2",
+          "widget": "kenari/glm-5-2",
+          "judge": "kenari/glm-5-2"
         }
       },
       "key_slots": 0
@@ -150,17 +150,17 @@ expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
                         "text"
                       ],
                       "compat": {
-                        "reasoningEffortMap": {
-                          "high": "high",
-                          "low": "low",
-                          "max": "max",
-                          "medium": "medium",
-                          "minimal": "minimal",
-                          "xhigh": "xhigh"
-                        },
                         "supportsDeveloperRole": false,
                         "supportsStore": false,
-                        "thinkingFormat": "openai"
+                        "thinkingFormat": "openai",
+                        "reasoningEffortMap": {
+                          "minimal": "minimal",
+                          "low": "low",
+                          "medium": "medium",
+                          "high": "high",
+                          "xhigh": "xhigh",
+                          "max": "max"
+                        }
                       }
                     }
                   ]
@@ -173,7 +173,7 @@ expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
           "rel": ".env",
           "content": {
             "kind": "merge",
-            "format": "dotenv",
+            "format": "dot-env",
             "edits": [
               {
                 "op": "remove",

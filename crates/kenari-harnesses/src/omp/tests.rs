@@ -500,7 +500,7 @@ fn guards_routing_flags_and_hoisted_subcommands_while_allowing_launch_acp_and_he
         render_args(&print_plan),
         [
             "--config",
-            "<temp:config>",
+            "/run/kenari/1-ab/config",
             "--provider",
             "kenari",
             "--model",
@@ -565,7 +565,7 @@ fn effort_refuses_inexact_off_anthropic_minimal_and_out_of_ladder_levels() {
         render_args(&p_chat),
         [
             "--config",
-            "<temp:config>",
+            "/run/kenari/1-ab/config",
             "--provider",
             "kenari",
             "--model",
@@ -635,7 +635,7 @@ fn effort_refuses_inexact_off_anthropic_minimal_and_out_of_ladder_levels() {
         render_args(&p_anth_max),
         [
             "--config",
-            "<temp:config>",
+            "/run/kenari/1-ab/config",
             "--provider",
             "kenari",
             "--model",

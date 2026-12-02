@@ -2569,14 +2569,13 @@ fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
     // model that has no such level (OpenCode, Kilo, R85), and an Aider settings file that
     // sets an organization (R69), which the plant always does.
     for line in &refused {
-        let expected = (line.starts_with("hermes")
-            || line.starts_with("vibe")
-            || line.starts_with("omp"))
-            && line.contains("would take a different value")
-            || line.starts_with("omp") && line.contains("loads into its environment")
-            || (line.starts_with("opencode") || line.starts_with("kilo"))
-                && line.contains("reasoning variant")
-            || line.starts_with("aider") && line.contains("set-env");
+        let expected =
+            (line.starts_with("hermes") || line.starts_with("vibe") || line.starts_with("omp"))
+                && line.contains("would take a different value")
+                || line.starts_with("omp") && line.contains("loads into its environment")
+                || (line.starts_with("opencode") || line.starts_with("kilo"))
+                    && line.contains("reasoning variant")
+                || line.starts_with("aider") && line.contains("set-env");
         assert!(expected, "unexpected refusal: {line}");
     }
 }
