@@ -1,11 +1,12 @@
-//! ZCode (`zcode`): detection across platforms, tested range, placement checks, local gateway
-//! acceptance, and install plan snapshots for rich, sparse, and empty catalogs.
+//! ZCode (`zcode`): detection across platforms and CLI binary, unverified tested state,
+//! placement checks, local gateway acceptance, step details (API formats, context window,
+//! plain-text key notice, lowercase "API key" label), and install plan snapshots.
 
 use std::path::{Path, PathBuf};
 
 use kenari_core::endpoint::Gateway;
 use kenari_core::paths::Os;
-use kenari_plan::{Depth, FileState, Harness, KeyPlacement, Probe, ProbeOutput};
+use kenari_plan::{Depth, FileState, Harness, KeyPlacement, Op, Probe, ProbeOutput};
 
 use super::*;
 use crate::testkit::{catalog, FakeProbe, World};
@@ -62,9 +63,15 @@ fn world(name: &str) -> World {
 }
 
 #[test]
-fn detection_finds_data_dir_env_override_macos_bundle_and_windows_install() {
+fn detection_finds_cli_binary_data_dir_env_override_macos_bundle_and_windows_install() {
     let empty = FakeProbe::new();
     assert!(!ZCode.detect(&empty, Depth::Quick).installed);
+
+    let cli = FakeProbe::new().with_binary("zcode");
+    let found_cli = ZCode.detect(&cli, Depth::Quick);
+    assert!(found_cli.installed);
+    assert!(found_cli.binary.is_some());
+    assert!(cli.asked.borrow().iter().all(|q| !q.starts_with("run ")));
 
     let linux = FakeProbe::new().with_file("/home/u/.zcode/v2/provider_config.json", "{}");
     let found = ZCode.detect(&linux, Depth::Quick);
@@ -102,12 +109,31 @@ fn detection_finds_data_dir_env_override_macos_bundle_and_windows_install() {
 }
 
 #[test]
-fn tested_range_covers_4_0_and_stops_at_4_1() {
-    let range = ZCode.tested().expect("tested range");
-    assert!(range.matches(&"4.0.0".parse().unwrap()));
-    assert!(range.matches(&"4.0.3".parse().unwrap()));
-    assert!(!range.matches(&"3.9.9".parse().unwrap()));
-    assert!(!range.matches(&"4.1.0".parse().unwrap()));
+fn tested_is_none_until_verified_in_a_running_app() {
+    assert!(ZCode.tested().is_none());
+}
+
+#[test]
+fn steps_specify_api_formats_context_windows_plaintext_storage_and_exact_label() {
+    let plan = world("rich")
+        .install(&ZCode, KeyPlacement::Paste)
+        .expect("rich plan");
+    let Op::Instruct { steps } = &plan.ops[0] else {
+        panic!("expected instruct op");
+    };
+    let text = steps.join("\n");
+    assert!(text.contains("Chat completions for most Kenari models"), "{text}");
+    assert!(text.contains("Anthropic messages for Claude models"), "{text}");
+    assert!(text.contains("Responses for OpenAI Responses models"), "{text}");
+    assert!(text.contains("Context window: 1000000"), "{text}");
+    assert!(text.contains("Context window: 256000"), "{text}");
+    assert!(text.contains("plain text"), "{text}");
+    assert!(text.contains("API key"), "{text}");
+    assert!(!text.contains("API Key"), "{text}");
+    assert_eq!(
+        plan.paste.as_ref().unwrap().into,
+        "Settings > Model settings > Add provider > Custom endpoint > API key"
+    );
 }
 
 #[test]

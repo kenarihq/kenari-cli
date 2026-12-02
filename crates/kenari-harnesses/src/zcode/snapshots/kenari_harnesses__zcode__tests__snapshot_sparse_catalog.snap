@@ -8,10 +8,10 @@ expression: "serde_json::to_value(plan).expect(\"plan\")"
       "kind": "instruct",
       "steps": [
         "Open ZCode and go to Settings > Model settings > Add provider > Custom endpoint.",
-        "Enter a Name (for example Kenari) and choose the API format: Chat completions, Responses, or Anthropic messages.",
+        "Enter a Name (for example Kenari) and choose the API format for the models you plan to use under this provider: Chat completions for most Kenari models, Anthropic messages for Claude models, or Responses for OpenAI Responses models.",
         "Set Base URL to https://kenari.id/v1 (ZCode accepts /v1 for Chat completions, Responses, and Anthropic messages).",
-        "Paste the Kenari key made for ZCode into the API Key field.",
-        "Add at least one model: the id of a Kenari model, for example glm-5-2 (`kenari models` lists them all), then save the provider."
+        "Paste the Kenari key made for ZCode into the API key field (ZCode stores this key in plain text in ~/.zcode/v2/provider_config.json).",
+        "Add at least one model: the id of a Kenari model, for example glm-5-2 (`kenari models` lists them all with their context windows). For ids ZCode does not recognize automatically, enter the Context window as a positive integer in the Add model form, then save the provider."
       ]
     }
   ],
@@ -19,10 +19,10 @@ expression: "serde_json::to_value(plan).expect(\"plan\")"
   "notices": [
     {
       "level": "info",
-      "text": "these steps are for ZCode 4.0.x (zai-org/ZCode v4.0.0). ZCode stores custom providers and per-model rules in ~/.zcode/v2/provider_config.json and rewrites that file on read, so kenari does not edit it in place: `kenari remove zcode` revokes the child key, and deleting the Kenari provider in ZCode clears the saved entry"
+      "text": "these steps are written from the ZCode v4.0.0 source (zai-org/ZCode v4.0.0, not verified in a running desktop app). ZCode stores custom providers and plain-text API keys in ~/.zcode/v2/provider_config.json and rewrites that file on read, so kenari does not edit it in place: `kenari remove zcode` revokes the child key, and deleting the Kenari provider in ZCode clears the saved entry"
     }
   ],
   "paste": {
-    "into": "Settings > Model settings > Add provider > Custom endpoint > API Key"
+    "into": "Settings > Model settings > Add provider > Custom endpoint > API key"
   }
 }
