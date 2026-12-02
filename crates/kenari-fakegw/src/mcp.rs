@@ -1,17 +1,26 @@
 //! kenari Connect on the fake gateway: `GET /v1/tools`, `tools/call` over `POST /mcp`, and the
 //! `GET /media/...` links a result lists. What `kenari tools` and `kenari tool` talk to.
 //!
-//! What it mimics from the real server:
+//! What it mimics from the real server (kenari `engine/src/mcp/mod.rs`, `cards.rs`,
+//! `registry.rs`):
 //! - `GET /v1/tools` is public and serves the tool records (`fixtures/tools.json`, a copy of
-//!   the live list, or what a test set with [`crate::Handle::set_tools`]).
+//!   the live list).
 //! - `POST /mcp` needs `Accept` to name both `application/json` and `text/event-stream`
-//!   (406 otherwise). The public tools (docs, models, model changes) answer without a key;
-//!   every other one answers a missing or revoked key with a plain-text 401.
-//! - A result is JSON, or an SSE stream for the tools that make a file: a heartbeat, a
-//!   progress notification, then the response.
-//! - A file is listed in `_meta["kenari.id/files"]` with a link under `{origin}/media/`,
-//!   which answers without a key.
-//! - A refusal is an `isError` result whose `_meta["kenari.id/error"].code` says why.
+//!   (406 otherwise). A bearer that is not a `kn-` key is a 401 on any tool. The public tools
+//!   (docs, models, model changes; `auth: false` in the registry) answer without a key; any
+//!   other one called with no key is a 401 with an `invalid_token` JSON body and
+//!   `WWW-Authenticate`, and with a `kn-` key the gateway does
+//!   not accept, the `isError` result with the code `invalid_api_key` (`needs_key`).
+//! - The `/v1` tools answer as an SSE stream (`sse_answer`): `: keepalive` comments, a
+//!   `notifications/progress` event per beat when the call carries a `progressToken`, then one
+//!   `data:` event with the JSON-RPC response. The read tools answer JSON.
+//! - A file is listed as `{url, name, mime, expires_at}` in `_meta["kenari.id/files"]`
+//!   (`file_entry`), with a link under `{origin}/media/` that answers without a key.
+//! - A refusal is an `isError` result with `_meta["kenari.id/error"] = {code}` and nothing
+//!   else (`coded_error`).
+//! - An unknown tool is the JSON-RPC error -32602 `unknown tool: <name>`.
+
+use std::sync::{Mutex, OnceLock};
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -21,15 +30,33 @@ use serde_json::{json, Value};
 use crate::accounts::Caller;
 use crate::server::{check_auth, lock, ok_json, plain, sse, Shared};
 
-/// The tool records the fake gateway serves unless a test sets others.
+/// The tool records the fake gateway serves: a copy of the live list.
 pub const TOOLS_FIXTURE: &str = include_str!("../fixtures/tools.json");
 
-/// The tools that answer without a key.
+fn tools_list() -> &'static Value {
+    static LIST: OnceLock<Value> = OnceLock::new();
+    LIST.get_or_init(|| serde_json::from_str(TOOLS_FIXTURE).expect("the tools fixture is JSON"))
+}
+
+/// The tools that answer without a key (`auth: false`).
 const PUBLIC: &[&str] = &[
     "kenari_search_docs",
     "kenari_list_models",
     "kenari_model_get",
     "kenari_model_changes",
+];
+
+/// The read tools (`Kind::Read`), which answer JSON. Every other tool is a `/v1` tool and
+/// answers SSE to a client that accepts it.
+const READ: &[&str] = &[
+    "kenari_search_docs",
+    "kenari_list_models",
+    "kenari_balance",
+    "kenari_usage",
+    "kenari_quota",
+    "kenari_workspace_members",
+    "kenari_workspace_seats",
+    "kenari_workspace_invites",
 ];
 
 /// The tools that make a file: `(tool, file name, media type)`.
@@ -45,6 +72,29 @@ const MEDIA: &[(&str, &str, &str)] = &[
 /// What `GET /media/...` answers with: these bytes, then the path.
 pub const MEDIA_BYTES: &str = "fake media ";
 
+/// The levers of the routes above, set through [`crate::Handle`].
+pub(crate) struct ToolsState {
+    /// The result every call answers with instead of its own.
+    pub result: Mutex<Option<Value>>,
+    /// The error code every call of a tool that needs a key is refused with.
+    pub refusal: Mutex<Option<String>>,
+    /// SSE (`true`) or JSON (`false`) for every reply. `None`: as the real server answers.
+    pub sse: Mutex<Option<bool>>,
+    /// A status every media link answers with instead of its bytes.
+    pub media_failure: Mutex<Option<u16>>,
+}
+
+impl ToolsState {
+    pub fn new() -> ToolsState {
+        ToolsState {
+            result: Mutex::new(None),
+            refusal: Mutex::new(None),
+            sse: Mutex::new(None),
+            media_failure: Mutex::new(None),
+        }
+    }
+}
+
 /// The kenari Connect routes, or `None` for a path that is not one of them.
 pub(crate) fn route(
     shared: &Shared,
@@ -55,7 +105,7 @@ pub(crate) fn route(
     key_id: &mut Option<String>,
 ) -> Option<(StatusCode, Response)> {
     match (method, path) {
-        (&Method::GET, "/v1/tools") => Some(ok_json(&lock(&shared.tools.list).clone())),
+        (&Method::GET, "/v1/tools") => Some(ok_json(tools_list())),
         (&Method::GET, p) if p.starts_with("/media/") => Some(media(shared, p)),
         (&Method::POST, "/mcp") => Some(call(shared, headers, body, key_id)),
         _ => None,
@@ -76,8 +126,8 @@ fn media(shared: &Shared, path: &str) -> (StatusCode, Response) {
     (StatusCode::OK, response)
 }
 
-fn rpc_error(code: i64, message: &str) -> (StatusCode, Response) {
-    ok_json(&json!({"jsonrpc": "2.0", "id": 1, "error": {"code": code, "message": message}}))
+fn rpc_error(id: &Value, code: i64, message: &str) -> (StatusCode, Response) {
+    ok_json(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}))
 }
 
 fn call(
@@ -99,42 +149,47 @@ fn call(
             ),
         );
     }
-    let Some(body) = body else {
-        return rpc_error(-32700, "parse error");
-    };
-    if body.get("method").and_then(Value::as_str) != Some("tools/call") {
-        return rpc_error(-32601, "method not found");
-    }
-    let name = body
-        .pointer("/params/name")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let known = lock(&shared.tools.list)
-        .get("data")
-        .and_then(Value::as_array)
-        .is_some_and(|tools| tools.iter().any(|t| t["name"] == name));
-    if !known {
-        return rpc_error(-32602, &format!("unknown tool: {name}"));
-    }
-    let public = PUBLIC.contains(&name);
-    match check_auth(headers) {
-        Ok(key) => match lock(&shared.accounts).classify(&key) {
-            Caller::Revoked => {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    plain(StatusCode::UNAUTHORIZED, "invalid key"),
-                )
-            }
-            Caller::Child { id } => *key_id = Some(id),
-            Caller::Login(_) => {}
-        },
-        Err(why) if !public => {
+    // The credential first: a bearer that is not a key is a 401 on any method.
+    let key = match check_auth(headers) {
+        Ok(key) => Some(key),
+        Err("missing authorization") => None,
+        Err(why) => {
             return (
                 StatusCode::UNAUTHORIZED,
                 plain(StatusCode::UNAUTHORIZED, why),
             )
         }
-        Err(_) => {}
+    };
+    let Some(body) = body else {
+        return rpc_error(&Value::Null, -32700, "parse error");
+    };
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    if body.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return rpc_error(&id, -32601, "method not found");
+    }
+    let name = body
+        .pointer("/params/name")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let public = PUBLIC.contains(&name);
+    let accepted = match &key {
+        None if !public => return needs_sign_in(),
+        None => false,
+        Some(key) => match lock(&shared.accounts).classify(key) {
+            Caller::Revoked => false,
+            Caller::Child { id } => {
+                *key_id = Some(id);
+                true
+            }
+            Caller::Login(_) => true,
+        },
+    };
+    let known = tools_list()
+        .get("data")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| tools.iter().any(|t| t["name"] == name));
+    if !known {
+        return rpc_error(&id, -32602, &format!("unknown tool: {name}"));
     }
 
     let arguments = body
@@ -149,41 +204,56 @@ fn call(
     let refusal = lock(&shared.tools.refusal).clone();
     let result = match (lock(&shared.tools.result).clone(), refusal) {
         (Some(result), _) => result,
-        (None, Some(code)) if !public => refused(&code),
+        _ if !public && !accepted => coded_error(NEEDS_KEY, "invalid_api_key"),
+        (None, Some(code)) if !public => {
+            coded_error(&format!("the call was refused ({code})"), &code)
+        }
         _ => answer(shared, name, &arguments, &origin),
     };
-    let streamed = lock(&shared.tools.sse).unwrap_or_else(|| {
-        result
-            .pointer("/_meta/kenari.id~1files")
-            .and_then(Value::as_array)
-            .is_some_and(|files| !files.is_empty())
-    });
-    let response = json!({"jsonrpc": "2.0", "id": 1, "result": result});
+    let streamed = lock(&shared.tools.sse).unwrap_or(!READ.contains(&name));
+    let response = json!({"jsonrpc": "2.0", "id": id, "result": result});
     if !streamed {
         return ok_json(&response);
     }
-    let progress = json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/progress",
-        "params": {"progressToken": 1, "progress": 1, "message": "working"},
-    });
-    (
-        StatusCode::OK,
-        sse(vec![
-            ": keepalive\n\n".to_string(),
-            format!("event: message\ndata: {progress}\n\n"),
-            ": keepalive\n\n".to_string(),
-            format!("event: message\ndata: {response}\n\n"),
-        ]),
-    )
+    let mut frames = vec![": keepalive\n\n".to_string()];
+    if let Some(token) = body.pointer("/params/_meta/progressToken") {
+        let progress = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {"progressToken": token, "progress": 1},
+        });
+        frames.push(format!("data: {progress}\n\n"));
+    }
+    frames.push(format!("data: {response}\n\n"));
+    (StatusCode::OK, sse(frames))
 }
 
-/// The `isError` result the real server gives a call it refuses for `code`.
-fn refused(code: &str) -> Value {
+/// The transport 401 of a tool that needs a key, called with none: the real server's JSON body
+/// and its `WWW-Authenticate` header (`auth::unauthorized`).
+fn needs_sign_in() -> (StatusCode, Response) {
+    let (_, mut response) = ok_json(&json!({
+        "error": "invalid_token",
+        "error_description": "This tool needs a kenari API key or a connection.",
+    }));
+    *response.status_mut() = StatusCode::UNAUTHORIZED;
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static(
+            "Bearer resource_metadata=\"https://kenari.id/.well-known/oauth-protected-resource/mcp\"",
+        ),
+    );
+    (StatusCode::UNAUTHORIZED, response)
+}
+
+/// The real server's words for a `kn-` key it does not accept (`NEEDS_KEY`).
+const NEEDS_KEY: &str = "This tool needs a kenari account, and the API key sent was not accepted (it is wrong, revoked or expired).";
+
+/// A refusal whose code is known: the text, and the code in `_meta` (`coded_error`).
+fn coded_error(text: &str, code: &str) -> Value {
     json!({
-        "content": [{"type": "text", "text": format!("the call was refused ({code})")}],
+        "content": [{"type": "text", "text": text}],
         "isError": true,
-        "_meta": {"kenari.id/error": {"code": code}, "kenari.id/request_id": "req_fake"},
+        "_meta": {"kenari.id/error": {"code": code}},
     })
 }
 
@@ -217,31 +287,5 @@ fn answer(shared: &Shared, name: &str, arguments: &Value, origin: &str) -> Value
     json!({"content": [{"type": "text", "text": text}]})
 }
 
-/// The levers of the routes above, set through [`crate::Handle`].
-pub(crate) struct ToolsState {
-    /// The body of `GET /v1/tools`.
-    pub list: std::sync::Mutex<Value>,
-    /// The result every call answers with instead of its own.
-    pub result: std::sync::Mutex<Option<Value>>,
-    /// The error code every call that needs a key is refused with.
-    pub refusal: std::sync::Mutex<Option<String>>,
-    /// SSE (`true`) or JSON (`false`) for every reply. `None`: SSE for a result that lists
-    /// a file, JSON for the rest.
-    pub sse: std::sync::Mutex<Option<bool>>,
-    /// A status every media link answers with instead of its bytes.
-    pub media_failure: std::sync::Mutex<Option<u16>>,
-}
-
-impl ToolsState {
-    pub fn new() -> ToolsState {
-        ToolsState {
-            list: std::sync::Mutex::new(
-                serde_json::from_str(TOOLS_FIXTURE).expect("the tools fixture is JSON"),
-            ),
-            result: std::sync::Mutex::new(None),
-            refusal: std::sync::Mutex::new(None),
-            sse: std::sync::Mutex::new(None),
-            media_failure: std::sync::Mutex::new(None),
-        }
-    }
-}
+#[cfg(test)]
+mod tests;

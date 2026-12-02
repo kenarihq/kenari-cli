@@ -254,11 +254,6 @@ impl Handle {
         self.state.set_quota(body);
     }
 
-    /// Answer `GET /v1/tools` with `body` from now on (default: [`TOOLS_FIXTURE`]).
-    pub fn set_tools(&self, body: Value) {
-        *server::lock(&self.state.tools.list) = body;
-    }
-
     /// Answer every `tools/call` with this result instead of its own, until called with
     /// `None`. The key is still checked first.
     pub fn set_tool_result(&self, result: Option<Value>) {
