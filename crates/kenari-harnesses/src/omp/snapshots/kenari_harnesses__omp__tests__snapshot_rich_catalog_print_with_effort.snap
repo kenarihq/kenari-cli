@@ -1,0 +1,157 @@
+---
+source: crates/kenari-harnesses/src/omp/tests.rs
+expression: "serde_json::to_value(launch(&w,\n&[\"-p\", \"say hi\", \"--no-session\"])).expect(\"plan\")"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "omp"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "--provider"
+    },
+    {
+      "kind": "lit",
+      "value": "kenari"
+    },
+    {
+      "kind": "lit",
+      "value": "--model"
+    },
+    {
+      "kind": "lit",
+      "value": "claude-fable-5"
+    },
+    {
+      "kind": "lit",
+      "value": "--thinking"
+    },
+    {
+      "kind": "lit",
+      "value": "high"
+    },
+    {
+      "kind": "lit",
+      "value": "-p"
+    },
+    {
+      "kind": "lit",
+      "value": "say hi"
+    },
+    {
+      "kind": "lit",
+      "value": "--no-session"
+    }
+  ],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "stand-in"
+      }
+    ],
+    [
+      "PI_CODING_AGENT_DIR",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ]
+  ],
+  "env_remove": [
+    "OMP_PROFILE",
+    "PI_PROFILE",
+    "OMP_CODING_AGENT_DIR",
+    "OMP_AUTH_BROKER_URL",
+    "OMP_AUTH_BROKER_TOKEN",
+    "PI_AUTH_BROKER_URL",
+    "PI_AUTH_BROKER_TOKEN",
+    "OMP_CONFIG_FILES",
+    "PI_CONFIG_FILES",
+    "OMP_SMOL_MODEL",
+    "PI_SMOL_MODEL",
+    "OMP_SLOW_MODEL",
+    "PI_SLOW_MODEL",
+    "OMP_PLAN_MODEL",
+    "PI_PLAN_MODEL"
+  ],
+  "temp_files": [],
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.omp/agent",
+      "files": [
+        {
+          "rel": "models.yml",
+          "content": {
+            "kind": "merge",
+            "format": "yaml",
+            "edits": [
+              {
+                "op": "set",
+                "pointer": "/providers/kenari",
+                "value": {
+                  "baseUrl": "{{kenari:router-url}}/v1",
+                  "api": "openai-completions",
+                  "apiKey": "KENARI_KEY_0123456789ABCDEF",
+                  "auth": "apiKey",
+                  "models": [
+                    {
+                      "id": "claude-fable-5",
+                      "name": "Claude Fable 5",
+                      "api": "anthropic-messages",
+                      "baseUrl": "{{kenari:router-url}}",
+                      "reasoning": true,
+                      "thinking": {
+                        "mode": "anthropic-adaptive",
+                        "efforts": [
+                          "low",
+                          "medium",
+                          "high",
+                          "xhigh",
+                          "max"
+                        ]
+                      },
+                      "input": [
+                        "text",
+                        "image"
+                      ],
+                      "contextWindow": 1000000,
+                      "maxTokens": 128000
+                    },
+                    {
+                      "id": "agnes-2-0-flash:free",
+                      "name": "Agnes 2.0 Flash (free)",
+                      "reasoning": false,
+                      "input": [
+                        "text",
+                        "image"
+                      ],
+                      "contextWindow": 256000,
+                      "maxTokens": 16384,
+                      "compat": {
+                        "supportsDeveloperRole": false,
+                        "supportsStore": false
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
+  "notices": []
+}

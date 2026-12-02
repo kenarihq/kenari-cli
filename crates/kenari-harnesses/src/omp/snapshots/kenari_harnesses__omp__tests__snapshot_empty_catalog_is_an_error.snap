@@ -1,0 +1,5 @@
+---
+source: crates/kenari-harnesses/src/omp/tests.rs
+expression: err
+---
+no Kenari model is available for oh-my-pi: the catalog is empty or the preset selects nothing oh-my-pi can use. Run: kenari models

@@ -130,7 +130,10 @@ fn models_yml_uses_bare_key_env_auth_api_key_and_all_three_wires() {
     assert_eq!(provider["baseUrl"], "{{kenari:router-url}}/v1");
 
     let list = provider["models"].as_array().expect("models array");
-    let chat = list.iter().find(|m| m["id"] == "glm-5-2").expect("chat");
+    let chat = list
+        .iter()
+        .find(|m| m["id"] == "agnes-2-0-flash:free")
+        .expect("chat");
     assert!(chat.get("api").is_none());
     assert!(chat.get("baseUrl").is_none());
     assert_eq!(
@@ -159,7 +162,7 @@ fn models_yml_uses_bare_key_env_auth_api_key_and_all_three_wires() {
 
 #[test]
 fn clears_profile_broker_and_role_env_overrides_with_notice() {
-    let mut w = world("rich", Some("glm-5-2"));
+    let mut w = world("rich", Some("claude-fable-5"));
     w.env.insert("OMP_PROFILE".into(), "work".into());
     w.env
         .insert("OMP_AUTH_BROKER_URL".into(), "https://broker.local".into());
@@ -183,7 +186,7 @@ fn clears_profile_broker_and_role_env_overrides_with_notice() {
 
 #[test]
 fn guards_routing_flags_and_admin_subcommands_while_passing_help_and_print() {
-    let w = world("rich", Some("glm-5-2"));
+    let w = world("rich", Some("claude-fable-5"));
     for bad in [
         &["--provider", "openai"][..],
         &["--api-key", "sk-x"][..],
@@ -226,7 +229,7 @@ fn guards_routing_flags_and_admin_subcommands_while_passing_help_and_print() {
             "--provider",
             "kenari",
             "--model",
-            "glm-5-2",
+            "claude-fable-5",
             "-p",
             "say hi",
             "--no-session"
@@ -263,18 +266,35 @@ fn refuses_model_id_ending_in_a_thinking_suffix_but_allows_free() {
 
 #[test]
 fn effort_sends_exact_levels_and_refuses_inexact_off_and_anthropic_minimal() {
+    let chat_model: ModelSpec = serde_json::from_value(json!({
+        "id": "glm-5-2",
+        "endpoints": ["chat"],
+        "protocols": ["open-ai-chat"],
+        "reasoning": {"supported": true, "efforts": ["minimal", "low", "medium", "high", "xhigh"]}
+    }))
+    .expect("model");
+
     // Chat Completions: minimal..max pass verbatim.
-    let mut chat = world("rich", Some("glm-5-2"));
+    let mut chat = World::new(vec![chat_model.clone()]);
+    chat.choices.model = Some("glm-5-2".into());
     chat.choices.effort = Some(Effort("high".into()));
     chat.choices.effort_explicit = true;
     let p_chat = launch(&chat, &[]);
     assert_eq!(
         render_args(&p_chat),
-        ["--provider", "kenari", "--model", "glm-5-2", "--thinking", "high"]
+        [
+            "--provider",
+            "kenari",
+            "--model",
+            "glm-5-2",
+            "--thinking",
+            "high"
+        ]
     );
 
     // `none` is not exact (`--thinking off` sends minimal/low): explicit refuses, saved warns.
-    let mut off = world("rich", Some("glm-5-2"));
+    let mut off = World::new(vec![chat_model]);
+    off.choices.model = Some("glm-5-2".into());
     off.choices.effort = Some(Effort("none".into()));
     off.choices.effort_explicit = true;
     let err = off
@@ -331,7 +351,7 @@ fn snapshot_rich_catalog_with_chosen_model() {
 
 #[test]
 fn snapshot_rich_catalog_print_with_effort() {
-    let mut w = world("rich", Some("glm-5-2"));
+    let mut w = world("rich", Some("claude-fable-5"));
     w.choices.effort = Some(Effort("high".into()));
     crate::snapshot_json!(
         serde_json::to_value(launch(&w, &["-p", "say hi", "--no-session"])).expect("plan")

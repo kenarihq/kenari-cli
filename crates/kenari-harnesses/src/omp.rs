@@ -58,10 +58,11 @@ use kenari_plan::{
 };
 
 use crate::common::{
-    guard_passthrough, notice, override_notice, program, tidy_env, unexpressed_effort, Guard,
+    guard_passthrough, notice, override_notice, parse_version, program, tidy_env,
+    unexpressed_effort, Guard,
 };
 use crate::gwmodel::{
-    base_url, detect_binary, effort_use, efforts, expand_home, guide_model, inert_for,
+    base_url, detect_binary_reading, effort_use, efforts, expand_home, guide_model, inert_for,
     left_out_notice, no_model_notice, published, reasons, router_url, select, takes_images,
     tool_notice, Picked, CHAT_FIRST, PROVIDER,
 };
@@ -221,6 +222,11 @@ fn real_agent_dir(shared: &SharedCx<'_>) -> PathBuf {
     )
 }
 
+fn parse_omp_version(output: &str) -> (Option<Version>, Option<String>) {
+    let normalized = output.replace('/', " ");
+    parse_version(&normalized)
+}
+
 impl Harness for Omp {
     fn meta(&self) -> &'static Meta {
         &META
@@ -228,7 +234,7 @@ impl Harness for Omp {
 
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         let home = probe_agent_dir(probe);
-        detect_binary(
+        detect_binary_reading(
             probe,
             "omp",
             vec![
@@ -236,6 +242,7 @@ impl Harness for Omp {
                 home.join("config.yml"),
                 home.join("agent.db"),
             ],
+            parse_omp_version,
         )
     }
 
