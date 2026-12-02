@@ -130,7 +130,7 @@ fn steps(shared: &SharedCx<'_>, key: &str) -> Vec<String> {
         "Enter a Name (for example Kenari) and choose the API format: Chat completions, Responses, or Anthropic messages.".to_string(),
         format!("Set Base URL to {url} (ZCode accepts /v1 for Chat completions, Responses, and Anthropic messages)."),
         format!("Paste {key} into the API Key field."),
-        format!("Add at least one model id, for example {}, and save the provider.", manual::models_phrase(&ids)),
+        format!("Add at least one model: {}, then save the provider.", manual::models_phrase(&ids)),
     ]
 }
 

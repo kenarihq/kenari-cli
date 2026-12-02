@@ -1,0 +1,32 @@
+---
+source: crates/kenari-harnesses/src/zcode/tests.rs
+expression: "serde_json::to_value(plan).expect(\"plan\")"
+---
+{
+  "ops": [
+    {
+      "kind": "instruct",
+      "steps": [
+        "Open ZCode and go to Settings > Model settings > Add provider > Custom endpoint.",
+        "Enter a Name (for example Kenari) and choose the API format: Chat completions, Responses, or Anthropic messages.",
+        "Set Base URL to https://kenari.id/v1 (ZCode accepts /v1 for Chat completions, Responses, and Anthropic messages).",
+        "Paste the Kenari key made for ZCode into the API Key field.",
+        "Add at least one model: a Kenari model id (`kenari models` shows what Kenari serves), then save the provider."
+      ]
+    }
+  ],
+  "secret_copies": [],
+  "notices": [
+    {
+      "level": "info",
+      "text": "these steps are for ZCode 4.0.x (zai-org/ZCode v4.0.0). ZCode stores custom providers and per-model rules in ~/.zcode/v2/provider_config.json and rewrites that file on read, so kenari does not edit it in place: `kenari remove zcode` revokes the child key, and deleting the Kenari provider in ZCode clears the saved entry"
+    },
+    {
+      "level": "warning",
+      "text": "the Kenari catalog has no chat model ZCode can use right now, so the steps name no model id. Run `kenari models`, then enter an id from it"
+    }
+  ],
+  "paste": {
+    "into": "Settings > Model settings > Add provider > Custom endpoint > API Key"
+  }
+}
