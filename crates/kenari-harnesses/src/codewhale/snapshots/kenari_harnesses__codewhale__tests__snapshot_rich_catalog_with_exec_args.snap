@@ -55,6 +55,8 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
     "CODEWHALE_API_BASE",
     "CODEWHALE_CONFIG_PATH",
     "DEEPSEEK_CONFIG_PATH",
+    "CODEWHALE_MANAGED_CONFIG_PATH",
+    "DEEPSEEK_MANAGED_CONFIG_PATH",
     "CODEWHALE_PROFILE",
     "DEEPSEEK_PROFILE",
     "CODEWHALE_AUTH_MODE",
@@ -63,7 +65,7 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
     "DEEPSEEK_API_KEY",
     "CODEWHALE_CLI_API_KEY",
     "CODEWHALE_CLI_API_KEY_SOURCE",
-    "DEEPSEEK_CLI_API_KEY_SOURCE",
+    "DEEPSEEK_API_KEY_SOURCE",
     "CODEWHALE_HTTP_HEADERS",
     "DEEPSEEK_HTTP_HEADERS"
   ],
@@ -94,6 +96,10 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
               {
                 "op": "remove",
                 "pointer": "/auth_mode"
+              },
+              {
+                "op": "remove",
+                "pointer": "/managed_config_path"
               },
               {
                 "op": "set",
@@ -139,13 +145,16 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
                     "claude-fable-5": 1000000
                   }
                 }
-              },
-              {
-                "op": "set",
-                "pointer": "/reasoning_effort",
-                "value": "high"
               }
             ]
+          }
+        },
+        {
+          "rel": "permissions.toml",
+          "content": {
+            "kind": "merge-back",
+            "format": "toml",
+            "edits": []
           }
         },
         {
@@ -158,6 +167,14 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
         },
         {
           "rel": "settings.toml.lock",
+          "content": {
+            "kind": "replace",
+            "contents": "",
+            "key_slots": 0
+          }
+        },
+        {
+          "rel": "permissions.toml.lock",
           "content": {
             "kind": "replace",
             "contents": "",

@@ -663,6 +663,28 @@ fn split_flag<'a>(arg: &'a str, flags: &[&'static str]) -> (Option<&'static str>
     (None, None)
 }
 
+/// Top-level help or version request, which passes through untouched without inserting
+/// session flags ahead of it.
+pub(crate) fn is_help_or_version(args: &[String]) -> bool {
+    matches!(
+        args.first().map(String::as_str),
+        Some("--help" | "-h" | "--version" | "-V")
+    )
+}
+
+/// Whether `args` contain a `--model` or `--model=<id>` flag before `--`.
+pub(crate) fn has_model_flag(args: &[String]) -> bool {
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--model" || arg.starts_with("--model=") {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

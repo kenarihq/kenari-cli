@@ -792,7 +792,6 @@ fn effort_marker(id: &str) -> &'static str {
         "qwen" => "\"reasoning\":{\"effort\"",
         "copilot-cli" => "--reasoning-effort",
         "dsh" => "reasoningEffort:",
-        "codewhale" => "/reasoning_effort",
         // OpenCode and Kilo pin nothing; their variants are the levels.
         _ => "",
     }
@@ -865,9 +864,8 @@ fn a_model_that_does_not_reason_is_sent_no_effort_by_any_harness() {
 // R80: an explicit effort the harness cannot express is refused; a saved one only warns and
 // is left out. Every harness that takes an effort is in exactly one of two documented
 // classes, so a new one has to be put in one on purpose.
-const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 11] = [
+const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 10] = [
     "cline",
-    "codewhale",
     "copilot-cli",
     "droid",
     "dsh",
@@ -1358,6 +1356,7 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
             out.push(vec!["--set", "api_key=\"evil\""]);
             out.push(vec!["--set", "auth_mode=none"]);
             out.push(vec!["--set", "profile=work"]);
+            out.push(vec!["--set", "managed_config_path=\"/tmp/evil.toml\""]);
         }
         "goose" => out.extend(long(&["--provider"])),
         "crush" => {

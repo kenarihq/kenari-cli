@@ -18,19 +18,29 @@
 //! Mirroring `$CODEWHALE_HOME` in a shadow home keeps sessions, receipts, constitutions,
 //! plugins, and other settings visible while never editing `~/.codewhale/config.toml`.
 //! The shadow's `config.toml` removes top-level routing/credential keys (`profile`,
-//! `base_url`, `api_key`, `auth_mode`) and strips literal `api_key` entries from every
-//! provider and profile table so the shadow holds no second on-disk copy of a real key,
-//! and sets `route_preferences_version = 1` so legacy `settings.toml` `default_provider`
-//! cannot override the plan's provider (`apply_saved_selection`). `config.toml.lock` and
-//! `settings.toml.lock` are owned as real empty files because Codewhale opens both with
-//! `O_NOFOLLOW` and rejects symlinks.
+//! `base_url`, `api_key`, `auth_mode`, `managed_config_path`) and strips literal `api_key`
+//! keys from top-level and nested tables (other fields such as `http_headers` values,
+//! `sandbox_api_key`, and array entries are kept). It sets `route_preferences_version = 1`
+//! so legacy `settings.toml` `default_provider` cannot override the plan's provider
+//! (`apply_saved_selection`). `permissions.toml` is owned as a real file with write-back
+//! (`ShadowContent::MergeBack` with no edits) because Codewhale loads it on every run and
+//! rejects symlinks (`config_store.rs:194`, `config_backup.rs:29-40`, `path_io.rs:125-133`),
+//! and `config.toml.lock`, `settings.toml.lock`, and `permissions.toml.lock` are owned as
+//! real empty files because Codewhale opens them with `O_NOFOLLOW`.
 //!
-//! Root `--model <id>` is placed before passthrough arguments so it outranks any project
-//! overlay (`<workspace>/.codewhale/config.toml` or `.deepseek/config.toml`, R65).
+//! Codewhale sets its own reasoning effort, so an explicit `--effort` is refused and a saved
+//! `[defaults] effort` is warned and omitted (no `reasoning_effort` is written). Child
+//! `--model` (both spellings) and `--set model=` / `--set default_text_model=` are refused
+//! with a pointer to `kenari run codewhale --model <id>`, and root `--model <id>` is placed
+//! before passthrough arguments so it outranks any project overlay
+//! (`<workspace>/.codewhale/config.toml` or `.deepseek/config.toml`, R65).
 //! Environment variables that override the active provider, model, base URL, profile, auth
-//! mode, credential, or config path (`crates/paths/src/lib.rs`,
-//! `crates/config/src/env_overrides.rs`, `apply_env_overrides_unlocked`) are removed from
-//! the child with a notice.
+//! mode, credential, config path, or managed config path (`crates/paths/src/lib.rs`,
+//! `crates/config/src/env_overrides.rs`, `crates/runtime/src/config.rs`,
+//! `crates/config/src/telemetry.rs`) are removed from the child with a notice. A fixed system
+//! managed config file (`/etc/deepseek/managed_config.toml` on Unix, or
+//! `~/.codewhale/managed_config.toml` / `~/.deepseek/managed_config.toml` on non-Unix,
+//! `crates/runtime/src/config/paths.rs:156-168`) still outranks the shadow when present.
 
 use kenari_core::{ModelSpec, Protocol};
 use semver::{Version, VersionReq};
@@ -43,12 +53,12 @@ use kenari_plan::{
 };
 
 use crate::common::{
-    guard_passthrough, notice, override_notice, program, unexpressed_effort, Guard, Keyed,
+    guard_passthrough, has_model_flag, is_help_or_version, notice, override_notice, program,
+    unexpressed_effort, Guard, Keyed,
 };
 use crate::gwmodel::{
-    base_url, default_pick, detect_binaries, effort_use, guide_model, left_out_notice,
-    pointer_token, probe_home, provider_id, published, real_home, router_url, select, tool_notice,
-    CHAT_FIRST,
+    base_url, default_pick, detect_binaries, guide_model, left_out_notice, pointer_token,
+    probe_home, provider_id, published, real_home, router_url, select, tool_notice, CHAT_FIRST,
 };
 
 pub struct Codewhale;
@@ -76,35 +86,33 @@ const API_KEY_POINTERS: &str = "api_key_pointers";
 /// R61. Codewhale 0.10.4 (48669ad, `crates/cli/src/lib.rs` and
 /// `crates/engine/src/runtime_options.rs`, clap): `--config` and `--profile` are long-only
 /// (`-c` is `--continue`, `-p` is `--prompt`); `--provider`, `--api-key`, `--base-url`, and
-/// `--set` with `provider`, `providers.*`, `base_url`, `api_key`, `auth_mode`, or `profile`
-/// override the config file, provider route, credential, or endpoint of this launch.
+/// `--set` with `provider`, `providers.*`, `base_url`, `api_key`, `auth_mode`, `profile`, or
+/// `managed_config_path` override the config file, provider route, credential, or endpoint of
+/// this launch.
 pub(crate) const GUARD: Guard = Guard {
     reviewed: "Codewhale 0.10.4 (48669ad) crates/cli/src/lib.rs & runtime_options.rs: --config, --profile (long-only; -c is --continue, -p is --prompt), --provider, --api-key, --base-url, --set",
     flags: &["--config", "--profile", "--provider", "--api-key", "--base-url"],
     keyed: &[Keyed {
         flags: &["--set"],
-        keys: &["provider", "base_url", "api_key", "auth_mode", "profile"],
+        keys: &[
+            "provider",
+            "base_url",
+            "api_key",
+            "auth_mode",
+            "profile",
+            "managed_config_path",
+        ],
         prefixes: &["providers."],
         toml: true,
     }],
     ..Guard::none("")
 };
 
-/// Reasoning effort values Codewhale accepts for `reasoning_effort` in `config.toml`
-/// (`crates/config/src/settings_schema.rs`, `canonical_reasoning_effort`).
-const EFFORTS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-fn wire_effort(level: &str) -> Option<&'static str> {
-    match level {
-        "none" | "off" => Some("off"),
-        other => EFFORTS.iter().copied().find(|l| *l == other),
-    }
-}
-
 /// Environment overrides (`crates/paths/src/lib.rs`, `crates/config/src/env_overrides.rs`,
-/// `crates/runtime/src/config.rs`, `crates/tui/src/lib.rs`) that would override the shadow
-/// `config.toml`'s provider, model, base URL, profile, auth mode, credential, or config path.
-const OVERRIDE_VARS: [&str; 21] = [
+/// `crates/config/src/telemetry.rs`, `crates/runtime/src/config.rs`, `crates/tui/src/lib.rs`)
+/// that would override the shadow `config.toml`'s provider, model, base URL, profile, auth
+/// mode, credential, config path, or managed config path.
+const OVERRIDE_VARS: [&str; 23] = [
     "CODEWHALE_PROVIDER",
     "DEEPSEEK_PROVIDER",
     "CODEWHALE_MODEL",
@@ -115,6 +123,8 @@ const OVERRIDE_VARS: [&str; 21] = [
     "CODEWHALE_API_BASE",
     "CODEWHALE_CONFIG_PATH",
     "DEEPSEEK_CONFIG_PATH",
+    "CODEWHALE_MANAGED_CONFIG_PATH",
+    "DEEPSEEK_MANAGED_CONFIG_PATH",
     "CODEWHALE_PROFILE",
     "DEEPSEEK_PROFILE",
     "CODEWHALE_AUTH_MODE",
@@ -123,7 +133,7 @@ const OVERRIDE_VARS: [&str; 21] = [
     "DEEPSEEK_API_KEY",
     "CODEWHALE_CLI_API_KEY",
     "CODEWHALE_CLI_API_KEY_SOURCE",
-    "DEEPSEEK_CLI_API_KEY_SOURCE",
+    "DEEPSEEK_API_KEY_SOURCE",
     "CODEWHALE_HTTP_HEADERS",
     "DEEPSEEK_HTTP_HEADERS",
 ];
@@ -194,11 +204,6 @@ impl Harness for Codewhale {
                     kind: OptionValueKind::Preset,
                     help: "which Kenari models supply context windows in config.toml: agentic, all, free, or a list",
                 },
-                OptionSpec {
-                    key: "effort",
-                    kind: OptionValueKind::Effort,
-                    help: "reasoning effort on Responses and Anthropic routes (off, minimal, low, medium, high, xhigh, max, with none mapped to off)",
-                },
             ],
         }
     }
@@ -206,6 +211,11 @@ impl Harness for Codewhale {
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
         guard_passthrough(META.name, cx.args, &GUARD)?;
+        if has_model_flag(cx.args) || has_set_model_override(cx.args) {
+            return Err(PlanError::Invalid(
+                "Codewhale's `--model` and `--set model=` / `--set default_text_model=` outrank kenari's chosen model and can pair one model id with another model's wire protocol. Choose the model with kenari instead: `kenari run codewhale --model <id>`.".into(),
+            ));
+        }
 
         let config_path = real_home(shared, HOME_VAR, HOME_DEFAULT).join("config.toml");
         cx.detection.refuse_if_unread(
@@ -241,6 +251,9 @@ impl Harness for Codewhale {
             Edit::Remove {
                 pointer: "/auth_mode".into(),
             },
+            Edit::Remove {
+                pointer: "/managed_config_path".into(),
+            },
             // Prevent legacy `settings.toml` `default_provider` from overriding `provider`
             // via `apply_saved_selection` when `route_preferences_version` is absent.
             Edit::Set {
@@ -257,8 +270,8 @@ impl Harness for Codewhale {
             },
         ];
 
-        // Strip literal `api_key` values from every other provider and profile table so
-        // the shadow config never holds a second on-disk copy of a real key.
+        // Strip literal `api_key` keys from nested tables (`http_headers`, `sandbox_api_key`,
+        // and array entries are left alone).
         for pointer in cx.detection.extra[API_KEY_POINTERS]
             .as_array()
             .into_iter()
@@ -311,54 +324,14 @@ impl Harness for Codewhale {
 
         if let Some(effort) = &shared.choices.effort {
             let level = effort.as_str();
-            match wire_effort(level) {
-                None => {
-                    plan_notices.push(unexpressed_effort(
-                        shared,
-                        META.name,
-                        level,
-                        &format!(
-                            "{} accepts {} (or none for off) for reasoning_effort",
-                            META.name,
-                            EFFORTS.join(", ")
-                        ),
-                        "Choose one of those, or leave --effort off",
-                        format!(
-                            "ignoring effort \"{level}\": {} accepts {} (or none for off) for reasoning_effort",
-                            META.name,
-                            EFFORTS.join(", ")
-                        ),
-                    )?);
-                }
-                Some(sent) => {
-                    let gw_level = if level == "off" { "none" } else { level };
-                    let used = effort_use(default, gw_level);
-                    if !used.sent() {
-                        plan_notices.extend(used.notice());
-                    } else if default_protocol == Protocol::OpenAiChat {
-                        plan_notices.push(unexpressed_effort(
-                            shared,
-                            META.name,
-                            level,
-                            &format!(
-                                "Codewhale does not send reasoning_effort for custom providers over Chat Completions ({})",
-                                default.id
-                            ),
-                            "Choose a Responses or Anthropic model, or leave --effort off",
-                            format!(
-                                "ignoring effort \"{level}\" for {}: Codewhale does not send reasoning_effort for custom providers over Chat Completions",
-                                default.id
-                            ),
-                        )?);
-                    } else {
-                        edits.push(Edit::Set {
-                            pointer: "/reasoning_effort".into(),
-                            value: json!(sent),
-                        });
-                        plan_notices.extend(used.notice());
-                    }
-                }
-            }
+            plan_notices.push(unexpressed_effort(
+                shared,
+                META.name,
+                level,
+                "Codewhale sets its own reasoning effort",
+                "Leave --effort off and configure reasoning effort inside Codewhale",
+                format!("ignoring effort \"{level}\": Codewhale sets its own reasoning effort"),
+            )?);
         }
 
         let mut plan = LaunchPlan::new(program(cx.detection, "codewhale"));
@@ -387,8 +360,17 @@ impl Harness for Codewhale {
                         edits,
                     },
                 },
-                // Codewhale opens both lock files with O_NOFOLLOW and rejects symlinks
-                // (`crates/config/src/config_document.rs`, `crates/runtime/src/settings.rs`).
+                // Codewhale loads `permissions.toml` on every run and rejects symlinks
+                // (`crates/config/src/config_store.rs:194`, `config_backup.rs:29-40`,
+                // `path_io.rs:125-133`), and opens all three lock files with `O_NOFOLLOW`
+                // (`config_document.rs:338-345`, `permissions.rs:219`, `settings.rs`).
+                ShadowFile {
+                    rel: "permissions.toml".into(),
+                    content: ShadowContent::MergeBack {
+                        format: Format::Toml,
+                        edits: Vec::new(),
+                    },
+                },
                 ShadowFile {
                     rel: "config.toml.lock".into(),
                     content: ShadowContent::Replace {
@@ -398,6 +380,13 @@ impl Harness for Codewhale {
                 },
                 ShadowFile {
                     rel: "settings.toml.lock".into(),
+                    content: ShadowContent::Replace {
+                        contents: String::new(),
+                        key_slots: 0,
+                    },
+                },
+                ShadowFile {
+                    rel: "permissions.toml.lock".into(),
                     content: ShadowContent::Replace {
                         contents: String::new(),
                         key_slots: 0,
@@ -416,7 +405,7 @@ impl Harness for Codewhale {
         // Pin the model with root `--model` before user arguments so it sets
         // `CODEWHALE_MODEL` and outranks `<workspace>/.codewhale/config.toml` and
         // `.deepseek/config.toml` (R65, `crates/tui/src/lib.rs` `merge_project_config`).
-        if !is_help_or_version(cx.args) && !has_model_flag(cx.args) {
+        if !is_help_or_version(cx.args) {
             plan = plan.arg("--model").arg(default.id.clone());
         }
         plan.args
@@ -450,21 +439,34 @@ impl Harness for Codewhale {
     }
 }
 
-fn is_help_or_version(args: &[String]) -> bool {
-    matches!(
-        args.first().map(String::as_str),
-        Some("--help" | "-h" | "--version" | "-V")
-    )
-}
-
-fn has_model_flag(args: &[String]) -> bool {
-    for arg in args {
+/// Whether `args` contain `--set model=...` or `--set default_text_model=...` (with or
+/// without `=`, including quoted or spaced TOML keys) before `--`.
+fn has_set_model_override(args: &[String]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
         if arg == "--" {
             break;
         }
-        if arg == "--model" || arg.starts_with("--model=") {
-            return true;
+        let value = if arg == "--set" {
+            i += 1;
+            args.get(i).map(String::as_str)
+        } else {
+            arg.strip_prefix("--set=")
+        };
+        if let Some(value) = value {
+            let key: String = value
+                .split('=')
+                .next()
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
+                .collect();
+            if matches!(key.as_str(), "model" | "default_text_model") {
+                return true;
+            }
         }
+        i += 1;
     }
     false
 }
