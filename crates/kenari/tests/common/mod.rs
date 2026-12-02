@@ -328,8 +328,21 @@ pub fn fake_harness_is_stale(binary: &Path, source: &Path) -> bool {
 pub fn fake_harness_binary() -> PathBuf {
     static BUILD: Once = Once::new();
     let exe = std::env::current_exe().unwrap();
-    // target/<profile>/deps/<test> -> target/<profile>/examples/fake_harness
-    let profile_dir = exe.parent().and_then(Path::parent).unwrap().to_path_buf();
+    // target/<profile>/deps/<test>, or target/<profile>/build/<package>/<hash>/out/<test> in
+    // the build-dir layout of a newer cargo: the profile directory is the parent of the
+    // nearest `deps` or `build` above the test, and the example is in its `examples`.
+    let profile_dir = exe
+        .ancestors()
+        .skip(1)
+        .find(|dir| {
+            matches!(
+                dir.file_name().and_then(|n| n.to_str()),
+                Some("deps" | "build")
+            )
+        })
+        .and_then(Path::parent)
+        .unwrap_or_else(|| exe.parent().and_then(Path::parent).unwrap())
+        .to_path_buf();
     let name = format!("fake_harness{}", std::env::consts::EXE_SUFFIX);
     let path = profile_dir.join("examples").join(name);
     BUILD.call_once(|| {
