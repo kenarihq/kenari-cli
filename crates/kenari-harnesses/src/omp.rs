@@ -399,7 +399,8 @@ impl Harness for Omp {
             &selection.left_out,
             self.protocols(),
         ));
-        plan.args.extend(cx.args.iter().map(|a| Arg::Lit(a.clone())));
+        plan.args
+            .extend(cx.args.iter().map(|a| Arg::Lit(a.clone())));
         Ok(plan)
     }
 

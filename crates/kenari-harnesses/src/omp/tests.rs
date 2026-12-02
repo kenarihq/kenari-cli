@@ -216,10 +216,7 @@ fn guards_routing_flags_and_admin_subcommands_while_passing_help_and_print() {
         &["update"][..],
         &["config", "path"][..],
     ] {
-        assert!(
-            w.launch(&Omp, bad).is_err(),
-            "expected refusal for {bad:?}"
-        );
+        assert!(w.launch(&Omp, bad).is_err(), "expected refusal for {bad:?}");
     }
 
     let print_plan = launch(&w, &["-p", "say hi", "--no-session"]);
@@ -236,7 +233,12 @@ fn guards_routing_flags_and_admin_subcommands_while_passing_help_and_print() {
         ]
     );
 
-    for passthrough in [&["--help"][..], &["-h"][..], &["--version"][..], &["-v"][..]] {
+    for passthrough in [
+        &["--help"][..],
+        &["-h"][..],
+        &["--version"][..],
+        &["-v"][..],
+    ] {
         let p = launch(&w, passthrough);
         assert_eq!(render_args(&p), passthrough);
     }
