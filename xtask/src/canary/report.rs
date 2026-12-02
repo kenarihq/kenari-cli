@@ -340,8 +340,16 @@ mod tests {
         h.in_range = Some(true);
         h.steps = vec![
             step("gateway", Outcome::Pass, "1 POST"),
-            step("stand-in", Outcome::Blocked, "no process inspection on macOS"),
-            step("env-argv", Outcome::Blocked, "no process inspection on macOS"),
+            step(
+                "stand-in",
+                Outcome::Blocked,
+                "no process inspection on macOS",
+            ),
+            step(
+                "env-argv",
+                Outcome::Blocked,
+                "no process inspection on macOS",
+            ),
         ];
         h.settle();
         assert!(!h.passed);
