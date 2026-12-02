@@ -76,12 +76,45 @@ pub struct Cmd {
     pub stdin: Option<&'static str>,
 }
 
+/// Where a launch recipe expects the per-launch stand-in to live, and where it must not appear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandInPolicy {
+    /// Legacy policy: a stand-in in any env var or run-dir file counts as delivery.
+    Any,
+    /// Strict env-only policy: the stand-in must appear only in the expected environment
+    /// variable, and any stand-in in a run-dir file, in process argv, in captured output,
+    /// or in any other environment variable fails the canary.
+    EnvOnly(ExpectedStandInEnv),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedStandInEnv {
+    /// The per-launch `KENARI_KEY_<hex>` variable (R81).
+    LaunchVar,
+    /// A fixed native variable name (e.g. `COPILOT_PROVIDER_API_KEY`).
+    Fixed(&'static str),
+}
+
+/// An assertion on the JSON body of the POST request(s) the fake gateway recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BodyExpect {
+    /// RFC 6901 JSON pointer into `Recorded::body_json`.
+    pub pointer: &'static str,
+    /// Expected string value at `pointer`.
+    pub equals: &'static str,
+}
+
 #[derive(Debug)]
 pub enum Pre {
     /// A kenari command (`configure ...`) in the harness's world.
     Kenari(&'static [&'static str]),
     /// A command of the harness itself or of the system, in the harness's world.
     Tool(Cmd),
+    /// Write a file (creating parent directories) before the launch; `path` expands templates.
+    WriteFile {
+        path: &'static str,
+        contents: &'static str,
+    },
 }
 
 #[derive(Debug)]
@@ -110,6 +143,64 @@ pub fn all() -> &'static [Recipe] {
 
 pub fn find(id: &str) -> Option<&'static Recipe> {
     RECIPES.iter().find(|r| r.id == id)
+}
+
+impl Recipe {
+    pub fn stand_in_policy(&self) -> StandInPolicy {
+        match self.id {
+            "copilot-cli" => {
+                StandInPolicy::EnvOnly(ExpectedStandInEnv::Fixed("COPILOT_PROVIDER_API_KEY"))
+            }
+            "dsh" => StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            _ => StandInPolicy::Any,
+        }
+    }
+
+    pub fn launch_effort(&self) -> Option<&'static str> {
+        None
+    }
+
+    pub fn body_expects(&self) -> &'static [BodyExpect] {
+        match self.id {
+            "copilot-cli" | "dsh" => &[BodyExpect {
+                pointer: "/model",
+                equals: "glm-5-2",
+            }],
+            _ => &[],
+        }
+    }
+
+    /// An optional control run executed after the judged launch, without kenari's shadow,
+    /// to observe directly whether the populated home file outranks the env variables.
+    /// Copilot CLI qualifies `providers.json` models as `<provider>/<id>`, so
+    /// `COPILOT_MODEL=decoy/glm-5-2` collides directly with the decoy entry written in `pre`,
+    /// while `COPILOT_PROVIDER_WIRE_MODEL=glm-5-2` keeps the wire model valid for `kenari-fakegw`
+    /// when the env vars win.
+    pub fn precedence_control(&self) -> Option<Cmd> {
+        match self.id {
+            "copilot-cli" => Some(Cmd {
+                program: "copilot",
+                args: &[
+                    "-p",
+                    SAY_HI,
+                    "--silent",
+                    "--no-auto-update",
+                    "--disable-client-telemetry",
+                ],
+                env: &[
+                    ("COPILOT_AUTO_UPDATE", "false"),
+                    ("COPILOT_PROVIDER_BASE_URL", "{gateway}/v1"),
+                    ("COPILOT_PROVIDER_TYPE", "openai"),
+                    ("COPILOT_PROVIDER_WIRE_API", "completions"),
+                    ("COPILOT_PROVIDER_API_KEY", "kn-control-check"),
+                    ("COPILOT_MODEL", "decoy/glm-5-2"),
+                    ("COPILOT_PROVIDER_WIRE_MODEL", "glm-5-2"),
+                ],
+                stdin: None,
+            }),
+            _ => None,
+        }
+    }
 }
 
 const NO_ENV: &[(&str, &str)] = &[];
@@ -458,6 +549,49 @@ static RECIPES: &[Recipe] = &[
             pre: &[],
             model: Some("glm-5-2"),
             args: &["--json", SAY_HI],
+            env: NO_ENV,
+            stdin: None,
+        }),
+        persist: None,
+    },
+    Recipe {
+        id: "copilot-cli",
+        install: Install::Npm {
+            package: "@github/copilot",
+            entry: Entry::Bin("copilot"),
+            ignore_scripts: false,
+            node24: false,
+        },
+        launch: Some(Launch {
+            pre: &[Pre::WriteFile {
+                path: "{home}/.copilot/providers.json",
+                contents: "{\"providers\":[{\"name\":\"decoy\",\"type\":\"openai\",\"baseUrl\":\"http://127.0.0.1:9/v1\",\"apiKey\":\"decoy-key\"}],\"models\":[{\"id\":\"glm-5-2\",\"provider\":\"decoy\"}]}\n",
+            }],
+            model: Some("glm-5-2"),
+            args: &[
+                "-p",
+                SAY_HI,
+                "--silent",
+                "--no-auto-update",
+                "--disable-client-telemetry",
+            ],
+            env: &[("COPILOT_AUTO_UPDATE", "false")],
+            stdin: None,
+        }),
+        persist: None,
+    },
+    Recipe {
+        id: "dsh",
+        install: Install::Npm {
+            package: "@deepseek-ai/dsh",
+            entry: Entry::Bin("dsh"),
+            ignore_scripts: false,
+            node24: true,
+        },
+        launch: Some(Launch {
+            pre: &[],
+            model: Some("glm-5-2"),
+            args: &["headless", SAY_HI],
             env: NO_ENV,
             stdin: None,
         }),

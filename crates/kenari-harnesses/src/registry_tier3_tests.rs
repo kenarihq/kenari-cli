@@ -7,14 +7,16 @@ use kenari_plan::{Harness, KeyPlacement, Op, PlanError, Strategy, Tier, KEY_PLAC
 
 use crate::testkit::{catalog, World};
 
-/// The six tools kenari knows by name and cannot route (DESIGN.md §13).
-const UNSUPPORTED: [&str; 6] = [
+/// The eight tools kenari knows by name and cannot route (DESIGN.md §13).
+const UNSUPPORTED: [&str; 8] = [
     "gemini",
     "cursor-cli",
     "windsurf",
     "roo-code",
     "iflow",
     "openhands",
+    "auggie",
+    "kiro-cli",
 ];
 
 /// The four tools kenari can only explain (DESIGN.md §13), and the settings path each guide
@@ -86,6 +88,10 @@ fn an_unsupported_entry_has_no_strategy_and_says_why_and_what_to_use_instead() {
         );
         let alternative = meta.alternative.unwrap_or("");
         assert!(!alternative.is_empty(), "{id}: no alternative");
+        assert!(
+            !alternative.contains('.') && !alternative.contains(';'),
+            "{id}: alternative `{alternative}` is interpolated into `Use {{alternative}} instead.` and must stay one noun phrase"
+        );
         // The alternative names a command that exists: a `kenari ...` that ends in the id of a
         // supported tool.
         let mut named = 0;

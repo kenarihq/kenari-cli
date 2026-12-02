@@ -1,0 +1,5 @@
+---
+source: crates/kenari-harnesses/src/copilot_cli/tests.rs
+expression: err
+---
+GitHub Copilot CLI needs a Kenari model. Pass --model <id> (kenari models lists them), or set model under [harness.copilot-cli] or [defaults] in the kenari config

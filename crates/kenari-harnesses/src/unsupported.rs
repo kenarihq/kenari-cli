@@ -16,6 +16,8 @@
 //! | Roo Code | shut down: announced 2026-04-21, repository archived 2026-05-15 | the project's own notice, as reported by <https://kilo.ai/compare/roo-code-shutdown-roomote> |
 //! | iFlow CLI | shut down: maintenance stopped 2026-03-20, service ended 2026-04-17 | <https://platform.iflow.cn/en/cli/changelog> |
 //! | OpenHands CLI | unmaintained: the repository says it is no longer actively maintained and points to Agent Canvas; it can be pointed at a gateway with `--override-with-envs`, which is not worth a slot | `research/C-other.md` §4 (OpenHands-CLI 1.16.0, 2026-05-08) |
+//! | Auggie CLI | no bring-your-own-key: signs in to an Augment account (`auggie auth login`) or an enterprise tenant token (`AUGMENT_SESSION_AUTH`), with no custom provider endpoint | <https://docs.augmentcode.com/cli/setup-auggie/authentication> (checked 2026-12-02) |
+//! | Kiro CLI | no bring-your-own-key: routes only through Kiro's managed inference (`kiro-cli login` or `KIRO_API_KEY`), with no custom provider endpoint | <https://kiro.dev/docs/cli/authentication/> (checked 2026-12-02) |
 //!
 //! Detection looks for the program, so that `kenari harnesses` can show that the tool is
 //! installed and unsupported. Nothing runs it.
@@ -127,7 +129,7 @@ entry!(
     "https://github.com/google-gemini/gemini-cli",
     "https://geminicli.com/docs/get-started/authentication/",
     "it speaks only Google's Gemini API, and Kenari serves the OpenAI and Anthropic formats",
-    "OpenCode, Pi or Kilo (`kenari opencode`; `kenari harnesses` lists the rest)",
+    "OpenCode, Pi or Kilo (`kenari opencode`), or another harness from `kenari harnesses`",
     &["gemini"]
 );
 
@@ -204,4 +206,34 @@ entry!(
     "it is no longer maintained, so kenari does not carry a module for it",
     "OpenCode, Pi or Goose (`kenari opencode`)",
     &["openhands"]
+);
+
+entry!(
+    AUGGIE,
+    AUGGIE_META,
+    "auggie",
+    "Auggie CLI",
+    &["augment", "augment-cli"],
+    Kind::Cli,
+    Lifecycle::Active,
+    "https://docs.augmentcode.com/cli/overview",
+    "https://docs.augmentcode.com/cli/setup-auggie/authentication",
+    "it signs in to an Augment account or tenant token and has no custom provider endpoint",
+    "OpenCode, Pi or Kilo (`kenari opencode`), or another harness from `kenari harnesses`",
+    &["auggie"]
+);
+
+entry!(
+    KIRO_CLI,
+    KIRO_CLI_META,
+    "kiro-cli",
+    "Kiro CLI",
+    &["kiro"],
+    Kind::Cli,
+    Lifecycle::Active,
+    "https://kiro.dev/cli/",
+    "https://kiro.dev/docs/cli/authentication/",
+    "it routes only through Kiro's managed inference and has no custom provider endpoint",
+    "OpenCode, Pi or Kilo (`kenari opencode`), or another harness from `kenari harnesses`",
+    &["kiro-cli"]
 );

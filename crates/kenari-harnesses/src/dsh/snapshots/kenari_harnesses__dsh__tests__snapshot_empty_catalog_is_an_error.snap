@@ -1,0 +1,5 @@
+---
+source: crates/kenari-harnesses/src/dsh/tests.rs
+expression: err
+---
+no Kenari model is available for DeepSeek Harness: the catalog is empty or the preset selects nothing DeepSeek Harness can use. Run: kenari models

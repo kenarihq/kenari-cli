@@ -22,6 +22,8 @@ the gateway accepted it).
 | Qwen Code | [qwen.md](qwen.md) | npm `@qwen-code/qwen-code` 0.25.0 |
 | OpenCode | [opencode.md](opencode.md) | npm `opencode-ai` 1.18.35 |
 | Kilo CLI | [kilo.md](kilo.md) | npm `@kilocode/cli` 7.8.3 |
+| GitHub Copilot CLI | [copilot-cli.md](copilot-cli.md) | npm `@github/copilot` 1.0.119 |
+| DeepSeek Harness | [dsh.md](dsh.md) | npm `@deepseek-ai/dsh` 0.2.2-rc.5 |
 
 ## R90: the harness holds a stand-in, never the key (2026-10-08, branch `r90/smoke-b`)
 

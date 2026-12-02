@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use kenari_fakegw::Recorded;
 use serde::Serialize;
 
+use super::recipe::{BodyExpect, ExpectedStandInEnv, StandInPolicy};
 use super::watch::WatchReport;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -20,6 +21,9 @@ pub enum Outcome {
     Fail,
     /// Could not be checked on this machine; says why in the detail.
     Skipped,
+    /// Required check could not run on this OS (EnvOnly process inspection on macOS):
+    /// neither pass (green) nor fail (red).
+    Blocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -51,6 +55,13 @@ impl Step {
             detail: detail.into(),
         }
     }
+    pub fn blocked(name: &str, detail: impl Into<String>) -> Step {
+        Step {
+            name: name.into(),
+            outcome: Outcome::Blocked,
+            detail: detail.into(),
+        }
+    }
 }
 
 /// How a child process ended.
@@ -69,15 +80,42 @@ pub fn first_failure(steps: &[Step]) -> Option<&Step> {
     steps.iter().find(|s| s.outcome == Outcome::Fail)
 }
 
+/// The name of the first step that was blocked.
+pub fn first_blocked(steps: &[Step]) -> Option<&Step> {
+    steps.iter().find(|s| s.outcome == Outcome::Blocked)
+}
+
+/// Outcome of scanning captured session output (`run.log`) for a stand-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputScan {
+    Clean,
+    HasStandIn,
+    Unreadable(String),
+}
+
 pub struct LaunchEvidence<'a> {
     pub exit: Exit,
     pub records: &'a [Recorded],
     pub watch: &'a WatchReport,
     /// Files in the scratch world (outside kenari's own directory) that held the key.
     pub world_hits: &'a [String],
+    /// Files in the scratch world (outside kenari's own directory) that held a stand-in.
+    pub world_stand_in_hits: &'a [String],
+    /// Directories or files in the scratch world that could not be inspected (unreadable or
+    /// over the size cap).
+    pub world_unread: &'a [String],
     /// What is left in kenari's run directory after the session ended: paths relative to it,
     /// a directory with a trailing `/`, in order. Empty when it is clean.
     pub run_dir_left: &'a [String],
+    /// Where the stand-in is expected and where it must not appear.
+    pub stand_in_policy: StandInPolicy,
+    /// Result of reading and scanning captured session output (`run.log`) for a stand-in.
+    pub output_scan: OutputScan,
+    /// Assertions on the recorded POST body JSON (if any).
+    pub body_expects: &'a [BodyExpect],
+    /// Target OS (`std::env::consts::OS`), used so EnvOnly process inspection blocks only on
+    /// macOS and never weakens Linux.
+    pub os: &'a str,
 }
 
 /// How many paths a step names before it says "and N more".
@@ -144,6 +182,20 @@ fn names(set: impl IntoIterator<Item = impl AsRef<str>>) -> String {
         .join(", ")
 }
 
+fn matches_expected_env(expected: ExpectedStandInEnv, var: &str) -> bool {
+    match expected {
+        ExpectedStandInEnv::LaunchVar => var.starts_with("KENARI_KEY_"),
+        ExpectedStandInEnv::Fixed(name) => var == name,
+    }
+}
+
+fn expected_env_label(expected: ExpectedStandInEnv) -> &'static str {
+    match expected {
+        ExpectedStandInEnv::LaunchVar => "KENARI_KEY_<hex>",
+        ExpectedStandInEnv::Fixed(name) => name,
+    }
+}
+
 pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
     let mut steps = vec![exit_step("exit", e.exit, "the session")];
 
@@ -189,54 +241,176 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
         }
     }
 
+    if !e.body_expects.is_empty() {
+        if posts.is_empty() {
+            steps.push(Step::fail(
+                "request-body",
+                "no POST reached the gateway to check its body",
+            ));
+        } else {
+            let mut missing = Vec::new();
+            for expect in e.body_expects {
+                let matched = posts.iter().any(|r| {
+                    r.body_json.pointer(expect.pointer).and_then(|v| v.as_str())
+                        == Some(expect.equals)
+                });
+                if !matched {
+                    let seen: Vec<String> = posts
+                        .iter()
+                        .map(|r| match r.body_json.pointer(expect.pointer) {
+                            Some(v) => v.to_string(),
+                            None => "<absent>".into(),
+                        })
+                        .collect();
+                    missing.push(format!(
+                        "{} expected {:?}, saw {}",
+                        expect.pointer,
+                        expect.equals,
+                        seen.join(", ")
+                    ));
+                }
+            }
+            if missing.is_empty() {
+                let summary: Vec<String> = e
+                    .body_expects
+                    .iter()
+                    .map(|b| format!("{}={}", b.pointer, b.equals))
+                    .collect();
+                steps.push(Step::pass("request-body", summary.join(", ")));
+            } else {
+                steps.push(Step::fail("request-body", missing.join(", ")));
+            }
+        }
+    }
+
     // What the harness's process tree held while it ran.
     let procs = &e.watch.processes;
     let file_stand_in = e.watch.files.iter().any(|(_, f)| f.stand_in);
-    let holds = |p: &&crate::canary::watch::ProcSeen| {
-        !p.stand_in_vars.is_empty() || !p.launch_vars.is_empty()
-    };
-    if procs.iter().any(|p| holds(&p)) {
-        let who: Vec<String> = procs
-            .iter()
-            .filter(holds)
-            .map(|p| {
-                let vars: Vec<&String> = p.stand_in_vars.iter().chain(&p.launch_vars).collect();
-                format!("{} ({})", p.comm, names(vars))
-            })
-            .collect();
-        steps.push(Step::pass(
-            "stand-in",
-            format!("held by {}", who.join(", ")),
-        ));
-    } else if file_stand_in {
-        let files: Vec<&str> = e
-            .watch
-            .files
-            .iter()
-            .filter(|(_, f)| f.stand_in)
-            .map(|(p, _)| p.as_str())
-            .collect();
-        steps.push(Step::pass(
-            "stand-in",
-            format!("held in the run directory: {}", files.join(", ")),
-        ));
-    } else if !e.watch.proc_supported {
-        steps.push(Step::skipped(
-            "stand-in",
-            "the process tree cannot be read on this OS",
-        ));
-    } else {
-        steps.push(Step::fail(
-            "stand-in",
-            "no harness process and no run-directory file held the stand-in",
-        ));
+    let env_only = matches!(e.stand_in_policy, StandInPolicy::EnvOnly(_));
+    match e.stand_in_policy {
+        StandInPolicy::Any => {
+            let holds = |p: &&crate::canary::watch::ProcSeen| {
+                !p.stand_in_vars.is_empty() || !p.launch_vars.is_empty()
+            };
+            if procs.iter().any(|p| holds(&p)) {
+                let who: Vec<String> = procs
+                    .iter()
+                    .filter(holds)
+                    .map(|p| {
+                        let vars: Vec<&String> =
+                            p.stand_in_vars.iter().chain(&p.launch_vars).collect();
+                        format!("{} ({})", p.comm, names(vars))
+                    })
+                    .collect();
+                steps.push(Step::pass(
+                    "stand-in",
+                    format!("held by {}", who.join(", ")),
+                ));
+            } else if file_stand_in {
+                let files: Vec<&str> = e
+                    .watch
+                    .files
+                    .iter()
+                    .filter(|(_, f)| f.stand_in)
+                    .map(|(p, _)| p.as_str())
+                    .collect();
+                steps.push(Step::pass(
+                    "stand-in",
+                    format!("held in the run directory: {}", files.join(", ")),
+                ));
+            } else if !e.watch.proc_supported {
+                steps.push(Step::skipped(
+                    "stand-in",
+                    "the process tree cannot be read on this OS",
+                ));
+            } else {
+                steps.push(Step::fail(
+                    "stand-in",
+                    "no harness process and no run-directory file held the stand-in",
+                ));
+            }
+        }
+        StandInPolicy::EnvOnly(expected) => {
+            if !e.watch.proc_supported {
+                if e.os == "macos" {
+                    steps.push(Step::blocked(
+                        "stand-in",
+                        "process inspection is unavailable on macOS, so EnvOnly cannot verify the stand-in stayed in the expected environment variable",
+                    ));
+                } else {
+                    steps.push(Step::fail(
+                        "stand-in",
+                        "process inspection is unavailable on this OS, so EnvOnly cannot verify the stand-in stayed in the expected environment variable",
+                    ));
+                }
+            } else {
+                let mut unexpected = Vec::new();
+                let mut expected_holders = Vec::new();
+                for p in procs {
+                    let bad_vars: Vec<&String> = p
+                        .stand_in_vars
+                        .iter()
+                        .filter(|v| !matches_expected_env(expected, v))
+                        .collect();
+                    if !bad_vars.is_empty() {
+                        unexpected.push(format!(
+                            "{} (pid {}): unexpected stand-in in {}",
+                            p.comm,
+                            p.pid,
+                            names(bad_vars)
+                        ));
+                    }
+                    let good_vars: Vec<&String> = p
+                        .stand_in_vars
+                        .iter()
+                        .filter(|v| matches_expected_env(expected, v))
+                        .collect();
+                    if !good_vars.is_empty() {
+                        expected_holders.push(format!("{} ({})", p.comm, names(good_vars)));
+                    }
+                }
+                if !unexpected.is_empty() {
+                    steps.push(Step::fail("stand-in", unexpected.join(", ")));
+                } else if !expected_holders.is_empty() {
+                    steps.push(Step::pass(
+                        "stand-in",
+                        format!(
+                            "held only in expected env by {}",
+                            expected_holders.join(", ")
+                        ),
+                    ));
+                } else {
+                    steps.push(Step::fail(
+                        "stand-in",
+                        format!(
+                            "no harness process held the stand-in in {}",
+                            expected_env_label(expected)
+                        ),
+                    ));
+                }
+            }
+        }
     }
 
     if !e.watch.proc_supported {
-        steps.push(Step::skipped(
-            "env-argv",
-            "the process tree cannot be read on this OS",
-        ));
+        if env_only {
+            if e.os == "macos" {
+                steps.push(Step::blocked(
+                    "env-argv",
+                    "process inspection is unavailable on macOS, so EnvOnly cannot verify argv and environment",
+                ));
+            } else {
+                steps.push(Step::fail(
+                    "env-argv",
+                    "process inspection is unavailable on this OS, so EnvOnly cannot verify argv and environment",
+                ));
+            }
+        } else {
+            steps.push(Step::skipped(
+                "env-argv",
+                "the process tree cannot be read on this OS",
+            ));
+        }
     } else if procs.is_empty() {
         steps.push(Step::fail(
             "env-argv",
@@ -254,6 +428,9 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
             }
             if p.key_in_argv {
                 what.push("the key in its arguments".to_string());
+            }
+            if env_only && p.stand_in_in_argv {
+                what.push("the stand-in in its arguments".to_string());
             }
             if p.has_kenari_api_key {
                 what.push("a KENARI_API_KEY variable".to_string());
@@ -282,31 +459,81 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
         .filter(|(_, f)| f.key || f.tail)
         .map(|(p, _)| p.as_str())
         .collect();
-    if leaked.is_empty() {
+    let stand_in_files: Vec<&str> = if env_only {
+        e.watch
+            .files
+            .iter()
+            .filter(|(_, f)| f.stand_in)
+            .map(|(p, _)| p.as_str())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if leaked.is_empty() && stand_in_files.is_empty() {
         steps.push(Step::pass(
             "run-dir-files",
             format!(
-                "{} run-directory file(s) read, none held the key",
-                e.watch.files.len()
+                "{} run-directory file(s) read, none held the key{}",
+                e.watch.files.len(),
+                if env_only { " or stand-in" } else { "" }
             ),
         ));
     } else {
-        steps.push(Step::fail(
-            "run-dir-files",
-            format!("the key is in {}", named(&leaked)),
-        ));
+        let mut parts = Vec::new();
+        if !leaked.is_empty() {
+            parts.push(format!("the key is in {}", named(&leaked)));
+        }
+        if !stand_in_files.is_empty() {
+            parts.push(format!("the stand-in is in {}", named(&stand_in_files)));
+        }
+        steps.push(Step::fail("run-dir-files", parts.join(", ")));
     }
 
-    if e.world_hits.is_empty() {
+    if env_only {
+        match &e.output_scan {
+            OutputScan::Clean => {
+                steps.push(Step::pass(
+                    "output",
+                    "captured session output held no stand-in",
+                ));
+            }
+            OutputScan::HasStandIn => {
+                steps.push(Step::fail(
+                    "output",
+                    "captured session output contained the stand-in",
+                ));
+            }
+            OutputScan::Unreadable(err) => {
+                steps.push(Step::fail(
+                    "output",
+                    format!("captured session output could not be read: {err}"),
+                ));
+            }
+        }
+    }
+
+    let world_stand_in_hits: &[String] = if env_only { e.world_stand_in_hits } else { &[] };
+    let world_unread: &[String] = if env_only { e.world_unread } else { &[] };
+    if e.world_hits.is_empty() && world_stand_in_hits.is_empty() && world_unread.is_empty() {
         steps.push(Step::pass(
             "world-files",
-            "no file of the scratch world held the key",
+            format!(
+                "no file of the scratch world held the key{}",
+                if env_only { " or stand-in" } else { "" }
+            ),
         ));
     } else {
-        steps.push(Step::fail(
-            "world-files",
-            format!("the key is in {}", named(e.world_hits)),
-        ));
+        let mut parts = Vec::new();
+        if !e.world_hits.is_empty() {
+            parts.push(format!("the key is in {}", named(e.world_hits)));
+        }
+        if !world_stand_in_hits.is_empty() {
+            parts.push(format!("the stand-in is in {}", named(world_stand_in_hits)));
+        }
+        if !world_unread.is_empty() {
+            parts.push(format!("could not inspect {}", named(world_unread)));
+        }
+        steps.push(Step::fail("world-files", parts.join(", ")));
     }
 
     if e.run_dir_left.is_empty() {
@@ -560,6 +787,7 @@ mod tests {
             stand_in_vars: stand_in.iter().map(|v| v.to_string()).collect(),
             launch_vars: BTreeSet::new(),
             key_in_argv: false,
+            stand_in_in_argv: false,
             has_kenari_api_key: false,
         }
     }
@@ -584,7 +812,13 @@ mod tests {
             records,
             watch: w,
             world_hits: world,
+            world_stand_in_hits: &[],
+            world_unread: &[],
             run_dir_left: left,
+            stand_in_policy: StandInPolicy::Any,
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+            os: "linux",
         })
     }
 
@@ -1076,5 +1310,297 @@ mod tests {
         );
         let steps = judge_persist(&pe(&[other], &[], &d, &minted(), &[]));
         assert_eq!(outcome(&steps, "child-key"), Outcome::Fail);
+    }
+
+    #[test]
+    fn env_only_policy_passes_when_stand_in_is_only_in_expected_env() {
+        let mut p = proc(&[], &["KENARI_KEY_0123456789ABCDEF"]);
+        p.launch_vars.insert("KENARI_KEY_0123456789ABCDEF".into());
+        let w = watch(vec![p]);
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[BodyExpect {
+                pointer: "/model",
+                equals: "glm-5-2",
+            }],
+            os: "linux",
+        });
+        assert!(first_failure(&steps).is_none(), "{steps:#?}");
+        assert_eq!(outcome(&steps, "stand-in"), Outcome::Pass);
+        assert_eq!(outcome(&steps, "run-dir-files"), Outcome::Pass);
+        assert_eq!(outcome(&steps, "output"), Outcome::Pass);
+        assert_eq!(outcome(&steps, "world-files"), Outcome::Pass);
+        assert_eq!(outcome(&steps, "request-body"), Outcome::Pass);
+
+        let w_fixed = watch(vec![proc(&[], &["COPILOT_PROVIDER_API_KEY"])]);
+        let steps_fixed = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_fixed,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::Fixed(
+                "COPILOT_PROVIDER_API_KEY",
+            )),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+            os: "linux",
+        });
+        assert!(first_failure(&steps_fixed).is_none(), "{steps_fixed:#?}");
+    }
+
+    #[test]
+    fn env_only_policy_fails_on_stand_in_leak_in_file_argv_output_world_or_wrong_env() {
+        // Negative fixture 1: stand-in written to a run-dir file (e.g. kenari.patch.yml).
+        let mut w_file = watch(vec![proc(&[], &["KENARI_KEY_0123456789ABCDEF"])]);
+        w_file.files.insert(
+            "kenari.patch.yml".into(),
+            FileScan {
+                key: false,
+                tail: false,
+                stand_in: true,
+            },
+        );
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_file,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+            os: "linux",
+        });
+        assert_eq!(outcome(&steps, "run-dir-files"), Outcome::Fail);
+
+        // Negative fixture 2: stand-in only in a file and not in expected env fails both steps.
+        let mut w_file_only = watch(vec![proc(&[], &[])]);
+        w_file_only.files.insert(
+            "kenari.patch.yml".into(),
+            FileScan {
+                key: false,
+                tail: false,
+                stand_in: true,
+            },
+        );
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_file_only,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+            os: "linux",
+        });
+        assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail);
+        assert_eq!(outcome(&steps, "run-dir-files"), Outcome::Fail);
+
+        // Negative fixture 3: stand-in passed on argv.
+        let mut p_argv = proc(&[], &["KENARI_KEY_0123456789ABCDEF"]);
+        p_argv.stand_in_in_argv = true;
+        let w_argv = watch(vec![p_argv]);
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_argv,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+            os: "linux",
+        });
+        assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
+
+        // Negative fixture 4: stand-in echoed into captured session output.
+        let w_out = watch(vec![proc(&[], &["KENARI_KEY_0123456789ABCDEF"])]);
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_out,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::HasStandIn,
+            body_expects: &[],
+            os: "linux",
+        });
+        assert_eq!(outcome(&steps, "output"), Outcome::Fail);
+
+        // Negative fixture 5: unreadable run.log fails output under EnvOnly.
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_out,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Unreadable("permission denied".into()),
+            body_expects: &[],
+            os: "linux",
+        });
+        let out_step = steps.iter().find(|s| s.name == "output").unwrap();
+        assert_eq!(out_step.outcome, Outcome::Fail);
+        assert!(
+            out_step.detail.contains("permission denied"),
+            "{}",
+            out_step.detail
+        );
+
+        // Negative fixture 6: stand-in written to a file anywhere in the scratch world.
+        let leaked_world = ["home/.dsh/history.log".to_string()];
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_out,
+            world_hits: &[],
+            world_stand_in_hits: &leaked_world,
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+            os: "linux",
+        });
+        let world_step = steps.iter().find(|s| s.name == "world-files").unwrap();
+        assert_eq!(world_step.outcome, Outcome::Fail);
+        assert!(
+            world_step.detail.contains("home/.dsh/history.log"),
+            "{}",
+            world_step.detail
+        );
+
+        // Negative fixture 7: process inspection unavailable fails on Linux under EnvOnly (never
+        // skips or blocks on Linux), and blocks only on macOS (never passes).
+        let w_no_proc = WatchReport {
+            proc_supported: false,
+            ..WatchReport::default()
+        };
+        for os in ["linux", "windows"] {
+            let steps = judge_launch(&LaunchEvidence {
+                exit: Exit::Code(0),
+                records: &[good_post()],
+                watch: &w_no_proc,
+                world_hits: &[],
+                world_stand_in_hits: &[],
+                world_unread: &[],
+                run_dir_left: &[],
+                stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+                output_scan: OutputScan::Clean,
+                body_expects: &[],
+                os,
+            });
+            assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail, "{os}");
+            assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail, "{os}");
+            assert!(first_failure(&steps).is_some(), "{os}");
+        }
+        let mac_steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_no_proc,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+            os: "macos",
+        });
+        assert_eq!(outcome(&mac_steps, "stand-in"), Outcome::Blocked);
+        assert_eq!(outcome(&mac_steps, "env-argv"), Outcome::Blocked);
+        assert!(first_failure(&mac_steps).is_none());
+        assert_eq!(
+            first_blocked(&mac_steps).map(|s| s.name.as_str()),
+            Some("stand-in")
+        );
+        assert_eq!(outcome(&mac_steps, "run-dir-files"), Outcome::Pass);
+        assert_eq!(outcome(&mac_steps, "output"), Outcome::Pass);
+        assert_eq!(outcome(&mac_steps, "world-files"), Outcome::Pass);
+
+        // Negative fixture 8: stand-in in an unexpected environment variable.
+        let w_wrong_env = watch(vec![proc(&[], &["OPENAI_API_KEY"])]);
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_wrong_env,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::Fixed(
+                "COPILOT_PROVIDER_API_KEY",
+            )),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+            os: "linux",
+        });
+        assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail);
+
+        // Negative fixture 9: recorded request body misses expected field.
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_out,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &[],
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[BodyExpect {
+                pointer: "/thinking/type",
+                equals: "enabled",
+            }],
+            os: "linux",
+        });
+        assert_eq!(outcome(&steps, "request-body"), Outcome::Fail);
+
+        // Negative fixture 10: unreadable or oversized world entry fails world-files under EnvOnly.
+        let unread = ["home/.dsh/huge.bin (200000000 bytes, over 134217728-byte cap)".to_string()];
+        let steps = judge_launch(&LaunchEvidence {
+            exit: Exit::Code(0),
+            records: &[good_post()],
+            watch: &w_out,
+            world_hits: &[],
+            world_stand_in_hits: &[],
+            world_unread: &unread,
+            run_dir_left: &[],
+            stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            output_scan: OutputScan::Clean,
+            body_expects: &[],
+            os: "linux",
+        });
+        let world_step = steps.iter().find(|s| s.name == "world-files").unwrap();
+        assert_eq!(world_step.outcome, Outcome::Fail);
+        assert!(
+            world_step.detail.contains("could not inspect")
+                && world_step.detail.contains("home/.dsh/huge.bin"),
+            "{}",
+            world_step.detail
+        );
     }
 }

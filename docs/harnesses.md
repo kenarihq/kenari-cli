@@ -21,6 +21,8 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `aider` | Aider | cli | maintenance | 1 | env, flags, overlay, router | chat | `>=0.86.0, <0.87.0` |
 | `hermes` | Hermes Agent | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=0.21.6, <0.22.0` |
 | `cline` | Cline CLI | cli | active | 1 | env, flags, overlay, router | chat | `>=3.0.69, <3.1.0` |
+| `copilot-cli` | GitHub Copilot CLI | cli | active | 1 | env, flags, overlay, shadow-home, router | chat, messages, responses | `>=1.0.118, <1.0.120` |
+| `dsh` | DeepSeek Harness | cli | active | 1 | env, flags, overlay, router | chat, messages, responses | `>=0.2.2-rc.5, <0.3.0` |
 | `cline-vscode` | Cline (VS Code) | extension | active | 2 | patched-file | chat | `>=4.1.0, <4.2.0` |
 | `zoo-code` | Zoo Code | extension | active | 2 | owned-file, patched-file | chat | `>=3.88.0, <3.89.0` |
 | `continue` | Continue | extension | archived | 2 | owned-file | chat | `>=2.0.0, <2.1.0` |
@@ -39,3 +41,5 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `roo-code` | Roo Code | extension | dead | unsupported | - | - | n/a |
 | `iflow` | iFlow CLI | cli | dead | unsupported | - | - | n/a |
 | `openhands` | OpenHands CLI | cli | archived | unsupported | - | - | n/a |
+| `auggie` | Auggie CLI | cli | active | unsupported | - | - | n/a |
+| `kiro-cli` | Kiro CLI | cli | active | unsupported | - | - | n/a |

@@ -12,9 +12,11 @@ pub mod cline_vscode;
 pub mod codex;
 pub mod continue_ide;
 pub mod copilot;
+pub mod copilot_cli;
 pub mod crush;
 pub mod cursor;
 pub mod droid;
+pub mod dsh;
 pub mod goose;
 pub mod grok;
 pub mod hermes;
@@ -81,6 +83,8 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &aider::Aider,
         &hermes::Hermes,
         &cline::Cline,
+        &copilot_cli::CopilotCli,
+        &dsh::Dsh,
         &cline_vscode::ClineVsCode,
         &zoo_code::ZooCode,
         &continue_ide::Continue,
@@ -99,6 +103,8 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &unsupported::ROO_CODE,
         &unsupported::IFLOW,
         &unsupported::OPENHANDS,
+        &unsupported::AUGGIE,
+        &unsupported::KIRO_CLI,
     ];
     REGISTRY
 }
@@ -123,6 +129,8 @@ pub(crate) fn guard_of(id: &str) -> &'static common::Guard {
         "aider" => &aider::GUARD,
         "hermes" => &hermes::GUARD,
         "cline" => &cline::GUARD,
+        "copilot-cli" => &copilot_cli::GUARD,
+        "dsh" => &dsh::GUARD,
         other => panic!("{other} declares no passthrough guard: add it to `guard_of`"),
     }
 }
