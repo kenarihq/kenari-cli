@@ -217,7 +217,7 @@ fn kenari_cursor_says_there_is_no_program_to_start() {
 #[test]
 fn a_manual_target_cannot_be_shimmed_or_configured() {
     let rig = logged_in();
-    for id in ["cursor", "jetbrains-ai", "warp", "amp"] {
+    for id in ["cursor", "jetbrains-ai", "warp", "amp", "zcode"] {
         rig.kenari(&["shim", "install", id]).assert().failure();
         rig.kenari(&["env", "--harness", id]).assert().failure();
     }

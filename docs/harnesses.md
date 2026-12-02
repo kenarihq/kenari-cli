@@ -36,6 +36,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `jetbrains-ai` | JetBrains AI Assistant | extension | active | 3 | manual | chat | `>=2026.2.0, <2026.3.0` |
 | `warp` | Warp | app | active | 3 | manual | chat | not yet verified |
 | `amp` | Amp | cli | active | 3 | manual | chat, responses, messages | not yet verified |
+| `zcode` | ZCode | app | active | 3 | manual | chat, responses, messages | `>=4.0.0, <4.1.0` |
 | `gemini` | Gemini CLI | cli | active | unsupported | - | - | n/a |
 | `cursor-cli` | Cursor CLI | cli | active | unsupported | - | - | n/a |
 | `windsurf` | Windsurf / Devin Desktop | app | active | unsupported | - | - | n/a |

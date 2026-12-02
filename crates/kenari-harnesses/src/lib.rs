@@ -32,6 +32,7 @@ pub mod qwen;
 pub mod unsupported;
 pub mod vibe;
 pub mod warp;
+pub mod zcode;
 pub mod zed;
 pub mod zoo_code;
 
@@ -99,6 +100,7 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &jetbrains_ai::JetBrainsAi,
         &warp::Warp,
         &amp::Amp,
+        &zcode::ZCode,
         &unsupported::GEMINI,
         &unsupported::CURSOR_CLI,
         &unsupported::WINDSURF,
