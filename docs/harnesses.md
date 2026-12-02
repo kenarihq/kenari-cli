@@ -23,7 +23,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `cline` | Cline CLI | cli | active | 1 | env, flags, overlay, router | chat | `>=3.0.69, <3.1.0` |
 | `copilot-cli` | GitHub Copilot CLI | cli | active | 1 | env, flags, overlay, shadow-home, router | chat, messages, responses | `>=1.0.118, <1.0.120` |
 | `dsh` | DeepSeek Harness | cli | active | 1 | env, flags, overlay, router | chat, messages, responses | `>=0.2.2-rc.5, <0.3.0` |
-| `omp` | oh-my-pi | cli | active | 1 | env, flags, shadow-home, router | chat, messages, responses | `>=19.4.1, <19.5.0` |
+| `omp` | oh-my-pi | cli | active | 1 | env, flags, overlay, shadow-home, router | chat, messages, responses | `>=19.4.1, <19.5.0` |
 | `cline-vscode` | Cline (VS Code) | extension | active | 2 | patched-file | chat | `>=4.1.0, <4.2.0` |
 | `zoo-code` | Zoo Code | extension | active | 2 | owned-file, patched-file | chat | `>=3.88.0, <3.89.0` |
 | `continue` | Continue | extension | archived | 2 | owned-file | chat | `>=2.0.0, <2.1.0` |
@@ -36,7 +36,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `jetbrains-ai` | JetBrains AI Assistant | extension | active | 3 | manual | chat | `>=2026.2.0, <2026.3.0` |
 | `warp` | Warp | app | active | 3 | manual | chat | not yet verified |
 | `amp` | Amp | cli | active | 3 | manual | chat, responses, messages | not yet verified |
-| `zcode` | ZCode | app | active | 3 | manual | chat, responses, messages | `>=4.0.0, <4.1.0` |
+| `zcode` | ZCode | app | active | 3 | manual | chat, responses, messages | not yet verified |
 | `gemini` | Gemini CLI | cli | active | unsupported | - | - | n/a |
 | `cursor-cli` | Cursor CLI | cli | active | unsupported | - | - | n/a |
 | `windsurf` | Windsurf / Devin Desktop | app | active | unsupported | - | - | n/a |

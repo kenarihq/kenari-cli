@@ -25,7 +25,7 @@ the gateway accepted it).
 | GitHub Copilot CLI | [copilot-cli.md](copilot-cli.md) | npm `@github/copilot` 1.0.119 |
 | DeepSeek Harness | [dsh.md](dsh.md) | npm `@deepseek-ai/dsh` 0.2.2-rc.5 |
 | oh-my-pi | [omp.md](omp.md) | GitHub release `can1357/oh-my-pi` `v19.4.1` (`omp/19.4.1`) |
-| ZCode | [zcode.md](zcode.md) | source `zai-org/ZCode` `v4.0.0` (GUI app only; not run) |
+| ZCode | [zcode.md](zcode.md) | source `zai-org/ZCode` `v4.0.0` (not run; CLI edition not officially distributed yet) |
 
 ## R90: the harness holds a stand-in, never the key (2026-10-08, branch `r90/smoke-b`)
 
