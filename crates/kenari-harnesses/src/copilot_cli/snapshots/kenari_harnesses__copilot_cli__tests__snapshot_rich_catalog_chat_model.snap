@@ -10,6 +10,13 @@ expression: "launch(&w, &[])"
   "args": [],
   "env_set": [
     [
+      "COPILOT_HOME",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ],
+    [
       "COPILOT_PROVIDER_BASE_URL",
       {
         "kind": "router-url",
@@ -78,7 +85,22 @@ expression: "launch(&w, &[])"
     "COPILOT_PROVIDER_WIRE_MODEL"
   ],
   "temp_files": [],
-  "shadows": [],
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.copilot",
+      "files": [
+        {
+          "rel": "providers.json",
+          "content": {
+            "kind": "replace",
+            "contents": "{}\n",
+            "key_slots": 0
+          }
+        }
+      ]
+    }
+  ],
   "router": {
     "native_base": null,
     "kenari_base": "https://kenari.id",

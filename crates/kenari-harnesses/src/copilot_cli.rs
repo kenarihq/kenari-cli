@@ -1,9 +1,9 @@
 //! GitHub Copilot CLI (`@github/copilot`, binary `copilot`). DESIGN.md §13: Env plus Flags
-//! (`--reasoning-effort`) and the router (R90), nothing written to `~/.copilot`.
+//! (`--reasoning-effort`) plus ShadowHome over `COPILOT_HOME` (neutralizing `providers.json`)
+//! and the router (R90), nothing edited in `~/.copilot`.
 //!
 //! Copilot CLI's BYOK environment interface (`copilot help providers-env`, checked against
-//! 1.0.118) points a single run at a custom endpoint without GitHub authentication and
-//! ignores models saved in `$COPILOT_HOME/providers.json`:
+//! 1.0.118) points a single run at a custom endpoint without GitHub authentication:
 //!
 //! - `COPILOT_PROVIDER_BASE_URL`: router URL (`/v1` for OpenAI Chat and Responses, root for
 //!   Anthropic Messages).
@@ -11,38 +11,45 @@
 //! - `COPILOT_PROVIDER_WIRE_API`: `"completions"` for Chat, `"responses"` for Responses
 //!   (removed for Messages).
 //! - `COPILOT_PROVIDER_API_KEY`: the launch's stand-in (`EnvValue::StandIn`, R90). Copilot
-//!   CLI reads this fixed variable name (and has no env-var indirection for it), so it is
-//!   a native exposure like Aider's `OPENAI_API_KEY`: it holds only the per-launch stand-in,
-//!   never the Kenari key, and the router attaches the key and `X-Kenari-Client`.
-//! - `COPILOT_MODEL`: the chosen model id (required by Copilot CLI for BYOK).
+//!   CLI reads this fixed variable name (its `COPILOT_PROVIDER_API_KEY_COMMAND` hook invokes a
+//!   shell command per fetch, which adds platform-specific shell surface without changing that
+//!   the child already holds only the stand-in), so it is a native exposure like Aider's
+//!   `OPENAI_API_KEY`: it holds only the per-launch stand-in, never the Kenari key, and the
+//!   router attaches the key and `X-Kenari-Client`.
+//! - `COPILOT_MODEL`: the chosen model id (required by Copilot CLI for BYOK). A child `--model`
+//!   flag is refused because it outranks `COPILOT_MODEL` and can pair one model id with another
+//!   model's wire protocol, limits, and vision capability.
 //! - `COPILOT_PROVIDER_MAX_PROMPT_TOKENS`, `COPILOT_PROVIDER_MAX_OUTPUT_TOKENS`,
 //!   `COPILOT_PROVIDER_VISION`: populated from `ModelSpec` when published (silence from the
 //!   gateway leaves them unset so Copilot's own catalog defaults stay in charge).
 //!
-//! # Precedence and inherited variables
+//! # Precedence, `providers.json`, and inherited variables
 //!
-//! Per `copilot help providers-env`, `COPILOT_PROVIDERS_CONFIG` wins over `COPILOT_PROVIDER_*`,
-//! `COPILOT_PROVIDER_BEARER_TOKEN` wins over `COPILOT_PROVIDER_API_KEY`,
-//! `COPILOT_PROVIDER_API_KEY_COMMAND` overrides auth headers, and
-//! `COPILOT_PROVIDER_MODEL_ID` / `COPILOT_PROVIDER_WIRE_MODEL` override `COPILOT_MODEL`.
-//! The plan removes those variables from the child (along with `COPILOT_PROVIDER_HEADERS`,
-//! `COPILOT_PROVIDER_TRANSPORT`, and `COPILOT_PROVIDER_AZURE_API_VERSION`) and prints a
-//! notice naming any that were set in the user's environment.
+//! Per GitHub's Copilot CLI configuration reference, a `$COPILOT_HOME/providers.json` that
+//! declares any custom provider or model takes precedence over the legacy `COPILOT_PROVIDER_*`
+//! environment variables. To neutralize any existing `providers.json` without touching
+//! `~/.copilot` or writing credentials to disk, kenari mirrors `COPILOT_HOME` in a shadow home
+//! whose `providers.json` is replaced with `{}` (`key_slots = 0`) while symlinking sessions,
+//! settings, and history. `COPILOT_PROVIDERS_CONFIG`, `COPILOT_PROVIDER_BEARER_TOKEN`,
+//! `COPILOT_PROVIDER_API_KEY_COMMAND`, `COPILOT_PROVIDER_MODEL_ID`,
+//! `COPILOT_PROVIDER_WIRE_MODEL`, `COPILOT_PROVIDER_HEADERS`, `COPILOT_PROVIDER_TRANSPORT`, and
+//! `COPILOT_PROVIDER_AZURE_API_VERSION` are removed from the child with a notice if inherited.
 
 use kenari_core::Protocol;
 use semver::{Version, VersionReq};
 
 use kenari_plan::{
     Arg, Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
-    OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, SharedCx, Strategy, Tier,
+    OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, ShadowContent, ShadowFile,
+    ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
 };
 
 use crate::common::{
     guard_passthrough, override_notice, program, tidy_env, unexpressed_effort, Guard,
 };
 use crate::gwmodel::{
-    base_url, detect_binary, effort_use, guide_model, probe_home, published, required_model,
-    select, takes_images, tool_notice, url_style, CHAT_FIRST,
+    base_url, detect_binary, effort_use, guide_model, probe_home, published, real_home,
+    required_model, select, takes_images, tool_notice, url_style, CHAT_FIRST,
 };
 
 pub struct CopilotCli;
@@ -61,12 +68,17 @@ static META: Meta = Meta {
     unsupported_reason: None,
 };
 
-/// R61. GitHub Copilot CLI 1.0.118 (`copilot --help`): no command-line flag sets a provider
-/// endpoint, API key, provider type, or providers config path. `--model` chooses among models
-/// and `--reasoning-effort` sets the effort level.
-pub(crate) const GUARD: Guard = Guard::none(
-    "GitHub Copilot CLI 1.0.118 `copilot --help`: no flag sets an endpoint, key, provider or config file",
-);
+const HOME_VAR: &str = "COPILOT_HOME";
+const HOME_DEFAULT: &str = ".copilot";
+
+/// R61. GitHub Copilot CLI 1.0.118 (`copilot --help`): `--config-dir` redirects the config
+/// directory away from the shadowed `COPILOT_HOME`, which can load an arbitrary `providers.json`
+/// that outranks `COPILOT_PROVIDER_*`.
+pub(crate) const GUARD: Guard = Guard {
+    reviewed: "GitHub Copilot CLI 1.0.118 `copilot --help`: --config-dir redirects COPILOT_HOME and can load another providers.json",
+    flags: &["--config-dir"],
+    ..Guard::none("")
+};
 
 /// The reasoning effort values `copilot --help` lists for `--reasoning-effort`.
 const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -91,13 +103,25 @@ const OVERRIDE_VARS: [&str; 16] = [
     "COPILOT_PROVIDER_VISION",
 ];
 
+fn has_child_model_flag(args: &[String]) -> bool {
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--model" || arg.starts_with("--model=") {
+            return true;
+        }
+    }
+    false
+}
+
 impl Harness for CopilotCli {
     fn meta(&self) -> &'static Meta {
         &META
     }
 
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
-        let home = probe_home(probe, "COPILOT_HOME", ".copilot");
+        let home = probe_home(probe, HOME_VAR, HOME_DEFAULT);
         detect_binary(
             probe,
             "copilot",
@@ -113,12 +137,19 @@ impl Harness for CopilotCli {
         ]
     }
 
+    /// Bounded by patch because GitHub documents `COPILOT_PROVIDER_*` as legacy: widen this
+    /// range only as the canary verifies newer patch releases.
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=1.0.118, <1.1.0").expect("a valid range"))
+        Some(VersionReq::parse(">=1.0.118, <1.0.119").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
-        &[Strategy::Env, Strategy::Flags, Strategy::Router]
+        &[
+            Strategy::Env,
+            Strategy::Flags,
+            Strategy::ShadowHome,
+            Strategy::Router,
+        ]
     }
 
     fn options(&self) -> OptionSchema {
@@ -141,6 +172,11 @@ impl Harness for CopilotCli {
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let shared = &cx.shared;
         guard_passthrough(META.name, cx.args, &GUARD)?;
+        if has_child_model_flag(cx.args) {
+            return Err(PlanError::Invalid(
+                "GitHub Copilot CLI's `--model` outranks `COPILOT_MODEL` and can pair one model id with another model's wire protocol, limits, and vision setting. Choose the model with kenari instead: `kenari run copilot-cli --model <id>`.".into(),
+            ));
+        }
 
         let main = required_model(shared, META.id, META.name)?;
         let selection = select(
@@ -167,6 +203,7 @@ impl Harness for CopilotCli {
             Protocol::AnthropicMessages => "anthropic",
         };
         plan = plan
+            .env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")))
             .env(
                 "COPILOT_PROVIDER_BASE_URL",
                 EnvValue::router_url(protocol, url_style(protocol)),
@@ -199,6 +236,20 @@ impl Harness for CopilotCli {
         }
 
         tidy_env(&mut plan);
+
+        // Neutralize any populated `$COPILOT_HOME/providers.json` (which outranks
+        // `COPILOT_PROVIDER_*`) without modifying `~/.copilot` or writing credentials to disk.
+        plan.shadows.push(ShadowSpec {
+            id: ShadowId("home"),
+            real: real_home(shared, HOME_VAR, HOME_DEFAULT),
+            files: vec![ShadowFile {
+                rel: "providers.json".into(),
+                content: ShadowContent::Replace {
+                    contents: "{}\n".into(),
+                    key_slots: 0,
+                },
+            }],
+        });
 
         if let Some(effort) = &shared.choices.effort {
             let level = effort.as_str();
@@ -257,7 +308,7 @@ impl Harness for CopilotCli {
                     "For Anthropic models over the native Messages API, set COPILOT_PROVIDER_TYPE=anthropic and COPILOT_PROVIDER_BASE_URL={messages} (without /v1), and leave COPILOT_PROVIDER_WIRE_API unset. For OpenAI Responses models, set COPILOT_PROVIDER_WIRE_API=responses with {chat}."
                 ),
                 format!(
-                    "`kenari run copilot-cli --model {model}` does this per session without exporting anything: it sets token limits and vision capability from Kenari's catalog, passes --reasoning-effort when configured, and points Copilot CLI at a local router with a per-launch stand-in credential so your Kenari key never enters the tool."
+                    "`kenari run copilot-cli --model {model}` does this per session without exporting anything: it shadows COPILOT_HOME so any existing providers.json does not override the session, sets token limits and vision capability from Kenari's catalog, passes --reasoning-effort when configured, and points Copilot CLI at a local router with a per-launch stand-in credential so your Kenari key never enters the tool."
                 ),
             ],
             links: vec![

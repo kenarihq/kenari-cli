@@ -2,4 +2,4 @@
 source: crates/kenari-harnesses/src/copilot_cli/tests.rs
 expression: err
 ---
-model `glm-5-2` is not in Kenari's catalog. Run: kenari models
+GitHub Copilot CLI needs a Kenari model. Pass --model <id> (kenari models lists them), or set model under [harness.copilot-cli] or [defaults] in the kenari config

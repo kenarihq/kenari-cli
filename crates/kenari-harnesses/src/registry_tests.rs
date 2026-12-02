@@ -36,7 +36,8 @@ fn stand_in_envs(id: &str) -> &'static [&'static str] {
         "aider" => &["OPENAI_API_KEY", "AIDER_OPENAI_API_KEY"],
         // Cline reads the stand-in from a private temp file the executor fills in.
         "cline" => &[],
-        // GitHub Copilot CLI reads its fixed BYOK variable only.
+        // GitHub Copilot CLI holds the stand-in in COPILOT_PROVIDER_API_KEY rather than
+        // spawning a shell via COPILOT_PROVIDER_API_KEY_COMMAND.
         "copilot-cli" => &["COPILOT_PROVIDER_API_KEY"],
         _ => &[crate::testkit::TEST_KEY_ENV],
     }
@@ -1333,6 +1334,7 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
         ])),
         "pi" => out.extend(long(&["--provider", "--api-key"])),
         "droid" => out.extend(long(&["--settings"])),
+        "copilot-cli" => out.extend(long(&["--config-dir"])),
         "dsh" => out.extend(long(&["--patch"])),
         "codewhale" => {
             out.extend(long(&[
@@ -1426,7 +1428,7 @@ fn ordinary_flags_still_pass_through_every_harness() {
         ("claude", &["--model", "x", "-p", "hi"]),
         ("kimi", &["-m", "x", "-p", "hi"]),
         ("vibe", &["-p", "hi", "--max-turns", "3"]),
-        ("copilot-cli", &["-p", "hi", "--silent", "--model", "x"]),
+        ("copilot-cli", &["-p", "hi", "--silent"]),
         ("dsh", &["headless", "say hi"]),
         ("codewhale", &["exec", "--no-tools", "say hi"]),
     ];
@@ -1437,6 +1439,28 @@ fn ordinary_flags_still_pass_through_every_harness() {
             let text = e.to_string();
             assert!(!text.contains("unsafe"), "{id} {args:?}: {text}");
         }
+    }
+}
+
+#[test]
+fn copilot_cli_refuses_child_model_override_across_wires() {
+    let h = find("copilot-cli").unwrap();
+    let mut w = world("copilot-cli", "rich", false);
+    // Choose an Anthropic Messages model in kenari, then attempt to override it with a
+    // Chat/Responses model via Copilot CLI's `--model` flag.
+    w.choices.model = Some("claude-fable-5".into());
+    for args in [
+        &["-p", "hi", "--model", "agnes-2-0-flash:free"][..],
+        &["-p", "hi", "--model=agnes-2-0-flash:free"][..],
+    ] {
+        let err = w
+            .launch(h, args)
+            .expect_err("child --model must be refused across wires")
+            .to_string();
+        assert!(
+            err.contains("kenari run copilot-cli --model"),
+            "{args:?}: {err}"
+        );
     }
 }
 
@@ -1674,6 +1698,7 @@ fn ranges_cover_the_releases_the_canary_passed() {
         ("openclaw", "2026.10.1", "2026.11.0"),
         ("codewhale", "0.10.4", "0.11.0"),
         ("dsh", "0.2.2-rc.5", "0.3.0"),
+        ("copilot-cli", "1.0.118", "1.0.119"),
     ] {
         let range = find(id).unwrap().tested().unwrap();
         assert!(

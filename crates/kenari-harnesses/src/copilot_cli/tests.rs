@@ -1,10 +1,11 @@
-//! GitHub Copilot CLI: detection, launch plan across all three protocols, effort handling,
-//! inherited-environment cleanup, and plan snapshots over the shared catalog fixtures.
+//! GitHub Copilot CLI: detection, tested range, guards (`--config-dir`, child `--model`),
+//! ShadowHome neutralizing `providers.json`, launch plan across all three protocols, effort
+//! handling, inherited-environment cleanup, and plan snapshots.
 
 use std::path::PathBuf;
 
 use kenari_core::{Effort, Protocol};
-use kenari_plan::{Depth, EnvValue, Harness, NoticeLevel, PlanError};
+use kenari_plan::{Depth, EnvValue, Harness, NoticeLevel, PlanError, ShadowContent};
 use serde_json::json;
 
 use super::*;
@@ -24,6 +25,24 @@ fn env_val<'a>(plan: &'a LaunchPlan, name: &str) -> Option<&'a EnvValue> {
     plan.env_set
         .iter()
         .find_map(|(k, v)| (k == name).then_some(v))
+}
+
+#[test]
+fn tested_range_is_bounded_by_patch() {
+    let range = CopilotCli.tested().expect("tested range");
+    for (version, expected) in [
+        ("1.0.117", false),
+        ("1.0.118", true),
+        ("1.0.119", false),
+        ("1.1.0", false),
+    ] {
+        let parsed: Version = version.parse().expect("semver");
+        assert_eq!(
+            range.matches(&parsed),
+            expected,
+            "{range} vs {version}: expected {expected}"
+        );
+    }
 }
 
 #[test]
@@ -63,6 +82,62 @@ fn launching_without_a_model_returns_needs_model() {
             ..
         }
     ));
+}
+
+#[test]
+fn guards_config_dir_and_refuses_child_model_flag() {
+    let w = world("rich", Some("claude-fable-5"));
+    for bad in [
+        &["--config-dir", "/tmp/other"][..],
+        &["--config-dir=/tmp/other"][..],
+    ] {
+        let err = w
+            .launch(&CopilotCli, bad)
+            .expect_err("guarded flag must refuse")
+            .to_string();
+        assert!(err.contains("unsafe"), "{bad:?}: {err}");
+    }
+
+    for bad in [
+        &["--model", "resp-only"][..],
+        &["--model=resp-only"][..],
+        &["-p", "hi", "--model", "resp-only"][..],
+    ] {
+        let err = w
+            .launch(&CopilotCli, bad)
+            .expect_err("child --model must refuse")
+            .to_string();
+        assert!(
+            err.contains("kenari run copilot-cli --model"),
+            "{bad:?}: {err}"
+        );
+        assert!(!err.contains(';'), "no semicolons: {err}");
+    }
+
+    // Literal `--model` after `--` is prompt text, not a flag.
+    let plan = launch(&w, &["-p", "--", "--model", "literal"]);
+    assert_eq!(render_args(&plan), ["-p", "--", "--model", "literal"]);
+}
+
+#[test]
+fn shadows_copilot_home_and_neutralizes_providers_json() {
+    let plan = launch(&world("rich", Some("claude-fable-5")), &[]);
+    assert_eq!(
+        env_val(&plan, "COPILOT_HOME"),
+        Some(&EnvValue::ShadowPath(ShadowId("home")))
+    );
+    assert_eq!(plan.shadows.len(), 1);
+    let shadow = &plan.shadows[0];
+    assert_eq!(shadow.real, PathBuf::from("/home/u/.copilot"));
+    assert_eq!(shadow.files.len(), 1);
+    assert_eq!(shadow.files[0].rel, PathBuf::from("providers.json"));
+    assert_eq!(
+        shadow.files[0].content,
+        ShadowContent::Replace {
+            contents: "{}\n".into(),
+            key_slots: 0,
+        }
+    );
 }
 
 #[test]
@@ -195,8 +270,16 @@ fn snapshot_sparse_catalog() {
 }
 
 #[test]
+fn snapshot_inherited_provider_env() {
+    let w = world("rich", Some("agnes-2-0-flash:free"))
+        .env("COPILOT_PROVIDERS_CONFIG", "/tmp/providers.json")
+        .env("COPILOT_PROVIDER_BEARER_TOKEN", "old-token");
+    crate::snapshot_json!(launch(&w, &[]));
+}
+
+#[test]
 fn snapshot_empty_catalog_is_an_error() {
-    let err = world("empty", Some("glm-5-2"))
+    let err = world("empty", None)
         .launch(&CopilotCli, &[])
         .expect_err("empty catalog")
         .to_string();
