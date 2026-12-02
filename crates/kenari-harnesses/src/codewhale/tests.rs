@@ -324,7 +324,16 @@ fn unread_user_config_refuses_launch_under_r82() {
 #[test]
 fn effort_refused_on_chat_and_mapped_on_responses_and_anthropic() {
     // OpenAiChat: ProviderKind::Custom ignores reasoning_effort in reasoning_effort.rs.
-    let mut chat_explicit = world("rich", Some("agnes-2-0-flash:free"));
+    let chat_reason: ModelSpec = serde_json::from_value(json!({
+        "id": "chat-reason",
+        "endpoints": ["chat"],
+        "protocols": ["open-ai-chat"],
+        "context": 200000,
+        "reasoning": { "supported": true, "efforts": ["low", "medium", "high"] }
+    }))
+    .expect("model");
+    let mut chat_explicit = World::new(vec![chat_reason.clone()]);
+    chat_explicit.choices.model = Some("chat-reason".into());
     chat_explicit.choices.effort = Some(Effort("high".into()));
     chat_explicit.choices.effort_explicit = true;
     let err = chat_explicit
@@ -333,7 +342,8 @@ fn effort_refused_on_chat_and_mapped_on_responses_and_anthropic() {
         .to_string();
     assert!(err.contains("Chat Completions"), "{err}");
 
-    let mut chat_saved = world("rich", Some("agnes-2-0-flash:free"));
+    let mut chat_saved = World::new(vec![chat_reason]);
+    chat_saved.choices.model = Some("chat-reason".into());
     chat_saved.choices.effort = Some(Effort("high".into()));
     chat_saved.choices.effort_explicit = false;
     let plan = launch(&chat_saved, &[]);
