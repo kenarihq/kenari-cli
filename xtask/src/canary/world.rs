@@ -409,8 +409,35 @@ fn wait_for_port(
     }
 }
 
-/// Files larger than this are not read into memory during a world scan.
-pub const MAX_WORLD_FILE: u64 = 128 << 20;
+/// Files larger than this are not scanned during a world scan and are reported as unread.
+pub const MAX_WORLD_FILE: u64 = 512 << 20;
+
+const SCAN_CHUNK: usize = 1 << 20;
+const SCAN_OVERLAP: usize = 128;
+
+fn file_matches_chunked(
+    path: &Path,
+    chunk: usize,
+    overlap: usize,
+    predicate: &impl Fn(&[u8]) -> bool,
+) -> std::io::Result<bool> {
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; overlap + chunk];
+    let mut carry = 0usize;
+    loop {
+        let n = file.read(&mut buf[carry..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        let total = carry + n;
+        if predicate(&buf[..total]) {
+            return Ok(true);
+        }
+        let keep = total.min(overlap);
+        buf.copy_within(total - keep..total, 0);
+        carry = keep;
+    }
+}
 
 /// Result of scanning a scratch world directory.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -485,12 +512,9 @@ fn scan_files_with_cap(
                         meta.len()
                     ));
                 } else {
-                    match std::fs::read(&path) {
-                        Ok(bytes) => {
-                            if predicate(&bytes) {
-                                out.hits.push(rel(base, &path));
-                            }
-                        }
+                    match file_matches_chunked(&path, SCAN_CHUNK, SCAN_OVERLAP, predicate) {
+                        Ok(true) => out.hits.push(rel(base, &path)),
+                        Ok(false) => {}
                         Err(err) => {
                             out.unread.push(format!("{} ({err})", rel(base, &path)));
                         }
@@ -507,7 +531,7 @@ fn scan_files_with_cap(
 }
 
 /// Files under `dir` (not following links, not entering `skip`) that hold `key` or its hex
-/// part, relative to `dir`, sorted. A file over 128 MiB is not read.
+/// part, relative to `dir`, sorted. A file over 512 MiB is not read.
 pub fn scan_for_key(dir: &Path, key: &str, skip: &[PathBuf]) -> Vec<String> {
     scan_files_with_cap(dir, skip, MAX_WORLD_FILE, &|bytes| {
         let found = scan_bytes(bytes, key);
@@ -817,13 +841,23 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
+        // A stand-in straddling a chunk boundary is still found by the streaming scanner.
+        let boundary = dir.path().join("boundary.bin");
+        let mut data = vec![b'x'; 26];
+        data.extend_from_slice(b"kenari-router-abcdef0123456789");
+        data.extend_from_slice(&[b'y'; 40]);
+        std::fs::write(&boundary, &data).unwrap();
+        assert!(file_matches_chunked(&boundary, 32, 32, &bytes_have_stand_in).unwrap());
+
         std::fs::write(dir.path().join("small.txt"), "ok").unwrap();
         std::fs::write(dir.path().join("big.bin"), vec![b'a'; 64]).unwrap();
         let scan = scan_files_with_cap(dir.path(), &[], 16, &bytes_have_stand_in);
         assert!(scan.hits.is_empty());
-        assert_eq!(scan.unread.len(), 1, "{:?}", scan.unread);
+        assert_eq!(scan.unread.len(), 2, "{:?}", scan.unread);
         assert!(
-            scan.unread[0].contains("big.bin") && scan.unread[0].contains("16-byte cap"),
+            scan.unread
+                .iter()
+                .any(|u| u.contains("big.bin") && u.contains("16-byte cap")),
             "{:?}",
             scan.unread
         );
