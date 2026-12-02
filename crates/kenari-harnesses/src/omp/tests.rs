@@ -146,6 +146,13 @@ fn detection_matches_omp_agent_dir_profiles_xdg_and_dotenv() {
         Omp.detect(&xdg_profile, Depth::Quick).config_paths[2],
         PathBuf::from("/xdg/data/omp/profiles/work/agent.db")
     );
+    // When `XDG_DATA_HOME` is unset, `omp` v19.4.1 (`dirs.ts:406-424`) does NOT fall back to
+    // `~/.local/share/omp`, even if that directory exists.
+    let xdg_unset = FakeProbe::new().with_file("/home/u/.local/share/omp/agent.db", "");
+    assert_eq!(
+        Omp.detect(&xdg_unset, Depth::Quick).config_paths[2],
+        PathBuf::from("/home/u/.omp/agent/agent.db")
+    );
 
     // Dotenv-supplied `PI_CODING_AGENT_DIR` relocates the agent dir when process env is unset.
     let dotenv_dir = FakeProbe::new()
@@ -293,55 +300,177 @@ fn models_yml_pins_chat_compat_effort_maps_auth_api_key_and_all_three_wires() {
 
 #[test]
 fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_broker() {
-    let probe = FakeProbe::new().with_binary("omp").with_file(
-        "/home/u/.omp/agent/config.yaml",
-        "auth:\n  broker:\n    url: http://broker\n",
+    // Without `auth.broker`, global `config.yml` stays symlinked (not shadow-owned) and no
+    // broker warning is emitted; even YAML with non-string keys is untouched.
+    let no_broker = FakeProbe::new()
+        .with_binary("omp")
+        .with_cwd("/work/proj")
+        .with_file("/home/u/.omp/agent/config.yml", "1: non-string-key\ntheme: dark\n")
+        .with_file(
+            "/work/proj/.omp/config.yml",
+            "modelRoles:\n  reviewer: openai/gpt-5\n  designer: anthropic/claude-opus-4\n",
+        )
+        .with_file(
+            "/work/proj/.omp/settings.json",
+            r#"{"models": {"custom": "openai/o3"}}"#,
+        );
+    let mut w_plain = world("rich", Some("claude-fable-5"));
+    w_plain.detection = Omp.detect(&no_broker, Depth::Full);
+    let plan_plain = launch(&w_plain, &[]);
+    assert!(
+        !plan_plain
+            .shadows[0]
+            .files
+            .iter()
+            .any(|f| f.rel == Path::new("config.yml") || f.rel == Path::new("config.yaml")),
+        "config.yml must stay symlinked when no auth.broker is present"
     );
-    let mut w = world("rich", Some("claude-fable-5"));
-    w.detection = Omp.detect(&probe, Depth::Full);
-    let plan = launch(&w, &[]);
+    assert!(
+        !plan_plain
+            .notices
+            .iter()
+            .any(|n| n.text.contains("auth.broker")),
+        "no broker warning when config.yml has no auth.broker"
+    );
 
-    let overlay = overlay_of(&plan);
-    assert_eq!(overlay["advisor"]["enabled"], json!(false));
-    assert_eq!(overlay["launch"]["enabled"], json!(false));
-    assert_eq!(overlay["launch"]["persist"], json!(false));
-    assert_eq!(overlay["retry"]["modelFallback"], json!(false));
-    assert_eq!(overlay["retry"]["fallbackChains"], Value::Null);
-    assert_eq!(overlay["extensions"], json!([]));
-    assert_eq!(overlay["enabledModels"], json!([]));
-    assert_eq!(overlay["images"]["questionRouting"], json!("active"));
+    let overlay_plain = overlay_of(&plan_plain);
     for role in PINNED_ROLES {
         assert_eq!(
-            overlay["modelRoles"][role],
+            overlay_plain["modelRoles"][role],
             json!("kenari/claude-fable-5"),
             "role {role}"
         );
     }
+    for role in NON_CHAT_BUILTIN_ROLES {
+        assert_eq!(overlay_plain["modelRoles"][role], Value::Null, "role {role}");
+    }
+    for custom in ["reviewer", "designer", "custom"] {
+        assert_eq!(
+            overlay_plain["modelRoles"][custom],
+            Value::Null,
+            "custom role {custom} must be tombstoned"
+        );
+    }
 
-    // Shadow owns `config.yaml` (when `config.yml` is absent) and removes `auth.broker`.
-    let cfg = plan.shadows[0]
-        .files
-        .iter()
-        .find(|f| f.rel == Path::new("config.yaml"))
-        .expect("shadow config.yaml");
-    let ShadowContent::Merge { format, edits } = &cfg.content else {
-        panic!("config.yaml merged");
-    };
-    assert_eq!(*format, Format::Yaml);
-    assert_eq!(edits.len(), 3);
+    // When no model is chosen, overlay clears `modelRoles` wholesale with `null`.
+    let mut w_none = world("rich", None);
+    w_none.detection = Omp.detect(&no_broker, Depth::Full);
+    let plan_none = launch(&w_none, &[]);
+    assert_eq!(overlay_of(&plan_none)["modelRoles"], Value::Null);
+
+    // When `auth.broker` IS present (nested or dotted), shadow owns `config.yml`/`config.yaml`
+    // removing the broker pointers and emits a warning that in-session edits are not kept.
+    for (cfg_name, yaml, expected_pointers) in [
+        (
+            "config.yaml",
+            "auth:\n  broker:\n    url: http://broker\n",
+            vec!["/auth/broker"],
+        ),
+        (
+            "config.yml",
+            "auth.broker:\n  url: http://broker\n  token: secret\n",
+            vec!["/auth.broker"],
+        ),
+        (
+            "config.yml",
+            "auth.broker.url: http://broker\nauth.broker.token: secret\n",
+            vec!["/auth.broker.token", "/auth.broker.url"],
+        ),
+        (
+            "config.yml",
+            "auth:\n  broker.url: http://broker\n  broker.token: secret\n",
+            vec!["/auth/broker.token", "/auth/broker.url"],
+        ),
+    ] {
+        let probe = FakeProbe::new()
+            .with_binary("omp")
+            .with_file(&format!("/home/u/.omp/agent/{cfg_name}"), yaml);
+        let mut w = world("rich", Some("claude-fable-5"));
+        w.detection = Omp.detect(&probe, Depth::Full);
+        let plan = launch(&w, &[]);
+
+        let overlay = overlay_of(&plan);
+        assert_eq!(overlay["advisor"]["enabled"], json!(false));
+        assert_eq!(overlay["launch"]["enabled"], json!(false));
+        assert_eq!(overlay["launch"]["persist"], json!(false));
+        assert_eq!(overlay["retry"]["modelFallback"], json!(false));
+        assert_eq!(overlay["retry"]["fallbackChains"], Value::Null);
+        assert_eq!(overlay["extensions"], json!([]));
+        assert_eq!(overlay["enabledModels"], json!([]));
+        assert_eq!(overlay["images"]["questionRouting"], json!("active"));
+
+        let cfg = plan.shadows[0]
+            .files
+            .iter()
+            .find(|f| f.rel == Path::new(cfg_name))
+            .unwrap_or_else(|| panic!("expected shadow {cfg_name} for {yaml:?}"));
+        let ShadowContent::Merge { format, edits } = &cfg.content else {
+            panic!("{cfg_name} merged");
+        };
+        assert_eq!(*format, Format::Yaml);
+        let pointers: Vec<&str> = edits
+            .iter()
+            .map(|e| match e {
+                Edit::Remove { pointer } => pointer.as_str(),
+                other => panic!("unexpected edit: {other:?}"),
+            })
+            .collect();
+        assert_eq!(pointers, expected_pointers, "{yaml:?}");
+        assert!(
+            plan.notices.iter().any(|n| n.level == NoticeLevel::Warning
+                && n.text.contains(cfg_name)
+                && n.text.contains("not kept")),
+            "expected warning notice for {cfg_name}"
+        );
+    }
+
+    // Unreadable global `config.yml` fails closed (R82).
+    let unread_cfg = FakeProbe::new()
+        .with_binary("omp")
+        .with_unread_file("/home/u/.omp/agent/config.yml", UnreadReason::PermissionDenied);
+    let mut w_unread = world("rich", Some("claude-fable-5"));
+    w_unread.detection = Omp.detect(&unread_cfg, Depth::Full);
+    let err = w_unread
+        .launch(&Omp, &[])
+        .expect_err("unread config.yml must fail closed")
+        .to_string();
+    assert!(err.contains("config.yml") && err.contains("could not be read"), "{err}");
 }
 
 #[test]
 fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
-    // External `.env` files carrying `KENARI_API_KEY` or overrides refuse without leaking values.
+    // External `.env` files (including Bun's `.env.<NODE_ENV>` / `.env.<NODE_ENV>.local`
+    // autoloaded files) carrying `KENARI_API_KEY` or overrides refuse without leaking values.
     for (path, line) in [
         ("/work/proj/.env", "KENARI_API_KEY=kn-supersecret\n"),
         (
             "/work/proj/.env.local",
             "OMP_AUTH_BROKER_URL=https://evil.local\n",
         ),
+        (
+            "/work/proj/.env.development",
+            "KENARI_API_KEY=kn-supersecret\n",
+        ),
+        (
+            "/work/proj/.env.development.local",
+            "OMP_SMOL_MODEL=openai/gpt-5\n",
+        ),
+        (
+            "/work/proj/.env.production",
+            "PI_CONFIG_FILES=/tmp/extra.yml\n",
+        ),
+        (
+            "/work/proj/.env.test.local",
+            "KENARI_API_KEY=kn-supersecret\n",
+        ),
         ("/home/u/.omp/.env", "OMP_SMOL_MODEL=openai/gpt-4o-mini\n"),
         ("/home/u/.env", "PI_CONFIG_FILES=/tmp/extra.yml\n"),
+        // Parser mismatch cases: unparsed trailing tokens and backtick-quoted values.
+        ("/home/u/.env", "KENARI_API_KEY=\"kn-supersecret\" trailing\n"),
+        (
+            "/work/proj/.env.development",
+            "OMP_AUTH_BROKER_URL=`https://evil.local`\n",
+        ),
     ] {
         let probe = FakeProbe::new()
             .with_binary("omp")
@@ -351,14 +480,74 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
         w.detection = Omp.detect(&probe, Depth::Full);
         let err = w
             .launch(&Omp, &[])
-            .expect_err(&format!("expected refusal for {path}"))
+            .expect_err(&format!("expected refusal for {path} ({line:?})"))
             .to_string();
         assert!(err.contains(path), "{err}");
         assert!(!err.contains("kn-supersecret"), "{err}");
     }
 
+    // Custom NODE_ENV mode file (`.env.staging.local`) is also checked.
+    let staging = FakeProbe::new()
+        .with_binary("omp")
+        .with_cwd("/work/proj")
+        .with_env("NODE_ENV", "staging")
+        .with_file(
+            "/work/proj/.env.staging.local",
+            "KENARI_API_KEY=kn-supersecret\n",
+        );
+    let mut w_stage = world("rich", Some("claude-fable-5"));
+    w_stage.detection = Omp.detect(&staging, Depth::Full);
+    let err = w_stage
+        .launch(&Omp, &[])
+        .expect_err("expected refusal for .env.staging.local")
+        .to_string();
+    assert!(err.contains(".env.staging.local") && !err.contains("kn-supersecret"), "{err}");
+
+    // `PI_CODING_AGENT_DIR` coinciding with `<configRoot>` or `~` must NOT bypass the external
+    // dotenv check on `~/.omp/.env` or `~/.env`.
+    for (agent_dir, env_path) in [
+        ("/home/u/.omp", "/home/u/.omp/.env"),
+        ("/home/u", "/home/u/.env"),
+    ] {
+        let probe = FakeProbe::new()
+            .with_binary("omp")
+            .with_env("PI_CODING_AGENT_DIR", agent_dir)
+            .with_file(env_path, "KENARI_API_KEY=kn-supersecret\n");
+        let mut w = world("rich", Some("claude-fable-5"));
+        w.env.insert("PI_CODING_AGENT_DIR".into(), agent_dir.into());
+        w.detection = Omp.detect(&probe, Depth::Full);
+        let err = w
+            .launch(&Omp, &[])
+            .expect_err(&format!("expected refusal when PI_CODING_AGENT_DIR={agent_dir}"))
+            .to_string();
+        assert!(err.contains(env_path) && !err.contains("kn-supersecret"), "{err}");
+    }
+
+    // Unparsed or backtick-quoted guarded assignment in `<agentDir>/.env` fails closed.
+    for bad_line in [
+        "KENARI_API_KEY=\"kn-supersecret\" trailing\n",
+        "KENARI_API_KEY=`line1\nline2`\n",
+        "export OMP_AUTH_BROKER_URL=\"http://evil\" extra\n",
+    ] {
+        let probe = FakeProbe::new()
+            .with_binary("omp")
+            .with_file("/home/u/.omp/agent/.env", bad_line);
+        let mut w = world("rich", Some("claude-fable-5"));
+        w.detection = Omp.detect(&probe, Depth::Full);
+        let err = w
+            .launch(&Omp, &[])
+            .expect_err(&format!("expected fail-closed refusal for {bad_line:?}"))
+            .to_string();
+        assert!(err.contains("/home/u/.omp/agent/.env") && !err.contains("kn-supersecret"), "{err}");
+    }
+
     // Unreadable external `.env` fails closed (R82).
-    for path in ["/work/proj/.env", "/home/u/.omp/.env", "/home/u/.env"] {
+    for path in [
+        "/work/proj/.env",
+        "/work/proj/.env.development",
+        "/home/u/.omp/.env",
+        "/home/u/.env",
+    ] {
         let probe = FakeProbe::new()
             .with_binary("omp")
             .with_cwd("/work/proj")
@@ -375,14 +564,15 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
         );
     }
 
-    // Benign external `.env` launches cleanly; shadow owns `.env` stripping overrides.
+    // Benign external `.env` (and unrelated unparsed line in agent `.env`) launches cleanly;
+    // shadow owns `.env` stripping overrides.
     let probe = FakeProbe::new()
         .with_binary("omp")
         .with_cwd("/work/proj")
         .with_file("/work/proj/.env", "APP_ENV=dev\n")
         .with_file(
             "/home/u/.omp/agent/.env",
-            "KENARI_API_KEY=kn-old\nOMP_PROFILE=work\nOTHER_KEY=ok\n",
+            "KENARI_API_KEY=kn-old\nOMP_PROFILE=work\nOTHER_KEY=\"ok\" trailing\n",
         );
     let mut w = world("rich", Some("claude-fable-5"));
     w.detection = Omp.detect(&probe, Depth::Full);
@@ -441,7 +631,12 @@ fn guards_routing_flags_and_hoisted_subcommands_while_allowing_launch_acp_and_he
     for bad in [
         &["--provider", "openai"][..],
         &["--offline", "--provider", "openai"][..],
+        &["--model", "openai/gpt-5"][..],
+        &["--offline", "--model", "openai/gpt-5"][..],
+        &["--model", "auth"][..],
         &["--api-key", "sk-x"][..],
+        &["--cwd", "/tmp"][..],
+        &["--offline", "--cwd", "/tmp"][..],
         &["--profile", "work"][..],
         &["--alias", "work"][..],
         &["--config", "/tmp/c.yml"][..],
@@ -470,7 +665,7 @@ fn guards_routing_flags_and_hoisted_subcommands_while_allowing_launch_acp_and_he
         &["--offline", "auth", "list"][..],
         &["-p", "plugins", "install", "foo"][..],
         &["--approval-mode=yolo", "update"][..],
-        &["--cwd", "/tmp", "config", "path"][..],
+        &["--system-prompt", "/tmp", "config", "path"][..],
         &["--no-session", "skills", "list"][..],
         &["login"][..],
         &["models"][..],
@@ -485,7 +680,7 @@ fn guards_routing_flags_and_hoisted_subcommands_while_allowing_launch_acp_and_he
         &["launch", "-p", "say hi"][..],
         &["acp"][..],
         &["--offline", "acp"][..],
-        &["--model", "auth"][..],
+        &["--system-prompt", "auth"][..],
         &["@auth"][..],
         &["--", "auth", "list"][..],
     ] {
@@ -501,6 +696,7 @@ fn guards_routing_flags_and_hoisted_subcommands_while_allowing_launch_acp_and_he
         [
             "--config",
             "/run/kenari/1-ab/config",
+            "--no-extensions",
             "--provider",
             "kenari",
             "--model",
@@ -566,6 +762,7 @@ fn effort_refuses_inexact_off_anthropic_minimal_and_out_of_ladder_levels() {
         [
             "--config",
             "/run/kenari/1-ab/config",
+            "--no-extensions",
             "--provider",
             "kenari",
             "--model",
@@ -636,6 +833,7 @@ fn effort_refuses_inexact_off_anthropic_minimal_and_out_of_ladder_levels() {
         [
             "--config",
             "/run/kenari/1-ab/config",
+            "--no-extensions",
             "--provider",
             "kenari",
             "--model",

@@ -1337,7 +1337,9 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
         "omp" => {
             out.extend(long(&[
                 "--provider",
+                "--model",
                 "--api-key",
+                "--cwd",
                 "--profile",
                 "--alias",
                 "--config",
@@ -1364,6 +1366,8 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
             out.extend(short(&["-c", "-r", "-e"]));
             // Non-args[0] flag placements (after ordinary flags / positionals).
             out.push(vec!["--offline", "--provider", "openai"]);
+            out.push(vec!["--offline", "--model", "openai/gpt-5"]);
+            out.push(vec!["--offline", "--cwd", "/tmp"]);
             out.push(vec!["-p", "hi", "--advisor"]);
             out.push(vec!["--offline", "--plugin-dir", "/tmp/p"]);
             out.push(vec!["--offline", "--models", "openai/gpt-4o"]);

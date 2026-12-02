@@ -18,6 +18,10 @@ expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
     },
     {
       "kind": "lit",
+      "value": "--no-extensions"
+    },
+    {
+      "kind": "lit",
       "value": "--provider"
     },
     {
@@ -118,7 +122,11 @@ expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
           "task": "kenari/glm-5-2",
           "advisor": "kenari/glm-5-2",
           "widget": "kenari/glm-5-2",
-          "judge": "kenari/glm-5-2"
+          "judge": "kenari/glm-5-2",
+          "image": null,
+          "web": null,
+          "speech": null,
+          "dictation": null
         }
       },
       "key_slots": 0
@@ -258,27 +266,6 @@ expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
               {
                 "op": "remove",
                 "pointer": "/PI_PLAN_MODEL"
-              }
-            ]
-          }
-        },
-        {
-          "rel": "config.yml",
-          "content": {
-            "kind": "merge",
-            "format": "yaml",
-            "edits": [
-              {
-                "op": "remove",
-                "pointer": "/auth/broker"
-              },
-              {
-                "op": "remove",
-                "pointer": "/auth.broker.url"
-              },
-              {
-                "op": "remove",
-                "pointer": "/auth.broker.token"
               }
             ]
           }

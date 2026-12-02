@@ -33,34 +33,46 @@
 //!   copy or lock conflict.
 //! - **Dotenv isolation (`packages/utils/src/env.ts`, `scripts/compile-binary.ts`):**
 //!   Compiled release binaries set `autoloadDotenv: false` (disabling Bun's built-in
-//!   dotenv autoloader), while npm/bun installs also run Bun's autoloader on `<cwd>/.env`
-//!   and `<cwd>/.env.local`. In both installs, `env.ts` eagerly parses `<cwd>/.env`,
-//!   `<agentDir>/.env`, `<configRoot>/.env`, and `~/.env`, mirrors `OMP_*` to `PI_*`
-//!   within each file, and fills any variable that is unset or empty in `Bun.env`. To keep
-//!   removed overrides and `KENARI_API_KEY` from coming back:
+//!   dotenv autoloader), while npm/bun installs also run Bun's autoloader on `<cwd>/.env`,
+//!   `<cwd>/.env.local`, and `<cwd>/.env.<mode>` / `<cwd>/.env.<mode>.local` (`NODE_ENV` /
+//!   `BUN_ENV`, defaulting to `development`). In both installs, `env.ts` eagerly parses
+//!   `<cwd>/.env`, `<agentDir>/.env`, `<configRoot>/.env`, and `~/.env` using
+//!   `node:util.parseEnv`, mirrors `OMP_*` to `PI_*` within each file, and fills any
+//!   variable that is unset or empty in `Bun.env`. To keep removed overrides and
+//!   `KENARI_API_KEY` from coming back:
 //!   - `OMP_PROFILE=default` (non-empty) is set in the child environment, blocking dotenv
 //!     profile activation and overriding any inherited `PI_PROFILE`.
 //!   - `<agentDir>/.env` is owned in the shadow (`Format::DotEnv` merge), stripping
 //!     `KENARI_API_KEY` and every override variable in both `OMP_*` and `PI_*` spellings,
-//!     with R74 reference checks and R82 fail-closed unread refusal.
-//!   - `<cwd>/.env`, `<cwd>/.env.local`, `<configRoot>/.env`, and `~/.env` are checked at
-//!     Full detection (R82 fail-closed if unreadable) and refuse the launch if they assign
-//!     `KENARI_API_KEY` or a guarded override variable.
-//! - **Config overlay (`--config`) and auth broker:** A kenari-owned YAML overlay passed
-//!   via `--config` outranks both global `config.yml` and project `.omp/config.yml`
-//!   (`config/settings.ts`). It pins every built-in chat and judge role in `modelRoles` to
-//!   `kenari/<model>` (when a model is chosen), disables `retry.modelFallback` and clears
-//!   `retry.fallbackChains` (via a `null` tombstone so `#deepMerge` does not retain lower
-//!   layers' keys), turns off `advisor.enabled` (which otherwise never inherits the default
-//!   model), turns off `launch.enabled` / `launch.persist` (stopping the `launch` tool from
-//!   persisting the shell environment, including the stand-in, into `~/.omp/run/daemon/daemon.db`),
-//!   clears `extensions` and `enabledModels`, and pins `images.questionRouting` to `active`.
+//!     with R74 reference checks, R82 fail-closed unread refusal, and fail-closed refusal
+//!     on unparsed or backtick-quoted statements naming guarded variables.
+//!   - `<cwd>/.env`, `<cwd>/.env.local`, Bun's mode-specific `.env.<mode>` /
+//!     `.env.<mode>.local` files, `<configRoot>/.env`, and `~/.env` are always checked at
+//!     Full detection (even when `PI_CODING_AGENT_DIR` coincides with `<configRoot>` or `~`),
+//!     failing closed if unreadable (R82) or if they assign or contain unparsed/backtick
+//!     statements naming `KENARI_API_KEY` or a guarded override variable.
+//! - **Config overlay (`--config`), `--no-extensions`, and auth broker:** A kenari-owned
+//!   YAML overlay passed via `--config` outranks both global `config.yml` and project
+//!   `.omp/config.yml` (`config/settings.ts`). It pins every built-in chat and judge role in
+//!   `modelRoles` to `kenari/<model>` (when a model is chosen) and tombstones the four
+//!   non-chat built-in roles (`image`, `web`, `speech`, `dictation`) plus every custom role
+//!   discovered in global/project config files to `null` (or sets `modelRoles: null` when no
+//!   model is chosen), disables `retry.modelFallback` and clears `retry.fallbackChains` (via
+//!   a `null` tombstone), turns off `advisor.enabled`, turns off `launch.enabled` /
+//!   `launch.persist` (stopping the `launch` tool from persisting the shell environment,
+//!   including the stand-in, into `~/.omp/run/daemon/daemon.db`), clears `extensions` and
+//!   `enabledModels`, and pins `images.questionRouting` to `active`. Passing
+//!   `--no-extensions` on argv sets `disableExtensionDiscovery: true` / `"explicit-only"`
+//!   (`main.ts:1682, 1772`, `session-discovery.ts:30-42`, `loader.ts:815-858`, `sdk.ts:6843,
+//!   6885-6890`), blocking ambient extensions, hooks, installed plugins, custom commands,
+//!   and custom tools.
 //!   Because `resolveAuthBrokerConfig` (`session/auth-broker-config.ts`, `auth-broker/discover.ts`)
 //!   reads `auth.broker.url` and `auth.broker.token` only from `OMP_AUTH_BROKER_*` env vars
 //!   and the persisted global `config.yml` / `config.yaml` (never from `--config` overlays
-//!   and never `PI_AUTH_BROKER_*`), the shadow also owns the global main config file and
-//!   removes `/auth/broker`, `/auth.broker.url`, and `/auth.broker.token` so stripping
-//!   `OMP_AUTH_BROKER_TOKEN` cannot leave `auth.broker.url` behind to crash startup.
+//!   and never `PI_AUTH_BROKER_*`), kenari reads the global main config at Full detection
+//!   and owns it in the shadow ONLY when an `auth.broker` setting (nested or dotted) is
+//!   actually present, with no YAML write-back and a warning that in-session edits to that
+//!   file are not kept while the broker is stripped. Otherwise `config.yml` stays symlinked.
 //!   (Note: `ignoreLocalModelConfig` is only set in `omp auth-gateway` server mode, not
 //!   client broker mode; client broker mode connects to the remote broker and fails startup
 //!   when unreachable or missing a token.)
@@ -97,7 +109,7 @@ use kenari_plan::{
 };
 
 use crate::common::{
-    dotenv_facts, guard_passthrough, notice, override_notice, parse_version, program,
+    dotenv_facts, guard_passthrough, notice, override_notice, parse_jsonc, parse_version, program,
     refuse_dotenv_references, tidy_env, unexpressed_effort, Guard,
 };
 use crate::gwmodel::{
@@ -122,8 +134,11 @@ static META: Meta = Meta {
 };
 
 /// R61. oh-my-pi 19.4.1 (`packages/coding-agent/src/cli/flag-tables.ts`,
-/// `profile-bootstrap.ts`, and `cli-commands.ts`):
-/// - `--provider` and `--api-key` override `--provider kenari` or `models.yml`'s `apiKey`.
+/// `profile-bootstrap.ts`, `config/model-resolver.ts`, and `cli-commands.ts`):
+/// - `--provider`, `--model`, and `--api-key` override `--provider kenari --model <id>` or
+///   `models.yml`'s `apiKey` (in `omp` 19.4.1, a passthrough `--model openai/gpt-5` falls
+///   back to `allModels` across providers even when `--provider kenari` is set).
+/// - `--cwd` shifts the project directory outside the `cwd` inspected during detection.
 /// - `--profile` and `--alias` bypass `PI_CODING_AGENT_DIR` at bootstrap.
 /// - `--config` layers extra `config.yml` files (which could override kenari's overlay);
 ///   `--preset`, `--smol`, `--slow`, `--plan`, `--prewalk-into`, `--plan-yolo-into`,
@@ -136,10 +151,12 @@ static META: Meta = Meta {
 /// - Every registered top-level subcommand (and alias) except `launch` and `acp` is
 ///   refused, including when hoisted from behind leading flags (`cli-commands.ts:418-501`).
 pub(crate) const GUARD: Guard = Guard {
-    reviewed: "oh-my-pi 19.4.1 cli/flag-tables.ts, profile-bootstrap.ts & cli-commands.ts: provider, api-key, profile/alias, config/preset, role/advisor/models, session restore, extensions/plugin-dir, and non-launch subcommands",
+    reviewed: "oh-my-pi 19.4.1 cli/flag-tables.ts, profile-bootstrap.ts, model-resolver.ts & cli-commands.ts: provider, model, api-key, cwd, profile/alias, config/preset, role/advisor/models, session restore, extensions/plugin-dir, and non-launch subcommands",
     flags: &[
         "--provider",
+        "--model",
         "--api-key",
+        "--cwd",
         "--profile",
         "--alias",
         "--config",
@@ -321,6 +338,10 @@ const PINNED_ROLES: [&str; 12] = [
     "widget", "judge",
 ];
 
+/// Non-chat built-in kind roles (`packages/coding-agent/src/config/model-roles.ts:133-155`)
+/// tombstoned to `null` in the `--config` overlay so lower layers cannot route them outside Kenari.
+const NON_CHAT_BUILTIN_ROLES: [&str; 4] = ["image", "web", "speech", "dictation"];
+
 /// Exact effort levels `omp` 19.4.1 forwards verbatim on Chat Completions and Responses.
 const OMP_EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -330,7 +351,12 @@ const ANTHROPIC_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// Keys in `Detection::extra`.
 const FACT_AGENT_DIR: &str = "agent_dir";
 const FACT_MAIN_CONFIG: &str = "main_config";
+const FACT_AUTH_BROKER_POINTERS: &str = "auth_broker_pointers";
+const FACT_CONFIG_PATHS: &str = "config_paths";
+const FACT_CONFIG_UNPARSED_ERROR: &str = "config_unparsed_error";
+const FACT_EXTRA_MODEL_ROLES: &str = "extra_model_roles";
 const FACT_AGENT_DOTENV: &str = "agent_dotenv";
+const FACT_AGENT_DOTENV_UNPARSED: &str = "agent_dotenv_unparsed";
 const FACT_EXTERNAL_DOTENV_PATHS: &str = "external_dotenv_paths";
 const FACT_EXTERNAL_DOTENV_HITS: &str = "external_dotenv_hits";
 
@@ -502,8 +528,9 @@ fn resolve_agent_dir_from_env(
     (default_agent, true, None)
 }
 
-/// XDG data dir for `agent.db` on Linux/macOS when `omp config init-xdg` migrated the home
-/// (`packages/utils/src/dirs.ts:980-1037`).
+/// XDG data dir for `agent.db` on Linux/macOS when `omp config init-xdg` migrated the home.
+/// `packages/utils/src/dirs.ts:406-424` (`DirResolver`) requires `XDG_DATA_HOME` to be set
+/// and non-empty in `process.env` (it does NOT fall back to `~/.local/share` when unset).
 fn xdg_data_dir(probe: &dyn Probe, is_default: bool, profile: Option<&str>) -> Option<PathBuf> {
     if !is_default || !matches!(probe.os(), Os::Linux | Os::MacOs) {
         return None;
@@ -516,6 +543,47 @@ fn xdg_data_dir(probe: &dyn Probe, is_default: bool, profile: Option<&str>) -> O
         None => app_root,
     };
     probe.exists(&candidate).then_some(candidate)
+}
+
+/// Project-directory dotenv filenames loaded by `omp`'s `env.ts` and Bun's startup dotenv
+/// autoloader (on npm/bun installs, where `autoloadDotenv: false` is not compiled in).
+fn project_dotenv_names(probe: &dyn Probe) -> Vec<String> {
+    let mut names: Vec<String> = [
+        ".env",
+        ".env.local",
+        ".env.development",
+        ".env.development.local",
+        ".env.production",
+        ".env.production.local",
+        ".env.test",
+        ".env.test.local",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    for var in ["BUN_ENV", "NODE_ENV"] {
+        let Some(raw) = probe.env(var) else {
+            continue;
+        };
+        let Some(mode) = non_empty(Some(&raw)) else {
+            continue;
+        };
+        if mode == "."
+            || mode == ".."
+            || mode.contains('/')
+            || mode.contains('\\')
+            || mode.contains('\0')
+            || mode.contains("..")
+        {
+            continue;
+        }
+        for candidate in [format!(".env.{mode}"), format!(".env.{mode}.local")] {
+            if !names.contains(&candidate) {
+                names.push(candidate);
+            }
+        }
+    }
+    names
 }
 
 /// Extract a dotenv-supplied `PI_CODING_AGENT_DIR` (or `OMP_CODING_AGENT_DIR`, which
@@ -540,7 +608,53 @@ fn dotenv_agent_dir(text: &str) -> Option<String> {
     omp_val.or(pi_val)
 }
 
-/// Names from `EXTERNAL_DOTENV_REFUSE_VARS` assigned a non-empty value in `text`.
+/// Guarded variable names appearing in statements that `kenari_edit::dotenv` (python-dotenv)
+/// fails to parse (`unparsed()`) or in backtick-quoted assignments (which `node:util.parseEnv`
+/// and Bun accept across lines, unlike python-dotenv). Refusing fail-closed prevents parser
+/// mismatches from bypassing dotenv stripping or external dotenv refusal.
+fn dotenv_unparsed_or_backtick_hits(text: &str, guarded: &[&str]) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for raw in kenari_edit::dotenv::unparsed(text) {
+        let clean: String = raw.chars().filter(|c| *c != '\0').collect();
+        for token in clean.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if !token.is_empty() && guarded.contains(&token) {
+                found.insert(token.to_string());
+            }
+        }
+    }
+    for (idx, line) in text.lines().enumerate() {
+        let line = if idx == 0 {
+            line.strip_prefix('\u{feff}').unwrap_or(line)
+        } else {
+            line
+        };
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let body = trimmed
+            .strip_prefix("export")
+            .filter(|rest| rest.starts_with([' ', '\t']))
+            .map(|rest| rest.trim_start_matches([' ', '\t']))
+            .unwrap_or(trimmed);
+        let Some((lhs, rhs)) = body.split_once('=') else {
+            continue;
+        };
+        let key_clean: String = lhs
+            .trim_matches(|c: char| c == ' ' || c == '\t' || c == '\'' || c == '"')
+            .chars()
+            .filter(|c| *c != '\0')
+            .collect();
+        let val_start = rhs.trim_start_matches([' ', '\t']);
+        if val_start.starts_with('`') && guarded.contains(&key_clean.as_str()) {
+            found.insert(key_clean);
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Names from `EXTERNAL_DOTENV_REFUSE_VARS` assigned a non-empty value in `text`, or named
+/// in an unparsed/backtick-quoted statement.
 fn external_dotenv_hits(text: &str) -> Vec<String> {
     let mut found = BTreeSet::new();
     for stmt in kenari_edit::dotenv::assignments(text) {
@@ -555,7 +669,97 @@ fn external_dotenv_hits(text: &str) -> Vec<String> {
             found.insert(clean);
         }
     }
+    for name in dotenv_unparsed_or_backtick_hits(text, &EXTERNAL_DOTENV_REFUSE_VARS) {
+        found.insert(name);
+    }
     found.into_iter().collect()
+}
+
+fn escape_json_pointer(segment: &str) -> String {
+    segment.replace('~', "~0").replace('/', "~1")
+}
+
+fn has_broker_value(val: &Value) -> bool {
+    match val {
+        Value::Null => false,
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Object(map) => map.values().any(has_broker_value),
+        _ => true,
+    }
+}
+
+/// JSON pointers for every `auth.broker` setting (nested or dotted) present in global
+/// `config.yml`/`config.yaml`. Empty when no broker is configured (leaving the file symlinked).
+fn auth_broker_pointers(doc: &Value) -> Vec<String> {
+    let mut pointers = BTreeSet::new();
+    let Some(map) = doc.as_object() else {
+        return Vec::new();
+    };
+    for (key, val) in map {
+        if !has_broker_value(val) {
+            continue;
+        }
+        if key == "auth.broker" || key.starts_with("auth.broker.") {
+            pointers.insert(format!("/{}", escape_json_pointer(key)));
+        } else if key == "auth" {
+            if let Some(auth_map) = val.as_object() {
+                for (sub_key, sub_val) in auth_map {
+                    if !has_broker_value(sub_val) {
+                        continue;
+                    }
+                    if sub_key == "broker" || sub_key.starts_with("broker.") {
+                        pointers.insert(format!("/auth/{}", escape_json_pointer(sub_key)));
+                    }
+                }
+            }
+        }
+    }
+    pointers.into_iter().collect()
+}
+
+/// Collect custom (non-built-in) `modelRoles` keys from a parsed global or project config
+/// so the `--config` overlay can tombstone every one to `null` against `#deepMerge`.
+fn collect_extra_model_roles(doc: &Value, out: &mut BTreeSet<String>) {
+    let Some(map) = doc.as_object() else {
+        return;
+    };
+    let mut record = |role: &str| {
+        if !role.is_empty()
+            && !PINNED_ROLES.contains(&role)
+            && !NON_CHAT_BUILTIN_ROLES.contains(&role)
+        {
+            out.insert(role.to_string());
+        }
+    };
+    for section in ["modelRoles", "models"] {
+        if let Some(roles) = map.get(section).and_then(Value::as_object) {
+            for (role, val) in roles {
+                if !val.is_null() {
+                    record(role);
+                }
+            }
+        }
+    }
+    for (key, val) in map {
+        if val.is_null() {
+            continue;
+        }
+        if let Some(role) = key.strip_prefix("modelRoles.") {
+            if !role.contains('.') {
+                record(role);
+            }
+        }
+    }
+}
+
+/// Whether raw config text mentions `needle` on a non-comment line. Used only when a config
+/// file fails to parse, so files with unrelated YAML extensions (e.g. non-string keys) stay
+/// symlinked while files that may configure `broker` or `modelRoles` fail closed.
+fn raw_mentions_setting(raw: &str, needle: &str) -> bool {
+    raw.lines().any(|line| {
+        let trimmed = line.trim_start();
+        !trimmed.starts_with('#') && trimmed.contains(needle)
+    })
 }
 
 fn real_agent_dir(shared: &SharedCx<'_>, detection: &Detection) -> PathBuf {
@@ -673,12 +877,13 @@ impl Harness for Omp {
             let mut ext_hits: Vec<Value> = Vec::new();
             let mut dotenv_texts: Vec<(&str, Option<String>)> = Vec::new();
 
-            // Project `.env` and `.env.local` (Bun autoloads `.env.local` on npm/bun installs;
-            // `env.ts` always loads `<cwd>/.env`).
+            // Project dotenv files: `env.ts` always loads `<cwd>/.env`, and on npm/bun
+            // installs Bun's startup autoloader also loads `.env.local` and mode-specific
+            // `.env.<NODE_ENV>` / `.env.<NODE_ENV>.local` (defaulting to `development`).
             if let Some(cwd) = probe.cwd() {
-                for rel in [".env", ".env.local"] {
-                    let full = cwd.join(rel);
-                    let text = detection.read_project(probe, Path::new(rel));
+                for rel in project_dotenv_names(probe) {
+                    let full = cwd.join(&rel);
+                    let text = detection.read_project(probe, Path::new(&rel));
                     ext_paths.push(full.clone());
                     if let Some(raw) = text.as_deref() {
                         let hits = external_dotenv_hits(raw);
@@ -701,13 +906,16 @@ impl Harness for Omp {
             dotenv_texts.push(("agent", agent_dotenv.clone()));
 
             // Config root `.env` (`~/.omp/.env` or `~/<PI_CONFIG_DIR>/.env`, plus active
-            // profile root `.env` when different) and `~/.env`.
+            // profile root `.env` when different) and `~/.env`. Always inspect them even
+            // if `PI_CODING_AGENT_DIR` coincides with `<configRoot>` or `~`, because kenari
+            // only redirects `PI_CODING_AGENT_DIR` (not `HOME` or `PI_CONFIG_DIR`) so `omp`
+            // still loads the real files on disk.
             for path in [
                 base_root.join(".env"),
                 profile_root.join(".env"),
                 probe.home().join(".env"),
             ] {
-                if ext_paths.contains(&path) || path == initial_agent_env {
+                if ext_paths.contains(&path) {
                     continue;
                 }
                 let text = detection.read(probe, &path);
@@ -745,6 +953,10 @@ impl Harness for Omp {
             } else {
                 detection.read(probe, &final_agent_env)
             };
+            let agent_dotenv_unparsed = final_agent_dotenv
+                .as_deref()
+                .map(|text| dotenv_unparsed_or_backtick_hits(text, &DOTENV_STRIP_VARS))
+                .unwrap_or_default();
 
             if !probe.exists(&agent_dir.join("config.yml"))
                 && probe.exists(&agent_dir.join("config.yaml"))
@@ -752,12 +964,104 @@ impl Harness for Omp {
                 main_config_name = "config.yaml";
             }
 
+            // Read global and project config files at Full detection so we:
+            // 1) shadow-own `config.yml`/`config.yaml` ONLY when `auth.broker` is present, and
+            // 2) tombstone every custom (non-built-in) `modelRoles` key in the `--config` overlay.
+            let mut config_paths: Vec<PathBuf> = Vec::new();
+            let mut broker_pointers: Vec<String> = Vec::new();
+            let mut extra_roles: BTreeSet<String> = BTreeSet::new();
+            let mut config_unparsed_error: Option<String> = None;
+
+            let main_config_path = agent_dir.join(main_config_name);
+            config_paths.push(main_config_path.clone());
+            if let Some(raw) = detection.read(probe, &main_config_path) {
+                if !raw.trim().is_empty() {
+                    match kenari_edit::parse(Format::Yaml, &raw) {
+                        Ok(doc) => {
+                            broker_pointers = auth_broker_pointers(&doc);
+                            collect_extra_model_roles(&doc, &mut extra_roles);
+                        }
+                        Err(_) => {
+                            if raw_mentions_setting(&raw, "broker")
+                                || raw_mentions_setting(&raw, "modelRoles")
+                            {
+                                config_unparsed_error = Some(format!(
+                                    "{} could not be parsed as YAML to check auth.broker and modelRoles settings. Fix or remove those entries, then run the command again. kenari does not modify it",
+                                    main_config_path.display()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let global_settings_json = agent_dir.join("settings.json");
+            config_paths.push(global_settings_json.clone());
+            if let Some(raw) = detection.read(probe, &global_settings_json) {
+                if !raw.trim().is_empty() {
+                    match parse_jsonc(&raw) {
+                        Some(doc) => collect_extra_model_roles(&doc, &mut extra_roles),
+                        None if config_unparsed_error.is_none()
+                            && (raw_mentions_setting(&raw, "modelRoles")
+                                || raw_mentions_setting(&raw, "models")) =>
+                        {
+                            config_unparsed_error = Some(format!(
+                                "{} could not be parsed to check custom modelRoles settings. Fix or remove those entries, then run the command again. kenari does not modify it",
+                                global_settings_json.display()
+                            ));
+                        }
+                        None => {}
+                    }
+                }
+            }
+
+            if let Some(cwd) = probe.cwd() {
+                let cfg_dir = non_empty(pi_cfg.as_deref()).unwrap_or(".omp");
+                for rel_name in ["config.yml", "config.yaml", "settings.json"] {
+                    let rel = PathBuf::from(cfg_dir).join(rel_name);
+                    let full = cwd.join(&rel);
+                    config_paths.push(full.clone());
+                    if let Some(raw) = detection.read_project(probe, &rel) {
+                        if raw.trim().is_empty() {
+                            continue;
+                        }
+                        let parsed = if rel_name == "settings.json" {
+                            parse_jsonc(&raw)
+                        } else {
+                            kenari_edit::parse(Format::Yaml, &raw).ok()
+                        };
+                        match parsed {
+                            Some(doc) => collect_extra_model_roles(&doc, &mut extra_roles),
+                            None if config_unparsed_error.is_none()
+                                && (raw_mentions_setting(&raw, "modelRoles")
+                                    || (rel_name == "settings.json"
+                                        && raw_mentions_setting(&raw, "models"))) =>
+                            {
+                                config_unparsed_error = Some(format!(
+                                    "{} could not be parsed to check custom modelRoles settings. Fix or remove those entries, then run the command again. kenari does not modify it",
+                                    full.display()
+                                ));
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+
             detection.extra = json!({
                 FACT_AGENT_DIR: agent_dir.display().to_string(),
                 FACT_MAIN_CONFIG: main_config_name,
+                FACT_AUTH_BROKER_POINTERS: broker_pointers,
+                FACT_CONFIG_PATHS: config_paths
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>(),
+                FACT_CONFIG_UNPARSED_ERROR: config_unparsed_error,
+                FACT_EXTRA_MODEL_ROLES: extra_roles.into_iter().collect::<Vec<_>>(),
                 FACT_AGENT_DOTENV: final_agent_dotenv.as_deref().map_or(Value::Null, |text| {
                     dotenv_facts(&final_agent_env.display().to_string(), text)
                 }),
+                FACT_AGENT_DOTENV_UNPARSED: agent_dotenv_unparsed,
                 FACT_EXTERNAL_DOTENV_PATHS: ext_paths
                     .iter()
                     .map(|p| p.display().to_string())
@@ -828,6 +1132,7 @@ impl Harness for Omp {
 
         let real_dir = real_agent_dir(shared, cx.detection);
         check_dotenvs(shared, cx.detection, &real_dir)?;
+        check_configs(cx.detection)?;
 
         let selection = select(
             shared,
@@ -874,55 +1179,77 @@ impl Harness for Omp {
             })
             .collect();
 
+        let broker_pointers: Vec<String> = cx.detection.extra[FACT_AUTH_BROKER_POINTERS]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut shadow_files = vec![
+            ShadowFile {
+                rel: "models.yml".into(),
+                content: ShadowContent::Merge {
+                    format: Format::Yaml,
+                    edits: vec![Edit::Set {
+                        pointer: format!("/providers/{PROVIDER}"),
+                        value: provider,
+                    }],
+                },
+            },
+            ShadowFile {
+                rel: ".env".into(),
+                content: ShadowContent::Merge {
+                    format: Format::DotEnv,
+                    edits: dotenv_edits,
+                },
+            },
+        ];
+        if !broker_pointers.is_empty() {
+            // `resolveAuthBrokerConfig` reads `auth.broker.*` only from the global main config
+            // file, never from `--config` overlays. Own it only when `auth.broker` is present,
+            // and never merge YAML back (shadow.rs skips write-back on plain YAML merges).
+            let edits = broker_pointers
+                .into_iter()
+                .map(|pointer| Edit::Remove { pointer })
+                .collect();
+            shadow_files.push(ShadowFile {
+                rel: main_config.into(),
+                content: ShadowContent::Merge {
+                    format: Format::Yaml,
+                    edits,
+                },
+            });
+            plan.notices.push(notice(
+                NoticeLevel::Warning,
+                format!(
+                    "{main_config} sets auth.broker, so this session uses a temporary copy with auth.broker stripped; in-session edits to {main_config} are not kept while auth.broker is stripped."
+                ),
+            ));
+        }
+
         plan.shadows.push(ShadowSpec {
             id: ShadowId("home"),
             real: real_dir,
-            files: vec![
-                ShadowFile {
-                    rel: "models.yml".into(),
-                    content: ShadowContent::Merge {
-                        format: Format::Yaml,
-                        edits: vec![Edit::Set {
-                            pointer: format!("/providers/{PROVIDER}"),
-                            value: provider,
-                        }],
-                    },
-                },
-                ShadowFile {
-                    rel: ".env".into(),
-                    content: ShadowContent::Merge {
-                        format: Format::DotEnv,
-                        edits: dotenv_edits,
-                    },
-                },
-                // `resolveAuthBrokerConfig` reads `auth.broker.*` only from the global
-                // main config file, never from `--config` overlays, so clear it here.
-                ShadowFile {
-                    rel: main_config.into(),
-                    content: ShadowContent::Merge {
-                        format: Format::Yaml,
-                        edits: vec![
-                            Edit::Remove {
-                                pointer: "/auth/broker".into(),
-                            },
-                            Edit::Remove {
-                                pointer: "/auth.broker.url".into(),
-                            },
-                            Edit::Remove {
-                                pointer: "/auth.broker.token".into(),
-                            },
-                        ],
-                    },
-                },
-            ],
+            files: shadow_files,
         });
 
         if !is_omp_help_or_version(cx.args) {
             let chosen = shared.chosen_model();
-            let overlay = render_config_overlay(chosen.map(|m| m.id.as_str()));
+            let extra_roles: Vec<&str> = cx.detection.extra[FACT_EXTRA_MODEL_ROLES]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let overlay = render_config_overlay(chosen.map(|m| m.id.as_str()), &extra_roles);
             plan = plan.temp(TempId("config"), "omp-config.yml", pretty(&overlay), 0);
             plan.args.push(Arg::Lit("--config".into()));
             plan.args.push(Arg::TempPath(TempId("config")));
+            // Disables auto-discovered extensions, hooks, installed plugins, custom commands,
+            // and custom tools (`main.ts:1682, 1772`, `session-discovery.ts:30-42`, `loader.ts:815-858`).
+            plan.args.push(Arg::Lit("--no-extensions".into()));
 
             match chosen {
                 Some(model) => {
@@ -1023,7 +1350,7 @@ impl Harness for Omp {
                 ),
                 "Create an API key under API Keys in the Kenari dashboard and export it in the shell that runs oh-my-pi: export KENARI_API_KEY=kn-...  Putting the bare variable name KENARI_API_KEY in models.yml keeps the key off disk.".into(),
                 format!("Start oh-my-pi with: omp --provider kenari --model {model}. A reply to a short prompt confirms the connection."),
-                "`kenari omp` does all of this per session without editing ~/.omp/agent/models.yml: it gives oh-my-pi a temporary agent directory that symlinks your real files, merges a generated models.yml from the live catalog with auth: apiKey, filters .env and clears auth.broker from config.yml, passes a --config overlay that pins roles to Kenari and disables advisor, fallback chains, extensions and the launch daemon tool, and points every route at a local router holding your key while oh-my-pi receives only a per-launch stand-in. Session resume flags (-c, -r, --resume, --restore, --session, --fork) are refused because resumed transcripts can revive prior providers, subagents, or project scopes.".into(),
+                "`kenari omp` does all of this per session without editing ~/.omp/agent/models.yml: it gives oh-my-pi a temporary agent directory that symlinks your real files, merges a generated models.yml from the live catalog with auth: apiKey, filters .env (and uses a temporary copy of config.yml only when auth.broker is configured), passes --no-extensions and a --config overlay that pins roles to Kenari and clears custom roles, advisor, fallback chains, extensions and the launch daemon tool, and points every route at a local router holding your key while oh-my-pi receives only a per-launch stand-in. Session resume flags (-c, -r, --resume, --restore, --session, --fork) are refused because resumed transcripts can revive prior providers, subagents, or project scopes.".into(),
             ],
             links: vec![
                 ("oh-my-pi repository".into(), META.provider_docs.to_string()),
@@ -1040,7 +1367,7 @@ fn check_dotenvs(
     real_dir: &Path,
 ) -> Result<(), PlanError> {
     let agent_env = real_dir.join(".env");
-    let mut check_paths: Vec<PathBuf> = vec![agent_env];
+    let mut check_paths: Vec<PathBuf> = vec![agent_env.clone()];
     if let Some(list) = detection.extra[FACT_EXTERNAL_DOTENV_PATHS].as_array() {
         for item in list {
             if let Some(p) = item.as_str() {
@@ -1061,8 +1388,21 @@ fn check_dotenvs(
         false,
     )?;
 
-    // Refuse external dotenv files (`<cwd>/.env`, `<cwd>/.env.local`, `<configRoot>/.env`,
-    // `~/.env`) when they carry `KENARI_API_KEY` or a guarded override variable.
+    // Fail closed if `<agentDir>/.env` has unparsed or backtick-quoted statements naming
+    // guarded variables (which `node:util.parseEnv` / Bun may still load).
+    if let Some(bad) = detection.extra[FACT_AGENT_DOTENV_UNPARSED].as_array() {
+        let vars: Vec<&str> = bad.iter().filter_map(Value::as_str).collect();
+        if !vars.is_empty() {
+            return Err(PlanError::Invalid(format!(
+                "{} has unparsed or backtick-quoted entries naming {}, which oh-my-pi may still load via node:util.parseEnv even after kenari filters the file. Rewrite or remove those lines, then run the command again. kenari does not modify it",
+                agent_env.display(),
+                vars.join(", ")
+            )));
+        }
+    }
+
+    // Refuse external dotenv files (`<cwd>/.env*`, `<configRoot>/.env`, `~/.env`) when they
+    // carry `KENARI_API_KEY` or a guarded override variable (including unparsed/backtick forms).
     if let Some(hits) = detection.extra[FACT_EXTERNAL_DOTENV_HITS].as_array() {
         if let Some(first) = hits.first() {
             let path = first["path"].as_str().unwrap_or("a .env file");
@@ -1081,7 +1421,33 @@ fn check_dotenvs(
     Ok(())
 }
 
-fn render_config_overlay(chosen_model: Option<&str>) -> Value {
+fn check_configs(detection: &Detection) -> Result<(), PlanError> {
+    let mut check_paths: Vec<PathBuf> = Vec::new();
+    if let Some(list) = detection.extra[FACT_CONFIG_PATHS].as_array() {
+        for item in list {
+            if let Some(p) = item.as_str() {
+                check_paths.push(PathBuf::from(p));
+            }
+        }
+    }
+    let refs: Vec<&Path> = check_paths.iter().map(PathBuf::as_path).collect();
+    detection.refuse_if_unread(&refs, "auth.broker or modelRoles settings")?;
+    if let Some(msg) = detection.extra[FACT_CONFIG_UNPARSED_ERROR].as_str() {
+        return Err(PlanError::Invalid(msg.to_string()));
+    }
+    if let Some(roles) = detection.extra[FACT_EXTRA_MODEL_ROLES].as_array() {
+        for role in roles.iter().filter_map(Value::as_str) {
+            if role.contains("{{kenari:") {
+                return Err(PlanError::Invalid(
+                    "an oh-my-pi config file defines a modelRoles entry containing reserved {{kenari:...}} placeholder text. Rename or remove that entry, then run the command again. kenari does not modify it".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn render_config_overlay(chosen_model: Option<&str>, extra_roles: &[&str]) -> Value {
     let mut map = Map::new();
     map.insert("advisor".into(), json!({ "enabled": false }));
     map.insert(
@@ -1098,13 +1464,26 @@ fn render_config_overlay(chosen_model: Option<&str>) -> Value {
     map.insert("extensions".into(), json!([]));
     map.insert("enabledModels".into(), json!([]));
     map.insert("images".into(), json!({ "questionRouting": "active" }));
-    if let Some(id) = chosen_model {
-        let qualified = format!("{PROVIDER}/{id}");
-        let mut roles = Map::new();
-        for role in PINNED_ROLES {
-            roles.insert(role.into(), json!(qualified));
+    match chosen_model {
+        Some(id) => {
+            let qualified = format!("{PROVIDER}/{id}");
+            let mut roles = Map::new();
+            for role in PINNED_ROLES {
+                roles.insert(role.into(), json!(qualified));
+            }
+            for role in NON_CHAT_BUILTIN_ROLES {
+                roles.insert(role.into(), Value::Null);
+            }
+            for &role in extra_roles {
+                if !roles.contains_key(role) {
+                    roles.insert(role.into(), Value::Null);
+                }
+            }
+            map.insert("modelRoles".into(), Value::Object(roles));
         }
-        map.insert("modelRoles".into(), Value::Object(roles));
+        None => {
+            map.insert("modelRoles".into(), Value::Null);
+        }
     }
     Value::Object(map)
 }
