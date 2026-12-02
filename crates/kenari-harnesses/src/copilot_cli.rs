@@ -3,7 +3,7 @@
 //! and the router (R90), nothing edited in `~/.copilot`.
 //!
 //! Copilot CLI's BYOK environment interface (`copilot help providers-env`, checked against
-//! 1.0.118) points a single run at a custom endpoint without GitHub authentication:
+//! 1.0.119) points a single run at a custom endpoint without GitHub authentication:
 //!
 //! - `COPILOT_PROVIDER_BASE_URL`: router URL (`/v1` for OpenAI Chat and Responses, root for
 //!   Anthropic Messages).
@@ -25,26 +25,31 @@
 //!
 //! # Precedence, `providers.json`, XDG migration, and inherited variables
 //!
-//! In Copilot CLI 1.0.118 (`copilot help providers-env`, verified by the canary's
-//! `precedence-control` run), `COPILOT_PROVIDER_*` variables take precedence over
-//! `$COPILOT_HOME/providers.json` and print a warning about ignored models, while
-//! `COPILOT_PROVIDERS_CONFIG` outranks `COPILOT_PROVIDER_*`. To neutralize any existing
-//! `providers.json` whichever side wins across versions (and suppress the warning) without
+//! Per `copilot help providers-env` (1.0.119), `COPILOT_PROVIDER_*` takes precedence over
+//! `$COPILOT_HOME/providers.json` while a file named in `COPILOT_PROVIDERS_CONFIG` outranks
+//! `COPILOT_PROVIDER_*`. In headless `-p --silent` runs against 1.0.119, a colliding
+//! `$COPILOT_HOME/providers.json` entry (`decoy/glm-5-2` pointing at a closed port) lost to
+//! `COPILOT_PROVIDER_*`, whereas passing the same file via `COPILOT_PROVIDERS_CONFIG` routed
+//! to the decoy and passing `{}` via `COPILOT_PROVIDERS_CONFIG` fell back to
+//! `COPILOT_PROVIDER_*`; a malformed `$COPILOT_HOME/providers.json` still failed startup even
+//! with `COPILOT_PROVIDER_*` set. To neutralize any existing `providers.json` without
 //! touching `~/.copilot` or writing credentials to disk, kenari mirrors `COPILOT_HOME` in a
 //! shadow home whose `providers.json` is replaced with `{}` (`key_slots = 0`) while
 //! symlinking sessions, settings, and history.
 //!
-//! Per `copilot help environment`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` do not relocate
-//! Copilot CLI 1.0.118's home (`$COPILOT_HOME`, default `~/.copilot`), but when
+//! Per `copilot help environment` (1.0.119), `XDG_CONFIG_HOME` and `XDG_STATE_HOME` do not
+//! relocate Copilot CLI's home (`$COPILOT_HOME`, default `~/.copilot`), but when
 //! `COPILOT_HOME` is unset, Copilot migrates legacy `.copilot` data from those XDG
 //! directories into `~/.copilot` at startup. Setting `COPILOT_HOME` to a shadow directory
 //! skips that migration, so when `COPILOT_HOME` is unset and legacy XDG `.copilot` data
-//! exists without `~/.copilot`, kenari leaves `COPILOT_HOME` unset so Copilot completes its
-//! migration and preserves the user's login and sessions. `COPILOT_PROVIDERS_CONFIG`,
-//! `COPILOT_PROVIDER_BEARER_TOKEN`, `COPILOT_PROVIDER_API_KEY_COMMAND`,
-//! `COPILOT_PROVIDER_MODEL_ID`, `COPILOT_PROVIDER_WIRE_MODEL`, `COPILOT_PROVIDER_HEADERS`,
-//! `COPILOT_PROVIDER_TRANSPORT`, and `COPILOT_PROVIDER_AZURE_API_VERSION` are removed from
-//! the child with a notice if inherited.
+//! exists without `~/.copilot`, kenari leaves `COPILOT_HOME` unset and sets
+//! `COPILOT_PROVIDERS_CONFIG` to a kenari temp file holding `{}` (`key_slots = 0`) so
+//! Copilot completes its migration while any unshadowed `providers.json` is still bypassed.
+//! Inherited `COPILOT_PROVIDERS_CONFIG`, `COPILOT_PROVIDER_BEARER_TOKEN`,
+//! `COPILOT_PROVIDER_API_KEY_COMMAND`, `COPILOT_PROVIDER_MODEL_ID`,
+//! `COPILOT_PROVIDER_WIRE_MODEL`, `COPILOT_PROVIDER_HEADERS`, `COPILOT_PROVIDER_TRANSPORT`,
+//! and `COPILOT_PROVIDER_AZURE_API_VERSION` are removed (or replaced for
+//! `COPILOT_PROVIDERS_CONFIG` during migration) with a notice.
 
 use kenari_core::paths::Os;
 use kenari_core::Protocol;
@@ -54,7 +59,7 @@ use serde_json::json;
 use kenari_plan::{
     Arg, Depth, Detection, EnvValue, Guide, Harness, Kind, LaunchCx, LaunchPlan, Lifecycle, Meta,
     NoticeLevel, OptionSchema, OptionSpec, OptionValueKind, PlanError, Probe, ShadowContent,
-    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, Tier,
+    ShadowFile, ShadowId, ShadowSpec, SharedCx, Strategy, TempFile, TempId, Tier,
 };
 
 use crate::common::{
@@ -85,6 +90,7 @@ static META: Meta = Meta {
 const HOME_VAR: &str = "COPILOT_HOME";
 const HOME_DEFAULT: &str = ".copilot";
 const NEEDS_XDG_MIGRATION: &str = "needs_xdg_migration";
+const EMPTY_PROVIDERS: TempId = TempId("providers");
 
 fn xdg_copilot_dir(probe: &dyn Probe, var: &str, default_rel: &str) -> std::path::PathBuf {
     match probe
@@ -167,13 +173,14 @@ impl Harness for CopilotCli {
     /// Bounded by patch because GitHub documents `COPILOT_PROVIDER_*` as legacy: widen this
     /// range only as the canary verifies newer patch releases.
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=1.0.118, <1.0.119").expect("a valid range"))
+        Some(VersionReq::parse(">=1.0.118, <1.0.120").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {
         &[
             Strategy::Env,
             Strategy::Flags,
+            Strategy::Overlay,
             Strategy::ShadowHome,
             Strategy::Router,
         ]
@@ -239,7 +246,18 @@ impl Harness for CopilotCli {
             Protocol::OpenAiChat | Protocol::OpenAiResponses => "openai",
             Protocol::AnthropicMessages => "anthropic",
         };
-        if !needs_migration {
+        if needs_migration {
+            plan.temp_files.push(TempFile {
+                id: EMPTY_PROVIDERS,
+                name: "providers.json".into(),
+                contents: "{}\n".into(),
+                key_slots: 0,
+            });
+            plan = plan.env(
+                "COPILOT_PROVIDERS_CONFIG",
+                EnvValue::TempPath(EMPTY_PROVIDERS),
+            );
+        } else {
             plan = plan.env(HOME_VAR, EnvValue::ShadowPath(ShadowId("home")));
         }
         plan = plan

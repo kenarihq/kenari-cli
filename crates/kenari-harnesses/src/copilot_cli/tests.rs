@@ -33,7 +33,8 @@ fn tested_range_is_bounded_by_patch() {
     for (version, expected) in [
         ("1.0.117", false),
         ("1.0.118", true),
-        ("1.0.119", false),
+        ("1.0.119", true),
+        ("1.0.120", false),
         ("1.1.0", false),
     ] {
         let parsed: Version = version.parse().expect("semver");
@@ -154,12 +155,26 @@ fn respects_explicit_copilot_home_and_does_not_skip_pending_xdg_migration() {
     let plan_xdg = launch(&w_xdg, &[]);
     assert_eq!(env_val(&plan_xdg, "COPILOT_HOME"), None);
     assert!(plan_xdg.shadows.is_empty());
+    assert_eq!(
+        env_val(&plan_xdg, "COPILOT_PROVIDERS_CONFIG"),
+        Some(&EnvValue::TempPath(EMPTY_PROVIDERS))
+    );
+    assert!(!plan_xdg
+        .env_remove
+        .iter()
+        .any(|n| n == "COPILOT_PROVIDERS_CONFIG"));
+    assert_eq!(plan_xdg.temp_files.len(), 1);
+    assert_eq!(plan_xdg.temp_files[0].id, EMPTY_PROVIDERS);
+    assert_eq!(plan_xdg.temp_files[0].name, "providers.json");
+    assert_eq!(plan_xdg.temp_files[0].contents, "{}\n");
+    assert_eq!(plan_xdg.temp_files[0].key_slots, 0);
     assert!(plan_xdg
         .notices
         .iter()
         .any(|n| n.level == NoticeLevel::Info && n.text.contains("XDG migration")));
 
-    // 2. Unmigrated default ~/.local/state/.copilot without ~/.copilot also leaves COPILOT_HOME unset.
+    // 2. Unmigrated default ~/.local/state/.copilot without ~/.copilot also leaves COPILOT_HOME
+    // unset and points COPILOT_PROVIDERS_CONFIG at an empty temp file.
     let probe_state = FakeProbe::new().with_binary("copilot").with_file(
         "/home/u/.local/state/.copilot/session-state/s1/events.jsonl",
         "",
@@ -169,6 +184,11 @@ fn respects_explicit_copilot_home_and_does_not_skip_pending_xdg_migration() {
     let plan_state = launch(&w_state, &[]);
     assert_eq!(env_val(&plan_state, "COPILOT_HOME"), None);
     assert!(plan_state.shadows.is_empty());
+    assert_eq!(
+        env_val(&plan_state, "COPILOT_PROVIDERS_CONFIG"),
+        Some(&EnvValue::TempPath(EMPTY_PROVIDERS))
+    );
+    assert_eq!(plan_state.temp_files.len(), 1);
 
     // 3. Once ~/.copilot already exists, Copilot keeps legacy XDG files around after copying,
     // so kenari mirrors ~/.copilot in a shadow home as usual.
@@ -183,6 +203,11 @@ fn respects_explicit_copilot_home_and_does_not_skip_pending_xdg_migration() {
         env_val(&plan_migrated, "COPILOT_HOME"),
         Some(&EnvValue::ShadowPath(ShadowId("home")))
     );
+    assert!(plan_migrated.temp_files.is_empty());
+    assert!(plan_migrated
+        .env_remove
+        .iter()
+        .any(|n| n == "COPILOT_PROVIDERS_CONFIG"));
     assert_eq!(
         plan_migrated.shadows[0].real,
         PathBuf::from("/home/u/.copilot")

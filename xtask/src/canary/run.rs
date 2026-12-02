@@ -605,10 +605,10 @@ fn launch_phase(
                 ));
             }
             Exit::Code(code) => {
-                report.steps.push(Step::pass(
+                report.steps.push(Step::fail(
                     "precedence-control",
                     format!(
-                        "without shadow (exit {code}), populated providers.json beat COPILOT_PROVIDER_* (0 POSTs reached the gateway); shadow is required to neutralize it"
+                        "without shadow (exit {code}), 0 POSTs reached the gateway against colliding providers.json"
                     ),
                 ));
             }

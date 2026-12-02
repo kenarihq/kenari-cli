@@ -172,6 +172,8 @@ impl Recipe {
 
     /// An optional control run executed after the judged launch, without kenari's shadow,
     /// to observe directly whether the populated home file outranks the env variables.
+    /// Copilot CLI qualifies `providers.json` models as `<provider>/<id>`, so
+    /// `COPILOT_MODEL=decoy/glm-5-2` collides directly with the decoy entry written in `pre`.
     pub fn precedence_control(&self) -> Option<Cmd> {
         match self.id {
             "copilot-cli" => Some(Cmd {
@@ -189,7 +191,7 @@ impl Recipe {
                     ("COPILOT_PROVIDER_TYPE", "openai"),
                     ("COPILOT_PROVIDER_WIRE_API", "completions"),
                     ("COPILOT_PROVIDER_API_KEY", "kn-control-check"),
-                    ("COPILOT_MODEL", "glm-5-2"),
+                    ("COPILOT_MODEL", "decoy/glm-5-2"),
                 ],
                 stdin: None,
             }),
