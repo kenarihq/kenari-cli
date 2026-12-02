@@ -3,6 +3,10 @@ source: crates/kenari-harnesses/src/dsh/tests.rs
 expression: "view(&launch(&w, &[]))"
 ---
 {
+  "program": {
+    "kind": "name",
+    "value": "dsh"
+  },
   "args": [
     {
       "kind": "lit",
@@ -17,7 +21,6 @@ expression: "view(&launch(&w, &[]))"
       "value": "dsh-patch"
     }
   ],
-  "env_remove": [],
   "env_set": [
     [
       "KENARI_KEY_0123456789ABCDEF",
@@ -26,84 +29,74 @@ expression: "view(&launch(&w, &[]))"
       }
     ]
   ],
+  "env_remove": [],
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
   "notices": [],
   "patch": [
     {
-      "insert": [
-        {
-          "config": {
-            "api": "openai-completions",
-            "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
-            "baseURL": "{{kenari:router-url}}/v1",
+      "id": "llm-pi-ai",
+      "config": {
+        "providers": {
+          "kenari": {
             "displayName": "Kenari",
+            "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
+            "api": "openai-completions",
+            "baseURL": "{{kenari:router-url}}/v1",
             "models": [
               {
-                "contextWindow": 256000,
                 "id": "agnes-2-0-flash:free",
+                "name": "Agnes 2.0 Flash (free)",
+                "contextWindow": 256000,
+                "maxTokens": 16384,
                 "input": [
                   "text",
                   "image"
                 ],
-                "maxTokens": 16384,
-                "name": "Agnes 2.0 Flash (free)",
                 "reasoningEfforts": false
               }
-            ],
-            "provider": "kenari"
+            ]
           },
-          "id": "llm-pi-ai-kenari",
-          "name": "@deepseek-ai/dsh-llm-pi-ai/provider"
-        },
-        {
-          "config": {
-            "api": "anthropic-messages",
-            "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
-            "baseURL": "{{kenari:router-url}}",
+          "kenari-anthropic": {
             "displayName": "Kenari (Anthropic)",
+            "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
+            "api": "anthropic-messages",
+            "baseURL": "{{kenari:router-url}}",
             "models": [
               {
-                "contextWindow": 1000000,
                 "id": "claude-fable-5",
+                "name": "Claude Fable 5",
+                "contextWindow": 1000000,
+                "maxTokens": 128000,
                 "input": [
                   "text",
                   "image"
                 ],
-                "maxTokens": 128000,
-                "name": "Claude Fable 5",
                 "reasoningEfforts": {
-                  "high": "high",
                   "low": "low",
-                  "max": "max",
                   "medium": "medium",
-                  "xhigh": "xhigh"
+                  "high": "high",
+                  "xhigh": "xhigh",
+                  "max": "max"
                 }
               }
-            ],
-            "provider": "kenari-anthropic"
-          },
-          "id": "llm-pi-ai-kenari-anthropic",
-          "name": "@deepseek-ai/dsh-llm-pi-ai/provider"
+            ]
+          }
         }
-      ]
+      }
     },
     {
+      "id": "agent-default-model",
       "config": {
-        "model": "claude-fable-5",
-        "provider": "kenari-anthropic"
-      },
-      "id": "agent-default-model"
+        "provider": "kenari-anthropic",
+        "model": "claude-fable-5"
+      }
     }
-  ],
-  "program": {
-    "kind": "name",
-    "value": "dsh"
-  },
-  "router": {
-    "caller_auth": "stand-in",
-    "hooks": "passthrough",
-    "hooks_config": null,
-    "kenari_base": "https://kenari.id",
-    "native_base": null,
-    "trace": false
-  }
+  ]
 }

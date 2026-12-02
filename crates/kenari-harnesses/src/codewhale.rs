@@ -5,6 +5,7 @@
 //! Codewhale reads its configuration from `$CODEWHALE_HOME/config.toml` (default
 //! `~/.codewhale/config.toml`) and supports custom `[providers.<name>]` tables with:
 //!
+//! - `kind`: `"openai-compatible"` (required on every custom provider table).
 //! - `wire`: `"openai"` (Chat Completions, `/v1`), `"responses"` (OpenAI Responses, `/v1`),
 //!   or `"anthropic"` (Anthropic Messages, root).
 //! - `base_url`: the router's address (`{{kenari:router-url}}` plus the protocol suffix;
@@ -268,11 +269,11 @@ impl Harness for Codewhale {
         Guide {
             steps: vec![
                 format!(
-                    "Codewhale (formerly DeepSeek-TUI) reads providers from ~/.codewhale/config.toml (or $CODEWHALE_HOME/config.toml). Add Kenari:\n\nprovider = \"kenari\"\ndefault_text_model = \"{model}\"\n\n[providers.kenari]\nwire = \"openai\"\nbase_url = \"{chat}\"\napi_key_env = \"KENARI_API_KEY\"\nmodel = \"{model}\""
+                    "Codewhale (formerly DeepSeek-TUI) reads providers from ~/.codewhale/config.toml (or $CODEWHALE_HOME/config.toml). Add Kenari:\n\nprovider = \"kenari\"\ndefault_text_model = \"{model}\"\n\n[providers.kenari]\nkind = \"openai-compatible\"\nwire = \"openai\"\nbase_url = \"{chat}\"\napi_key_env = \"KENARI_API_KEY\"\nmodel = \"{model}\""
                 ),
                 "Export KENARI_API_KEY in the shell that runs codewhale so no secret is stored in config.toml.".into(),
                 format!(
-                    "For Anthropic models over the native Messages API, add a [providers.kenari-anthropic] table with wire = \"anthropic\" and base_url = \"{messages}\" (without /v1). For OpenAI Responses models, use wire = \"responses\" with {chat}."
+                    "For Anthropic models over the native Messages API, add a [providers.kenari-anthropic] table with kind = \"openai-compatible\", wire = \"anthropic\", and base_url = \"{messages}\" (without /v1). For OpenAI Responses models, use wire = \"responses\" with {chat}."
                 ),
                 format!(
                     "`kenari codewhale` (or `kenari run codewhale --model {model} -- exec \"say hi\"`) runs this per session in a shadow CODEWHALE_HOME without modifying ~/.codewhale/config.toml, pointed at a local router with a per-launch stand-in credential."
@@ -295,6 +296,7 @@ fn render_provider(
     key_env: &str,
 ) -> Value {
     let mut table = Map::new();
+    table.insert("kind".into(), json!("openai-compatible"));
     table.insert("wire".into(), json!(wire_name(protocol)));
     table.insert("base_url".into(), json!(router_url(protocol)));
     table.insert("api_key_env".into(), json!(key_env));

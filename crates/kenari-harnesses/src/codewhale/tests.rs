@@ -80,10 +80,12 @@ fn plan_uses_shadow_home_and_launch_key_env() {
         Some(json!("claude-fable-5"))
     );
     let anthropic = set_at(&plan, "/providers/kenari-anthropic").expect("anthropic provider");
+    assert_eq!(anthropic["kind"], "openai-compatible");
     assert_eq!(anthropic["wire"], "anthropic");
     assert_eq!(anthropic["base_url"], "{{kenari:router-url}}");
     assert_eq!(anthropic["api_key_env"], TEST_KEY_ENV);
     let chat = set_at(&plan, "/providers/kenari").expect("chat provider");
+    assert_eq!(chat["kind"], "openai-compatible");
     assert_eq!(chat["wire"], "openai");
     assert_eq!(chat["base_url"], "{{kenari:router-url}}/v1");
     assert_eq!(chat["api_key_env"], TEST_KEY_ENV);

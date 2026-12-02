@@ -75,16 +75,20 @@ fn patch_uses_launch_key_env_and_router_urls() {
         [(TEST_KEY_ENV.to_string(), EnvValue::StandIn)]
     );
     let patch = parsed_patch(&plan);
-    let inserts = patch[0]["insert"].as_array().expect("insert list");
-    assert_eq!(inserts.len(), 2);
-    assert_eq!(inserts[0]["config"]["provider"], "kenari");
-    assert_eq!(inserts[0]["config"]["api"], "openai-completions");
-    assert_eq!(inserts[0]["config"]["apiKeyEnv"], TEST_KEY_ENV);
-    assert_eq!(inserts[0]["config"]["baseURL"], "{{kenari:router-url}}/v1");
-    assert_eq!(inserts[1]["config"]["provider"], "kenari-anthropic");
-    assert_eq!(inserts[1]["config"]["api"], "anthropic-messages");
-    assert_eq!(inserts[1]["config"]["apiKeyEnv"], TEST_KEY_ENV);
-    assert_eq!(inserts[1]["config"]["baseURL"], "{{kenari:router-url}}");
+    assert_eq!(patch[0]["id"], "llm-pi-ai");
+    let providers = patch[0]["config"]["providers"]
+        .as_object()
+        .expect("providers map");
+    assert_eq!(providers.len(), 2);
+    assert_eq!(providers["kenari"]["api"], "openai-completions");
+    assert_eq!(providers["kenari"]["apiKeyEnv"], TEST_KEY_ENV);
+    assert_eq!(providers["kenari"]["baseURL"], "{{kenari:router-url}}/v1");
+    assert_eq!(providers["kenari-anthropic"]["api"], "anthropic-messages");
+    assert_eq!(providers["kenari-anthropic"]["apiKeyEnv"], TEST_KEY_ENV);
+    assert_eq!(
+        providers["kenari-anthropic"]["baseURL"],
+        "{{kenari:router-url}}"
+    );
     assert_eq!(patch[1]["id"], "agent-default-model");
     assert_eq!(patch[1]["config"]["provider"], "kenari-anthropic");
     assert_eq!(patch[1]["config"]["model"], "claude-fable-5");

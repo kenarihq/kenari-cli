@@ -63,6 +63,7 @@ expression: "launch(&w, &[])"
                 "op": "set",
                 "pointer": "/providers/kenari",
                 "value": {
+                  "kind": "openai-compatible",
                   "wire": "openai",
                   "base_url": "{{kenari:router-url}}/v1",
                   "api_key_env": "KENARI_KEY_0123456789ABCDEF",

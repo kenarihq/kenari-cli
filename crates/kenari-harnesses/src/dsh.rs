@@ -6,12 +6,12 @@
 //! accepts repeatable `--patch <file>` overlays applied after the profile's own
 //! `cordis.patch.yml`, so a launch never touches `$DSH_HOME`:
 //!
-//! - Provider rows (`@deepseek-ai/dsh-llm-pi-ai/provider`) are inserted via `- insert: [...]`
-//!   so existing user providers in `llm-pi-ai` stay intact (`packages/llm/llm-pi-ai/README.md`).
-//! - Each provider row names `apiKeyEnv: <NAME>`, where `NAME` is this launch's own variable
+//! - Provider routes are configured on the built-in `llm-pi-ai` row (`@deepseek-ai/dsh-llm-pi-ai`,
+//!   `packages/llm/llm-pi-ai/README.md`) under `config.providers`.
+//! - Each provider route names `apiKeyEnv: <NAME>`, where `NAME` is this launch's own variable
 //!   (`SharedCx::key_env`, R81), which holds the launch's stand-in (`EnvValue::StandIn`, R90).
 //!   No credential is written into the overlay file or passed on argv.
-//! - Each provider row's `baseURL` is the router's address (`{{kenari:router-url}}` plus `/v1`
+//! - Each provider route's `baseURL` is the router's address (`{{kenari:router-url}}` plus `/v1`
 //!   for `openai-completions` and `openai-responses`, or the root for `anthropic-messages`).
 //!   The router attaches the Kenari key and `X-Kenari-Client`.
 //! - An `agent-default-model` entry selects the session's default provider, model, and
@@ -91,14 +91,6 @@ fn display_name(protocol: Protocol) -> &'static str {
         Protocol::OpenAiChat => "Kenari",
         Protocol::OpenAiResponses => "Kenari (Responses)",
         Protocol::AnthropicMessages => "Kenari (Anthropic)",
-    }
-}
-
-fn row_id(protocol: Protocol) -> &'static str {
-    match protocol {
-        Protocol::OpenAiChat => "llm-pi-ai-kenari",
-        Protocol::OpenAiResponses => "llm-pi-ai-kenari-responses",
-        Protocol::AnthropicMessages => "llm-pi-ai-kenari-anthropic",
     }
 }
 
@@ -212,7 +204,7 @@ impl Harness for Dsh {
             }
         }
 
-        let mut inserts: Vec<Value> = Vec::new();
+        let mut providers = Map::new();
         for protocol in CHAT_FIRST {
             let models: Vec<Value> = selection
                 .picked
@@ -223,18 +215,16 @@ impl Harness for Dsh {
             if models.is_empty() {
                 continue;
             }
-            inserts.push(json!({
-                "id": row_id(protocol),
-                "name": "@deepseek-ai/dsh-llm-pi-ai/provider",
-                "config": {
-                    "provider": provider_id(protocol),
+            providers.insert(
+                provider_id(protocol).into(),
+                json!({
                     "displayName": display_name(protocol),
                     "apiKeyEnv": shared.key_env,
                     "api": pi_ai_api(protocol),
                     "baseURL": router_url(protocol),
                     "models": models,
-                },
-            }));
+                }),
+            );
         }
 
         let mut default_config = Map::new();
@@ -245,7 +235,12 @@ impl Harness for Dsh {
         }
 
         let patch_doc = Value::Array(vec![
-            json!({ "insert": inserts }),
+            json!({
+                "id": "llm-pi-ai",
+                "config": {
+                    "providers": providers,
+                },
+            }),
             json!({
                 "id": "agent-default-model",
                 "config": default_config,
@@ -277,12 +272,12 @@ impl Harness for Dsh {
         let model = guide_model(cx);
         Guide {
             steps: vec![
-                "DeepSeek Harness loads custom providers through its pi-ai adapter (`@deepseek-ai/dsh-llm-pi-ai/provider`) in a Cordis patch file (`$DSH_HOME/profiles/<profile>/cordis.patch.yml` or `--patch`).".into(),
+                "DeepSeek Harness loads custom providers through its built-in pi-ai adapter (`llm-pi-ai`, `@deepseek-ai/dsh-llm-pi-ai`) in a Cordis patch file (`$DSH_HOME/profiles/<profile>/cordis.patch.yml` or `--patch`).".into(),
                 format!(
-                    "Export KENARI_API_KEY in your shell and add a custom provider row:\n\n- insert:\n    - id: llm-pi-ai-kenari\n      name: '@deepseek-ai/dsh-llm-pi-ai/provider'\n      config:\n        provider: kenari\n        displayName: Kenari\n        apiKeyEnv: KENARI_API_KEY\n        api: openai-completions\n        baseURL: {chat}\n        models:\n          - id: {model}\n- id: agent-default-model\n  config:\n    provider: kenari\n    model: {model}"
+                    "Export KENARI_API_KEY in your shell and add Kenari under `llm-pi-ai`:\n\n- id: llm-pi-ai\n  config:\n    providers:\n      kenari:\n        displayName: Kenari\n        apiKeyEnv: KENARI_API_KEY\n        api: openai-completions\n        baseURL: {chat}\n        models:\n          - id: {model}\n- id: agent-default-model\n  config:\n    provider: kenari\n    model: {model}"
                 ),
                 format!(
-                    "For Anthropic models, add a second row with api: anthropic-messages and baseURL: {messages} (without /v1). For OpenAI Responses models, use api: openai-responses with {chat}."
+                    "For Anthropic models, add a `kenari-anthropic` entry with api: anthropic-messages and baseURL: {messages} (without /v1). For OpenAI Responses models, use api: openai-responses with {chat}."
                 ),
                 format!(
                     "`kenari dsh` (or `kenari run dsh --model {model} -- headless \"say hi\"`) writes this patch to a temporary overlay file passed via --patch without editing $DSH_HOME, and points it at a local router with a per-launch stand-in credential."
@@ -328,7 +323,7 @@ fn place_args(plan: &mut LaunchPlan, user_args: &[String]) {
     }
 }
 
-/// One `ModelSpec` rendered for `@deepseek-ai/dsh-llm-pi-ai/provider`.
+/// One `ModelSpec` rendered for `@deepseek-ai/dsh-llm-pi-ai`.
 pub(crate) fn render_model(spec: &ModelSpec) -> Value {
     let mut model = Map::new();
     model.insert("id".into(), json!(spec.id));
