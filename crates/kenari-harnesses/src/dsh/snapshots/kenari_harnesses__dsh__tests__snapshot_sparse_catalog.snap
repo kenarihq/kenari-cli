@@ -34,6 +34,41 @@ expression: "view(&launch(&w, &[\"headless\", \"say hi\"]))"
     ]
   ],
   "env_remove": [],
+  "temp_files": [
+    {
+      "id": "dsh-patch",
+      "name": "kenari.patch.yml",
+      "contents": [
+        {
+          "id": "llm-pi-ai",
+          "config": {
+            "providers": {
+              "kenari": {
+                "displayName": "Kenari",
+                "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
+                "api": "openai-completions",
+                "baseURL": "{{kenari:router-url}}/v1",
+                "models": [
+                  {
+                    "id": "glm-5-2"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "agent-default-model",
+          "config": {
+            "provider": "kenari",
+            "model": "glm-5-2"
+          }
+        }
+      ],
+      "key_slots": 0
+    }
+  ],
+  "shadows": [],
   "router": {
     "native_base": null,
     "kenari_base": "https://kenari.id",
@@ -42,32 +77,10 @@ expression: "view(&launch(&w, &[\"headless\", \"say hi\"]))"
     "caller_auth": "stand-in",
     "trace": false
   },
-  "notices": [],
-  "patch": [
+  "notices": [
     {
-      "id": "llm-pi-ai",
-      "config": {
-        "providers": {
-          "kenari": {
-            "displayName": "Kenari",
-            "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
-            "api": "openai-completions",
-            "baseURL": "{{kenari:router-url}}/v1",
-            "models": [
-              {
-                "id": "glm-5-2"
-              }
-            ]
-          }
-        }
-      }
-    },
-    {
-      "id": "agent-default-model",
-      "config": {
-        "provider": "kenari",
-        "model": "glm-5-2"
-      }
+      "level": "info",
+      "text": "DeepSeek Harness overlays llm-pi-ai with Kenari for this session, replacing other llm-pi-ai providers until exit. Saving a Kenari model in the UI writes provider kenari to the profile's cordis.patch.yml, which a later plain dsh run cannot resolve."
     }
   ]
 }

@@ -34,6 +34,75 @@ expression: "view(&launch(&w, &[\"headless\", \"say hi\"]))"
     ]
   ],
   "env_remove": [],
+  "temp_files": [
+    {
+      "id": "dsh-patch",
+      "name": "kenari.patch.yml",
+      "contents": [
+        {
+          "id": "llm-pi-ai",
+          "config": {
+            "providers": {
+              "kenari": {
+                "displayName": "Kenari",
+                "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
+                "api": "openai-completions",
+                "baseURL": "{{kenari:router-url}}/v1",
+                "models": [
+                  {
+                    "id": "agnes-2-0-flash:free",
+                    "name": "Agnes 2.0 Flash (free)",
+                    "contextWindow": 256000,
+                    "maxTokens": 16384,
+                    "input": [
+                      "text",
+                      "image"
+                    ],
+                    "reasoningEfforts": false
+                  }
+                ]
+              },
+              "kenari-anthropic": {
+                "displayName": "Kenari (Anthropic)",
+                "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
+                "api": "anthropic-messages",
+                "baseURL": "{{kenari:router-url}}",
+                "models": [
+                  {
+                    "id": "claude-fable-5",
+                    "name": "Claude Fable 5",
+                    "contextWindow": 1000000,
+                    "maxTokens": 128000,
+                    "input": [
+                      "text",
+                      "image"
+                    ],
+                    "reasoningEfforts": {
+                      "low": "low",
+                      "medium": "medium",
+                      "high": "high",
+                      "xhigh": "xhigh",
+                      "max": "max"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "agent-default-model",
+          "config": {
+            "provider": "kenari-anthropic",
+            "model": "claude-fable-5",
+            "reasoningEffort": "high"
+          }
+        }
+      ],
+      "key_slots": 0
+    }
+  ],
+  "shadows": [],
   "router": {
     "native_base": null,
     "kenari_base": "https://kenari.id",
@@ -42,66 +111,10 @@ expression: "view(&launch(&w, &[\"headless\", \"say hi\"]))"
     "caller_auth": "stand-in",
     "trace": false
   },
-  "notices": [],
-  "patch": [
+  "notices": [
     {
-      "id": "llm-pi-ai",
-      "config": {
-        "providers": {
-          "kenari": {
-            "displayName": "Kenari",
-            "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
-            "api": "openai-completions",
-            "baseURL": "{{kenari:router-url}}/v1",
-            "models": [
-              {
-                "id": "agnes-2-0-flash:free",
-                "name": "Agnes 2.0 Flash (free)",
-                "contextWindow": 256000,
-                "maxTokens": 16384,
-                "input": [
-                  "text",
-                  "image"
-                ],
-                "reasoningEfforts": false
-              }
-            ]
-          },
-          "kenari-anthropic": {
-            "displayName": "Kenari (Anthropic)",
-            "apiKeyEnv": "KENARI_KEY_0123456789ABCDEF",
-            "api": "anthropic-messages",
-            "baseURL": "{{kenari:router-url}}",
-            "models": [
-              {
-                "id": "claude-fable-5",
-                "name": "Claude Fable 5",
-                "contextWindow": 1000000,
-                "maxTokens": 128000,
-                "input": [
-                  "text",
-                  "image"
-                ],
-                "reasoningEfforts": {
-                  "low": "low",
-                  "medium": "medium",
-                  "high": "high",
-                  "xhigh": "xhigh",
-                  "max": "max"
-                }
-              }
-            ]
-          }
-        }
-      }
-    },
-    {
-      "id": "agent-default-model",
-      "config": {
-        "provider": "kenari-anthropic",
-        "model": "claude-fable-5",
-        "reasoningEffort": "high"
-      }
+      "level": "info",
+      "text": "DeepSeek Harness overlays llm-pi-ai with Kenari for this session, replacing other llm-pi-ai providers until exit. Saving a Kenari model in the UI writes provider kenari to the profile's cordis.patch.yml, which a later plain dsh run cannot resolve."
     }
   ]
 }

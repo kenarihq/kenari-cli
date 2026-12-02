@@ -1673,6 +1673,7 @@ fn ranges_cover_the_releases_the_canary_passed() {
         ("opencode", "1.19.0", "1.20.0"),
         ("openclaw", "2026.10.1", "2026.11.0"),
         ("codewhale", "0.10.4", "0.11.0"),
+        ("dsh", "0.2.2-rc.5", "0.3.0"),
     ] {
         let range = find(id).unwrap().tested().unwrap();
         assert!(
