@@ -1235,39 +1235,100 @@ fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut Harne
         "modelRoles:\n  default: openai/decoy-default\n  designer: anthropic/decoy-designer\nadvisor:\n  enabled: true\nlaunch:\n  enabled: true\n  persist: true\nextensions:\n  - {}\n",
         proj_ext.display()
     );
-    if let Err(e) = std::fs::write(&global_cfg, &global_yaml_no_broker)
-        .and_then(|()| std::fs::write(&proj_cfg, &proj_yaml))
-    {
+    if let Err(e) = std::fs::write(&global_cfg, &global_yaml_no_broker) {
         cleanup();
         report.steps.push(Step::fail(
             "omp-overlay-precedence",
-            format!("cannot write config.yml files: {e}"),
+            format!("cannot write global config.yml: {e}"),
         ));
         return;
     }
 
-    // Control 1 (plain omp, no broker): all 4 extensions (global config, project config,
-    // auto-discovered project, auto-discovered agent) must execute and write their sentinels.
+    // Control 1a (plain omp, global config.yml + auto-discovered extensions): passing an
+    // unknown flag exits immediately after `loadSessionExtensions` (`main.ts:2251-2269`) so
+    // the control does not stall retrying `127.0.0.1:9`.
     let _ = run_logged(
         world,
-        world.plain("omp", &["--offline", "-p", "say hi", "--no-session"]),
+        world.plain(
+            "omp",
+            &[
+                "--offline",
+                "--canary-stop-after-extensions",
+                "-p",
+                "say hi",
+                "--no-session",
+            ],
+        ),
         None,
         ctx.app_timeout,
-        "omp-overlay-ext-ctrl.log",
+        "omp-overlay-ext-global-ctrl.log",
         &[],
     );
-    let missing_ctrl: Vec<String> = sentinels
+    let missing_global_ctrl: Vec<String> = [&s_global, &s_proj_auto, &s_agent_auto]
         .iter()
         .filter(|p| !p.exists())
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    if !missing_ctrl.is_empty() {
+    if !missing_global_ctrl.is_empty() {
         cleanup();
         report.steps.push(Step::fail(
             "omp-overlay-precedence",
             format!(
-                "plain omp control did not load all planted extensions (missing sentinels: {missing_ctrl:?}): {}",
-                one_line(&proc::tail(&world.log("omp-overlay-ext-ctrl.log"), 400))
+                "plain omp global control did not load planted extensions (missing sentinels: {missing_global_ctrl:?}): {}",
+                one_line(&proc::tail(
+                    &world.log("omp-overlay-ext-global-ctrl.log"),
+                    400
+                ))
+            ),
+        ));
+        return;
+    }
+    for s in sentinels {
+        let _ = std::fs::remove_file(s);
+    }
+
+    // Control 1b (plain omp, adding project `.omp/config.yml` whose `extensions` replaces
+    // global `extensions`): proves project config extension and both auto-discovered paths run.
+    if let Err(e) = std::fs::write(&proj_cfg, &proj_yaml) {
+        cleanup();
+        report.steps.push(Step::fail(
+            "omp-overlay-precedence",
+            format!("cannot write project config.yml: {e}"),
+        ));
+        return;
+    }
+    let _ = run_logged(
+        world,
+        world.plain(
+            "omp",
+            &[
+                "--offline",
+                "--canary-stop-after-extensions",
+                "-p",
+                "say hi",
+                "--no-session",
+            ],
+        ),
+        None,
+        ctx.app_timeout,
+        "omp-overlay-ext-proj-ctrl.log",
+        &[],
+    );
+    let missing_proj_ctrl: Vec<String> = [&s_proj, &s_proj_auto, &s_agent_auto]
+        .iter()
+        .filter(|p| !p.exists())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    if !missing_proj_ctrl.is_empty() {
+        cleanup();
+        report.steps.push(Step::fail(
+            "omp-overlay-precedence",
+            format!(
+                "plain omp project control did not load planted extensions (missing sentinels: {missing_proj_ctrl:?}): {}",
+                one_line(&proc::tail(
+                    &world.log("omp-overlay-ext-proj-ctrl.log"),
+                    400
+                ))
             ),
         ));
         return;
