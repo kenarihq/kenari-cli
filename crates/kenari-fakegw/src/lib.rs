@@ -10,6 +10,9 @@
 //! - `GET /v1/models` is public; every other route needs `Authorization: Bearer kn-...`
 //!   or `x-api-key: kn-...`. Failures are plain-text 401 (`missing authorization` /
 //!   `invalid key`), not JSON, exactly as the real gateway answers.
+//! - kenari Connect: `GET /v1/tools` is public, `tools/call` over `POST /mcp` answers JSON or
+//!   SSE and refuses as the real server does, and `GET /media/...` serves the files a result
+//!   lists (`mcp.rs`).
 //! - A model id absent from the fixture is a 400 `model_not_found`, in the OpenAI error
 //!   shape on Chat and Responses and the Anthropic shape on Messages.
 //! - Streams use the real event sets, so a client that needs an event the gateway never
@@ -21,6 +24,7 @@
 
 mod accounts;
 mod inspect;
+mod mcp;
 mod record;
 mod server;
 pub mod wire;
@@ -35,6 +39,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 pub use accounts::{ChildKey, LoginKind};
+pub use mcp::{MEDIA_BYTES, TOOLS_FIXTURE};
 pub use record::Recorded;
 pub use wire::Wire;
 
@@ -247,6 +252,34 @@ impl Handle {
     /// [`quota_with_windows`] is a plan with a week and a month window.
     pub fn set_quota(&self, body: Value) {
         self.state.set_quota(body);
+    }
+
+    /// Answer `GET /v1/tools` with `body` from now on (default: [`TOOLS_FIXTURE`]).
+    pub fn set_tools(&self, body: Value) {
+        *server::lock(&self.state.tools.list) = body;
+    }
+
+    /// Answer every `tools/call` with this result instead of its own, until called with
+    /// `None`. The key is still checked first.
+    pub fn set_tool_result(&self, result: Option<Value>) {
+        *server::lock(&self.state.tools.result) = result;
+    }
+
+    /// Refuse every `tools/call` of a tool that needs a key with the `kenari.id/error` code
+    /// `code` (`insufficient_balance`, `invalid_api_key`, ...), until called with `None`.
+    pub fn refuse_tools_with(&self, code: Option<&str>) {
+        *server::lock(&self.state.tools.refusal) = code.map(str::to_string);
+    }
+
+    /// Answer every `tools/call` as an SSE stream (`Some(true)`) or as JSON (`Some(false)`).
+    /// `None`, the default: SSE for a result that lists a file, JSON for the rest.
+    pub fn answer_tools_as_sse(&self, sse: Option<bool>) {
+        *server::lock(&self.state.tools.sse) = sse;
+    }
+
+    /// Answer every `GET /media/...` with `status` (and no file) until called with `None`.
+    pub fn fail_media_with(&self, status: Option<u16>) {
+        *server::lock(&self.state.tools.media_failure) = status;
     }
 
     pub fn shutdown(mut self) {
