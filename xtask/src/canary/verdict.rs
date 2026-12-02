@@ -1416,7 +1416,7 @@ mod tests {
         );
 
         // Negative fixture 6: stand-in written to a file anywhere in the scratch world.
-        let leaked_world = ["home/.codewhale/history.log".to_string()];
+        let leaked_world = ["home/.dsh/history.log".to_string()];
         let steps = judge_launch(&LaunchEvidence {
             exit: Exit::Code(0),
             records: &[good_post()],
@@ -1431,7 +1431,7 @@ mod tests {
         let world_step = steps.iter().find(|s| s.name == "world-files").unwrap();
         assert_eq!(world_step.outcome, Outcome::Fail);
         assert!(
-            world_step.detail.contains("home/.codewhale/history.log"),
+            world_step.detail.contains("home/.dsh/history.log"),
             "{}",
             world_step.detail
         );

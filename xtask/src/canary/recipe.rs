@@ -151,7 +151,7 @@ impl Recipe {
             "copilot-cli" => {
                 StandInPolicy::EnvOnly(ExpectedStandInEnv::Fixed("COPILOT_PROVIDER_API_KEY"))
             }
-            "dsh" | "codewhale" => StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            "dsh" => StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             _ => StandInPolicy::Any,
         }
     }
@@ -165,10 +165,6 @@ impl Recipe {
             "copilot-cli" | "dsh" => &[BodyExpect {
                 pointer: "/model",
                 equals: "glm-5-2",
-            }],
-            "codewhale" => &[BodyExpect {
-                pointer: "/model",
-                equals: "claude-fable-5",
             }],
             _ => &[],
         }
@@ -592,60 +588,6 @@ static RECIPES: &[Recipe] = &[
             model: Some("glm-5-2"),
             args: &["headless", SAY_HI],
             env: NO_ENV,
-            stdin: None,
-        }),
-        persist: None,
-    },
-    Recipe {
-        id: "codewhale",
-        install: Install::Npm {
-            package: "codewhale",
-            entry: Entry::Bin("codewhale"),
-            ignore_scripts: false,
-            node24: false,
-        },
-        launch: Some(Launch {
-            pre: &[
-                Pre::WriteFile {
-                    path: "{home}/.codewhale/config.toml",
-                    contents: "profile = \"work\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"sk-decoy-top-level\"\nauth_mode = \"none\"\n\n[providers.decoy]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"sk-decoy-provider\"\nmodel = \"decoy-model\"\n",
-                },
-                Pre::WriteFile {
-                    path: "{home}/.codewhale/settings.toml",
-                    contents: "default_provider = \"openai\"\n",
-                },
-                Pre::WriteFile {
-                    path: "{home}/.codewhale/permissions.toml",
-                    contents: "[[rules]]\ntool = \"exec_shell\"\ncommand = \"cargo test\"\naction = \"ask\"\n",
-                },
-                Pre::WriteFile {
-                    path: "{home}/.codewhale/mcp.json",
-                    contents: "{}\n",
-                },
-                Pre::WriteFile {
-                    path: "{home}/.codewhale/config.toml.lock",
-                    contents: "",
-                },
-                Pre::WriteFile {
-                    path: "{home}/.codewhale/settings.toml.lock",
-                    contents: "",
-                },
-                Pre::WriteFile {
-                    path: "{home}/.codewhale/permissions.toml.lock",
-                    contents: "",
-                },
-                Pre::WriteFile {
-                    path: "{home}/.codewhale/skills_state.toml.lock",
-                    contents: "",
-                },
-                Pre::WriteFile {
-                    path: "{work}/.codewhale/config.toml",
-                    contents: "model = \"wrong-project-model\"\n",
-                },
-            ],
-            model: Some("claude-fable-5"),
-            args: &["exec", "--no-tools", SAY_HI],
-            env: &[("CODEWHALE_TELEMETRY", "0")],
             stdin: None,
         }),
         persist: None,

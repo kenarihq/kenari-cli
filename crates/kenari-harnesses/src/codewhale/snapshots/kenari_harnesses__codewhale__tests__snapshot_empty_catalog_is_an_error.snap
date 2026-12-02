@@ -1,5 +1,0 @@
----
-source: crates/kenari-harnesses/src/codewhale/tests.rs
-expression: err
----
-no Kenari model is available for Codewhale: the catalog is empty or the preset selects nothing Codewhale can use. Run: kenari models

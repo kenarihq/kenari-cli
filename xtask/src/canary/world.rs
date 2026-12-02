@@ -749,10 +749,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (_p, world) = start(dir.path(), "w4b");
         let stand_in = "kenari-router-0123456789abcdef0123456789abcdef0123456789abcdef";
-        std::fs::create_dir_all(world.home.join(".codewhale")).unwrap();
-        std::fs::write(world.home.join(".codewhale/leaked.toml"), stand_in).unwrap();
+        std::fs::create_dir_all(world.home.join(".dsh")).unwrap();
+        std::fs::write(world.home.join(".dsh/leaked.yml"), stand_in).unwrap();
         std::fs::write(world.kenari_home.join("ignored.txt"), stand_in).unwrap();
-        assert_eq!(world.files_with_stand_in(), ["home/.codewhale/leaked.toml"]);
+        assert_eq!(world.files_with_stand_in(), ["home/.dsh/leaked.yml"]);
     }
 
     #[test]

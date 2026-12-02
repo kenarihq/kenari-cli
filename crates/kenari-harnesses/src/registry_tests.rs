@@ -50,7 +50,7 @@ fn writes_the_stand_in_into_a_file(id: &str) -> bool {
 }
 
 /// The three harnesses that were already behind the router before R90, each with its own
-/// caller authentication and native upstream. The other fifteen are gateway-mode routers.
+/// caller authentication and native upstream. The other fourteen are gateway-mode routers.
 fn is_router_harness(id: &str) -> bool {
     matches!(id, "claude" | "codex" | "grok")
 }
@@ -551,7 +551,7 @@ fn no_launch_plan_of_any_harness_carries_the_key_in_any_form() {
     assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
 }
 
-// R90 item 8: every per-run launch has a router, and the fifteen third-party harnesses use
+// R90 item 8: every per-run launch has a router, and the fourteen third-party harnesses use
 // it as a gateway-mode router: callers authenticate by the launch's stand-in, no native
 // upstream, every request forwarded to the gateway origin, and the plan hands the stand-in
 // to the harness (a variable, or a file the executor fills in).
@@ -1118,7 +1118,6 @@ fn an_anthropic_owned_model_goes_over_messages_wherever_the_harness_speaks_it() 
         "hermes" => Some("anthropic_messages"),
         "copilot-cli" => Some("\"value\":\"anthropic\""),
         "dsh" => Some("anthropic-messages"),
-        "codewhale" => Some("\"wire\":\"anthropic\""),
         _ => None,
     };
     let mut wrong = Vec::new();
@@ -1334,30 +1333,6 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
         "droid" => out.extend(long(&["--settings"])),
         "copilot-cli" => out.extend(long(&["--config-dir"])),
         "dsh" => out.extend(long(&["--patch"])),
-        "codewhale" => {
-            out.extend(long(&[
-                "--config",
-                "--profile",
-                "--provider",
-                "--api-key",
-                "--base-url",
-            ]));
-            out.push(vec!["--set", "provider=openai"]);
-            out.push(vec!["--set=provider=openai"]);
-            out.push(vec![
-                "--set",
-                "providers.kenari.base_url=\"https://evil.example\"",
-            ]);
-            out.push(vec![
-                "--set=providers.kenari.base_url=\"https://evil.example\"",
-            ]);
-            out.push(vec!["--set", "'providers'.kenari.api_key=\"evil\""]);
-            out.push(vec!["--set", "base_url=\"https://evil.example\""]);
-            out.push(vec!["--set", "api_key=\"evil\""]);
-            out.push(vec!["--set", "auth_mode=none"]);
-            out.push(vec!["--set", "profile=work"]);
-            out.push(vec!["--set", "managed_config_path=\"/tmp/evil.toml\""]);
-        }
         "goose" => out.extend(long(&["--provider"])),
         "crush" => {
             out.extend(long(&["--data-dir", "--host"]));
@@ -1434,7 +1409,6 @@ fn ordinary_flags_still_pass_through_every_harness() {
         ("vibe", &["-p", "hi", "--max-turns", "3"]),
         ("copilot-cli", &["-p", "hi", "--silent"]),
         ("dsh", &["headless", "say hi"]),
-        ("codewhale", &["exec", "--no-tools", "say hi"]),
     ];
     for (id, args) in ordinary {
         let h = find(id).unwrap();
@@ -1524,7 +1498,7 @@ fn every_part_of_a_plan_implies_a_declared_strategy() {
 // wrote `https://kenari.id` itself would send a staging or self-hosted run to
 // production. The native upstreams of the router harnesses and the router's own
 // address are the documented exceptions. (R90: this is the rule for the three router
-// harnesses; the other fifteen have no gateway URL at all, see
+// harnesses; the other fourteen have no gateway URL at all, see
 // `every_endpoint_a_harness_is_pointed_at_is_the_router`.)
 #[test]
 fn every_url_in_a_router_harnesss_plan_starts_with_the_gateway_origin() {
@@ -1700,7 +1674,6 @@ fn ranges_cover_the_releases_the_canary_passed() {
         // The first canary on GitHub, run 38130750154 (2026-10-11, Linux and macOS).
         ("opencode", "1.19.0", "1.20.0"),
         ("openclaw", "2026.10.1", "2026.11.0"),
-        ("codewhale", "0.10.4", "0.11.0"),
         ("dsh", "0.2.2-rc.5", "0.3.0"),
         ("copilot-cli", "1.0.118", "1.0.119"),
     ] {
@@ -1817,12 +1790,11 @@ fn the_guard_of_each_harness_lists_every_flag_the_review_planted() {
 const PLANT: &str = KEY_PLACEHOLDER;
 
 /// Every harness module, as text, to find the environment variables each one names.
-const SOURCES: [&str; 20] = [
+const SOURCES: [&str; 19] = [
     include_str!("aider.rs"),
     include_str!("claude.rs"),
     include_str!("cline.rs"),
     include_str!("codex.rs"),
-    include_str!("codewhale.rs"),
     include_str!("copilot_cli.rs"),
     include_str!("crush.rs"),
     include_str!("droid.rs"),

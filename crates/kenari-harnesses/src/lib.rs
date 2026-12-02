@@ -9,7 +9,6 @@ pub mod claude;
 pub mod claude_code_router;
 pub mod cline;
 pub mod cline_vscode;
-pub mod codewhale;
 pub mod codex;
 pub mod continue_ide;
 pub mod copilot;
@@ -86,7 +85,6 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &cline::Cline,
         &copilot_cli::CopilotCli,
         &dsh::Dsh,
-        &codewhale::Codewhale,
         &cline_vscode::ClineVsCode,
         &zoo_code::ZooCode,
         &continue_ide::Continue,
@@ -133,7 +131,6 @@ pub(crate) fn guard_of(id: &str) -> &'static common::Guard {
         "cline" => &cline::GUARD,
         "copilot-cli" => &copilot_cli::GUARD,
         "dsh" => &dsh::GUARD,
-        "codewhale" => &codewhale::GUARD,
         other => panic!("{other} declares no passthrough guard: add it to `guard_of`"),
     }
 }
