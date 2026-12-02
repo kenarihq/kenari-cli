@@ -39,3 +39,5 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `roo-code` | Roo Code | extension | dead | unsupported | - | - | n/a |
 | `iflow` | iFlow CLI | cli | dead | unsupported | - | - | n/a |
 | `openhands` | OpenHands CLI | cli | archived | unsupported | - | - | n/a |
+| `auggie` | Auggie CLI | cli | active | unsupported | - | - | n/a |
+| `kiro-cli` | Kiro CLI | cli | active | unsupported | - | - | n/a |

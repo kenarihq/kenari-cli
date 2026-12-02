@@ -590,6 +590,8 @@ Tier 1 means launch support plus a full canary run. Tier 2 means persistent supp
 | Roo Code (`roo-code`) | none | shut down 2026-05. Suggest Zoo Code | | | unsupported |
 | iFlow CLI (`iflow`) | none | shut down 2026-04. Suggest Qwen Code or OpenCode | | | unsupported |
 | OpenHands CLI (`openhands`) | CLI · unmaintained | possible (`--override-with-envs`), not worth a slot now | | | unsupported |
+| Auggie CLI (`auggie`) | CLI · active | not possible: Augment account sign-in (`auggie auth login`) or tenant token (`AUGMENT_SESSION_AUTH`), no custom provider endpoint (2026-12-02) | | | unsupported |
+| Kiro CLI (`kiro-cli`) | CLI · active | not possible: Kiro managed inference (`kiro-cli login` or `KIRO_API_KEY`), no custom provider endpoint (2026-12-02) | | | unsupported |
 
 **Tier 3 and the unsupported entries (M5 D1).** A manual target has the `Manual` strategy and no file operation: `setup <id>` on a terminal shows the plan (the steps, the key line), agrees, makes a child key for the tool alone, shows it once (M4-8) and records it like any other child, so `remove <id>` revokes it and `logout` revokes it with the rest. A plain `setup` prints the steps of an installed manual tool and makes no key; `doctor` says it cannot see inside the tool; `kenari <id>` says there is no program to start. An unsupported entry has no strategy: `kenari <id>`, `setup`, `shim`, `configure` and `env --harness` refuse it in one line naming the reason and the alternative, `harnesses` lists the line, and no key is ever made for it.
 

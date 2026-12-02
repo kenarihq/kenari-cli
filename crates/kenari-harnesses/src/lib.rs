@@ -99,6 +99,8 @@ fn builtin() -> &'static [&'static dyn Harness] {
         &unsupported::ROO_CODE,
         &unsupported::IFLOW,
         &unsupported::OPENHANDS,
+        &unsupported::AUGGIE,
+        &unsupported::KIRO_CLI,
     ];
     REGISTRY
 }

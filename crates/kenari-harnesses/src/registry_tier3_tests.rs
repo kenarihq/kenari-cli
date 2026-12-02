@@ -7,14 +7,16 @@ use kenari_plan::{Harness, KeyPlacement, Op, PlanError, Strategy, Tier, KEY_PLAC
 
 use crate::testkit::{catalog, World};
 
-/// The six tools kenari knows by name and cannot route (DESIGN.md §13).
-const UNSUPPORTED: [&str; 6] = [
+/// The eight tools kenari knows by name and cannot route (DESIGN.md §13).
+const UNSUPPORTED: [&str; 8] = [
     "gemini",
     "cursor-cli",
     "windsurf",
     "roo-code",
     "iflow",
     "openhands",
+    "auggie",
+    "kiro-cli",
 ];
 
 /// The four tools kenari can only explain (DESIGN.md §13), and the settings path each guide

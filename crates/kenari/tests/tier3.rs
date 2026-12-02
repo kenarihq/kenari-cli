@@ -8,13 +8,15 @@ use common::persist::Rig;
 use common::{contains, lacks, stderr, stdout};
 use serde_json::Value;
 
-const UNSUPPORTED: [(&str, &str); 6] = [
+const UNSUPPORTED: [(&str, &str); 8] = [
     ("gemini", "Gemini CLI"),
     ("cursor-cli", "Cursor CLI"),
     ("windsurf", "Windsurf / Devin Desktop"),
     ("roo-code", "Roo Code"),
     ("iflow", "iFlow CLI"),
     ("openhands", "OpenHands CLI"),
+    ("auggie", "Auggie CLI"),
+    ("kiro-cli", "Kiro CLI"),
 ];
 
 fn logged_in() -> Rig {
