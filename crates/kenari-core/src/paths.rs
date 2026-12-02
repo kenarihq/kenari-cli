@@ -206,6 +206,11 @@ impl Paths {
     pub fn catalog_cache(&self) -> PathBuf {
         self.cache.join("catalog.json")
     }
+    /// The tool list `kenari tools` and `kenari tool` last read from `GET /v1/tools`, kept
+    /// for 5 minutes.
+    pub fn tools_cache(&self) -> PathBuf {
+        self.cache.join("tools.json")
+    }
     /// What `kenari status --line` and the launch warning last read from the account
     /// endpoints, kept for 60 seconds.
     pub fn status_line_cache(&self) -> PathBuf {

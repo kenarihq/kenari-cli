@@ -13,6 +13,8 @@
 //! - `GET /v1/account/balance` and `GET /v1/account/quota` for `kenari whoami`. The
 //!   gateway documents no identity endpoint (no name or email), so "who am I" is the
 //!   masked key, the plan and the balance.
+//! - `GET /v1/tools` and `tools/call` over `POST /mcp` for `kenari tools` and `kenari tool`
+//!   (the `tools` module), with longer limits of their own.
 //!
 //! Redirects are never followed: the gateway does not redirect, and following one
 //! would send the key to whatever host the response names.
@@ -27,6 +29,9 @@ use crate::credentials::{ApiKey, KEYS_URL};
 use crate::endpoint::Gateway;
 use crate::redact::redact_capped;
 use crate::{Error, Result};
+
+mod tools;
+pub use tools::{ToolError, TOOL_CALL_TIMEOUT};
 
 /// The verbs the account endpoints use.
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +68,8 @@ pub struct Client {
     agent: ureq::Agent,
     gateway: Gateway,
     key: Option<ApiKey>,
+    /// The `X-Kenari-Client` value the tool requests send ([`Client::with_attribution`]).
+    attribution: Option<String>,
 }
 
 impl Client {
@@ -127,6 +134,7 @@ impl Client {
             agent: config.build().into(),
             gateway,
             key,
+            attribution: None,
         }
     }
 
