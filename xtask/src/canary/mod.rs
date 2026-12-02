@@ -102,17 +102,29 @@ pub fn write_outputs(
 /// The lines printed when the run ends.
 pub fn summary(report: &Report) -> String {
     let passed = report.results.iter().filter(|r| r.passed).count();
+    let blocked = report.results.iter().filter(|r| r.blocked).count();
     let outside = report
         .results
         .iter()
         .filter(|r| r.in_range == Some(false))
         .count();
-    let mut out = format!(
-        "canary: {passed} of {} harnesses pass ({outside} outside the tested range)\n",
-        report.results.len()
-    );
+    let mut out = if blocked == 0 {
+        format!(
+            "canary: {passed} of {} harnesses pass ({outside} outside the tested range)\n",
+            report.results.len()
+        )
+    } else {
+        format!(
+            "canary: {passed} of {} harnesses pass, {blocked} blocked ({outside} outside the tested range)\n",
+            report.results.len()
+        )
+    };
     for r in report.results.iter().filter(|r| !r.passed) {
-        let step = r.failing_step.as_deref().unwrap_or("nothing ran");
+        let (label, step) = if r.blocked {
+            ("BLOCKED", r.blocked_step.as_deref().unwrap_or("blocked"))
+        } else {
+            ("FAIL", r.failing_step.as_deref().unwrap_or("nothing ran"))
+        };
         let detail = r
             .steps
             .iter()
@@ -120,7 +132,7 @@ pub fn summary(report: &Report) -> String {
             .map(|s| s.detail.as_str())
             .unwrap_or("");
         out.push_str(&format!(
-            "  FAIL {}: {step} ({})\n",
+            "  {label} {}: {step} ({})\n",
             r.id,
             detail.chars().take(200).collect::<String>()
         ));
@@ -195,7 +207,7 @@ pub fn run(argv: impl Iterator<Item = String>) -> ExitCode {
             eprint!("{}", summary(report));
             if interrupted {
                 ExitCode::from(130)
-            } else if report.all_passed() {
+            } else if !report.has_failures() {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -265,7 +277,13 @@ fn execute(
         eprintln!(
             "canary: {} {} ({}, {} s)",
             recipe.id,
-            if result.passed { "pass" } else { "FAIL" },
+            if result.passed {
+                "pass"
+            } else if result.blocked {
+                "BLOCKED"
+            } else {
+                "FAIL"
+            },
             result.version.as_deref().unwrap_or("no version"),
             result.seconds
         );
@@ -413,6 +431,27 @@ mod tests {
         assert!(
             bad.contains("aider") && bad.contains("gateway") && bad.contains("FAIL"),
             "{bad}"
+        );
+        let mut h = report::HarnessReport::new("copilot-cli", "GitHub Copilot CLI");
+        h.steps = vec![
+            Step::pass("gateway", "1 POST"),
+            Step::blocked("stand-in", "process inspection is unavailable on macOS"),
+        ];
+        h.settle();
+        let blocked_report = Report {
+            date: "2026-12-02".into(),
+            kenari_version: "0.1.0".into(),
+            commit: None,
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            notes: Vec::new(),
+            results: vec![h],
+        };
+        let txt = summary(&blocked_report);
+        assert!(
+            txt.contains("0 of 1 harnesses pass, 1 blocked")
+                && txt.contains("BLOCKED copilot-cli: stand-in"),
+            "{txt}"
         );
     }
 }

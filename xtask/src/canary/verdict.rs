@@ -21,6 +21,9 @@ pub enum Outcome {
     Fail,
     /// Could not be checked on this machine; says why in the detail.
     Skipped,
+    /// Required check could not run on this OS (EnvOnly process inspection on macOS):
+    /// neither pass (green) nor fail (red).
+    Blocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -52,6 +55,13 @@ impl Step {
             detail: detail.into(),
         }
     }
+    pub fn blocked(name: &str, detail: impl Into<String>) -> Step {
+        Step {
+            name: name.into(),
+            outcome: Outcome::Blocked,
+            detail: detail.into(),
+        }
+    }
 }
 
 /// How a child process ended.
@@ -68,6 +78,11 @@ pub enum Exit {
 /// The name of the first step that failed.
 pub fn first_failure(steps: &[Step]) -> Option<&Step> {
     steps.iter().find(|s| s.outcome == Outcome::Fail)
+}
+
+/// The name of the first step that was blocked.
+pub fn first_blocked(steps: &[Step]) -> Option<&Step> {
+    steps.iter().find(|s| s.outcome == Outcome::Blocked)
 }
 
 /// Outcome of scanning captured session output (`run.log`) for a stand-in.
@@ -95,6 +110,9 @@ pub struct LaunchEvidence<'a> {
     pub output_scan: OutputScan,
     /// Assertions on the recorded POST body JSON (if any).
     pub body_expects: &'a [BodyExpect],
+    /// Target OS (`std::env::consts::OS`), used so EnvOnly process inspection blocks only on
+    /// macOS and never weakens Linux.
+    pub os: &'a str,
 }
 
 /// How many paths a step names before it says "and N more".
@@ -311,10 +329,17 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
         }
         StandInPolicy::EnvOnly(expected) => {
             if !e.watch.proc_supported {
-                steps.push(Step::fail(
-                    "stand-in",
-                    "process inspection is unavailable on this OS, so EnvOnly cannot verify the stand-in stayed in the expected environment variable",
-                ));
+                if e.os == "macos" {
+                    steps.push(Step::blocked(
+                        "stand-in",
+                        "process inspection is unavailable on macOS, so EnvOnly cannot verify the stand-in stayed in the expected environment variable",
+                    ));
+                } else {
+                    steps.push(Step::fail(
+                        "stand-in",
+                        "process inspection is unavailable on this OS, so EnvOnly cannot verify the stand-in stayed in the expected environment variable",
+                    ));
+                }
             } else {
                 let mut unexpected = Vec::new();
                 let mut expected_holders = Vec::new();
@@ -366,10 +391,17 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
 
     if !e.watch.proc_supported {
         if env_only {
-            steps.push(Step::fail(
-                "env-argv",
-                "process inspection is unavailable on this OS, so EnvOnly cannot verify argv and environment",
-            ));
+            if e.os == "macos" {
+                steps.push(Step::blocked(
+                    "env-argv",
+                    "process inspection is unavailable on macOS, so EnvOnly cannot verify argv and environment",
+                ));
+            } else {
+                steps.push(Step::fail(
+                    "env-argv",
+                    "process inspection is unavailable on this OS, so EnvOnly cannot verify argv and environment",
+                ));
+            }
         } else {
             steps.push(Step::skipped(
                 "env-argv",
@@ -778,6 +810,7 @@ mod tests {
             stand_in_policy: StandInPolicy::Any,
             output_scan: OutputScan::Clean,
             body_expects: &[],
+            os: "linux",
         })
     }
 
@@ -1289,6 +1322,7 @@ mod tests {
                 pointer: "/model",
                 equals: "glm-5-2",
             }],
+            os: "linux",
         });
         assert!(first_failure(&steps).is_none(), "{steps:#?}");
         assert_eq!(outcome(&steps, "stand-in"), Outcome::Pass);
@@ -1310,6 +1344,7 @@ mod tests {
             )),
             output_scan: OutputScan::Clean,
             body_expects: &[],
+            os: "linux",
         });
         assert!(first_failure(&steps_fixed).is_none(), "{steps_fixed:#?}");
     }
@@ -1336,6 +1371,7 @@ mod tests {
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
             body_expects: &[],
+            os: "linux",
         });
         assert_eq!(outcome(&steps, "run-dir-files"), Outcome::Fail);
 
@@ -1359,6 +1395,7 @@ mod tests {
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
             body_expects: &[],
+            os: "linux",
         });
         assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail);
         assert_eq!(outcome(&steps, "run-dir-files"), Outcome::Fail);
@@ -1377,6 +1414,7 @@ mod tests {
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
             body_expects: &[],
+            os: "linux",
         });
         assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
 
@@ -1392,6 +1430,7 @@ mod tests {
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::HasStandIn,
             body_expects: &[],
+            os: "linux",
         });
         assert_eq!(outcome(&steps, "output"), Outcome::Fail);
 
@@ -1406,6 +1445,7 @@ mod tests {
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Unreadable("permission denied".into()),
             body_expects: &[],
+            os: "linux",
         });
         let out_step = steps.iter().find(|s| s.name == "output").unwrap();
         assert_eq!(out_step.outcome, Outcome::Fail);
@@ -1427,6 +1467,7 @@ mod tests {
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
             body_expects: &[],
+            os: "linux",
         });
         let world_step = steps.iter().find(|s| s.name == "world-files").unwrap();
         assert_eq!(world_step.outcome, Outcome::Fail);
@@ -1436,12 +1477,30 @@ mod tests {
             world_step.detail
         );
 
-        // Negative fixture 7: process inspection unavailable fails under EnvOnly (never skips).
+        // Negative fixture 7: process inspection unavailable fails on Linux under EnvOnly (never
+        // skips or blocks on Linux), and blocks only on macOS (never passes).
         let w_no_proc = WatchReport {
             proc_supported: false,
             ..WatchReport::default()
         };
-        let steps = judge_launch(&LaunchEvidence {
+        for os in ["linux", "windows"] {
+            let steps = judge_launch(&LaunchEvidence {
+                exit: Exit::Code(0),
+                records: &[good_post()],
+                watch: &w_no_proc,
+                world_hits: &[],
+                world_stand_in_hits: &[],
+                run_dir_left: &[],
+                stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+                output_scan: OutputScan::Clean,
+                body_expects: &[],
+                os,
+            });
+            assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail, "{os}");
+            assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail, "{os}");
+            assert!(first_failure(&steps).is_some(), "{os}");
+        }
+        let mac_steps = judge_launch(&LaunchEvidence {
             exit: Exit::Code(0),
             records: &[good_post()],
             watch: &w_no_proc,
@@ -1451,10 +1510,18 @@ mod tests {
             stand_in_policy: StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             output_scan: OutputScan::Clean,
             body_expects: &[],
+            os: "macos",
         });
-        assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail);
-        assert_eq!(outcome(&steps, "env-argv"), Outcome::Fail);
-        assert!(first_failure(&steps).is_some());
+        assert_eq!(outcome(&mac_steps, "stand-in"), Outcome::Blocked);
+        assert_eq!(outcome(&mac_steps, "env-argv"), Outcome::Blocked);
+        assert!(first_failure(&mac_steps).is_none());
+        assert_eq!(
+            first_blocked(&mac_steps).map(|s| s.name.as_str()),
+            Some("stand-in")
+        );
+        assert_eq!(outcome(&mac_steps, "run-dir-files"), Outcome::Pass);
+        assert_eq!(outcome(&mac_steps, "output"), Outcome::Pass);
+        assert_eq!(outcome(&mac_steps, "world-files"), Outcome::Pass);
 
         // Negative fixture 8: stand-in in an unexpected environment variable.
         let w_wrong_env = watch(vec![proc(&[], &["OPENAI_API_KEY"])]);
@@ -1470,6 +1537,7 @@ mod tests {
             )),
             output_scan: OutputScan::Clean,
             body_expects: &[],
+            os: "linux",
         });
         assert_eq!(outcome(&steps, "stand-in"), Outcome::Fail);
 
@@ -1487,6 +1555,7 @@ mod tests {
                 pointer: "/thinking/type",
                 equals: "enabled",
             }],
+            os: "linux",
         });
         assert_eq!(outcome(&steps, "request-body"), Outcome::Fail);
     }

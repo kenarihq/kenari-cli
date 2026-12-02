@@ -559,6 +559,7 @@ fn launch_phase(
         stand_in_policy: recipe.stand_in_policy(),
         output_scan,
         body_expects: recipe.body_expects(),
+        os: std::env::consts::OS,
     };
     report.steps.extend(judge_launch(&evidence));
     if !run_dir_left.is_empty() {

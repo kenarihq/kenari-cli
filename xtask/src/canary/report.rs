@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use super::verdict::{first_failure, Outcome, Step};
+use super::verdict::{first_blocked, first_failure, Outcome, Step};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HarnessReport {
@@ -15,7 +15,9 @@ pub struct HarnessReport {
     /// `None` when there is no version or no range to compare.
     pub in_range: Option<bool>,
     pub passed: bool,
+    pub blocked: bool,
     pub failing_step: Option<String>,
+    pub blocked_step: Option<String>,
     pub steps: Vec<Step>,
     /// Things worth saying that are not steps: what an installer wrote outside the
     /// prefix and was cleaned up, what an app left in HOME after `remove`.
@@ -32,19 +34,27 @@ impl HarnessReport {
             tested_range: None,
             in_range: None,
             passed: false,
+            blocked: false,
             failing_step: None,
+            blocked_step: None,
             steps: Vec::new(),
             notes: Vec::new(),
             seconds: 0,
         }
     }
 
-    /// Settle `passed` and `failing_step` from the steps. A harness with no steps, or with
-    /// none that passed, did not pass.
+    /// Settle `passed`, `blocked`, `failing_step`, and `blocked_step` from the steps. A
+    /// harness with no steps, or with none that passed, did not pass. Any failure wins over a
+    /// blocked step; a blocked harness is neither passed (green) nor failed (red).
     pub fn settle(&mut self) {
         let failure = first_failure(&self.steps).map(|s| s.name.clone());
-        self.passed = failure.is_none() && self.steps.iter().any(|s| s.outcome == Outcome::Pass);
+        let blocked = first_blocked(&self.steps).map(|s| s.name.clone());
         self.failing_step = failure;
+        self.blocked_step = blocked;
+        self.passed = self.failing_step.is_none()
+            && self.blocked_step.is_none()
+            && self.steps.iter().any(|s| s.outcome == Outcome::Pass);
+        self.blocked = self.failing_step.is_none() && self.blocked_step.is_some();
     }
 }
 
@@ -61,8 +71,14 @@ pub struct Report {
 }
 
 impl Report {
+    #[cfg(test)]
     pub fn all_passed(&self) -> bool {
         !self.results.is_empty() && self.results.iter().all(|r| r.passed)
+    }
+
+    /// True when no harness ran or at least one harness failed (neither passed nor blocked).
+    pub fn has_failures(&self) -> bool {
+        self.results.is_empty() || self.results.iter().any(|r| !r.passed && !r.blocked)
     }
 
     pub fn to_json(&self) -> String {
@@ -73,7 +89,8 @@ impl Report {
 
     pub fn to_markdown(&self) -> String {
         let passed = self.results.iter().filter(|r| r.passed).count();
-        let failed = self.results.len() - passed;
+        let blocked = self.results.iter().filter(|r| r.blocked).count();
+        let failed = self.results.len() - passed - blocked;
         let outside = self
             .results
             .iter()
@@ -93,10 +110,17 @@ impl Report {
             }
         }
         md.push_str("## Summary\n\n");
-        md.push_str(&format!(
-            "{} harnesses: {passed} passed, {failed} failed; {outside} outside the tested range.\n\n",
-            self.results.len()
-        ));
+        if blocked == 0 {
+            md.push_str(&format!(
+                "{} harnesses: {passed} passed, {failed} failed; {outside} outside the tested range.\n\n",
+                self.results.len()
+            ));
+        } else {
+            md.push_str(&format!(
+                "{} harnesses: {passed} passed, {blocked} blocked, {failed} failed; {outside} outside the tested range.\n\n",
+                self.results.len()
+            ));
+        }
         md.push_str(
             "| Harness | Version | Range | Result | Failing step |\n|---|---|---|---|---|\n",
         );
@@ -106,7 +130,13 @@ impl Report {
                 r.id,
                 r.version.as_deref().unwrap_or("n/a"),
                 range_word(r),
-                if r.passed { "pass" } else { "fail" },
+                if r.passed {
+                    "pass"
+                } else if r.blocked {
+                    "blocked"
+                } else {
+                    "fail"
+                },
                 r.failing_step.as_deref().unwrap_or(""),
             ));
         }
@@ -130,6 +160,7 @@ impl Report {
                         Outcome::Pass => "pass",
                         Outcome::Fail => "fail",
                         Outcome::Skipped => "skipped",
+                        Outcome::Blocked => "blocked",
                     },
                     cell(&step.detail),
                 ));
@@ -299,5 +330,50 @@ mod tests {
         let md = report(vec![h]).to_markdown();
         assert!(!md.contains('\u{2014}') && !md.contains('\u{2013}'));
         assert!(md.contains("a \\| b"), "{md}");
+    }
+
+    #[test]
+    fn blocked_outcome_is_neither_passed_nor_failed() {
+        let mut h = HarnessReport::new("copilot-cli", "GitHub Copilot CLI");
+        h.version = Some("1.0.119".into());
+        h.tested_range = Some(">=1.0.118, <1.0.120".into());
+        h.in_range = Some(true);
+        h.steps = vec![
+            step("gateway", Outcome::Pass, "1 POST"),
+            step("stand-in", Outcome::Blocked, "no process inspection on macOS"),
+            step("env-argv", Outcome::Blocked, "no process inspection on macOS"),
+        ];
+        h.settle();
+        assert!(!h.passed);
+        assert!(h.blocked);
+        assert!(h.failing_step.is_none());
+        assert_eq!(h.blocked_step.as_deref(), Some("stand-in"));
+
+        // A failure alongside a blocked step still settles as failed, not blocked.
+        let mut both = h.clone();
+        both.steps.push(step("output", Outcome::Fail, "leaked"));
+        both.settle();
+        assert!(!both.passed);
+        assert!(!both.blocked);
+        assert_eq!(both.failing_step.as_deref(), Some("output"));
+
+        let r = report(vec![passing("aider", "0.86.2"), h]);
+        assert!(!r.all_passed());
+        assert!(!r.has_failures());
+        let md = r.to_markdown();
+        assert!(md.contains("1 passed, 1 blocked, 0 failed"), "{md}");
+        assert!(
+            md.contains("| copilot-cli | 1.0.119 | inside | blocked |  |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| stand-in | blocked | no process inspection on macOS |"),
+            "{md}"
+        );
+        let v: serde_json::Value = serde_json::from_str(&r.to_json()).unwrap();
+        assert_eq!(v["results"][1]["passed"], false);
+        assert_eq!(v["results"][1]["blocked"], true);
+        assert_eq!(v["results"][1]["blocked_step"], "stand-in");
+        assert_eq!(v["results"][1]["steps"][1]["outcome"], "blocked");
     }
 }
