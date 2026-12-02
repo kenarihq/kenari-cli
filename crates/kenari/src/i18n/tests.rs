@@ -652,6 +652,11 @@ const JUSTIFIED: &[(&str, &str, &str)] = &[
         "Run `kenari <harness>",
         "the English help of clap; the help.* entries translate it and a test in cli.rs holds the two equal",
     ),
+    (
+        "cli.rs",
+        "Exit codes: 0 ok",
+        "the English help of clap; the help.* entries translate it and a test in cli.rs holds the two equal",
+    ),
 ];
 
 #[test]

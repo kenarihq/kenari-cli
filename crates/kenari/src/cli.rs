@@ -106,6 +106,24 @@ pub enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// List the tools of kenari Connect, the MCP server: web search, documents, images,
+    /// audio, video and the account.
+    Tools {
+        /// Only the tools whose name, title or description holds this text.
+        query: Option<String>,
+        /// Print the matching tool records, input schemas included, as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Fetch the list from the gateway even when the cache is fresh.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Run one of kenari Connect's tools: `kenari tool <name> --help` shows its flags.
+    #[command(
+        disable_help_flag = true,
+        after_help = "Exit codes: 0 ok, 1 error, 2 bad arguments or an unknown tool, 3 no key or a rejected one, 4 out of balance or over a spend cap."
+    )]
+    Tool(ToolArgs),
     /// Print a shell completion script.
     Completions {
         #[arg(value_enum)]
@@ -133,6 +151,20 @@ pub struct SetupArgs {
     /// no per-tool key can be made (a dashboard key, no connection).
     #[arg(long = "use-login-key")]
     pub use_login_key: bool,
+}
+
+/// `kenari tool <name> [flags...]`. The flags come from the tool's input schema, so clap
+/// takes the words as they are and `cmd::tool` parses them against the tool.
+#[derive(Debug, Args)]
+pub struct ToolArgs {
+    /// The tool, as `kenari tools` lists it (`web-search`, or `kenari_web_search`), then its flags.
+    #[arg(
+        required = true,
+        value_name = "NAME",
+        allow_hyphen_values = true,
+        trailing_var_arg = true
+    )]
+    pub words: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -242,7 +274,8 @@ impl Cli {
             Some(Command::Whoami { json })
             | Some(Command::Status { json, .. })
             | Some(Command::Models { json, .. })
-            | Some(Command::Harnesses { json }) => *json,
+            | Some(Command::Harnesses { json })
+            | Some(Command::Tools { json, .. }) => *json,
             Some(Command::Doctor(args)) => args.json,
             _ => false,
         }

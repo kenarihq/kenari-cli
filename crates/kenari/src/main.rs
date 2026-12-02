@@ -1,6 +1,7 @@
 //! `kenari`. Command surface: DESIGN.md §7.
 //!
-//! Exit codes: 0 ok, 1 error (`error: <message>` on stderr), 2 usage error (clap).
+//! Exit codes: 0 ok, 1 error (`error: <message>` on stderr), 2 usage error (clap). `kenari
+//! tool` adds 3 (no key, or a rejected one) and 4 (out of balance, or over a spend cap).
 
 mod cli;
 mod cmd;
@@ -99,6 +100,12 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
         Some(Command::Configure(args)) => cmd::configure::configure(&ctx, &args),
         Some(Command::Reset { harness }) => cmd::configure::reset(&ctx, harness.as_deref()),
         Some(Command::Update { check }) => cmd::update::update(&ctx, check),
+        Some(Command::Tools {
+            query,
+            json,
+            refresh,
+        }) => cmd::tool::tools(&ctx, query.as_deref(), json, refresh),
+        Some(Command::Tool(args)) => cmd::tool::tool(&ctx, &args.words),
         Some(Command::External(words)) => cmd::run::shorthand(&ctx, &words),
         Some(Command::Completions { .. }) => unreachable!("handled above"),
     }

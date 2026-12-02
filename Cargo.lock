@@ -1344,6 +1344,7 @@ name = "kenari"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",
+ "base64",
  "clap",
  "clap_complete",
  "junction",
