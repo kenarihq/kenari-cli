@@ -127,6 +127,14 @@ expression: "launch(&w, &[])"
           }
         },
         {
+          "rel": "mcp.json",
+          "content": {
+            "kind": "merge-back",
+            "format": "json",
+            "edits": []
+          }
+        },
+        {
           "rel": "config.toml.lock",
           "content": {
             "kind": "replace",
@@ -144,6 +152,14 @@ expression: "launch(&w, &[])"
         },
         {
           "rel": "permissions.toml.lock",
+          "content": {
+            "kind": "replace",
+            "contents": "",
+            "key_slots": 0
+          }
+        },
+        {
+          "rel": "skills_state.toml.lock",
           "content": {
             "kind": "replace",
             "contents": "",

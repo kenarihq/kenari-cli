@@ -125,6 +125,10 @@ fn plan_uses_shadow_home_lock_files_and_launch_key_env() {
                     format: Format::Toml,
                     edits,
                 } if edits.is_empty() => "merge-back-empty-toml",
+                ShadowContent::MergeBack {
+                    format: Format::Json,
+                    edits,
+                } if edits.is_empty() => "merge-back-empty-json",
                 ShadowContent::Replace {
                     contents,
                     key_slots: 0,
@@ -139,9 +143,11 @@ fn plan_uses_shadow_home_lock_files_and_launch_key_env() {
         [
             ("config.toml", "merge"),
             ("permissions.toml", "merge-back-empty-toml"),
+            ("mcp.json", "merge-back-empty-json"),
             ("config.toml.lock", "empty-replace"),
             ("settings.toml.lock", "empty-replace"),
             ("permissions.toml.lock", "empty-replace"),
+            ("skills_state.toml.lock", "empty-replace"),
         ]
     );
 }
@@ -229,7 +235,10 @@ fn root_model_pin_skips_help_version_and_refuses_child_model_overrides() {
     }
 
     // Literal `--model` or `--set model=` after `--` is prompt text, not a flag.
-    let plan = launch(&w, &["exec", "--", "--model", "literal", "--set", "model=x"]);
+    let plan = launch(
+        &w,
+        &["exec", "--", "--model", "literal", "--set", "model=x"],
+    );
     assert_eq!(
         render_args(&plan),
         [

@@ -22,11 +22,13 @@
 //! keys from top-level and nested tables (other fields such as `http_headers` values,
 //! `sandbox_api_key`, and array entries are kept). It sets `route_preferences_version = 1`
 //! so legacy `settings.toml` `default_provider` cannot override the plan's provider
-//! (`apply_saved_selection`). `permissions.toml` is owned as a real file with write-back
-//! (`ShadowContent::MergeBack` with no edits) because Codewhale loads it on every run and
-//! rejects symlinks (`config_store.rs:194`, `config_backup.rs:29-40`, `path_io.rs:125-133`),
-//! and `config.toml.lock`, `settings.toml.lock`, and `permissions.toml.lock` are owned as
-//! real empty files because Codewhale opens them with `O_NOFOLLOW`.
+//! (`apply_saved_selection`). `permissions.toml` and `mcp.json` are owned as real files with
+//! write-back (`ShadowContent::MergeBack` with no edits) because Codewhale opens both with a
+//! symlink check (`config_store.rs:194`, `config_backup.rs:29-40`, `path_io.rs:125-133`,
+//! `mcp.rs:7755-7793`), and `config.toml.lock`, `settings.toml.lock`,
+//! `permissions.toml.lock`, and `skills_state.toml.lock` are owned as real empty files
+//! because Codewhale opens them with `O_NOFOLLOW` (`config_document.rs:338-345`,
+//! `settings.rs:2410-2484`, `permissions.rs:219`, `skill_state.rs:228-269`).
 //!
 //! Codewhale sets its own reasoning effort, so an explicit `--effort` is refused and a saved
 //! `[defaults] effort` is warned and omitted (no `reasoning_effort` is written). Child
@@ -360,14 +362,22 @@ impl Harness for Codewhale {
                         edits,
                     },
                 },
-                // Codewhale loads `permissions.toml` on every run and rejects symlinks
-                // (`crates/config/src/config_store.rs:194`, `config_backup.rs:29-40`,
-                // `path_io.rs:125-133`), and opens all three lock files with `O_NOFOLLOW`
-                // (`config_document.rs:338-345`, `permissions.rs:219`, `settings.rs`).
+                // Codewhale loads `permissions.toml` on every run and `mcp.json` for global MCP
+                // servers with symlink checks (`config_store.rs:194`, `config_backup.rs:29-40`,
+                // `path_io.rs:125-133`, `mcp.rs:7755-7793`), and opens all four top-level lock
+                // files with `O_NOFOLLOW` (`config_document.rs:338-345`, `permissions.rs:219`,
+                // `settings.rs:2410-2484`, `skill_state.rs:228-269`).
                 ShadowFile {
                     rel: "permissions.toml".into(),
                     content: ShadowContent::MergeBack {
                         format: Format::Toml,
+                        edits: Vec::new(),
+                    },
+                },
+                ShadowFile {
+                    rel: "mcp.json".into(),
+                    content: ShadowContent::MergeBack {
+                        format: Format::Json,
                         edits: Vec::new(),
                     },
                 },
@@ -387,6 +397,13 @@ impl Harness for Codewhale {
                 },
                 ShadowFile {
                     rel: "permissions.toml.lock".into(),
+                    content: ShadowContent::Replace {
+                        contents: String::new(),
+                        key_slots: 0,
+                    },
+                },
+                ShadowFile {
+                    rel: "skills_state.toml.lock".into(),
                     content: ShadowContent::Replace {
                         contents: String::new(),
                         key_slots: 0,

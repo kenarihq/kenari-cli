@@ -158,6 +158,14 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
           }
         },
         {
+          "rel": "mcp.json",
+          "content": {
+            "kind": "merge-back",
+            "format": "json",
+            "edits": []
+          }
+        },
+        {
           "rel": "config.toml.lock",
           "content": {
             "kind": "replace",
@@ -175,6 +183,14 @@ expression: "launch(&w, &[\"exec\", \"--no-tools\", \"say hi\"])"
         },
         {
           "rel": "permissions.toml.lock",
+          "content": {
+            "kind": "replace",
+            "contents": "",
+            "key_slots": 0
+          }
+        },
+        {
+          "rel": "skills_state.toml.lock",
           "content": {
             "kind": "replace",
             "contents": "",

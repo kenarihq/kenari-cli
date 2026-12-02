@@ -619,6 +619,10 @@ static RECIPES: &[Recipe] = &[
                     contents: "[[rules]]\ntool = \"exec_shell\"\ncommand = \"cargo test\"\naction = \"ask\"\n",
                 },
                 Pre::WriteFile {
+                    path: "{home}/.codewhale/mcp.json",
+                    contents: "{}\n",
+                },
+                Pre::WriteFile {
                     path: "{home}/.codewhale/config.toml.lock",
                     contents: "",
                 },
@@ -628,6 +632,10 @@ static RECIPES: &[Recipe] = &[
                 },
                 Pre::WriteFile {
                     path: "{home}/.codewhale/permissions.toml.lock",
+                    contents: "",
+                },
+                Pre::WriteFile {
+                    path: "{home}/.codewhale/skills_state.toml.lock",
                     contents: "",
                 },
                 Pre::WriteFile {
