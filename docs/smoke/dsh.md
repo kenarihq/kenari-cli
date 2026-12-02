@@ -20,4 +20,17 @@ npm i --prefix "$P/dsh" --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
 
 ## Canary run
 
-Run via `sh ci/canary.sh --harness dsh`.
+Taken 2026-12-02 via `sh ci/canary.sh --harness dsh` (`20261202-112941-e98d92a8`, linux x86_64, 85 s):
+
+| Step | Result | Detail |
+|---|---|---|
+| version | pass | `0.2.2-rc.5`, inside `>=0.2.2-rc.5, <0.3.0` |
+| exit | pass | exited 0 |
+| gateway | pass | 2 POST(s), 200, `kn-****`, `X-Kenari-Client: kenari/0.1.0 dsh/0.2.2-rc.5` |
+| request-body | pass | `/model=glm-5-2` |
+| stand-in | pass | held only in `KENARI_KEY_<hex>` |
+| env-argv | pass | 2 process(es) observed, none held the key or stand-in in argv |
+| run-dir-files | pass | 3 run-directory file(s) read, none held the key or stand-in |
+| output | pass | captured session output held no stand-in |
+| world-files | pass | no file of the scratch world held the key |
+| run-dir-cleaned | pass | run directory empty after the session |

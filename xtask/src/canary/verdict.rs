@@ -220,9 +220,7 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
             let mut missing = Vec::new();
             for expect in e.body_expects {
                 let matched = posts.iter().any(|r| {
-                    r.body_json
-                        .pointer(expect.pointer)
-                        .and_then(|v| v.as_str())
+                    r.body_json.pointer(expect.pointer).and_then(|v| v.as_str())
                         == Some(expect.equals)
                 });
                 if !matched {
@@ -338,7 +336,10 @@ pub fn judge_launch(e: &LaunchEvidence<'_>) -> Vec<Step> {
                 } else if !expected_holders.is_empty() {
                     steps.push(Step::pass(
                         "stand-in",
-                        format!("held only in expected env by {}", expected_holders.join(", ")),
+                        format!(
+                            "held only in expected env by {}",
+                            expected_holders.join(", ")
+                        ),
                     ));
                 } else {
                     steps.push(Step::fail(

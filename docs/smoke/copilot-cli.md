@@ -19,4 +19,17 @@ npm i --prefix "$P/copilot-cli" --no-audit --no-fund @github/copilot@1.0.118
 
 ## Canary run
 
-Run via `sh ci/canary.sh --harness copilot-cli`.
+Taken 2026-12-02 via `sh ci/canary.sh --harness copilot-cli` (`20261202-112931-e98d92a8`, linux x86_64, 29 s):
+
+| Step | Result | Detail |
+|---|---|---|
+| version | pass | `1.0.118`, inside `>=1.0.118, <1.0.119` |
+| exit | pass | exited 0 |
+| gateway | pass | 1 POST, 200, `kn-****`, `X-Kenari-Client: kenari/0.1.0 copilot-cli/1.0.118` |
+| request-body | pass | `/model=glm-5-2` |
+| stand-in | pass | held only in `COPILOT_PROVIDER_API_KEY` |
+| env-argv | pass | 10 process(es) observed, none held the key or stand-in in argv |
+| run-dir-files | pass | 19 run-directory file(s) read, none held the key or stand-in |
+| output | pass | captured session output held no stand-in |
+| world-files | pass | no file of the scratch world held the key |
+| run-dir-cleaned | pass | run directory empty after the session |

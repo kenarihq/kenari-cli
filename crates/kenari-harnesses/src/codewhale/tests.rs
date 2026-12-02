@@ -195,7 +195,13 @@ fn root_model_pin_skips_help_version_and_explicit_user_model() {
     );
     assert_eq!(
         render_args(&launch(&w, &["exec", "--no-tools", "hi"])),
-        ["--model", "agnes-2-0-flash:free", "exec", "--no-tools", "hi"]
+        [
+            "--model",
+            "agnes-2-0-flash:free",
+            "exec",
+            "--no-tools",
+            "hi"
+        ]
     );
 }
 
@@ -211,7 +217,10 @@ fn inherited_env_overrides_are_removed_for_every_preferred_and_legacy_alias() {
         ("CODEWHALE_PROFILE", "DEEPSEEK_PROFILE"),
         ("CODEWHALE_AUTH_MODE", "DEEPSEEK_AUTH_MODE"),
         ("CODEWHALE_API_KEY", "DEEPSEEK_API_KEY"),
-        ("CODEWHALE_CLI_API_KEY_SOURCE", "DEEPSEEK_CLI_API_KEY_SOURCE"),
+        (
+            "CODEWHALE_CLI_API_KEY_SOURCE",
+            "DEEPSEEK_CLI_API_KEY_SOURCE",
+        ),
         ("CODEWHALE_HTTP_HEADERS", "DEEPSEEK_HTTP_HEADERS"),
     ];
     for &(preferred, legacy) in pairs {
@@ -226,7 +235,10 @@ fn inherited_env_overrides_are_removed_for_every_preferred_and_legacy_alias() {
             .env(preferred, "v1")
             .env(legacy, "v2");
         let p_both = launch(&w_both, &[]);
-        assert!(p_both.env_remove.iter().any(|n| n == preferred), "{preferred}");
+        assert!(
+            p_both.env_remove.iter().any(|n| n == preferred),
+            "{preferred}"
+        );
         assert!(p_both.env_remove.iter().any(|n| n == legacy), "{legacy}");
         let text = all_notice_text(&p_both);
         assert!(text.contains(preferred), "{preferred}: {text}");
@@ -302,12 +314,10 @@ model = "nested-model"
 
 #[test]
 fn unread_user_config_refuses_launch_under_r82() {
-    let probe = FakeProbe::new()
-        .with_binary("codewhale")
-        .with_unread_file(
-            "/home/u/.codewhale/config.toml",
-            UnreadReason::PermissionDenied,
-        );
+    let probe = FakeProbe::new().with_binary("codewhale").with_unread_file(
+        "/home/u/.codewhale/config.toml",
+        UnreadReason::PermissionDenied,
+    );
     let mut w = world("rich", Some("claude-fable-5"));
     w.detection = Codewhale.detect(&probe, Depth::Full);
     let err = w
@@ -445,7 +455,10 @@ fn context_limits_are_checked_against_u32_max() {
     let plan = launch(&w, &[]);
     let provider = set_at(&plan, "/providers/kenari").expect("kenari provider");
     assert!(provider.get("context_window").is_none());
-    assert_eq!(provider["model_context_windows"]["fit-u32"], json!(u32::MAX));
+    assert_eq!(
+        provider["model_context_windows"]["fit-u32"],
+        json!(u32::MAX)
+    );
     assert!(provider["model_context_windows"].get("over-u32").is_none());
     assert!(plan.notices.iter().any(|n| {
         n.level == NoticeLevel::Warning

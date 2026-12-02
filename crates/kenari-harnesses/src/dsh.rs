@@ -448,11 +448,9 @@ fn place_args(plan: &mut LaunchPlan, user_args: &[String]) {
         [first, rest @ ..] if !first.starts_with('-') => {
             plan.args.push(Arg::Lit(first.clone()));
             let (lead, _) = leading_launcher_flags(rest);
-            plan.args
-                .extend(rest[..lead].iter().cloned().map(Arg::Lit));
+            plan.args.extend(rest[..lead].iter().cloned().map(Arg::Lit));
             push_patch(plan);
-            plan.args
-                .extend(rest[lead..].iter().cloned().map(Arg::Lit));
+            plan.args.extend(rest[lead..].iter().cloned().map(Arg::Lit));
         }
         other => {
             let (lead, has_profile) = leading_launcher_flags(other);
