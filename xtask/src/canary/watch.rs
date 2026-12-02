@@ -80,6 +80,16 @@ pub fn scan_cmdline(cmdline: &[u8], key: &str) -> (bool, bool) {
     )
 }
 
+/// Whether an argument vector (NUL separated) holds a per-launch stand-in.
+pub fn cmdline_has_stand_in(cmdline: &[u8]) -> bool {
+    contains(cmdline, STAND_IN)
+}
+
+/// Whether arbitrary bytes (for example captured session output) hold a per-launch stand-in.
+pub fn bytes_have_stand_in(bytes: &[u8]) -> bool {
+    contains(bytes, STAND_IN)
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct FileScan {
     pub key: bool,
@@ -123,6 +133,7 @@ pub struct ProcSeen {
     /// stand-in, or the capability token of a harness that routes by slot.
     pub launch_vars: BTreeSet<String>,
     pub key_in_argv: bool,
+    pub stand_in_in_argv: bool,
     pub has_kenari_api_key: bool,
 }
 
@@ -287,6 +298,7 @@ fn scan_process(pid: u32, key: &str, procs: &mut BTreeMap<u32, ProcSeen>) {
         .unwrap_or_default();
     let env = scan_environ(&environ, key);
     let (key_in_argv, tail_in_argv) = scan_cmdline(&cmdline, key);
+    let stand_in_in_argv = cmdline_has_stand_in(&cmdline);
     let seen = procs.entry(pid).or_insert_with(|| ProcSeen {
         pid,
         comm: comm.clone(),
@@ -296,6 +308,7 @@ fn scan_process(pid: u32, key: &str, procs: &mut BTreeMap<u32, ProcSeen>) {
         stand_in_vars: BTreeSet::new(),
         launch_vars: BTreeSet::new(),
         key_in_argv: false,
+        stand_in_in_argv: false,
         has_kenari_api_key: false,
     });
     // A process first seen between fork and exec still carries its parent's name; the name
@@ -309,6 +322,7 @@ fn scan_process(pid: u32, key: &str, procs: &mut BTreeMap<u32, ProcSeen>) {
     seen.stand_in_vars.extend(env.stand_in_vars);
     seen.launch_vars.extend(env.launch_vars);
     seen.key_in_argv |= key_in_argv || tail_in_argv;
+    seen.stand_in_in_argv |= stand_in_in_argv;
     seen.has_kenari_api_key |= env.has_kenari_api_key;
 }
 
@@ -514,6 +528,12 @@ mod tests {
             (false, true)
         );
         assert_eq!(scan_cmdline(b"tool\0--help\0", KEY), (false, false));
+        assert!(cmdline_has_stand_in(
+            b"tool\0--api-key\0kenari-router-0123456789\0"
+        ));
+        assert!(!cmdline_has_stand_in(b"tool\0--help\0"));
+        assert!(bytes_have_stand_in(b"token=kenari-router-abcdef"));
+        assert!(!bytes_have_stand_in(b"hello world"));
     }
 
     #[test]

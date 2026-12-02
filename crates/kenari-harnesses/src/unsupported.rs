@@ -129,7 +129,7 @@ entry!(
     "https://github.com/google-gemini/gemini-cli",
     "https://geminicli.com/docs/get-started/authentication/",
     "it speaks only Google's Gemini API, and Kenari serves the OpenAI and Anthropic formats",
-    "OpenCode, Pi or Kilo (`kenari opencode`; `kenari harnesses` lists the rest)",
+    "OpenCode, Pi or Kilo (`kenari opencode`). Run `kenari harnesses` for the rest",
     &["gemini"]
 );
 
@@ -219,7 +219,7 @@ entry!(
     "https://docs.augmentcode.com/cli/overview",
     "https://docs.augmentcode.com/cli/setup-auggie/authentication",
     "it signs in to an Augment account or tenant token and has no custom provider endpoint",
-    "OpenCode, Pi or Kilo (`kenari opencode`; `kenari harnesses` lists the rest)",
+    "OpenCode, Pi or Kilo (`kenari opencode`). Run `kenari harnesses` for the rest",
     &["auggie"]
 );
 
@@ -234,6 +234,6 @@ entry!(
     "https://kiro.dev/cli/",
     "https://kiro.dev/docs/cli/authentication/",
     "it routes only through Kiro's managed inference and has no custom provider endpoint",
-    "OpenCode, Pi or Kilo (`kenari opencode`; `kenari harnesses` lists the rest)",
+    "OpenCode, Pi or Kilo (`kenari opencode`). Run `kenari harnesses` for the rest",
     &["kiro-cli"]
 );

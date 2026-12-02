@@ -17,7 +17,7 @@ use super::verdict::{
     diff_trees, judge_launch, judge_persist, named, Exit, FileState, LaunchEvidence,
     PersistEvidence, Step, Tree,
 };
-use super::watch::Watcher;
+use super::watch::{bytes_have_stand_in, Watcher};
 use super::world::{scan_for_key, Bins, World, WorldSpec};
 
 pub struct Ctx<'a> {
@@ -480,6 +480,24 @@ fn launch_phase(
                 )
             }
             Pre::Tool(cmd) => run_cmd(&world, cmd, ctx.kenari_timeout, &log, &env),
+            Pre::WriteFile { path, contents } => {
+                let target = PathBuf::from(world.expand(path));
+                let result = target
+                    .parent()
+                    .map(std::fs::create_dir_all)
+                    .transpose()
+                    .and_then(|_| std::fs::write(&target, contents));
+                match result {
+                    Ok(()) => Exit::Code(0),
+                    Err(e) => {
+                        report.steps.push(Step::fail(
+                            "prepare",
+                            format!("cannot write {}: {e}", target.display()),
+                        ));
+                        return;
+                    }
+                }
+            }
         };
         if exit != Exit::Code(0) {
             report.steps.push(Step::fail(
@@ -497,6 +515,9 @@ fn launch_phase(
     let mut argv: Vec<String> = vec!["run".into(), recipe.id.into()];
     if let Some(model) = launch.model {
         argv.extend(["--model".into(), model.into()]);
+    }
+    if let Some(effort) = recipe.launch_effort() {
+        argv.extend(["--effort".into(), effort.into()]);
     }
     argv.push("--".into());
     argv.extend(launch.args.iter().map(|a| world.expand(a)));
@@ -522,12 +543,17 @@ fn launch_phase(
     let records = world.records();
     let world_hits = world.files_with_key(&world.key);
     let run_dir_left = list_entries(&world.run_dir());
+    let output_has_stand_in =
+        std::fs::read(world.log("run.log")).is_ok_and(|bytes| bytes_have_stand_in(&bytes));
     let evidence = LaunchEvidence {
         exit,
         records: &records,
         watch: &watch,
         world_hits: &world_hits,
         run_dir_left: &run_dir_left,
+        stand_in_policy: recipe.stand_in_policy(),
+        output_has_stand_in,
+        body_expects: recipe.body_expects(),
     };
     report.steps.extend(judge_launch(&evidence));
     if !run_dir_left.is_empty() {

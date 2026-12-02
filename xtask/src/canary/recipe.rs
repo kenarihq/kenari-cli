@@ -76,12 +76,45 @@ pub struct Cmd {
     pub stdin: Option<&'static str>,
 }
 
+/// Where a launch recipe expects the per-launch stand-in to live, and where it must not appear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandInPolicy {
+    /// Legacy policy: a stand-in in any env var or run-dir file counts as delivery.
+    Any,
+    /// Strict env-only policy: the stand-in must appear only in the expected environment
+    /// variable, and any stand-in in a run-dir file, in process argv, in captured output,
+    /// or in any other environment variable fails the canary.
+    EnvOnly(ExpectedStandInEnv),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedStandInEnv {
+    /// The per-launch `KENARI_KEY_<hex>` variable (R81).
+    LaunchVar,
+    /// A fixed native variable name (e.g. `COPILOT_PROVIDER_API_KEY`).
+    Fixed(&'static str),
+}
+
+/// An assertion on the JSON body of the POST request(s) the fake gateway recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BodyExpect {
+    /// RFC 6901 JSON pointer into `Recorded::body_json`.
+    pub pointer: &'static str,
+    /// Expected string value at `pointer`.
+    pub equals: &'static str,
+}
+
 #[derive(Debug)]
 pub enum Pre {
     /// A kenari command (`configure ...`) in the harness's world.
     Kenari(&'static [&'static str]),
     /// A command of the harness itself or of the system, in the harness's world.
     Tool(Cmd),
+    /// Write a file (creating parent directories) before the launch; `path` expands templates.
+    WriteFile {
+        path: &'static str,
+        contents: &'static str,
+    },
 }
 
 #[derive(Debug)]
@@ -110,6 +143,45 @@ pub fn all() -> &'static [Recipe] {
 
 pub fn find(id: &str) -> Option<&'static Recipe> {
     RECIPES.iter().find(|r| r.id == id)
+}
+
+impl Recipe {
+    pub fn stand_in_policy(&self) -> StandInPolicy {
+        match self.id {
+            "copilot-cli" => {
+                StandInPolicy::EnvOnly(ExpectedStandInEnv::Fixed("COPILOT_PROVIDER_API_KEY"))
+            }
+            "dsh" | "codewhale" => StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            _ => StandInPolicy::Any,
+        }
+    }
+
+    pub fn launch_effort(&self) -> Option<&'static str> {
+        match self.id {
+            "codewhale" => Some("high"),
+            _ => None,
+        }
+    }
+
+    pub fn body_expects(&self) -> &'static [BodyExpect] {
+        match self.id {
+            "copilot-cli" | "dsh" => &[BodyExpect {
+                pointer: "/model",
+                equals: "glm-5-2",
+            }],
+            "codewhale" => &[
+                BodyExpect {
+                    pointer: "/model",
+                    equals: "claude-fable-5",
+                },
+                BodyExpect {
+                    pointer: "/thinking/type",
+                    equals: "enabled",
+                },
+            ],
+            _ => &[],
+        }
+    }
 }
 
 const NO_ENV: &[(&str, &str)] = &[];
@@ -472,7 +544,10 @@ static RECIPES: &[Recipe] = &[
             node24: false,
         },
         launch: Some(Launch {
-            pre: &[],
+            pre: &[Pre::WriteFile {
+                path: "{home}/.copilot/providers.json",
+                contents: "{\"providers\":[{\"name\":\"decoy\",\"type\":\"openai\",\"baseUrl\":\"http://127.0.0.1:9/v1\",\"apiKey\":\"decoy-key\"}],\"models\":[{\"name\":\"glm-5-2\",\"provider\":\"decoy\"}]}\n",
+            }],
             model: Some("glm-5-2"),
             args: &[
                 "-p",
@@ -512,8 +587,29 @@ static RECIPES: &[Recipe] = &[
             node24: false,
         },
         launch: Some(Launch {
-            pre: &[],
-            model: Some("glm-5-2"),
+            pre: &[
+                Pre::WriteFile {
+                    path: "{home}/.codewhale/config.toml",
+                    contents: "profile = \"work\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"sk-decoy-top-level\"\nauth_mode = \"none\"\n\n[providers.decoy]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"sk-decoy-provider\"\nmodel = \"decoy-model\"\n",
+                },
+                Pre::WriteFile {
+                    path: "{home}/.codewhale/settings.toml",
+                    contents: "default_provider = \"openai\"\n",
+                },
+                Pre::WriteFile {
+                    path: "{home}/.codewhale/config.toml.lock",
+                    contents: "",
+                },
+                Pre::WriteFile {
+                    path: "{home}/.codewhale/settings.toml.lock",
+                    contents: "",
+                },
+                Pre::WriteFile {
+                    path: "{work}/.codewhale/config.toml",
+                    contents: "model = \"wrong-project-model\"\n",
+                },
+            ],
+            model: Some("claude-fable-5"),
             args: &["exec", "--no-tools", SAY_HI],
             env: &[("CODEWHALE_TELEMETRY", "0")],
             stdin: None,

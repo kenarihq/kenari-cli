@@ -50,7 +50,7 @@ fn writes_the_stand_in_into_a_file(id: &str) -> bool {
 }
 
 /// The three harnesses that were already behind the router before R90, each with its own
-/// caller authentication and native upstream. The other twelve are gateway-mode routers.
+/// caller authentication and native upstream. The other fifteen are gateway-mode routers.
 fn is_router_harness(id: &str) -> bool {
     matches!(id, "claude" | "codex" | "grok")
 }
@@ -551,7 +551,7 @@ fn no_launch_plan_of_any_harness_carries_the_key_in_any_form() {
     assert!(wrong.is_empty(), "{} problems: {wrong:#?}", wrong.len());
 }
 
-// R90 item 8: every per-run launch has a router, and the twelve third-party harnesses use
+// R90 item 8: every per-run launch has a router, and the fifteen third-party harnesses use
 // it as a gateway-mode router: callers authenticate by the launch's stand-in, no native
 // upstream, every request forwarded to the gateway origin, and the plan hands the stand-in
 // to the harness (a variable, or a file the executor fills in).
@@ -1520,7 +1520,7 @@ fn every_part_of_a_plan_implies_a_declared_strategy() {
 // wrote `https://kenari.id` itself would send a staging or self-hosted run to
 // production. The native upstreams of the router harnesses and the router's own
 // address are the documented exceptions. (R90: this is the rule for the three router
-// harnesses; the other twelve have no gateway URL at all, see
+// harnesses; the other fifteen have no gateway URL at all, see
 // `every_endpoint_a_harness_is_pointed_at_is_the_router`.)
 #[test]
 fn every_url_in_a_router_harnesss_plan_starts_with_the_gateway_origin() {
