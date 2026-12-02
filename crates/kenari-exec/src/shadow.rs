@@ -25,9 +25,11 @@
 //! a missing real file. Owned
 //! files are never written back as they are: they hold the Kenari block, which must not
 //! leak into the user's own config. The exception is a file whose session changes are kept
-//! ([`ShadowContent::MergeBack`], and a `Merge` whose edits only remove values, which is the
-//! same thing): the harness's own state with something hidden for the session (Crush's data
-//! file, Pi's `auth.json`, the `.env` of Vibe and Hermes). What the session changed in it,
+//! ([`ShadowContent::MergeBack`], and a non-YAML `Merge` whose edits only remove values,
+//! which is the same thing): the harness's own state with something hidden for the session
+//! (Crush's data file, Pi's `auth.json`, the `.env` of Vibe, Hermes and oh-my-pi). YAML has
+//! no format-preserving writer, so a plain `Merge` on YAML never writes back. What the
+//! session changed in it,
 //! relative to the text kenari wrote, is applied to the real file under the same rules (unchanged
 //! since launch, else a conflict copy, never a loss, R10), and what kenari removed and the
 //! session left alone stays in the real file.
@@ -974,11 +976,15 @@ pub(crate) fn build_protected(
         // private run directory.
         let launch = stamp(&user_file);
         fsx::write_atomic(&dest, text.as_bytes(), Mode::Private)?;
-        // A `MergeBack`, or a merge that only removes values, is the harness's own state with
-        // something hidden: what the session saves in it is kept.
+        // A `MergeBack`, or a non-YAML merge that only removes values, is the harness's own state
+        // with something hidden: what the session saves in it is kept. YAML has no
+        // format-preserving writer, so a plain `Merge` on YAML never triggers lossy whole-file
+        // write-back.
         let keeps = match &file.content {
             ShadowContent::MergeBack { .. } => true,
-            ShadowContent::Merge { edits, .. } => removes_only(edits),
+            ShadowContent::Merge { format, edits } => {
+                *format != Format::Yaml && removes_only(edits)
+            }
             _ => false,
         };
         if let (
