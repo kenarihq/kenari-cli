@@ -75,6 +75,8 @@ pub struct WorldSpec<'a> {
     pub path_dirs: Vec<PathBuf>,
     /// Variables every command in the world gets (an installer's `JUNIE_DATA`).
     pub env: Vec<(String, String)>,
+    /// Fake gateway `--script` value (default `text:pong`).
+    pub script: Option<&'a str>,
 }
 
 /// Worlds that exist: (token, pid of the gateway), so an interrupt can clean up after them.
@@ -197,7 +199,7 @@ impl World {
                 .arg(&spec.fixture)
                 .args(["--port", "0", "--record"])
                 .arg(root.join("rec.jsonl"))
-                .args(["--script", "text:pong"])
+                .args(["--script", spec.script.unwrap_or("text:pong")])
                 .stdin(Stdio::null())
                 .stdout(Stdio::from(file.try_clone().map_err(|e| e.to_string())?))
                 .stderr(Stdio::from(file));
@@ -644,6 +646,7 @@ mod tests {
             fixture: fixture(),
             path_dirs: Vec::new(),
             env: vec![("SENTINEL_FROM_SPEC".into(), "yes".into())],
+            script: None,
         };
         let world = World::start(&spec).expect("start a world");
         (prefix, world)

@@ -620,7 +620,7 @@ static RECIPES: &[Recipe] = &[
                 Pre::Tool(Cmd {
                     program: "omp",
                     args: &["models"],
-                    env: &[("PI_OFFLINE", "1")],
+                    env: NO_ENV,
                     stdin: None,
                 }),
                 Pre::WriteFile {
@@ -629,8 +629,8 @@ static RECIPES: &[Recipe] = &[
                 },
             ],
             model: Some("glm-5-2"),
-            args: &["-p", SAY_HI, "--no-session"],
-            env: &[("PI_OFFLINE", "1"), ("OMP_PROFILE", "decoy-profile")],
+            args: &["--offline", "-p", SAY_HI, "--no-session"],
+            env: &[("OMP_PROFILE", "decoy-profile")],
             stdin: None,
         }),
         persist: None,
