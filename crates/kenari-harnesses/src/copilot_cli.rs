@@ -114,7 +114,7 @@ impl Harness for CopilotCli {
     }
 
     fn tested(&self) -> Option<VersionReq> {
-        None
+        Some(VersionReq::parse(">=1.0.118, <1.1.0").expect("a valid range"))
     }
 
     fn strategies(&self, _version: Option<&Version>) -> &'static [Strategy] {

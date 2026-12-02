@@ -130,7 +130,10 @@ fn inherited_provider_env_vars_are_cleared_and_reported() {
         .env("COPILOT_PROVIDERS_CONFIG", "/tmp/providers.json")
         .env("COPILOT_PROVIDER_BEARER_TOKEN", "old-token");
     let plan = launch(&w, &[]);
-    assert!(plan.env_remove.iter().any(|n| n == "COPILOT_PROVIDERS_CONFIG"));
+    assert!(plan
+        .env_remove
+        .iter()
+        .any(|n| n == "COPILOT_PROVIDERS_CONFIG"));
     assert!(plan
         .env_remove
         .iter()

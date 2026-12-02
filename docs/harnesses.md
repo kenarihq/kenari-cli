@@ -21,7 +21,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `aider` | Aider | cli | maintenance | 1 | env, flags, overlay, router | chat | `>=0.86.0, <0.87.0` |
 | `hermes` | Hermes Agent | cli | active | 1 | env, shadow-home, router | chat, messages, responses | `>=0.21.6, <0.22.0` |
 | `cline` | Cline CLI | cli | active | 1 | env, flags, overlay, router | chat | `>=3.0.69, <3.1.0` |
-| `copilot-cli` | GitHub Copilot CLI | cli | active | 1 | env, flags, router | chat, messages, responses | not yet verified |
+| `copilot-cli` | GitHub Copilot CLI | cli | active | 1 | env, flags, router | chat, messages, responses | `>=1.0.118, <1.1.0` |
 | `dsh` | DeepSeek Harness | cli | active | 1 | env, flags, overlay, router | chat, messages, responses | not yet verified |
 | `codewhale` | Codewhale | cli | active | 1 | env, shadow-home, router | chat, messages, responses | not yet verified |
 | `cline-vscode` | Cline (VS Code) | extension | active | 2 | patched-file | chat | `>=4.1.0, <4.2.0` |
