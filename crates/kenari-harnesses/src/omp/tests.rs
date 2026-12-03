@@ -311,7 +311,7 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
         )
         .with_file(
             "/work/proj/.omp/config.yml",
-            "modelRoles:\n  reviewer: openai/gpt-5\n  designer: anthropic/claude-opus-4\n",
+            "modelRoles:\n  reviewer: openai/gpt-5\n  designer: anthropic/claude-opus-4\nmodelRoles.planner: openai/gpt-5\nmodels.auditor: anthropic/claude-opus-4\n",
         )
         .with_file(
             "/work/proj/.omp/settings.json",
@@ -350,7 +350,7 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
             "role {role}"
         );
     }
-    for custom in ["reviewer", "designer", "custom"] {
+    for custom in ["reviewer", "designer", "planner", "auditor", "custom"] {
         assert_eq!(
             overlay_plain["modelRoles"][custom],
             Value::Null,
@@ -445,6 +445,24 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
         err.contains("config.yml") && err.contains("could not be read"),
         "{err}"
     );
+
+    // Unparseable global or project YAML configs mentioning legacy `models` fail closed.
+    for path in ["/home/u/.omp/agent/config.yml", "/work/proj/.omp/config.yml"] {
+        let probe = FakeProbe::new()
+            .with_binary("omp")
+            .with_cwd("/work/proj")
+            .with_file(path, "1: non-string-key\nmodels:\n  reviewer: openai/gpt-5\n");
+        let mut w = world("rich", Some("claude-fable-5"));
+        w.detection = Omp.detect(&probe, Depth::Full);
+        let err = w
+            .launch(&Omp, &[])
+            .expect_err(&format!("unparseable {path} mentioning models must fail closed"))
+            .to_string();
+        assert!(
+            err.contains(path) && err.contains("could not be parsed"),
+            "{err}"
+        );
+    }
 }
 
 #[test]

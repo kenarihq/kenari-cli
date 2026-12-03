@@ -761,9 +761,11 @@ fn collect_extra_model_roles(doc: &Value, out: &mut BTreeSet<String>) {
         if val.is_null() {
             continue;
         }
-        if let Some(role) = key.strip_prefix("modelRoles.") {
-            if !role.contains('.') {
-                record(role);
+        for prefix in ["modelRoles.", "models."] {
+            if let Some(role) = key.strip_prefix(prefix) {
+                if !role.contains('.') {
+                    record(role);
+                }
             }
         }
     }
@@ -1001,6 +1003,7 @@ impl Harness for Omp {
                         Err(_) => {
                             if raw_mentions_setting(&raw, "broker")
                                 || raw_mentions_setting(&raw, "modelRoles")
+                                || raw_mentions_setting(&raw, "models")
                             {
                                 config_unparsed_error = Some(format!(
                                     "{} could not be parsed as YAML to check auth.broker and modelRoles settings. Fix or remove those entries, then run the command again. kenari does not modify it",
@@ -1051,8 +1054,7 @@ impl Harness for Omp {
                             Some(doc) => collect_extra_model_roles(&doc, &mut extra_roles),
                             None if config_unparsed_error.is_none()
                                 && (raw_mentions_setting(&raw, "modelRoles")
-                                    || (rel_name == "settings.json"
-                                        && raw_mentions_setting(&raw, "models"))) =>
+                                    || raw_mentions_setting(&raw, "models")) =>
                             {
                                 config_unparsed_error = Some(format!(
                                     "{} could not be parsed to check custom modelRoles settings. Fix or remove those entries, then run the command again. kenari does not modify it",
