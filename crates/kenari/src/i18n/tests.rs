@@ -633,6 +633,11 @@ const JUSTIFIED: &[(&str, &str, &str)] = &[
         "the message of an unreachable arm",
     ),
     (
+        "cmd/update.rs",
+        "powershell -ExecutionPolicy",
+        "the Windows install command a person copies, the same in every language",
+    ),
+    (
         "fmt.rs",
         "plain data always serializes",
         "the message of an expect on serde_json over plain data",
