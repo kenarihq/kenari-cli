@@ -955,9 +955,10 @@ fn quiet_hides_the_migration_note() {
 
 // ---- update
 
+/// A release list with one stable release, shaped like GitHub's `/releases`.
 fn release(tag: &str) -> String {
     canned_server({
-        let body = format!("{{\"tag_name\":\"{tag}\"}}");
+        let body = format!("[{{\"tag_name\":\"{tag}\",\"prerelease\":false,\"draft\":false}}]");
         move |_| (200, body.clone())
     })
 }
@@ -1039,7 +1040,8 @@ fn update_never_replaces_a_source_build() {
         .code(1);
     let err = stderr(&out);
     contains(&err, "will not replace it");
-    contains(&err, "kenari-installer.sh");
+    // kenari.id pins the current release: GitHub's `releases/latest` skips prereleases.
+    contains(&err, "https://kenari.id/install.");
     lacks(&err, "cannot reach");
 }
 

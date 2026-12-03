@@ -603,7 +603,6 @@ update.bad_status = tidak dapat membaca daftar rilis (HTTP {status} dari {url})
 update.cannot_read = tidak dapat membaca daftar rilis: {why}
 update.not_json = daftar rilis bukan JSON yang valid
 update.no_version = daftar rilis tidak menyebut versi
-update.bad_tag = tag rilis terbaru `{tag}` bukan sebuah versi
 update.cannot_locate = tidak dapat menemukan kenari yang sedang berjalan: {why}
 update.label.current = saat ini
 update.label.latest = terbaru
