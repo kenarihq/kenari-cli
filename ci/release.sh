@@ -703,7 +703,7 @@ srv_root="$tmp/srv"
 mkdir -p "$srv_root/kenarihq/kenari-cli/releases/download/$tag"
 cp dist/* "$srv_root/kenarihq/kenari-cli/releases/download/$tag/"
 mkdir -p "$srv_root/api"
-printf '{"tag_name":"v99.0.0"}\n' > "$srv_root/api/latest"
+printf '[{"tag_name":"v99.0.0","prerelease":false,"draft":false}]\n' > "$srv_root/api/latest"
 
 port_file="$tmp/srv.port"
 python3 -I - "$srv_root" "$port_file" <<'PY' &
