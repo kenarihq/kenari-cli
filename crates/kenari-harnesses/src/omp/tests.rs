@@ -447,16 +447,24 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
     );
 
     // Unparseable global or project YAML configs mentioning legacy `models` fail closed.
-    for path in ["/home/u/.omp/agent/config.yml", "/work/proj/.omp/config.yml"] {
+    for path in [
+        "/home/u/.omp/agent/config.yml",
+        "/work/proj/.omp/config.yml",
+    ] {
         let probe = FakeProbe::new()
             .with_binary("omp")
             .with_cwd("/work/proj")
-            .with_file(path, "1: non-string-key\nmodels:\n  reviewer: openai/gpt-5\n");
+            .with_file(
+                path,
+                "[a, b]: seq-key\nmodels:\n  reviewer: openai/gpt-5\n",
+            );
         let mut w = world("rich", Some("claude-fable-5"));
         w.detection = Omp.detect(&probe, Depth::Full);
         let err = w
             .launch(&Omp, &[])
-            .expect_err(&format!("unparseable {path} mentioning models must fail closed"))
+            .expect_err(&format!(
+                "unparseable {path} mentioning models must fail closed"
+            ))
             .to_string();
         assert!(
             err.contains(path) && err.contains("could not be parsed"),

@@ -1218,7 +1218,11 @@ fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut Harne
     };
 
     let models_base = orig_models_yml.as_deref().unwrap_or("providers:\n");
-    let models_sep = if models_base.ends_with('\n') { "" } else { "\n" };
+    let models_sep = if models_base.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
     let models_with_decoy = format!(
         "{models_base}{models_sep}  zzzdecoy:\n    baseUrl: http://127.0.0.1:9/v1\n    api: openai-completions\n    apiKey: decoy-key\n    auth: apiKey\n    models:\n      - id: decoy-default\n"
     );
