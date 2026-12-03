@@ -65,7 +65,7 @@ What `dist-workspace.toml` has to say, and why:
 |---|---|---|
 | `cargo-dist-version` | `0.33.0` | the same as `DIST_VERSION` in `ci/lint.sh` and `ci/release.sh`; change all three together (the scripts fail when they differ) |
 | `ci` | `github` | `release.yml` is generated for GitHub Actions |
-| `installers` | `shell`, `powershell`, `npm`, `homebrew` | the four install methods of the README |
+| `installers` | `shell`, `powershell`, `npm`, `homebrew` | the four install methods (the README lists shell and PowerShell until npm and Homebrew are published) |
 | `targets` | six: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-musl`, `x86_64-unknown-linux-musl`, `aarch64-pc-windows-msvc`, `x86_64-pc-windows-msvc` | DESIGN §3.3; Linux builds are static musl |
 | `install-path` | `CARGO_HOME` | `kenari` lands in `~/.cargo/bin`, as the README says |
 | `install-updater` | `true` | `kenari update` uses the receipt the installers write |

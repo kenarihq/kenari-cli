@@ -2,39 +2,29 @@
 
 The official Kenari client: run and configure every coding agent on [Kenari](https://kenari.id).
 
-Status: under construction. **1.0 is not released yet**: there are no published builds, and the commands below start working with the first tagged release. Until then the Node CLI ([`kenarihq/cli`](https://github.com/kenarihq/cli), `npm i -g @kenarihq/cli`) is the one to use. This repo replaces it; the plan is in [DESIGN.md](DESIGN.md).
+Status: beta. `1.0.0-beta.2` is out for Linux and Windows. macOS, npm and Homebrew come later. It replaces the Node CLI ([`kenarihq/cli`](https://github.com/kenarihq/cli), `npm i -g @kenarihq/cli`), which is still the one to use on macOS until then. The plan is in [DESIGN.md](DESIGN.md).
 
 ## Install
 
-Every method installs the same single static binary. None of them needs Node, Python or a Rust toolchain (the npm package only downloads the binary).
+Both installers fetch the same single static binary. Neither needs Node, Python or a Rust toolchain.
 
-macOS and Linux:
+Linux:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/kenarihq/kenari-cli/releases/latest/download/kenari-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://kenari.id/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/kenarihq/kenari-cli/releases/latest/download/kenari-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://kenari.id/install.ps1 | iex"
 ```
 
-npm:
+`kenari.id/install.sh` and `install.ps1` point at the current release's installers on GitHub. GitHub's own `releases/latest` link skips prereleases, so it finds nothing while 1.0 is in beta.
 
-```sh
-npm install -g @kenarihq/kenari
-```
+The installers put `kenari` in `~/.cargo/bin` (or `$CARGO_HOME/bin`) and record how it was installed, so `kenari update` can update it in place. `kenari update` in `1.0.0-beta.1` and `1.0.0-beta.2` cannot see prereleases, so run the installer again to update from those.
 
-Homebrew:
-
-```sh
-brew install kenarihq/tap/kenari
-```
-
-The shell and PowerShell installers put `kenari` in `~/.cargo/bin` (or `$CARGO_HOME/bin`) and record how it was installed, so `kenari update` can update it in place. Installed with npm or Homebrew, update with `npm i -g @kenarihq/kenari` or `brew upgrade kenari`.
-
-Supported platforms: Linux (x86_64, aarch64; static musl), macOS (Intel, Apple silicon) and Windows (x86_64, aarch64).
+Supported platforms: Linux (x86_64, aarch64; static musl) and Windows (x86_64, aarch64). macOS (Intel, Apple silicon) follows with the first Mac build.
 
 ## Contributing
 
