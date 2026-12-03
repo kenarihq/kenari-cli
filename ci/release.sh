@@ -575,7 +575,9 @@ if not upload_files:
     raise SystemExit("release: no upload_files reported by dist build")
 
 for path in upload_files:
-    src = path if os.path.isabs(path) else os.path.join(distrib_dir, os.path.basename(path))
+    # target/distrib first, by name: a manifest imported with --macos-dir lists the absolute
+    # paths of the Mac's own job dir, and its files were copied here.
+    src = os.path.join(distrib_dir, os.path.basename(path))
     if not os.path.isfile(src):
         src = path
     if not os.path.isfile(src):
