@@ -16,13 +16,19 @@ use semver::Version;
 use crate::ctx::{say, Ctx};
 use crate::i18n::t;
 
-const RELEASES_URL: &str = "https://api.github.com/repos/kenarihq/kenari-cli/releases/latest";
+/// The release list, not `/releases/latest`: that endpoint skips prereleases, so a beta
+/// saw no release at all.
+const RELEASES_URL: &str = "https://api.github.com/repos/kenarihq/kenari-cli/releases?per_page=100";
 /// Overrides [`RELEASES_URL`]. Exists so tests can serve the release list locally.
 const RELEASES_URL_ENV: &str = "KENARI_UPDATE_URL";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-const INSTALLER_SH: &str = "curl --proto '=https' --tlsv1.2 -LsSf \
-https://github.com/kenarihq/kenari-cli/releases/latest/download/kenari-installer.sh | sh";
+/// kenari.id pins the current release, where GitHub's `releases/latest` skips prereleases.
+const INSTALLER: &str = if cfg!(windows) {
+    "powershell -ExecutionPolicy Bypass -c \"irm https://kenari.id/install.ps1 | iex\""
+} else {
+    "curl --proto '=https' --tlsv1.2 -LsSf https://kenari.id/install.sh | sh"
+};
 
 /// How this copy of kenari got onto the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +105,8 @@ fn receipt_path() -> Option<PathBuf> {
 }
 
 /// The newest published version, from the GitHub releases API (or the test override).
-fn latest_version() -> Result<Version> {
+/// Prereleases count only when `prereleases` is set.
+fn latest_version(prereleases: bool) -> Result<Version> {
     let url = std::env::var(RELEASES_URL_ENV)
         .ok()
         .filter(|v| !v.is_empty())
@@ -130,18 +137,26 @@ fn latest_version() -> Result<Version> {
         .body_mut()
         .read_to_string()
         .map_err(|e| Error::msg(t!("update.cannot_read", why = e)))?;
-    parse_latest(&body)
+    parse_latest(&body, prereleases)
 }
 
-fn parse_latest(body: &str) -> Result<Version> {
+/// The highest version in a GitHub release list. Drafts never count, and neither do
+/// prereleases unless `prereleases` is set. A tag that is not a version is skipped.
+fn parse_latest(body: &str, prereleases: bool) -> Result<Version> {
     let json: serde_json::Value =
         serde_json::from_str(body).map_err(|_| Error::msg(t!("update.not_json")))?;
-    let tag = json
-        .get("tag_name")
-        .and_then(|t| t.as_str())
-        .ok_or_else(|| Error::msg(t!("update.no_version")))?;
-    Version::parse(tag.trim_start_matches('v'))
-        .map_err(|_| Error::msg(t!("update.bad_tag", tag = tag)))
+    json.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|release| release.get("draft").and_then(|d| d.as_bool()) != Some(true))
+        .filter(|release| {
+            prereleases || release.get("prerelease").and_then(|p| p.as_bool()) != Some(true)
+        })
+        .filter_map(|release| release.get("tag_name")?.as_str())
+        .filter_map(|tag| Version::parse(tag.trim_start_matches('v')).ok())
+        .filter(|version| prereleases || version.pre.is_empty())
+        .max()
+        .ok_or_else(|| Error::msg(t!("update.no_version")))
 }
 
 pub fn update(ctx: &Ctx, check_only: bool) -> Result<i32> {
@@ -156,7 +171,10 @@ pub fn update(ctx: &Ctx, check_only: bool) -> Result<i32> {
     }
 
     let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("the crate version is semver");
-    let latest = latest_version()?;
+    // A beta follows the betas, and the stable release after them. A stable install
+    // never moves to a prerelease.
+    let prereleases = !current.pre.is_empty();
+    let latest = latest_version(prereleases)?;
     say!("{:<9}{current}", t!("update.label.current"));
     say!("{:<9}{latest}", t!("update.label.latest"));
     say!("{:<9}{}", t!("update.label.install"), method.label());
@@ -175,7 +193,7 @@ pub fn update(ctx: &Ctx, check_only: bool) -> Result<i32> {
     match method {
         Method::Npm => delegate(npm_bin(), &["i", "-g", "@kenarihq/kenari@latest"])?,
         Method::Homebrew => delegate("brew", &["upgrade", "kenari"])?,
-        Method::Installer => run_installer_updater(&exe)?,
+        Method::Installer => run_installer_updater(&exe, prereleases)?,
         Method::Unmanaged => unreachable!("refused above"),
     }
     ctx.out.ok(&t!("update.updated", latest = latest));
@@ -186,7 +204,7 @@ fn unmanaged_help(exe: &Path) -> String {
     t!(
         "update.unmanaged_help",
         exe = exe.display(),
-        installer = INSTALLER_SH
+        installer = INSTALLER
     )
 }
 
@@ -215,8 +233,10 @@ fn delegate(program: &str, args: &[&str]) -> Result<()> {
 }
 
 /// cargo-dist installs `kenari-update` (built from axoupdater) next to the binary and
-/// records the receipt it reads. Running it is the supported way to update.
-fn run_installer_updater(exe: &Path) -> Result<()> {
+/// records the receipt it reads. Running it is the supported way to update. Without
+/// `--prerelease` it looks for the latest stable release only, so a beta passes it to
+/// install the same version the check above printed.
+fn run_installer_updater(exe: &Path, prereleases: bool) -> Result<()> {
     let name = if cfg!(windows) {
         "kenari-update.exe"
     } else {
@@ -230,10 +250,11 @@ fn run_installer_updater(exe: &Path) -> Result<()> {
             Error::msg(t!(
                 "update.updater_missing",
                 name = name,
-                installer = INSTALLER_SH
+                installer = INSTALLER
             ))
         })?;
-    delegate(&updater.to_string_lossy(), &[])
+    let args: &[&str] = if prereleases { &["--prerelease"] } else { &[] };
+    delegate(&updater.to_string_lossy(), args)
 }
 
 #[cfg(test)]
@@ -298,18 +319,85 @@ mod tests {
         );
     }
 
+    fn latest(body: &str, prereleases: bool) -> Option<Version> {
+        parse_latest(body, prereleases).ok()
+    }
+
     #[test]
     fn the_latest_tag_may_carry_a_v_prefix() {
         assert_eq!(
-            parse_latest(r#"{"tag_name":"v1.2.3"}"#).unwrap(),
-            Version::new(1, 2, 3)
+            latest(r#"[{"tag_name":"v1.2.3"}]"#, false),
+            Some(Version::new(1, 2, 3))
         );
         assert_eq!(
-            parse_latest(r#"{"tag_name":"0.4.0"}"#).unwrap(),
-            Version::new(0, 4, 0)
+            latest(r#"[{"tag_name":"0.4.0"}]"#, false),
+            Some(Version::new(0, 4, 0))
         );
-        assert!(parse_latest(r#"{"tag_name":"nightly"}"#).is_err());
-        assert!(parse_latest("{}").is_err());
-        assert!(parse_latest("nope").is_err());
+    }
+
+    #[test]
+    fn the_highest_version_wins_whatever_the_order() {
+        let body = r#"[
+            {"tag_name":"v1.0.0-beta.2","prerelease":true},
+            {"tag_name":"v1.0.0-beta.3","prerelease":true},
+            {"tag_name":"v0.9.0"}
+        ]"#;
+        assert_eq!(
+            latest(body, true),
+            Some(Version::parse("1.0.0-beta.3").unwrap())
+        );
+    }
+
+    #[test]
+    fn a_stable_install_never_sees_a_prerelease() {
+        // By GitHub's flag, and by the version itself when the flag was left off.
+        let body = r#"[
+            {"tag_name":"v1.1.0-beta.1","prerelease":true},
+            {"tag_name":"v2.0.0-rc.1","prerelease":false},
+            {"tag_name":"v1.0.1"}
+        ]"#;
+        assert_eq!(latest(body, false), Some(Version::new(1, 0, 1)));
+    }
+
+    #[test]
+    fn a_beta_moves_on_to_the_stable_release() {
+        let body = r#"[
+            {"tag_name":"v1.0.0","prerelease":false},
+            {"tag_name":"v1.0.0-beta.3","prerelease":true}
+        ]"#;
+        assert_eq!(latest(body, true), Some(Version::new(1, 0, 0)));
+    }
+
+    #[test]
+    fn only_prereleases_are_no_release_for_a_stable_install() {
+        // The 1.0.0 betas on GitHub today: what `/releases/latest` answered with a 404.
+        let body = r#"[
+            {"tag_name":"v1.0.0-beta.2","prerelease":true},
+            {"tag_name":"v1.0.0-beta.1","prerelease":true}
+        ]"#;
+        assert_eq!(latest(body, false), None);
+        assert_eq!(
+            latest(body, true),
+            Some(Version::parse("1.0.0-beta.2").unwrap())
+        );
+    }
+
+    #[test]
+    fn drafts_and_tags_that_are_not_versions_are_skipped() {
+        let body = r#"[
+            {"tag_name":"v9.0.0","draft":true},
+            {"tag_name":"nightly"},
+            {"name":"no tag"},
+            {"tag_name":"v1.2.3"}
+        ]"#;
+        assert_eq!(latest(body, true), Some(Version::new(1, 2, 3)));
+    }
+
+    #[test]
+    fn a_list_with_no_version_is_an_error() {
+        assert!(parse_latest("[]", true).is_err());
+        assert!(parse_latest(r#"[{"tag_name":"nightly"}]"#, true).is_err());
+        assert!(parse_latest(r#"{"tag_name":"v1.2.3"}"#, true).is_err());
+        assert!(parse_latest("nope", true).is_err());
     }
 }

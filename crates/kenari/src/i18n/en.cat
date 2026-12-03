@@ -603,7 +603,6 @@ update.bad_status = cannot read the release list (HTTP {status} from {url})
 update.cannot_read = cannot read the release list: {why}
 update.not_json = the release list is not valid JSON
 update.no_version = the release list names no version
-update.bad_tag = the latest release tag `{tag}` is not a version
 update.cannot_locate = cannot locate the running kenari: {why}
 update.label.current = current
 update.label.latest = latest
