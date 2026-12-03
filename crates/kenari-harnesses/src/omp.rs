@@ -609,8 +609,11 @@ fn dotenv_agent_dir(text: &str) -> Option<String> {
 }
 
 /// Guarded variable names appearing in statements that `kenari_edit::dotenv` (python-dotenv)
-/// fails to parse (`unparsed()`) or in backtick-quoted assignments (which `node:util.parseEnv`
-/// and Bun accept across lines, unlike python-dotenv). Refusing fail-closed prevents parser
+/// fails to parse (`unparsed()`), in backtick-quoted assignments (which `node:util.parseEnv`
+/// and Bun accept across lines, unlike python-dotenv), or on non-comment lines whose guarded
+/// assignment was not yielded on that line by `kenari_edit::dotenv::assignments()` (e.g. when
+/// a preceding quoted value ending in `\` or `\\"` swallows following lines in python-dotenv
+/// while `node:util.parseEnv` and Bun still load them). Refusing fail-closed prevents parser
 /// mismatches from bypassing dotenv stripping or external dotenv refusal.
 fn dotenv_unparsed_or_backtick_hits(text: &str, guarded: &[&str]) -> Vec<String> {
     let mut found = BTreeSet::new();
@@ -622,6 +625,14 @@ fn dotenv_unparsed_or_backtick_hits(text: &str, guarded: &[&str]) -> Vec<String>
             }
         }
     }
+    let parsed: Vec<(usize, String)> = kenari_edit::dotenv::assignments(text)
+        .into_iter()
+        .filter_map(|stmt| {
+            let key = stmt.key?;
+            let clean: String = key.chars().filter(|c| *c != '\0').collect();
+            Some((stmt.line, clean))
+        })
+        .collect();
     for (idx, line) in text.lines().enumerate() {
         let line = if idx == 0 {
             line.strip_prefix('\u{feff}').unwrap_or(line)
@@ -645,8 +656,14 @@ fn dotenv_unparsed_or_backtick_hits(text: &str, guarded: &[&str]) -> Vec<String>
             .chars()
             .filter(|c| *c != '\0')
             .collect();
+        if !guarded.contains(&key_clean.as_str()) {
+            continue;
+        }
         let val_start = rhs.trim_start_matches([' ', '\t']);
-        if val_start.starts_with('`') && guarded.contains(&key_clean.as_str()) {
+        let rhs_non_empty = !rhs.trim().is_empty();
+        let line_no = idx + 1;
+        let parsed_on_line = parsed.iter().any(|(l, k)| *l == line_no && k == &key_clean);
+        if val_start.starts_with('`') || (rhs_non_empty && !parsed_on_line) {
             found.insert(key_clean);
         }
     }
@@ -1394,7 +1411,7 @@ fn check_dotenvs(
         let vars: Vec<&str> = bad.iter().filter_map(Value::as_str).collect();
         if !vars.is_empty() {
             return Err(PlanError::Invalid(format!(
-                "{} has unparsed or backtick-quoted entries naming {}, which oh-my-pi may still load via node:util.parseEnv even after kenari filters the file. Rewrite or remove those lines, then run the command again. kenari does not modify it",
+                "{} has unparsed, swallowed, or backtick-quoted entries naming {}, which oh-my-pi may still load via node:util.parseEnv even after kenari filters the file. Rewrite or remove those lines, then run the command again. kenari does not modify it",
                 agent_env.display(),
                 vars.join(", ")
             )));

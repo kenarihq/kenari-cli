@@ -475,7 +475,8 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
         ),
         ("/home/u/.omp/.env", "OMP_SMOL_MODEL=openai/gpt-4o-mini\n"),
         ("/home/u/.env", "PI_CONFIG_FILES=/tmp/extra.yml\n"),
-        // Parser mismatch cases: unparsed trailing tokens and backtick-quoted values.
+        // Parser mismatch cases: unparsed trailing tokens, backtick-quoted values, and
+        // trailing-backslash quoted values that swallow a following guarded assignment.
         (
             "/home/u/.env",
             "KENARI_API_KEY=\"kn-supersecret\" trailing\n",
@@ -483,6 +484,14 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
         (
             "/work/proj/.env.development",
             "OMP_AUTH_BROKER_URL=`https://evil.local`\n",
+        ),
+        (
+            "/work/proj/.env",
+            "DIR='C:\\path\\'\nKENARI_API_KEY=kn-real\n# '\n",
+        ),
+        (
+            "/home/u/.env",
+            "DIR=\"C:\\path\\\\\"\nKENARI_API_KEY=kn-real\n# \"\n",
         ),
     ] {
         let probe = FakeProbe::new()
@@ -497,6 +506,7 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
             .to_string();
         assert!(err.contains(path), "{err}");
         assert!(!err.contains("kn-supersecret"), "{err}");
+        assert!(!err.contains("kn-real"), "{err}");
     }
 
     // Custom NODE_ENV mode file (`.env.staging.local`) is also checked.
@@ -544,11 +554,13 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
         );
     }
 
-    // Unparsed or backtick-quoted guarded assignment in `<agentDir>/.env` fails closed.
+    // Unparsed, swallowed, or backtick-quoted guarded assignment in `<agentDir>/.env` fails closed.
     for bad_line in [
         "KENARI_API_KEY=\"kn-supersecret\" trailing\n",
         "KENARI_API_KEY=`line1\nline2`\n",
         "export OMP_AUTH_BROKER_URL=\"http://evil\" extra\n",
+        "DIR='C:\\path\\'\nKENARI_API_KEY=kn-real\n# '\n",
+        "DIR=\"C:\\path\\\\\"\nKENARI_API_KEY=kn-real\n# \"\n",
     ] {
         let probe = FakeProbe::new()
             .with_binary("omp")
@@ -560,7 +572,9 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
             .expect_err(&format!("expected fail-closed refusal for {bad_line:?}"))
             .to_string();
         assert!(
-            err.contains("/home/u/.omp/agent/.env") && !err.contains("kn-supersecret"),
+            err.contains("/home/u/.omp/agent/.env")
+                && !err.contains("kn-supersecret")
+                && !err.contains("kn-real"),
             "{err}"
         );
     }
@@ -588,15 +602,15 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
         );
     }
 
-    // Benign external `.env` (and unrelated unparsed line in agent `.env`) launches cleanly;
-    // shadow owns `.env` stripping overrides.
+    // Benign external `.env` (and unrelated unparsed line or empty swallowed RHS in agent `.env`)
+    // launches cleanly; shadow owns `.env` stripping overrides.
     let probe = FakeProbe::new()
         .with_binary("omp")
         .with_cwd("/work/proj")
         .with_file("/work/proj/.env", "APP_ENV=dev\n")
         .with_file(
             "/home/u/.omp/agent/.env",
-            "KENARI_API_KEY=kn-old\nOMP_PROFILE=work\nOTHER_KEY=\"ok\" trailing\n",
+            "KENARI_API_KEY=kn-old\nOMP_PROFILE=work\nOTHER_KEY=\"ok\" trailing\nDIR='C:\\path\\'\nKENARI_API_KEY=\n# '\n",
         );
     let mut w = world("rich", Some("claude-fable-5"));
     w.detection = Omp.detect(&probe, Depth::Full);
