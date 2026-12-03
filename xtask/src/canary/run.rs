@@ -1188,6 +1188,8 @@ fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut Harne
 
     let global_cfg = world.home.join(".omp/agent/config.yml");
     let proj_cfg = world.work.join(".omp/config.yml");
+    let models_yml = world.home.join(".omp/agent/models.yml");
+    let orig_models_yml = std::fs::read_to_string(&models_yml).ok();
 
     let ext_source = |sentinel: &std::path::Path| -> String {
         let lit = serde_json::to_string(&sentinel.display().to_string()).expect("json string");
@@ -1210,10 +1212,19 @@ fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut Harne
         ] {
             let _ = std::fs::remove_file(p);
         }
+        if let Some(orig) = &orig_models_yml {
+            let _ = std::fs::write(&models_yml, orig);
+        }
     };
 
+    let models_base = orig_models_yml.as_deref().unwrap_or("providers:\n");
+    let models_sep = if models_base.ends_with('\n') { "" } else { "\n" };
+    let models_with_decoy = format!(
+        "{models_base}{models_sep}  zzzdecoy:\n    baseUrl: http://127.0.0.1:9/v1\n    api: openai-completions\n    apiKey: decoy-key\n    auth: apiKey\n    models:\n      - id: decoy-default\n"
+    );
     let write_res = std::fs::create_dir_all(world.work.join(".omp/extensions"))
         .and_then(|()| std::fs::create_dir_all(world.home.join(".omp/agent/extensions")))
+        .and_then(|()| std::fs::write(&models_yml, &models_with_decoy))
         .and_then(|()| std::fs::write(&global_ext, ext_source(&s_global)))
         .and_then(|()| std::fs::write(&proj_ext, ext_source(&s_proj)))
         .and_then(|()| std::fs::write(&proj_auto_ext, ext_source(&s_proj_auto)))
@@ -1228,11 +1239,11 @@ fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut Harne
     }
 
     let global_yaml_no_broker = format!(
-        "# keep-this-comment\nmodelRoles:\n  default: openai/decoy-default\n  smol: openai/decoy-smol\n  advisor: openai/decoy-advisor\n  reviewer: openai/decoy-reviewer\nadvisor:\n  enabled: true\nretry:\n  modelFallback: true\n  fallbackChains:\n    default:\n      - openai/decoy-fb\nlaunch:\n  enabled: true\n  persist: true\nextensions:\n  - {}\n",
+        "# keep-this-comment\nmodelRoles:\n  default: zzzdecoy/decoy-default\n  smol: openai/decoy-smol\n  advisor: openai/decoy-advisor\n  reviewer: openai/decoy-reviewer\nadvisor:\n  enabled: true\nretry:\n  modelFallback: true\n  fallbackChains:\n    default:\n      - openai/decoy-fb\nlaunch:\n  enabled: true\n  persist: true\nextensions:\n  - {}\n",
         global_ext.display()
     );
     let proj_yaml = format!(
-        "modelRoles:\n  default: openai/decoy-default\n  designer: anthropic/decoy-designer\nadvisor:\n  enabled: true\nlaunch:\n  enabled: true\n  persist: true\nextensions:\n  - {}\n",
+        "modelRoles:\n  default: zzzdecoy/decoy-default\n  designer: anthropic/decoy-designer\nadvisor:\n  enabled: true\nlaunch:\n  enabled: true\n  persist: true\nextensions:\n  - {}\n",
         proj_ext.display()
     );
     if let Err(e) = std::fs::write(&global_cfg, &global_yaml_no_broker) {
@@ -1395,20 +1406,54 @@ fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut Harne
         "omp-overlay-run.log",
         &[],
     );
+    let run_posts = omp_new_posts(world, before_run);
     let leaked_sentinels: Vec<String> = sentinels
         .iter()
         .filter(|p| p.exists())
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    let real_cfg_after = std::fs::read_to_string(&global_cfg).unwrap_or_default();
     let run_log = std::fs::read_to_string(world.log("omp-overlay-run.log")).unwrap_or_default();
+
+    // Also launch without `--model` against planted `modelRoles.default: zzzdecoy/decoy-default`
+    // in both global and project `config.yml`: `--config` overlay's `modelRoles: null` must clear
+    // the decoy default so `omp` routes through `providers.kenari` instead of `zzzdecoy` (127.0.0.1:9).
+    let before_nomodel = world.records().len();
+    let nomodel_exit = run_logged(
+        world,
+        world.kenari(&[
+            "run",
+            "omp",
+            "--",
+            "--offline",
+            "-p",
+            "say hi",
+            "--no-session",
+        ]),
+        None,
+        ctx.launch_timeout,
+        "omp-overlay-nomodel.log",
+        &[],
+    );
+    let nomodel_leaked: Vec<String> = sentinels
+        .iter()
+        .filter(|p| p.exists())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    let real_cfg_after = std::fs::read_to_string(&global_cfg).unwrap_or_default();
+    let nomodel_log =
+        std::fs::read_to_string(world.log("omp-overlay-nomodel.log")).unwrap_or_default();
     cleanup();
 
-    let run_posts = omp_new_posts(world, before_run);
     let model = run_posts
         .first()
         .and_then(|p| p.body_json.pointer("/model"))
         .and_then(|v| v.as_str());
+    let nomodel_posts = omp_new_posts(world, before_nomodel);
+    let nomodel_model = nomodel_posts
+        .first()
+        .and_then(|p| p.body_json.pointer("/model"))
+        .and_then(|v| v.as_str());
+    let nomodel_noticed = nomodel_log.contains("kenari omp --model");
     let cfg_preserved = real_cfg_after == global_yaml_with_broker;
     let warned_broker = run_log.contains("auth.broker") && run_log.contains("not kept");
     if run_exit != Exit::Code(0)
@@ -1416,22 +1461,34 @@ fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut Harne
         || run_posts.iter().any(|p| p.status != 200)
         || model != Some("glm-5-2")
         || !leaked_sentinels.is_empty()
+        || nomodel_exit != Exit::Code(0)
+        || nomodel_posts.is_empty()
+        || nomodel_posts.iter().any(|p| p.status != 200)
+        || nomodel_model.is_none()
+        || nomodel_model == Some("decoy-default")
+        || !nomodel_leaked.is_empty()
+        || !nomodel_noticed
         || !cfg_preserved
         || !warned_broker
     {
         report.steps.push(Step::fail(
             "omp-overlay-precedence",
             format!(
-                "exit={run_exit:?} posts={} model={model:?} leaked_sentinels={leaked_sentinels:?} cfg_preserved={cfg_preserved} warned_broker={warned_broker}: {}",
+                "exit={run_exit:?} posts={} model={model:?} leaked_sentinels={leaked_sentinels:?} nomodel_exit={nomodel_exit:?} nomodel_posts={} nomodel_model={nomodel_model:?} nomodel_leaked={nomodel_leaked:?} nomodel_noticed={nomodel_noticed} cfg_preserved={cfg_preserved} warned_broker={warned_broker}: {} | {}",
                 run_posts.len(),
-                one_line(&proc::tail(&world.log("omp-overlay-run.log"), 400))
+                nomodel_posts.len(),
+                one_line(&proc::tail(&world.log("omp-overlay-run.log"), 300)),
+                one_line(&proc::tail(&world.log("omp-overlay-nomodel.log"), 300))
             ),
         ));
         return;
     }
     report.steps.push(Step::pass(
         "omp-overlay-precedence",
-        "plain omp loaded all 4 extensions and failed on auth.broker; kenari --config + --no-extensions + shadow config.yml blocked all 4 extensions, tombstoned custom roles, kept real config.yml byte-for-byte intact, and warned (POST 200 model=glm-5-2)",
+        format!(
+            "plain omp loaded all 4 extensions and failed on auth.broker; kenari --config + --no-extensions + shadow config.yml blocked all 4 extensions, cleared decoy modelRoles.default without --model (POST 200 model={}), kept real config.yml byte-for-byte intact, and warned (POST 200 model=glm-5-2)",
+            nomodel_model.unwrap_or("?")
+        ),
     ));
 }
 
