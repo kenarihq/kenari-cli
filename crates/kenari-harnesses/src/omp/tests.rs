@@ -454,10 +454,7 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
         let probe = FakeProbe::new()
             .with_binary("omp")
             .with_cwd("/work/proj")
-            .with_file(
-                path,
-                "[a, b]: seq-key\nmodels:\n  reviewer: openai/gpt-5\n",
-            );
+            .with_file(path, "[a, b]: seq-key\nmodels:\n  reviewer: openai/gpt-5\n");
         let mut w = world("rich", Some("claude-fable-5"));
         w.detection = Omp.detect(&probe, Depth::Full);
         let err = w
