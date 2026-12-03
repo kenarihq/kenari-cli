@@ -22,7 +22,7 @@ const UNSUPPORTED: [&str; 8] = [
 /// The four tools kenari can only explain (DESIGN.md §13), and the settings path each guide
 /// has to name, as the tool's own documentation words it (verified 2026-10-10, see each
 /// module's doc).
-const MANUAL: [(&str, &str); 4] = [
+const MANUAL: [(&str, &str); 5] = [
     ("cursor", "Cursor Settings > Models"),
     (
         "jetbrains-ai",
@@ -30,6 +30,10 @@ const MANUAL: [(&str, &str); 4] = [
     ),
     ("warp", "inference endpoint"),
     ("amp", "Model Routing"),
+    (
+        "zcode",
+        "Settings > Model settings > Add provider > Custom endpoint",
+    ),
 ];
 
 fn harness(id: &str) -> &'static dyn Harness {

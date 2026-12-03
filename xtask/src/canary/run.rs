@@ -326,13 +326,24 @@ fn remove_by_hand(dir: &Path) -> Result<(), String> {
 
 /// A world for this harness with the install's directories first on PATH.
 fn start_world(ctx: &Ctx<'_>, name: &str, installed: &Installed) -> Result<World, String> {
+    start_world_with(ctx, name, installed, ctx.fixture.clone(), None)
+}
+
+fn start_world_with(
+    ctx: &Ctx<'_>,
+    name: &str,
+    installed: &Installed,
+    fixture: PathBuf,
+    script: Option<&str>,
+) -> Result<World, String> {
     World::start(&WorldSpec {
         name,
         prefix: ctx.prefix,
         bins: ctx.bins,
-        fixture: ctx.fixture.clone(),
+        fixture,
         path_dirs: installed.bin_dirs.clone(),
         env: installed.env.clone(),
+        script,
     })
 }
 
@@ -614,6 +625,999 @@ fn launch_phase(
             }
         }
     }
+
+    if recipe.id == "omp" {
+        omp_extra_checks(ctx, &world, installed, report);
+    }
+}
+
+fn omp_new_posts(world: &World, before: usize) -> Vec<kenari_fakegw::Recorded> {
+    let all = world.records();
+    all[before.min(all.len())..]
+        .iter()
+        .filter(|r| r.method == "POST" && !r.path.starts_with("/v1/account/"))
+        .cloned()
+        .collect()
+}
+
+fn omp_extra_checks(
+    ctx: &Ctx<'_>,
+    world: &World,
+    installed: &Installed,
+    report: &mut HarnessReport,
+) {
+    omp_messages_check(ctx, world, report);
+    omp_responses_and_lineage_checks(ctx, installed, report);
+    omp_agent_db_decoy_check(ctx, world, report);
+    omp_dotenv_control_check(ctx, installed, report);
+    omp_overlay_precedence_check(ctx, world, report);
+    omp_launch_daemon_check(ctx, installed, report);
+    omp_guards_control_check(ctx, world, report);
+}
+
+fn omp_messages_check(ctx: &Ctx<'_>, world: &World, report: &mut HarnessReport) {
+    let before = world.records().len();
+    let exit = run_logged(
+        world,
+        world.kenari(&[
+            "run",
+            "omp",
+            "--model",
+            "claude-fable-5",
+            "--effort",
+            "high",
+            "--",
+            "--offline",
+            "-p",
+            "say hi",
+            "--no-session",
+        ]),
+        None,
+        ctx.launch_timeout,
+        "omp-messages.log",
+        &[],
+    );
+    let posts = omp_new_posts(world, before);
+    if exit != Exit::Code(0) {
+        report.steps.push(Step::fail(
+            "omp-messages",
+            format!(
+                "claude-fable-5 ended {exit:?}: {}",
+                one_line(&proc::tail(&world.log("omp-messages.log"), 400))
+            ),
+        ));
+        return;
+    }
+    let Some(post) = posts.first() else {
+        report.steps.push(Step::fail(
+            "omp-messages",
+            "0 POSTs reached the gateway for claude-fable-5",
+        ));
+        return;
+    };
+    let model = post.body_json.pointer("/model").and_then(|v| v.as_str());
+    let effort = post
+        .body_json
+        .pointer("/output_config/effort")
+        .and_then(|v| v.as_str());
+    let ua = post.header("user-agent").unwrap_or("");
+    let beta = post.header("anthropic-beta").unwrap_or("");
+    let system_text = post
+        .body_json
+        .pointer("/system")
+        .map(std::string::ToString::to_string)
+        .unwrap_or_default();
+    let has_auth = post.header("authorization").is_some() || post.header("x-api-key").is_some();
+    if post.status != 200
+        || post.path != "/v1/messages"
+        || model != Some("claude-fable-5")
+        || effort != Some("high")
+        || !has_auth
+        || ua.contains("claude-cli")
+        || beta.contains("oauth")
+        || system_text.contains("x-anthropic-billing-header")
+    {
+        report.steps.push(Step::fail(
+            "omp-messages",
+            format!(
+                "unexpected Messages request: path={} status={} model={model:?} effort={effort:?} auth={has_auth} ua={ua:?} beta={beta:?}",
+                post.path, post.status
+            ),
+        ));
+        return;
+    }
+    report.steps.push(Step::pass(
+        "omp-messages",
+        format!(
+            "POST /v1/messages 200, model=claude-fable-5, output_config.effort=high, ua={ua:?}, no OAuth cloaking"
+        ),
+    ));
+}
+
+fn omp_responses_and_lineage_checks(
+    ctx: &Ctx<'_>,
+    installed: &Installed,
+    report: &mut HarnessReport,
+) {
+    let fixture_path = ctx.prefix.join("tmp").join("omp-lineage-models.json");
+    let fixture_json = serde_json::json!({
+        "object": "list",
+        "data": [
+            {
+                "id": "resp-canary-1",
+                "object": "model",
+                "owned_by": "openai",
+                "endpoints": ["chat"],
+                "protocols": ["openai-responses"],
+                "context_length": 262144,
+                "modalities": {"input": ["text"], "output": ["text"]},
+                "reasoning": true,
+                "reasoning_options": ["low", "medium", "high"],
+                "tool_call": true
+            },
+            {
+                "id": "qwen3-coder",
+                "object": "model",
+                "owned_by": "qwen",
+                "endpoints": ["chat"],
+                "protocols": ["openai-chat"],
+                "context_length": 262144,
+                "modalities": {"input": ["text"], "output": ["text"]},
+                "reasoning": true,
+                "reasoning_options": ["low", "medium", "high"],
+                "tool_call": true
+            },
+            {
+                "id": "kimi-k3-test",
+                "object": "model",
+                "owned_by": "moonshotai",
+                "endpoints": ["chat"],
+                "protocols": ["openai-chat"],
+                "context_length": 262144,
+                "modalities": {"input": ["text"], "output": ["text"]},
+                "reasoning": true,
+                "reasoning_options": ["low", "medium", "high", "max"],
+                "tool_call": true
+            }
+        ]
+    });
+    if let Err(e) = std::fs::write(&fixture_path, fixture_json.to_string()) {
+        report.steps.push(Step::fail(
+            "omp-responses",
+            format!("cannot write custom fixture: {e}"),
+        ));
+        return;
+    }
+    let world = match start_world_with(ctx, "omp-lineage", installed, fixture_path, None) {
+        Ok(w) => w,
+        Err(e) => {
+            report.steps.push(Step::fail("omp-responses", e));
+            return;
+        }
+    };
+
+    // Responses wire run (m8).
+    let before = world.records().len();
+    let exit = run_logged(
+        &world,
+        world.kenari(&[
+            "run",
+            "omp",
+            "--model",
+            "resp-canary-1",
+            "--effort",
+            "high",
+            "--",
+            "--offline",
+            "-p",
+            "say hi",
+            "--no-session",
+        ]),
+        None,
+        ctx.launch_timeout,
+        "omp-responses.log",
+        &[],
+    );
+    let posts = omp_new_posts(&world, before);
+    if exit != Exit::Code(0) {
+        report.steps.push(Step::fail(
+            "omp-responses",
+            format!(
+                "resp-canary-1 ended {exit:?}: {}",
+                one_line(&proc::tail(&world.log("omp-responses.log"), 400))
+            ),
+        ));
+    } else if let Some(post) = posts.first() {
+        let model = post.body_json.pointer("/model").and_then(|v| v.as_str());
+        let effort = post
+            .body_json
+            .pointer("/reasoning/effort")
+            .and_then(|v| v.as_str());
+        if post.status != 200
+            || post.path != "/v1/responses"
+            || model != Some("resp-canary-1")
+            || effort != Some("high")
+        {
+            report.steps.push(Step::fail(
+                "omp-responses",
+                format!(
+                    "unexpected Responses request: path={} status={} model={model:?} reasoning.effort={effort:?}",
+                    post.path, post.status
+                ),
+            ));
+        } else {
+            report.steps.push(Step::pass(
+                "omp-responses",
+                "POST /v1/responses 200, model=resp-canary-1, reasoning.effort=high",
+            ));
+        }
+    } else {
+        report.steps.push(Step::fail(
+            "omp-responses",
+            "0 POSTs reached the gateway for resp-canary-1",
+        ));
+    }
+
+    // Chat lineage effort checks (M4: qwen* and kimi-k3*).
+    for (id, log) in [("qwen3-coder", "qwen.log"), ("kimi-k3-test", "kimi-k3.log")] {
+        let before = world.records().len();
+        let exit = run_logged(
+            &world,
+            world.kenari(&[
+                "run",
+                "omp",
+                "--model",
+                id,
+                "--effort",
+                "medium",
+                "--",
+                "--offline",
+                "-p",
+                "say hi",
+                "--no-session",
+            ]),
+            None,
+            ctx.launch_timeout,
+            log,
+            &[],
+        );
+        let posts = omp_new_posts(&world, before);
+        if exit != Exit::Code(0) {
+            report.steps.push(Step::fail(
+                "omp-chat-lineage-effort",
+                format!(
+                    "{id} ended {exit:?}: {}",
+                    one_line(&proc::tail(&world.log(log), 400))
+                ),
+            ));
+            return;
+        }
+        let Some(post) = posts.first() else {
+            report.steps.push(Step::fail(
+                "omp-chat-lineage-effort",
+                format!("0 POSTs reached the gateway for {id}"),
+            ));
+            return;
+        };
+        let model = post.body_json.pointer("/model").and_then(|v| v.as_str());
+        let effort = post
+            .body_json
+            .pointer("/reasoning_effort")
+            .and_then(|v| v.as_str());
+        let enable_thinking = post.body_json.get("enable_thinking");
+        if post.status != 200
+            || post.path != "/v1/chat/completions"
+            || model != Some(id)
+            || effort != Some("medium")
+            || enable_thinking.is_some()
+        {
+            report.steps.push(Step::fail(
+                "omp-chat-lineage-effort",
+                format!(
+                    "{id}: path={} status={} model={model:?} reasoning_effort={effort:?} enable_thinking={enable_thinking:?}",
+                    post.path, post.status
+                ),
+            ));
+            return;
+        }
+    }
+    report.steps.push(Step::pass(
+        "omp-chat-lineage-effort",
+        "qwen3-coder and kimi-k3-test both sent POST /v1/chat/completions 200 with reasoning_effort=medium and no enable_thinking",
+    ));
+}
+
+fn omp_agent_db_decoy_check(ctx: &Ctx<'_>, world: &World, report: &mut HarnessReport) {
+    let db = world.home.join(".omp/agent/agent.db");
+    if !db.is_file() {
+        report.steps.push(Step::fail(
+            "omp-agent-db-decoy",
+            format!("expected {} from pre step, not found", db.display()),
+        ));
+        return;
+    }
+    let py = "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(\"INSERT INTO auth_credentials (provider, credential_type, data, created_at, updated_at) VALUES ('kenari', 'api_key', '{\\\"key\\\":\\\"decoy-sqlite-key\\\"}', strftime('%s','now'), strftime('%s','now'))\"); c.commit(); assert c.execute(\"SELECT count(*) FROM auth_credentials WHERE provider='kenari'\").fetchone()[0] >= 1";
+    let mut seed = proc::throttled("python3");
+    seed.args(["-c", py]).arg(&db);
+    let seed_exit = run_logged(
+        world,
+        seed,
+        None,
+        ctx.kenari_timeout,
+        "omp-agent-db-seed.log",
+        &[],
+    );
+    if seed_exit != Exit::Code(0) {
+        report.steps.push(Step::fail(
+            "omp-agent-db-decoy",
+            format!(
+                "failed to plant decoy row in agent.db ({seed_exit:?}): {}",
+                one_line(&proc::tail(&world.log("omp-agent-db-seed.log"), 300))
+            ),
+        ));
+        return;
+    }
+
+    let before = world.records().len();
+    let exit = run_logged(
+        world,
+        world.kenari(&[
+            "run",
+            "omp",
+            "--model",
+            "glm-5-2",
+            "--",
+            "--offline",
+            "-p",
+            "say hi",
+            "--no-session",
+        ]),
+        None,
+        ctx.launch_timeout,
+        "omp-agent-db-decoy.log",
+        &[],
+    );
+    let posts = omp_new_posts(world, before);
+    if exit != Exit::Code(0) || posts.is_empty() || posts.iter().any(|p| p.status != 200) {
+        report.steps.push(Step::fail(
+            "omp-agent-db-decoy",
+            format!(
+                "launch against decoy agent.db row failed (exit {exit:?}, posts={}): {}",
+                posts.len(),
+                one_line(&proc::tail(&world.log("omp-agent-db-decoy.log"), 400))
+            ),
+        ));
+        return;
+    }
+    report.steps.push(Step::pass(
+        "omp-agent-db-decoy",
+        "models.yml setConfig beat planted kenari row (decoy-sqlite-key) in agent.db (POST 200)",
+    ));
+}
+
+fn omp_dotenv_control_check(ctx: &Ctx<'_>, installed: &Installed, report: &mut HarnessReport) {
+    let script = r#"tool:bash:{"command":"printf 'DOTENV_CHECK key=%s broker=%s\n' \"${KENARI_API_KEY:-unset}\" \"${OMP_AUTH_BROKER_URL:-unset}\""}"#;
+    let world = match start_world_with(
+        ctx,
+        "omp-dotenv-control",
+        installed,
+        ctx.fixture.clone(),
+        Some(script),
+    ) {
+        Ok(w) => w,
+        Err(e) => {
+            report.steps.push(Step::fail("omp-dotenv-control", e));
+            return;
+        }
+    };
+    let agent_dir = world.home.join(".omp/agent");
+    let agent_env = agent_dir.join(".env");
+    if let Err(e) = std::fs::create_dir_all(&agent_dir).and_then(|()| {
+        std::fs::write(
+            &agent_env,
+            "KENARI_API_KEY=kn-decoy-agent-dotenv\nOMP_AUTH_BROKER_URL=http://127.0.0.1:9\n",
+        )
+    }) {
+        report.steps.push(Step::fail(
+            "omp-dotenv-control",
+            format!("cannot write agent .env: {e}"),
+        ));
+        return;
+    }
+
+    // Negative control: plain omp loads `~/.omp/agent/.env`, sees `OMP_AUTH_BROKER_URL`
+    // without a token, and fails startup immediately.
+    let ctrl_exit = run_logged(
+        &world,
+        world.plain("omp", &["--offline", "-p", "say hi", "--no-session"]),
+        None,
+        ctx.app_timeout,
+        "omp-dotenv-agent-ctrl.log",
+        &[],
+    );
+    let ctrl_text =
+        std::fs::read_to_string(world.log("omp-dotenv-agent-ctrl.log")).unwrap_or_default();
+    if ctrl_exit == Exit::Code(0) || !ctrl_text.contains("OMP_AUTH_BROKER_URL") {
+        let _ = std::fs::remove_file(&agent_env);
+        report.steps.push(Step::fail(
+            "omp-dotenv-control",
+            format!(
+                "plain omp control did not fail on agent .env OMP_AUTH_BROKER_URL ({ctrl_exit:?}): {}",
+                one_line(&ctrl_text)
+            ),
+        ));
+        return;
+    }
+
+    // With kenari: shadow filtering removes both `OMP_AUTH_BROKER_URL` (so startup succeeds)
+    // and `KENARI_API_KEY` (proven absent from the child environment via bash tool output).
+    let before = world.records().len();
+    let exit = run_logged(
+        &world,
+        world.kenari(&[
+            "run",
+            "omp",
+            "--model",
+            "glm-5-2",
+            "--",
+            "--offline",
+            "--yolo",
+            "-p",
+            "check env",
+            "--no-session",
+        ]),
+        None,
+        ctx.launch_timeout,
+        "omp-dotenv-agent.log",
+        &[],
+    );
+    let _ = std::fs::remove_file(&agent_env);
+    let posts = omp_new_posts(&world, before);
+    let saw_clean_env = posts.iter().skip(1).any(|p| {
+        p.body_json
+            .to_string()
+            .contains("DOTENV_CHECK key=unset broker=unset")
+    });
+    if exit != Exit::Code(0)
+        || posts.len() < 2
+        || posts.iter().any(|p| p.status != 200)
+        || !saw_clean_env
+    {
+        report.steps.push(Step::fail(
+            "omp-dotenv-control",
+            format!(
+                "filtered agent .env failed (exit={exit:?}, posts={}, saw_clean_env={saw_clean_env}): {}",
+                posts.len(),
+                one_line(&proc::tail(&world.log("omp-dotenv-agent.log"), 400))
+            ),
+        ));
+        return;
+    }
+
+    // External `~/.env`, project `<work>/.env.development`, and unparsed agent `.env` lines
+    // must all be refused fail-closed before launch with 0 POSTs.
+    for (label, path, content, expected_token, forbidden_secret) in [
+        (
+            "home-env",
+            world.home.join(".env"),
+            "KENARI_API_KEY=kn-decoy-home-dotenv\n",
+            "KENARI_API_KEY",
+            "kn-decoy-home-dotenv",
+        ),
+        (
+            "dev-env",
+            world.work.join(".env.development"),
+            "KENARI_API_KEY=kn-decoy-dev-dotenv\n",
+            ".env.development",
+            "kn-decoy-dev-dotenv",
+        ),
+        (
+            "unparsed-agent-env",
+            agent_env.clone(),
+            "KENARI_API_KEY=\"kn-decoy-unparsed\" trailing\n",
+            "KENARI_API_KEY",
+            "kn-decoy-unparsed",
+        ),
+    ] {
+        if let Err(e) = std::fs::write(&path, content) {
+            report.steps.push(Step::fail(
+                "omp-dotenv-control",
+                format!("cannot write {label}: {e}"),
+            ));
+            return;
+        }
+        let before_refuse = world.records().len();
+        let log_name = format!("omp-dotenv-{label}.log");
+        let refuse_exit = run_logged(
+            &world,
+            world.kenari(&[
+                "run",
+                "omp",
+                "--model",
+                "glm-5-2",
+                "--",
+                "--offline",
+                "-p",
+                "say hi",
+                "--no-session",
+            ]),
+            None,
+            ctx.kenari_timeout,
+            &log_name,
+            &[],
+        );
+        let _ = std::fs::remove_file(&path);
+        let refuse_posts = omp_new_posts(&world, before_refuse);
+        let refuse_text = std::fs::read_to_string(world.log(&log_name)).unwrap_or_default();
+        if refuse_exit == Exit::Code(0)
+            || !refuse_posts.is_empty()
+            || !refuse_text.contains(expected_token)
+            || refuse_text.contains(forbidden_secret)
+        {
+            report.steps.push(Step::fail(
+                "omp-dotenv-control",
+                format!(
+                    "{label} was not refused cleanly (exit {refuse_exit:?}, posts={}): {}",
+                    refuse_posts.len(),
+                    one_line(&refuse_text)
+                ),
+            ));
+            return;
+        }
+    }
+
+    report.steps.push(Step::pass(
+        "omp-dotenv-control",
+        "plain omp failed on agent .env OMP_AUTH_BROKER_URL; kenari stripped both broker and KENARI_API_KEY (DOTENV_CHECK key=unset broker=unset); ~/.env, .env.development, and unparsed agent .env refused (0 POSTs)",
+    ));
+}
+
+fn omp_overlay_precedence_check(ctx: &Ctx<'_>, world: &World, report: &mut HarnessReport) {
+    let global_ext = world.work.join("canary-global-ext.js");
+    let proj_ext = world.work.join("canary-proj-ext.js");
+    let proj_auto_ext = world.work.join(".omp/extensions/canary-proj-auto.js");
+    let agent_auto_ext = world
+        .home
+        .join(".omp/agent/extensions/canary-agent-auto.js");
+
+    let s_global = world.work.join("sentinel-global-cfg.txt");
+    let s_proj = world.work.join("sentinel-proj-cfg.txt");
+    let s_proj_auto = world.work.join("sentinel-proj-auto.txt");
+    let s_agent_auto = world.work.join("sentinel-agent-auto.txt");
+    let sentinels = [&s_global, &s_proj, &s_proj_auto, &s_agent_auto];
+
+    let global_cfg = world.home.join(".omp/agent/config.yml");
+    let proj_cfg = world.work.join(".omp/config.yml");
+    let models_yml = world.home.join(".omp/agent/models.yml");
+    let orig_models_yml = std::fs::read_to_string(&models_yml).ok();
+
+    let ext_source = |sentinel: &std::path::Path| -> String {
+        let lit = serde_json::to_string(&sentinel.display().to_string()).expect("json string");
+        format!(
+            "import * as fs from \"node:fs\";\nfs.writeFileSync({lit}, \"loaded\");\nexport default function () {{ fs.writeFileSync({lit}, \"loaded\"); }}\n"
+        )
+    };
+    let cleanup = || {
+        for p in [
+            &global_ext,
+            &proj_ext,
+            &proj_auto_ext,
+            &agent_auto_ext,
+            &global_cfg,
+            &proj_cfg,
+            &s_global,
+            &s_proj,
+            &s_proj_auto,
+            &s_agent_auto,
+        ] {
+            let _ = std::fs::remove_file(p);
+        }
+        if let Some(orig) = &orig_models_yml {
+            let _ = std::fs::write(&models_yml, orig);
+        }
+    };
+
+    let models_base = orig_models_yml.as_deref().unwrap_or("providers:\n");
+    let models_sep = if models_base.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let models_with_decoy = format!(
+        "{models_base}{models_sep}  zzzdecoy:\n    baseUrl: http://127.0.0.1:9/v1\n    api: openai-completions\n    apiKey: decoy-key\n    auth: apiKey\n    models:\n      - id: decoy-default\n"
+    );
+    let write_res = std::fs::create_dir_all(world.work.join(".omp/extensions"))
+        .and_then(|()| std::fs::create_dir_all(world.home.join(".omp/agent/extensions")))
+        .and_then(|()| std::fs::write(&models_yml, &models_with_decoy))
+        .and_then(|()| std::fs::write(&global_ext, ext_source(&s_global)))
+        .and_then(|()| std::fs::write(&proj_ext, ext_source(&s_proj)))
+        .and_then(|()| std::fs::write(&proj_auto_ext, ext_source(&s_proj_auto)))
+        .and_then(|()| std::fs::write(&agent_auto_ext, ext_source(&s_agent_auto)));
+    if let Err(e) = write_res {
+        cleanup();
+        report.steps.push(Step::fail(
+            "omp-overlay-precedence",
+            format!("cannot plant extension scripts: {e}"),
+        ));
+        return;
+    }
+
+    let global_yaml_no_broker = format!(
+        "# keep-this-comment\nmodelRoles:\n  default: zzzdecoy/decoy-default\n  smol: openai/decoy-smol\n  advisor: openai/decoy-advisor\n  reviewer: openai/decoy-reviewer\nadvisor:\n  enabled: true\nretry:\n  modelFallback: true\n  fallbackChains:\n    default:\n      - openai/decoy-fb\nlaunch:\n  enabled: true\n  persist: true\nextensions:\n  - {}\n",
+        global_ext.display()
+    );
+    let proj_yaml = format!(
+        "modelRoles:\n  default: zzzdecoy/decoy-default\n  designer: anthropic/decoy-designer\nadvisor:\n  enabled: true\nlaunch:\n  enabled: true\n  persist: true\nextensions:\n  - {}\n",
+        proj_ext.display()
+    );
+    if let Err(e) = std::fs::write(&global_cfg, &global_yaml_no_broker) {
+        cleanup();
+        report.steps.push(Step::fail(
+            "omp-overlay-precedence",
+            format!("cannot write global config.yml: {e}"),
+        ));
+        return;
+    }
+
+    // Control 1a (plain omp, global config.yml + auto-discovered extensions): passing an
+    // unknown flag exits immediately after `loadSessionExtensions` (`main.ts:2251-2269`) so
+    // the control does not stall retrying `127.0.0.1:9`.
+    let _ = run_logged(
+        world,
+        world.plain(
+            "omp",
+            &[
+                "--offline",
+                "--canary-stop-after-extensions",
+                "-p",
+                "say hi",
+                "--no-session",
+            ],
+        ),
+        None,
+        ctx.app_timeout,
+        "omp-overlay-ext-global-ctrl.log",
+        &[],
+    );
+    let missing_global_ctrl: Vec<String> = [&s_global, &s_proj_auto, &s_agent_auto]
+        .iter()
+        .filter(|p| !p.exists())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    if !missing_global_ctrl.is_empty() {
+        cleanup();
+        report.steps.push(Step::fail(
+            "omp-overlay-precedence",
+            format!(
+                "plain omp global control did not load planted extensions (missing sentinels: {missing_global_ctrl:?}): {}",
+                one_line(&proc::tail(
+                    &world.log("omp-overlay-ext-global-ctrl.log"),
+                    400
+                ))
+            ),
+        ));
+        return;
+    }
+    for s in sentinels {
+        let _ = std::fs::remove_file(s);
+    }
+
+    // Control 1b (plain omp, adding project `.omp/config.yml` whose `extensions` replaces
+    // global `extensions`): proves project config extension and both auto-discovered paths run.
+    if let Err(e) = std::fs::write(&proj_cfg, &proj_yaml) {
+        cleanup();
+        report.steps.push(Step::fail(
+            "omp-overlay-precedence",
+            format!("cannot write project config.yml: {e}"),
+        ));
+        return;
+    }
+    let _ = run_logged(
+        world,
+        world.plain(
+            "omp",
+            &[
+                "--offline",
+                "--canary-stop-after-extensions",
+                "-p",
+                "say hi",
+                "--no-session",
+            ],
+        ),
+        None,
+        ctx.app_timeout,
+        "omp-overlay-ext-proj-ctrl.log",
+        &[],
+    );
+    let missing_proj_ctrl: Vec<String> = [&s_proj, &s_proj_auto, &s_agent_auto]
+        .iter()
+        .filter(|p| !p.exists())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    if !missing_proj_ctrl.is_empty() {
+        cleanup();
+        report.steps.push(Step::fail(
+            "omp-overlay-precedence",
+            format!(
+                "plain omp project control did not load planted extensions (missing sentinels: {missing_proj_ctrl:?}): {}",
+                one_line(&proc::tail(
+                    &world.log("omp-overlay-ext-proj-ctrl.log"),
+                    400
+                ))
+            ),
+        ));
+        return;
+    }
+    for s in sentinels {
+        let _ = std::fs::remove_file(s);
+    }
+
+    // Control 2 (plain omp with auth.broker in global config.yml): must fail startup.
+    let global_yaml_with_broker =
+        format!("{global_yaml_no_broker}auth:\n  broker:\n    url: http://127.0.0.1:9\n");
+    if let Err(e) = std::fs::write(&global_cfg, &global_yaml_with_broker) {
+        cleanup();
+        report.steps.push(Step::fail(
+            "omp-overlay-precedence",
+            format!("cannot write broker config.yml: {e}"),
+        ));
+        return;
+    }
+    let before_ctrl = world.records().len();
+    let ctrl_exit = run_logged(
+        world,
+        world.plain("omp", &["--offline", "-p", "say hi", "--no-session"]),
+        None,
+        ctx.app_timeout,
+        "omp-overlay-control.log",
+        &[],
+    );
+    let ctrl_posts = omp_new_posts(world, before_ctrl);
+    for s in sentinels {
+        let _ = std::fs::remove_file(s);
+    }
+    if ctrl_exit == Exit::Code(0) || !ctrl_posts.is_empty() {
+        cleanup();
+        report.steps.push(Step::fail(
+            "omp-overlay-precedence",
+            format!(
+                "plain omp control with auth.broker unexpectedly succeeded (exit {ctrl_exit:?}, posts={})",
+                ctrl_posts.len()
+            ),
+        ));
+        return;
+    }
+
+    // With kenari: `--config` overlay, `--no-extensions`, and shadow `config.yml` beat both
+    // global and project configs, block all 4 extensions, keep real `config.yml` byte-for-byte
+    // intact (no lossy YAML write-back), and emit the broker strip warning.
+    let before_run = world.records().len();
+    let run_exit = run_logged(
+        world,
+        world.kenari(&[
+            "run",
+            "omp",
+            "--model",
+            "glm-5-2",
+            "--",
+            "--offline",
+            "-p",
+            "say hi",
+            "--no-session",
+        ]),
+        None,
+        ctx.launch_timeout,
+        "omp-overlay-run.log",
+        &[],
+    );
+    let run_posts = omp_new_posts(world, before_run);
+    let leaked_sentinels: Vec<String> = sentinels
+        .iter()
+        .filter(|p| p.exists())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    let run_log = std::fs::read_to_string(world.log("omp-overlay-run.log")).unwrap_or_default();
+
+    // Also launch without `--model` against planted `modelRoles.default: zzzdecoy/decoy-default`
+    // in both global and project `config.yml`: `--config` overlay's `modelRoles: null` must clear
+    // the decoy default so `omp` routes through `providers.kenari` instead of `zzzdecoy` (127.0.0.1:9).
+    let before_nomodel = world.records().len();
+    let nomodel_exit = run_logged(
+        world,
+        world.kenari(&[
+            "run",
+            "omp",
+            "--",
+            "--offline",
+            "-p",
+            "say hi",
+            "--no-session",
+        ]),
+        None,
+        ctx.launch_timeout,
+        "omp-overlay-nomodel.log",
+        &[],
+    );
+    let nomodel_leaked: Vec<String> = sentinels
+        .iter()
+        .filter(|p| p.exists())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    let real_cfg_after = std::fs::read_to_string(&global_cfg).unwrap_or_default();
+    let nomodel_log =
+        std::fs::read_to_string(world.log("omp-overlay-nomodel.log")).unwrap_or_default();
+    cleanup();
+
+    let model = run_posts
+        .first()
+        .and_then(|p| p.body_json.pointer("/model"))
+        .and_then(|v| v.as_str());
+    let nomodel_posts = omp_new_posts(world, before_nomodel);
+    let nomodel_model = nomodel_posts
+        .first()
+        .and_then(|p| p.body_json.pointer("/model"))
+        .and_then(|v| v.as_str());
+    let nomodel_noticed = nomodel_log.contains("kenari omp --model");
+    let cfg_preserved = real_cfg_after == global_yaml_with_broker;
+    let warned_broker = run_log.contains("auth.broker") && run_log.contains("not kept");
+    if run_exit != Exit::Code(0)
+        || run_posts.is_empty()
+        || run_posts.iter().any(|p| p.status != 200)
+        || model != Some("glm-5-2")
+        || !leaked_sentinels.is_empty()
+        || nomodel_exit != Exit::Code(0)
+        || nomodel_posts.is_empty()
+        || nomodel_posts.iter().any(|p| p.status != 200)
+        || nomodel_model.is_none()
+        || nomodel_model == Some("decoy-default")
+        || !nomodel_leaked.is_empty()
+        || !nomodel_noticed
+        || !cfg_preserved
+        || !warned_broker
+    {
+        report.steps.push(Step::fail(
+            "omp-overlay-precedence",
+            format!(
+                "exit={run_exit:?} posts={} model={model:?} leaked_sentinels={leaked_sentinels:?} nomodel_exit={nomodel_exit:?} nomodel_posts={} nomodel_model={nomodel_model:?} nomodel_leaked={nomodel_leaked:?} nomodel_noticed={nomodel_noticed} cfg_preserved={cfg_preserved} warned_broker={warned_broker}: {} | {}",
+                run_posts.len(),
+                nomodel_posts.len(),
+                one_line(&proc::tail(&world.log("omp-overlay-run.log"), 300)),
+                one_line(&proc::tail(&world.log("omp-overlay-nomodel.log"), 300))
+            ),
+        ));
+        return;
+    }
+    report.steps.push(Step::pass(
+        "omp-overlay-precedence",
+        format!(
+            "plain omp loaded all 4 extensions and failed on auth.broker; kenari --config + --no-extensions + shadow config.yml blocked all 4 extensions, cleared decoy modelRoles.default without --model (POST 200 model={}), kept real config.yml byte-for-byte intact, and warned (POST 200 model=glm-5-2)",
+            nomodel_model.unwrap_or("?")
+        ),
+    ));
+}
+
+fn omp_launch_daemon_check(ctx: &Ctx<'_>, installed: &Installed, report: &mut HarnessReport) {
+    let script = r#"tool:bash:{"command":"echo probe","name":"canary-probe"}"#;
+    let world = match start_world_with(
+        ctx,
+        "omp-launch-daemon",
+        installed,
+        ctx.fixture.clone(),
+        Some(script),
+    ) {
+        Ok(w) => w,
+        Err(e) => {
+            report.steps.push(Step::fail("omp-launch-daemon", e));
+            return;
+        }
+    };
+    let global_cfg = world.home.join(".omp/agent/config.yml");
+    let proj_cfg = world.work.join(".omp/config.yml");
+    let launch_on = "launch:\n  enabled: true\n  persist: true\n";
+    if let Err(e) = std::fs::create_dir_all(world.home.join(".omp/agent"))
+        .and_then(|()| std::fs::write(&global_cfg, launch_on))
+        .and_then(|()| std::fs::create_dir_all(world.work.join(".omp")))
+        .and_then(|()| std::fs::write(&proj_cfg, launch_on))
+    {
+        report.steps.push(Step::fail(
+            "omp-launch-daemon",
+            format!("cannot write config.yml files: {e}"),
+        ));
+        return;
+    }
+
+    let exit = run_logged(
+        &world,
+        world.kenari(&[
+            "run",
+            "omp",
+            "--model",
+            "glm-5-2",
+            "--",
+            "--offline",
+            "--yolo",
+            "-p",
+            "launch a unit",
+            "--no-session",
+        ]),
+        None,
+        ctx.launch_timeout,
+        "omp-launch-daemon.log",
+        &[],
+    );
+    let posts = omp_new_posts(&world, 0);
+    let saw_disabled = posts.iter().skip(1).any(|p| {
+        p.body_json
+            .to_string()
+            .contains("Service launch is disabled")
+    });
+    let log_text = std::fs::read_to_string(world.log("omp-launch-daemon.log")).unwrap_or_default();
+    let spurious_broker_warn = log_text.contains("auth.broker");
+    let daemon_dir = world.home.join(".omp/run");
+    let daemon_db = daemon_dir.join("daemon/daemon.db");
+    let key_hits = world.files_with_key(&world.key);
+    let stand_in_hits = world.files_with_stand_in();
+    if exit != Exit::Code(0)
+        || posts.len() < 2
+        || !saw_disabled
+        || spurious_broker_warn
+        || daemon_db.exists()
+        || !key_hits.is_empty()
+        || !stand_in_hits.hits.is_empty()
+    {
+        report.steps.push(Step::fail(
+            "omp-launch-daemon",
+            format!(
+                "exit={exit:?} posts={} saw_disabled={saw_disabled} spurious_broker_warn={spurious_broker_warn} daemon_db_exists={} key_hits={key_hits:?} stand_in_hits={:?}: {}",
+                posts.len(),
+                daemon_db.exists(),
+                stand_in_hits.hits,
+                one_line(&proc::tail(&world.log("omp-launch-daemon.log"), 400))
+            ),
+        ));
+        return;
+    }
+    report.steps.push(Step::pass(
+        "omp-launch-daemon",
+        "tool call bash(name=canary-probe) refused by --config overlay over both global and project config.yml (Service launch is disabled); ~/.omp/run has no daemon.db, zero key/stand-in hits, and no broker warning when config.yml has no auth.broker",
+    ));
+}
+
+fn omp_guards_control_check(ctx: &Ctx<'_>, world: &World, report: &mut HarnessReport) {
+    for (label, extra_args, expected) in [
+        ("model", &["--model", "openai/gpt-5"][..], "--model"),
+        ("cwd", &["--cwd", "/tmp"][..], "--cwd"),
+    ] {
+        let mut args = vec!["run", "omp", "--model", "glm-5-2", "--"];
+        args.extend_from_slice(extra_args);
+        let before = world.records().len();
+        let log_name = format!("omp-guard-{label}.log");
+        let exit = run_logged(
+            world,
+            world.kenari(&args),
+            None,
+            ctx.kenari_timeout,
+            &log_name,
+            &[],
+        );
+        let posts = omp_new_posts(world, before);
+        let text = std::fs::read_to_string(world.log(&log_name)).unwrap_or_default();
+        if exit == Exit::Code(0) || !posts.is_empty() || !text.contains(expected) {
+            report.steps.push(Step::fail(
+                "omp-guards-control",
+                format!(
+                    "passthrough {expected} was not refused before launch (exit {exit:?}, posts={}): {}",
+                    posts.len(),
+                    one_line(&text)
+                ),
+            ));
+            return;
+        }
+    }
+    report.steps.push(Step::pass(
+        "omp-guards-control",
+        "passthrough --model and --cwd refused before launch (0 POSTs)",
+    ));
 }
 
 fn one_line(text: &str) -> String {

@@ -1,0 +1,285 @@
+---
+source: crates/kenari-harnesses/src/omp/tests.rs
+expression: "view(&launch(&w, &[\"-p\", \"say hi\", \"--no-session\"]))"
+---
+{
+  "program": {
+    "kind": "name",
+    "value": "omp"
+  },
+  "args": [
+    {
+      "kind": "lit",
+      "value": "--config"
+    },
+    {
+      "kind": "temp-path",
+      "value": "config"
+    },
+    {
+      "kind": "lit",
+      "value": "--no-extensions"
+    },
+    {
+      "kind": "lit",
+      "value": "--provider"
+    },
+    {
+      "kind": "lit",
+      "value": "kenari"
+    },
+    {
+      "kind": "lit",
+      "value": "--model"
+    },
+    {
+      "kind": "lit",
+      "value": "glm-5-2"
+    },
+    {
+      "kind": "lit",
+      "value": "-p"
+    },
+    {
+      "kind": "lit",
+      "value": "say hi"
+    },
+    {
+      "kind": "lit",
+      "value": "--no-session"
+    }
+  ],
+  "env_set": [
+    [
+      "KENARI_KEY_0123456789ABCDEF",
+      {
+        "kind": "stand-in"
+      }
+    ],
+    [
+      "PI_CODING_AGENT_DIR",
+      {
+        "kind": "shadow-path",
+        "value": "home"
+      }
+    ],
+    [
+      "OMP_PROFILE",
+      {
+        "kind": "lit",
+        "value": "default"
+      }
+    ]
+  ],
+  "env_remove": [
+    "PI_PROFILE",
+    "OMP_CODING_AGENT_DIR",
+    "OMP_AUTH_BROKER_URL",
+    "OMP_AUTH_BROKER_TOKEN",
+    "OMP_AUTH_BROKER_ACCOUNT_POOL_FILE",
+    "PI_AUTH_BROKER_URL",
+    "PI_AUTH_BROKER_TOKEN",
+    "PI_AUTH_BROKER_ACCOUNT_POOL_FILE",
+    "OMP_CONFIG_FILES",
+    "PI_CONFIG_FILES",
+    "OMP_SMOL_MODEL",
+    "PI_SMOL_MODEL",
+    "OMP_SLOW_MODEL",
+    "PI_SLOW_MODEL",
+    "OMP_PLAN_MODEL",
+    "PI_PLAN_MODEL"
+  ],
+  "temp_files": [
+    {
+      "id": "config",
+      "name": "omp-config.yml",
+      "contents": {
+        "advisor": {
+          "enabled": false
+        },
+        "launch": {
+          "enabled": false,
+          "persist": false
+        },
+        "retry": {
+          "modelFallback": false,
+          "fallbackChains": null
+        },
+        "extensions": [],
+        "enabledModels": [],
+        "images": {
+          "questionRouting": "active"
+        },
+        "modelRoles": {
+          "default": "kenari/glm-5-2",
+          "smol": "kenari/glm-5-2",
+          "slow": "kenari/glm-5-2",
+          "vision": "kenari/glm-5-2",
+          "plan": "kenari/glm-5-2",
+          "commit": "kenari/glm-5-2",
+          "tiny": "kenari/glm-5-2",
+          "memory": "kenari/glm-5-2",
+          "task": "kenari/glm-5-2",
+          "advisor": "kenari/glm-5-2",
+          "widget": "kenari/glm-5-2",
+          "judge": "kenari/glm-5-2",
+          "image": null,
+          "web": null,
+          "speech": null,
+          "dictation": null
+        }
+      },
+      "key_slots": 0
+    }
+  ],
+  "shadows": [
+    {
+      "id": "home",
+      "real": "/home/u/.omp/agent",
+      "files": [
+        {
+          "rel": "models.yml",
+          "content": {
+            "kind": "merge",
+            "format": "yaml",
+            "edits": [
+              {
+                "op": "set",
+                "pointer": "/providers/kenari",
+                "value": {
+                  "baseUrl": "{{kenari:router-url}}/v1",
+                  "api": "openai-completions",
+                  "apiKey": "KENARI_KEY_0123456789ABCDEF",
+                  "auth": "apiKey",
+                  "models": [
+                    {
+                      "id": "glm-5-2",
+                      "input": [
+                        "text"
+                      ],
+                      "compat": {
+                        "supportsDeveloperRole": false,
+                        "supportsStore": false,
+                        "thinkingFormat": "openai",
+                        "reasoningEffortMap": {
+                          "minimal": "minimal",
+                          "low": "low",
+                          "medium": "medium",
+                          "high": "high",
+                          "xhigh": "xhigh",
+                          "max": "max"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "rel": ".env",
+          "content": {
+            "kind": "merge",
+            "format": "dot-env",
+            "edits": [
+              {
+                "op": "remove",
+                "pointer": "/KENARI_API_KEY"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_PROFILE"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_PROFILE"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_CODING_AGENT_DIR"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_CODING_AGENT_DIR"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_CONFIG_DIR"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_CONFIG_DIR"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_AUTH_BROKER_URL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_AUTH_BROKER_URL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_AUTH_BROKER_TOKEN"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_AUTH_BROKER_TOKEN"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_AUTH_BROKER_ACCOUNT_POOL_FILE"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_AUTH_BROKER_ACCOUNT_POOL_FILE"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_CONFIG_FILES"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_CONFIG_FILES"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_SMOL_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_SMOL_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_SLOW_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_SLOW_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/OMP_PLAN_MODEL"
+              },
+              {
+                "op": "remove",
+                "pointer": "/PI_PLAN_MODEL"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "router": {
+    "native_base": null,
+    "kenari_base": "https://kenari.id",
+    "hooks": "passthrough",
+    "hooks_config": null,
+    "caller_auth": "stand-in",
+    "trace": false
+  },
+  "notices": []
+}

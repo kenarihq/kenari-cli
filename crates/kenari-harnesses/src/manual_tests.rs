@@ -8,7 +8,7 @@ use kenari_core::endpoint::Gateway;
 use kenari_plan::{Depth, Harness, KeyPlacement, Op};
 
 use crate::testkit::{catalog, FakeProbe, World};
-use crate::{amp::Amp, cursor::Cursor, jetbrains_ai::JetBrainsAi, warp::Warp};
+use crate::{amp::Amp, cursor::Cursor, jetbrains_ai::JetBrainsAi, warp::Warp, zcode::ZCode};
 
 fn detect(h: &dyn Harness, probe: &FakeProbe) -> kenari_plan::Detection {
     h.detect(probe, Depth::Quick)
@@ -17,7 +17,7 @@ fn detect(h: &dyn Harness, probe: &FakeProbe) -> kenari_plan::Detection {
 #[test]
 fn a_machine_without_the_tools_has_none_of_them() {
     let probe = FakeProbe::new();
-    for h in [&Cursor as &dyn Harness, &JetBrainsAi, &Warp, &Amp] {
+    for h in [&Cursor as &dyn Harness, &JetBrainsAi, &Warp, &Amp, &ZCode] {
         assert!(!detect(h, &probe).installed, "{}", h.meta().id);
     }
 }
@@ -132,11 +132,12 @@ fn a_tool_that_calls_kenari_from_its_servers_refuses_a_gateway_they_cannot_reach
                 h.meta().id
             );
         }
-        // The IDE plugin calls the endpoint from the machine itself.
+        // The IDE plugin and desktop app call the endpoint from the machine itself.
         assert!(
             w.install(&JetBrainsAi, KeyPlacement::Paste).is_ok(),
             "{gateway}"
         );
+        assert!(w.install(&ZCode, KeyPlacement::Paste).is_ok(), "{gateway}");
     }
 }
 
@@ -144,7 +145,7 @@ fn a_tool_that_calls_kenari_from_its_servers_refuses_a_gateway_they_cannot_reach
 fn the_steps_name_the_gateway_the_person_uses() {
     let mut w = World::new(catalog("rich"));
     w.gateway = Gateway::parse("https://gw.example.com", false).unwrap();
-    for h in [&Cursor as &dyn Harness, &JetBrainsAi, &Warp, &Amp] {
+    for h in [&Cursor as &dyn Harness, &JetBrainsAi, &Warp, &Amp, &ZCode] {
         let plan = w.install(h, KeyPlacement::Paste).unwrap();
         let text = format!("{:?}", plan.ops);
         assert!(

@@ -1641,6 +1641,26 @@ fn a_login_saved_in_a_file_that_only_had_values_removed_reaches_the_real_home_wi
 
 #[cfg(unix)]
 #[test]
+fn a_yaml_merge_with_only_removes_is_never_written_back() {
+    let f = fixture();
+    let original = "# keep my comment\ntheme: dark\nauth:\n  broker:\n    url: http://broker.local\n    token: secret\n";
+    fs::write(f.real.join("config.yml"), original).unwrap();
+    let shadow = build(
+        &f,
+        vec![without("config.yml", Format::Yaml, &["/auth/broker"])],
+    );
+    // Session updates a setting and prunes the empty `auth: {}` left behind by removing broker.
+    atomic_save(&f.root.join("config.yml"), "theme: light\n");
+    assert!(write_back(&f, &shadow).is_empty());
+    assert_eq!(
+        read(&f.real.join("config.yml")),
+        original,
+        "real YAML file keeps its comments, layout, and auth.broker untouched"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_removed_value_the_session_wrote_again_is_the_sessions() {
     let f = fixture();
     fs::write(f.real.join("auth.json"), r#"{"kenari": {"key": "stale"}}"#).unwrap();

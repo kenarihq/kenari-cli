@@ -42,6 +42,8 @@ pub enum Install {
     FactoryBinary,
     /// The release tarball of `aaif-goose/goose`.
     GooseRelease,
+    /// The prebuilt binary and `SHA256SUMS.txt` of `can1357/oh-my-pi`.
+    OmpRelease,
     /// The vendor's own install script, run with HOME and the bin directory in the prefix.
     Script {
         url: &'static str,
@@ -151,13 +153,16 @@ impl Recipe {
             "copilot-cli" => {
                 StandInPolicy::EnvOnly(ExpectedStandInEnv::Fixed("COPILOT_PROVIDER_API_KEY"))
             }
-            "dsh" => StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
+            "dsh" | "omp" => StandInPolicy::EnvOnly(ExpectedStandInEnv::LaunchVar),
             _ => StandInPolicy::Any,
         }
     }
 
     pub fn launch_effort(&self) -> Option<&'static str> {
-        None
+        match self.id {
+            "omp" => Some("high"),
+            _ => None,
+        }
     }
 
     pub fn body_expects(&self) -> &'static [BodyExpect] {
@@ -166,6 +171,16 @@ impl Recipe {
                 pointer: "/model",
                 equals: "glm-5-2",
             }],
+            "omp" => &[
+                BodyExpect {
+                    pointer: "/model",
+                    equals: "glm-5-2",
+                },
+                BodyExpect {
+                    pointer: "/reasoning_effort",
+                    equals: "high",
+                },
+            ],
             _ => &[],
         }
     }
@@ -593,6 +608,29 @@ static RECIPES: &[Recipe] = &[
             model: Some("glm-5-2"),
             args: &["headless", SAY_HI],
             env: NO_ENV,
+            stdin: None,
+        }),
+        persist: None,
+    },
+    Recipe {
+        id: "omp",
+        install: Install::OmpRelease,
+        launch: Some(Launch {
+            pre: &[
+                Pre::Tool(Cmd {
+                    program: "omp",
+                    args: &["models"],
+                    env: NO_ENV,
+                    stdin: None,
+                }),
+                Pre::WriteFile {
+                    path: "{home}/.omp/agent/models.yml",
+                    contents: "providers:\n  kenari:\n    baseUrl: http://127.0.0.1:9/v1\n    api: openai-completions\n    apiKey: decoy-key\n    auth: apiKey\n    models:\n      - id: glm-5-2\n",
+                },
+            ],
+            model: Some("glm-5-2"),
+            args: &["--offline", "-p", SAY_HI, "--no-session"],
+            env: &[("OMP_PROFILE", "decoy-profile")],
             stdin: None,
         }),
         persist: None,

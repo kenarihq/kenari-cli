@@ -786,7 +786,7 @@ fn effort_marker(id: &str) -> &'static str {
         "droid" => "reasoningEffort",
         "goose" => "GOOSE_THINKING_EFFORT",
         "crush" => "--provider-options",
-        "pi" => "--thinking",
+        "pi" | "omp" => "--thinking",
         "kimi" => "/thinking/effort",
         "vibe" => "\"thinking\":\"high\"",
         "qwen" => "\"reasoning\":{\"effort\"",
@@ -864,7 +864,7 @@ fn a_model_that_does_not_reason_is_sent_no_effort_by_any_harness() {
 // R80: an explicit effort the harness cannot express is refused; a saved one only warns and
 // is left out. Every harness that takes an effort is in exactly one of two documented
 // classes, so a new one has to be put in one on purpose.
-const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 10] = [
+const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 11] = [
     "cline",
     "copilot-cli",
     "droid",
@@ -872,6 +872,7 @@ const REFUSES_A_LEVEL_IT_CANNOT_SEND: [&str; 10] = [
     "goose",
     "hermes",
     "kimi",
+    "omp",
     "pi",
     "qwen",
     "vibe",
@@ -1010,7 +1011,7 @@ fn a_kept_dotenv_line_that_expands_the_injected_key_is_refused_wherever_kenari_o
     owners.sort_unstable();
     assert_eq!(
         owners,
-        ["hermes", "vibe"],
+        ["hermes", "omp", "vibe"],
         "a harness that edits a dotenv must wire common::refuse_dotenv_references and be listed here"
     );
 }
@@ -1054,7 +1055,7 @@ fn an_owned_dotenv_that_exists_and_was_not_read_refuses_the_launch_for_every_own
         }
     }
     owners.sort_unstable();
-    assert_eq!(owners, ["hermes", "vibe"]);
+    assert_eq!(owners, ["hermes", "omp", "vibe"]);
 }
 
 // R84: the locks a harness takes on its own files are declared by its plan, and only by
@@ -1107,7 +1108,7 @@ fn native_locks_are_declared_by_the_harnesses_that_have_them_and_name_a_file_of_
 #[test]
 fn an_anthropic_owned_model_goes_over_messages_wherever_the_harness_speaks_it() {
     let marker = |id: &str| match id {
-        "pi" => Some("\"api\":\"anthropic-messages\""),
+        "pi" | "omp" => Some("\"api\":\"anthropic-messages\""),
         "kimi" => Some("\"type\":\"anthropic\""),
         "vibe" => Some("\"api_style\":\"anthropic\""),
         "droid" => Some("\"provider\":\"anthropic\""),
@@ -1333,6 +1334,51 @@ fn planted(id: &str) -> Vec<Vec<&'static str>> {
         "droid" => out.extend(long(&["--settings"])),
         "copilot-cli" => out.extend(long(&["--config-dir"])),
         "dsh" => out.extend(long(&["--patch"])),
+        "omp" => {
+            out.extend(long(&[
+                "--provider",
+                "--model",
+                "--api-key",
+                "--cwd",
+                "--profile",
+                "--alias",
+                "--config",
+                "--preset",
+                "--smol",
+                "--slow",
+                "--plan",
+                "--prewalk-into",
+                "--plan-yolo-into",
+                "--advisor",
+                "--models",
+                "--continue",
+                "--resume",
+                "--restore",
+                "--session",
+                "--fork",
+                "--from-claude",
+                "--from-codex",
+                "--extension",
+                "--hook",
+                "--trusted-extension",
+                "--plugin-dir",
+            ]));
+            out.extend(short(&["-c", "-r", "-e"]));
+            // Non-args[0] flag placements (after ordinary flags / positionals).
+            out.push(vec!["--offline", "--provider", "openai"]);
+            out.push(vec!["--offline", "--model", "openai/gpt-5"]);
+            out.push(vec!["--offline", "--cwd", "/tmp"]);
+            out.push(vec!["-p", "hi", "--advisor"]);
+            out.push(vec!["--offline", "--plugin-dir", "/tmp/p"]);
+            out.push(vec!["--offline", "--models", "openai/gpt-4o"]);
+            // Every guarded subcommand and alias, both at args[0] and hoisted behind flags.
+            for &cmd in crate::omp::GUARD.commands {
+                out.push(vec![cmd]);
+                out.push(vec!["--offline", cmd]);
+            }
+            out.push(vec!["-p", "plugins", "install"]);
+            out.push(vec!["--approval-mode=yolo", "auth", "list"]);
+        }
         "goose" => out.extend(long(&["--provider"])),
         "crush" => {
             out.extend(long(&["--data-dir", "--host"]));
@@ -1409,6 +1455,7 @@ fn ordinary_flags_still_pass_through_every_harness() {
         ("vibe", &["-p", "hi", "--max-turns", "3"]),
         ("copilot-cli", &["-p", "hi", "--silent"]),
         ("dsh", &["headless", "say hi"]),
+        ("omp", &["--thinking", "high", "-p", "hi", "--no-session"]),
     ];
     for (id, args) in ordinary {
         let h = find(id).unwrap();
@@ -1676,6 +1723,7 @@ fn ranges_cover_the_releases_the_canary_passed() {
         ("openclaw", "2026.10.1", "2026.11.0"),
         ("dsh", "0.2.2-rc.5", "0.3.0"),
         ("copilot-cli", "1.0.119", "1.0.120"),
+        ("omp", "19.4.1", "19.5.0"),
     ] {
         let range = find(id).unwrap().tested().unwrap();
         assert!(
@@ -1790,7 +1838,7 @@ fn the_guard_of_each_harness_lists_every_flag_the_review_planted() {
 const PLANT: &str = KEY_PLACEHOLDER;
 
 /// Every harness module, as text, to find the environment variables each one names.
-const SOURCES: [&str; 19] = [
+const SOURCES: [&str; 20] = [
     include_str!("aider.rs"),
     include_str!("claude.rs"),
     include_str!("cline.rs"),
@@ -1805,6 +1853,7 @@ const SOURCES: [&str; 19] = [
     include_str!("kilo.rs"),
     include_str!("kimi.rs"),
     include_str!("ocfamily.rs"),
+    include_str!("omp.rs"),
     include_str!("opencode.rs"),
     include_str!("pi.rs"),
     include_str!("qwen.rs"),
@@ -2078,7 +2127,7 @@ fn a_placeholder_planted_in_anything_inherited_never_becomes_a_second_key_slot()
         "only {checked} planted launches ran: {refused:#?}"
     );
     assert!(
-        refused.len() <= 4,
+        refused.len() <= 6,
         "{} planted launches were refused: {refused:#?}",
         refused.len()
     );
@@ -2518,16 +2567,19 @@ fn the_legacy_key_name_is_in_no_child_environment_and_no_plan_writes_it() {
         checked >= 40,
         "only {checked} planted launches ran: {refused:#?}"
     );
-    // Refusing is the other safe answer, and only three kinds are expected: a dotenv kenari
-    // owns that expands the name (Hermes, Vibe, R74), a variant name the overlay cannot
-    // write on a model that has no such level (OpenCode, Kilo, R85), and an Aider settings
-    // file that sets an organization (R69), which the plant always does.
+    // Refusing is the other safe answer, and only four kinds are expected: a dotenv kenari
+    // owns that expands the name (Hermes, Vibe, omp, R74), an external dotenv omp refuses
+    // because it carries a key or override, a variant name the overlay cannot write on a
+    // model that has no such level (OpenCode, Kilo, R85), and an Aider settings file that
+    // sets an organization (R69), which the plant always does.
     for line in &refused {
-        let expected = (line.starts_with("hermes") || line.starts_with("vibe"))
-            && line.contains("would take a different value")
-            || (line.starts_with("opencode") || line.starts_with("kilo"))
-                && line.contains("reasoning variant")
-            || line.starts_with("aider") && line.contains("set-env");
+        let expected =
+            (line.starts_with("hermes") || line.starts_with("vibe") || line.starts_with("omp"))
+                && line.contains("would take a different value")
+                || line.starts_with("omp") && line.contains("loads into its environment")
+                || (line.starts_with("opencode") || line.starts_with("kilo"))
+                    && line.contains("reasoning variant")
+                || line.starts_with("aider") && line.contains("set-env");
         assert!(expected, "unexpected refusal: {line}");
     }
 }
