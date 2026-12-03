@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-703 keys in 36 groups.
+702 keys in 36 groups.
 
 
 ## Judgement calls to confirm
@@ -753,7 +753,6 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `update.cannot_read` | `cannot read the release list: {why}` | `tidak dapat membaca daftar rilis: {why}` |
 | `update.not_json` | `the release list is not valid JSON` | `daftar rilis bukan JSON yang valid` |
 | `update.no_version` | `the release list names no version` | `daftar rilis tidak menyebut versi` |
-| `update.bad_tag` | ``the latest release tag `{tag}` is not a version`` | ``tag rilis terbaru `{tag}` bukan sebuah versi`` |
 | `update.cannot_locate` | `cannot locate the running kenari: {why}` | `tidak dapat menemukan kenari yang sedang berjalan: {why}` |
 | `update.label.current` | `current` | `saat ini` |
 | `update.label.latest` | `latest` | `terbaru` |
