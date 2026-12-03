@@ -141,7 +141,10 @@ fn latest_version(prereleases: bool) -> Result<Version> {
 }
 
 /// The highest version in a GitHub release list. Drafts never count, and neither do
-/// prereleases unless `prereleases` is set. A tag that is not a version is skipped.
+/// prereleases unless `prereleases` is set: GitHub's flag and the version's own
+/// pre-release part are both checked, so a release published without the flag still
+/// stays away from stable installs. A tag that is not a version is skipped. One page of
+/// 100 is enough: GitHub lists the newest first, and the highest version is among them.
 fn parse_latest(body: &str, prereleases: bool) -> Result<Version> {
     let json: serde_json::Value =
         serde_json::from_str(body).map_err(|_| Error::msg(t!("update.not_json")))?;
