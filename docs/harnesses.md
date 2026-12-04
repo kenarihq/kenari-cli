@@ -29,7 +29,7 @@ One row per harness `kenari harnesses` lists. `strategies` are the ways kenari c
 | `continue` | Continue | extension | archived | 2 | owned-file | chat | `>=2.0.0, <2.1.0` |
 | `claude-code-router` | Claude Code Router | app | active | 3 | deep-link | chat, responses, messages | `>=3.1.0, <3.2.0` |
 | `junie` | Junie CLI | cli | active | 2 | owned-file | chat, responses, messages | `>=26.10.0, <26.11.0` |
-| `openclaw` | OpenClaw | daemon | active | 2 | owned-file, patched-file | chat, responses, messages | `>=2026.9.0, <2026.11.0` |
+| `openclaw` | OpenClaw | daemon | active | 2 | owned-file, patched-file | chat, responses, messages | `>=2026.9.0, <2026.13.0` |
 | `zed` | Zed | app | active | 2 | patched-file | chat, responses, messages | `>=1.23.0, <1.24.0` |
 | `copilot-vscode` | GitHub Copilot in VS Code | extension | active | 2 | patched-file | chat, responses, messages | `>=1.141.0, <1.142.0` |
 | `cursor` | Cursor | app | active | 3 | manual | chat | `>=3.17.0, <3.18.0` |
