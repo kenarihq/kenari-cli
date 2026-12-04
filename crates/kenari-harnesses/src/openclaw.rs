@@ -183,10 +183,12 @@ impl Harness for OpenClaw {
     }
 
     /// The module and its smoke (`docs/smoke/openclaw.md`) ran against 2026.9.9. The first
-    /// canary on GitHub (run 38130750154, 2026-10-11, Linux and macOS) ran 2026.10.1 through
-    /// every step, so the range reaches 2026.11.0 (the rule of `docs/release.md`, item 8).
+    /// canary on GitHub (run 38130750154, 2026-10-11, Linux and macOS) ran 2026.10.1, and the
+    /// nightly canary of 2026-12-04 ran 2026.12.2 through every step once `.openclaw/client/`
+    /// was recognized as OpenClaw's own state, so the range reaches 2026.13.0 (the rule of
+    /// `docs/release.md`, item 8).
     fn tested(&self) -> Option<VersionReq> {
-        Some(VersionReq::parse(">=2026.9.0, <2026.11.0").expect("a valid range"))
+        Some(VersionReq::parse(">=2026.9.0, <2026.13.0").expect("a valid range"))
     }
 
     fn protocols(&self) -> &'static [Protocol] {

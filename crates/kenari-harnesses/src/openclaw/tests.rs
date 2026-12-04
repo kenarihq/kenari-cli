@@ -145,10 +145,12 @@ fn openclaw_is_persistent_only_and_offers_a_copy_or_a_variable() {
     assert_eq!(OpenClaw.meta().kind, Kind::Daemon);
     let tested = OpenClaw.tested().unwrap();
     assert!(tested.matches(&"2026.9.9".parse().unwrap()));
-    // 2026.10.1 passed every step of the first GitHub canary (run 38130750154), so the
-    // range runs to the next minor.
+    // 2026.10.1 passed the first GitHub canary (run 38130750154) and 2026.12.2 passed the
+    // nightly canary of 2026-12-04, so the range runs to the next minor.
     assert!(tested.matches(&"2026.10.1".parse().unwrap()));
-    assert!(!tested.matches(&"2026.11.0".parse().unwrap()));
+    assert!(tested.matches(&"2026.12.2".parse().unwrap()));
+    assert!(!tested.matches(&"2026.13.0".parse().unwrap()));
+    assert!(!tested.matches(&"2027.1.0".parse().unwrap()));
     assert!(!tested.matches(&"2026.8.9".parse().unwrap()));
     assert!(World::new(Vec::new()).launch(&OpenClaw, &[]).is_err());
 }

@@ -563,7 +563,10 @@ static RECIPES: &[Recipe] = &[
         launch: Some(Launch {
             pre: &[],
             model: Some("glm-5-2"),
-            args: &["--json", SAY_HI],
+            // Cline 3.0.75+ defaults one-shot runs to yolo mode, which enables
+            // `submit_and_exit` and loops forever on plain-text replies from the fake
+            // gateway; `--act` keeps act mode so the turn finishes on the reply.
+            args: &["--act", "--json", SAY_HI],
             env: NO_ENV,
             stdin: None,
         }),
@@ -700,6 +703,7 @@ static RECIPES: &[Recipe] = &[
             },
             app_writes: &[
                 ".openclaw/agents/",
+                ".openclaw/client/",
                 ".openclaw/state/",
                 ".openclaw/tmp/",
                 ".openclaw/plugin-skills/",
@@ -755,6 +759,13 @@ mod tests {
         assert!(!app_makes("kilo", ".metadata_never_index"));
         assert!(!app_makes("kilo", ".config/kilo/kilo.jsonc"));
         assert!(!app_makes("kilo", ".local/share/kilo/auth.json"));
+    }
+
+    #[test]
+    fn openclaw_may_leave_its_client_credential_store_but_not_config_or_provider_files() {
+        assert!(app_makes("openclaw", ".openclaw/client/credentials.sqlite"));
+        assert!(!app_makes("openclaw", ".openclaw/openclaw.json"));
+        assert!(!app_makes("openclaw", ".openclaw/kenari-provider.json"));
     }
 
     #[test]

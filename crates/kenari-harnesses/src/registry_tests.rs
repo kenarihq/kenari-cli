@@ -1720,7 +1720,8 @@ fn ranges_cover_the_releases_the_canary_passed() {
         ("hermes", "0.21.6", "0.22.0"),
         // The first canary on GitHub, run 38130750154 (2026-10-11, Linux and macOS).
         ("opencode", "1.19.0", "1.20.0"),
-        ("openclaw", "2026.10.1", "2026.11.0"),
+        // The nightly canary of 2026-12-04 (job 20261204-023759-952d0c42).
+        ("openclaw", "2026.12.2", "2026.13.0"),
         ("dsh", "0.2.2-rc.5", "0.3.0"),
         ("copilot-cli", "1.0.119", "1.0.120"),
         ("omp", "19.4.1", "19.5.0"),
@@ -1751,7 +1752,8 @@ fn every_tested_range_is_bounded_below_the_next_minor() {
         "hermes" => Some((0, 21, 6)),
         // The first canary on GitHub, run 38130750154.
         "opencode" => Some((1, 19, 0)),
-        "openclaw" => Some((2026, 10, 1)),
+        // The nightly canary of 2026-12-04 (job 20261204-023759-952d0c42).
+        "openclaw" => Some((2026, 12, 2)),
         _ => None,
     };
     for h in all() {
