@@ -21,8 +21,8 @@ pub enum Outcome {
     Fail,
     /// Could not be checked on this machine; says why in the detail.
     Skipped,
-    /// Required check could not run on this OS (EnvOnly process inspection on macOS):
-    /// neither pass (green) nor fail (red).
+    /// Required check could not run on this OS (EnvOnly process inspection on macOS), or the
+    /// harness has no recent release that installs upstream: neither pass (green) nor fail (red).
     Blocked,
 }
 

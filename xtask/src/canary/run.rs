@@ -1751,7 +1751,13 @@ pub fn run_harness(ctx: &Ctx<'_>, recipe: &Recipe, installed: Option<Installed>)
                 }
                 Err(e) => {
                     guard.observe();
-                    report.steps.push(Step::fail("install", e));
+                    // No recent release installs upstream: the harness is broken at its source,
+                    // so it is blocked, not a failure of kenari.
+                    report.steps.push(if super::install::upstream_refused(&e) {
+                        Step::blocked("install", e)
+                    } else {
+                        Step::fail("install", e)
+                    });
                     None
                 }
             }

@@ -216,6 +216,16 @@ pub fn is_resolution_failure(error: &str) -> bool {
     error.contains("No solution found when resolving dependencies")
 }
 
+/// How the install error starts when every recent release of a harness was tried and each was
+/// refused by its own dependency resolution: the harness is broken upstream, not by kenari.
+const NO_RELEASE_INSTALLS: &str = "no release of the last ";
+
+/// Whether an install error says no recent release installs upstream. The canary records that
+/// harness as blocked (neither green nor red) instead of failing the night on it.
+pub fn upstream_refused(e: &str) -> bool {
+    e.starts_with(NO_RELEASE_INSTALLS)
+}
+
 /// Why uv refused one install attempt, read from the part of the install log at `log` that
 /// the attempt wrote (from byte `from` on), or `None` when it failed for any other reason.
 /// The whole part, not the tail an error message carries: uv prints its marker before the
@@ -796,7 +806,7 @@ impl InstallCx<'_> {
                     .map(|(tag, why)| format!("{tag}: {why}"))
                     .collect();
                 Err(format!(
-                    "no release of the last {} installs upstream: {}",
+                    "{NO_RELEASE_INSTALLS}{} installs upstream: {}",
                     candidates.len(),
                     tried.join("; ")
                 ))
@@ -1581,9 +1591,31 @@ esac
             "{e}"
         );
         assert!(!e.contains("no release of the last"), "{e}");
+        assert!(
+            !upstream_refused(&e),
+            "a tag list that never came is not upstream: {e}"
+        );
         assert!(!e.contains('\n'), "one line: {e}");
         let calls = std::fs::read_to_string(stub.join("git.calls")).unwrap();
         assert_eq!(calls.lines().count(), 3, "three tries: {calls}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_release_refused_upstream_reads_as_upstream() {
+        let t = tempfile::tempdir().unwrap();
+        let (prefix, stub) = hermes_cx(t.path(), 0, &["v0.22.3", "v0.22.4", "v0.22.5"]);
+        let cx = InstallCx {
+            prefix: &prefix,
+            path_first: vec![stub],
+        };
+        let e = cx.install("hermes", &Install::HermesRelease).unwrap_err();
+        assert!(
+            e.starts_with("no release of the last 3 installs upstream: v0.22.5: "),
+            "{e}"
+        );
+        assert!(upstream_refused(&e), "{e}");
+        assert!(!upstream_refused("uv: download failed"));
     }
 
     #[cfg(unix)]
