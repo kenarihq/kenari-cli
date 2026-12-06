@@ -25,7 +25,7 @@ In practice: no `std::fs`, `std::process`, `std::env`, `std::time` or network cr
 
 ## Building
 
-CI is the kenari worker hub, not GitHub Actions: `.kw/ci.toml` lists the jobs and `kw ci` runs them on the committed HEAD (`lint`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `dist plan` and `dist generate --check`; `msrv`; `cargo test --workspace` on Linux, macOS and Windows). The scripts are in `ci/`. Run the same before you push:
+CI jobs are defined in `.kw/ci.toml`, not GitHub Actions (`lint`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `dist plan` and `dist generate --check`; `msrv`; `cargo test --workspace` on Linux, macOS and Windows). The scripts are in `ci/`. Run the same before you push:
 
 ```sh
 cargo fmt --all
@@ -63,7 +63,7 @@ After a change to the catalog run `cargo xtask i18n-review` and commit `docs/i18
 
 ## Releases
 
-Releases are built by [cargo-dist](https://axodotdev.github.io/cargo-dist/) from `dist-workspace.toml`. `.github/workflows/release.yml` is generated: change the config, run `dist generate`, and commit both. CI (the `lint` job) fails if they drift. Nothing is built or published except when a version tag (`v1.2.3`) is pushed. The Release workflow is disabled for now, with GitHub Actions off for this repository; moving the release build to the hub is a later step.
+Releases are built by [cargo-dist](https://axodotdev.github.io/cargo-dist/) from `dist-workspace.toml`. `.github/workflows/release.yml` is generated: change the config, run `dist generate`, and commit both. CI (the `lint` job) fails if they drift. Nothing is built or published except when a version tag (`v1.2.3`) is pushed. The Release workflow is disabled for now, with GitHub Actions off for this repository; releases are built with `ci/release.sh` (see `docs/release.md`).
 
 ## Commits
 

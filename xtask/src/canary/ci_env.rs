@@ -1,5 +1,5 @@
-//! The nightly canary as hub jobs in `.kw/ci.toml` (kw 0.4+, which replaced GitHub Actions
-//! on 2026-10-26). These tests pin what the jobs must and must not do, since nothing runs
+//! The nightly canary as CI jobs in `.kw/ci.toml` (which replaced GitHub Actions on
+//! 2026-10-26). These tests pin what the jobs must and must not do, since nothing runs
 //! the nightly set until it reaches main.
 
 #[cfg(test)]
@@ -47,7 +47,7 @@ mod tests {
     }
 
     #[test]
-    fn the_canary_runs_nightly_on_linux_and_macos_and_never_in_a_plain_kw_ci() {
+    fn the_canary_runs_nightly_on_linux_and_macos_and_never_in_a_plain_ci_run() {
         for (name, os) in [("canary-linux", "linux"), ("canary-macos", "macos")] {
             let j = job(name);
             assert_eq!(j["os"].as_str(), Some(os), "{name}");
@@ -61,7 +61,7 @@ mod tests {
                 j.get("timeout")
                     .and_then(toml::Value::as_integer)
                     .is_some_and(|m| (30..=180).contains(&m)),
-                "{name} needs a time limit the hub accepts"
+                "{name} needs a valid CI time limit"
             );
             assert!(
                 strings(&j, "with").iter().any(|t| t == "node"),
@@ -73,7 +73,7 @@ mod tests {
             let nightly = j.get("nightly").and_then(toml::Value::as_bool) == Some(true);
             assert!(
                 nightly || !run.contains("canary"),
-                "{}: the canary must not run in a plain `kw ci`",
+                "{}: the canary must not run in a plain CI run",
                 j["name"]
             );
         }
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn junie_stays_off_the_mac_and_on_linux() {
-        // Junie opens the account's login keychain; the Mac is someone's own machine.
+        // Junie opens a real user keychain on the macOS runner.
         let mac = job("canary-macos");
         assert_eq!(
             mac["run"].as_str(),
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn the_test_jobs_never_open_the_accounts_keychain() {
-        // test-macos and test-windows run on someone's own machine under their account.
+        // test-macos and test-windows run on runners with a real user keychain.
         assert!(read("ci/test.sh").contains("export KENARI_NO_KEYCHAIN"));
         assert!(read("ci/msrv.sh").contains("export KENARI_NO_KEYCHAIN"));
         for name in ["test-linux", "test-macos"] {

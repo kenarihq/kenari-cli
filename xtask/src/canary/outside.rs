@@ -95,7 +95,7 @@ eval "d=~$n"
 printf '%s' "$d""#;
 
 /// The account's home from the account database, when it can be found. A CI runner may point
-/// `HOME` somewhere else (the hub's macOS runner gives jobs their own), and that is not where
+/// `HOME` somewhere else (the macOS runner gives jobs their own), and that is not where
 /// Junie writes. `None` off Unix, or when the lookup fails.
 pub fn account_home() -> Option<PathBuf> {
     if !cfg!(unix) {

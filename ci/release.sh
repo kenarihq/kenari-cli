@@ -1,13 +1,13 @@
 #!/bin/sh
-# Builds and verifies the kenari release artifact set on the kenari worker hub using
-# cargo-dist, cargo-zigbuild (Linux musl, or macOS when SDKROOT is set) and cargo-xwin
-# (Windows MSVC).
+# Builds and verifies the kenari release artifact set in CI using cargo-dist,
+# cargo-zigbuild (Linux musl, or macOS when SDKROOT is set) and cargo-xwin (Windows MSVC).
+# Outputs are written to `dist/` in the repository root.
 #
 # Usage:
 #   sh ci/release.sh [options] [tag]
 #
 # Options:
-#   --macos-only           Build only the macOS targets (intended for `kw run --os macos`).
+#   --macos-only           Build only the macOS targets (run on a macOS machine with Rust).
 #   --macos-dir <dir>      Use prebuilt macOS local artifacts from <dir> (produced by
 #                          --macos-only) before running `dist build --artifacts=global`.
 #   --allow-missing-macos  Explicitly allow Linux-only build without macOS targets when
@@ -15,12 +15,12 @@
 #                          the default).
 #
 # Examples:
-#   # Full 6-target release (two hub jobs when macOS runner is online):
-#   kw run --os macos --with rust --artifact 'dist/**' --out kw-artifacts/macos -- sh ci/release.sh --macos-only v1.0.0-beta.1
-#   kw run --os linux --artifact 'dist/**' --out kw-artifacts/release -- sh ci/release.sh --macos-dir <dir> v1.0.0-beta.1
+#   # Full 6-target release (macOS build first, then Linux build with its dist/ directory):
+#   sh ci/release.sh --macos-only v1.0.0-beta.1             # on macOS with Rust -> dist/
+#   sh ci/release.sh --macos-dir <macos-dist> v1.0.0-beta.1 # on Linux -> dist/
 #
-#   # Linux + Windows (4 targets) + global installers when macOS runner is offline:
-#   kw run --os linux --artifact 'dist/**' --out kw-artifacts/release -- sh ci/release.sh --allow-missing-macos v1.0.0-beta.1
+#   # Linux + Windows (4 targets) + global installers without macOS targets:
+#   sh ci/release.sh --allow-missing-macos v1.0.0-beta.1    # on Linux -> dist/
 set -eu
 . ci/common.sh
 use_target_dir release
@@ -194,7 +194,7 @@ check_binary() {
     fi
 }
 
-# ---- macOS-only mode (runs natively on `kw run --os macos --with rust`) ----
+# ---- macOS-only mode (runs natively on a macOS machine with Rust) ----
 if [ "$macos_only" = 1 ]; then
     if [ "$host_os" != "Darwin" ]; then
         echo "ci/release.sh: --macos-only must run on macOS (host is $host_os)" >&2
@@ -376,7 +376,7 @@ else
     echo "release: kenari links -lobjc, Foundation, Security (Keychain via keyring) and CoreFoundation," >&2
     echo "release: which Zig does not bundle for licensing reasons, and cargo-dist refuses Linux->macOS cross." >&2
     echo "release: Either:" >&2
-    echo "release:   1. Build macOS natively on a macOS runner ('kw run --os macos --with rust -- sh ci/release.sh --macos-only $tag') and pass --macos-dir <dir>." >&2
+    echo "release:   1. Build macOS natively on a macOS runner ('sh ci/release.sh --macos-only $tag') and pass --macos-dir <dir>." >&2
     echo "release:   2. Pass --allow-missing-macos to produce and verify the 4 Linux/Windows targets only." >&2
     exit 1
 fi
@@ -576,7 +576,7 @@ if not upload_files:
 
 for path in upload_files:
     # target/distrib first, by name: a manifest imported with --macos-dir lists the absolute
-    # paths of the Mac's own job dir, and its files were copied here.
+    # paths from the macOS runner's build dir, and its files were copied here.
     src = os.path.join(distrib_dir, os.path.basename(path))
     if not os.path.isfile(src):
         src = path

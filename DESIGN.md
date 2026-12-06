@@ -12,7 +12,7 @@ Raw research (versions, config schemas and source links for 30+ harnesses, gathe
 
 The rewrite keeps the strengths of the current CLI and changes the shape:
 
-1. **Name and distribution.** It is called just **kenari**: repo `kenarihq/kenari-cli` (named `kenarihq/kenari` until 2026-12-02, §15), crate `kenari`, npm `@kenarihq/kenari`, Homebrew `kenarihq/tap/kenari`, and the command `kenari`. It ships as a **single Rust binary** built with cargo-dist, the same toolchain kenari-worker uses. The npm package becomes a thin installer of that binary, so nobody needs Node.
+1. **Name and distribution.** It is called just **kenari**: repo `kenarihq/kenari-cli` (named `kenarihq/kenari` until 2026-12-02, §15), crate `kenari`, npm `@kenarihq/kenari`, Homebrew `kenarihq/tap/kenari`, and the command `kenari`. It ships as a **single Rust binary** built with cargo-dist. The npm package becomes a thin installer of that binary, so nobody needs Node.
 2. **Harnesses are declarative plugins over one shared core.** Each harness is a small module that turns a typed context into a **Plan**: pure data describing the env vars, args, temp files, file edits, commands or instructions involved. One **executor** runs plans with dry-run, diffs, backups, an ownership record and rollback. Harness code never touches the disk.
 3. **One delivery taxonomy covers the whole ecosystem.** The research found ten ways harnesses accept a custom provider. They form a strict preference order (§5), with launch-time options first, so the default leaves the user's files alone. This generalizes the v2 rule that a session's config never touches the tool's own files.
 4. **The Kenari catalog is the single source of model truth.** No harness reads image, context or reasoning capabilities correctly from `/v1/models` (A §pitfalls, B §1.5/§4.5). So kenari normalizes the live catalog into a `ModelSpec` once, and each harness renders it into its own schema.
@@ -81,7 +81,7 @@ Rejected options: a separate product name. English bird names (perch, aviary, ro
 |---|---|---|---|
 | Runtime needed | none | Node ≥ 20 | none |
 | Binary | about 5–10 MB static | n/a | about 60–90 MB |
-| Fits the team | engine (axum/tokio) and kenari-worker are Rust, cargo-dist already in use | the existing code | new toolchain |
+| Fits the team | the server (axum/tokio) is Rust, cargo-dist already in use | the existing code | new toolchain |
 | Streaming proxy | hyper/tokio, mature | works | works |
 | Format-preserving edits | `toml_edit` (best in class); a JSONC CST editor; YAML weak | `jsonc-parser`, `yaml` (excellent) | same as TS |
 | Startup cost per wrapped launch | ~1 ms | ~40–80 ms plus a forked router child | ~10 ms |
@@ -474,8 +474,8 @@ This is the part the current CLI has no answer for. It has four layers.
    - inside the range: silent
    - newer: one line, "OpenCode 1.19.0 is newer than kenari has tested (≤1.18.x); running anyway. If something breaks: kenari update / report"
    - below the minimum: refuse persistent edits and suggest upgrading the harness
-2. **Nightly canary (the kenari worker hub, `.kw/ci.toml`; GitHub Actions until 2026-10-26).** For each tier-1 and tier-2 harness, the matrix:
-   1. Installs the **latest** release with the official installer, in a hub Linux slot. macOS runs nightly, natively on the hub's Mac. There is no Windows canary yet.
+2. **Nightly canary (CI, `.kw/ci.toml`; GitHub Actions until 2026-10-26).** For each tier-1 and tier-2 harness, the matrix:
+   1. Installs the **latest** release with the official installer, on a Linux CI runner. macOS runs nightly, natively on the macOS runner. There is no Windows canary yet.
    2. Runs `kenari setup --yes <h>` in an isolated HOME.
    3. Drives a headless prompt: `opencode run`, `crush run`, `pi -p`, `aider --message`, `goose run`, `qwen -p`, `kimi -p`, `vibe -p`, `droid exec`, `hermes -z`, `claude -p`, `codex exec`, `cline -p`, `kilo run`.
    4. Points it at **`kenari-fakegw`**, a test gateway that records requests and answers Chat, Responses and Messages with scripted streams, including a tool call and an image round trip.

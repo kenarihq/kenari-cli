@@ -1,10 +1,9 @@
-# The checks of this repository, run by the kenari worker hub (kw 0.4+), which replaced
-# GitHub Actions on 2026-10-26. `kw ci` runs every job below that is not nightly, on the
-# committed HEAD; `kw ci --job NAME` picks jobs, nightly ones included. The hub runs the
-# nightly jobs of main's copy of this file every day at 02:37 UTC. docs/release.md says more.
+# The CI checks of this repository, which replaced GitHub Actions on 2026-10-26. CI runs
+# every non-nightly job below on the committed HEAD, and runs the nightly jobs of main's
+# copy of this file on a daily schedule. docs/release.md says more.
 #
-# Linux jobs run in a hub slot (root, Ubuntu 24.04, rustup). macOS and Windows jobs run on
-# a person's own machine under their account, so nothing here may touch that account's
+# Linux jobs run on a Linux CI runner (Ubuntu 24.04, rustup). The macOS and Windows
+# runners have a real user keychain and home directory, so nothing here may touch the
 # keychain, home or global directories (ci/test.sh, xtask/src/canary).
 
 [[job]]
@@ -42,8 +41,8 @@ with = ["rust"]
 timeout = 90
 
 # The nightly canary: the latest release of every harness, installed into a prefix and
-# driven against a fake gateway. npm harnesses need node. x86_64, as the GitHub runner was,
-# and so the Mac's own Linux slot stays free while canary-macos runs.
+# driven against a fake gateway. npm harnesses need node. Runs on an x86_64 Linux CI
+# runner, matching the original GitHub runner.
 [[job]]
 name = "canary-linux"
 run = "sh ci/canary.sh"
@@ -54,10 +53,10 @@ artifacts = ["canary.json", "canary.md"]
 timeout = 120
 nightly = true
 
-# Junie is left out on the Mac: it reaches for the account's login keychain whatever HOME
+# Junie is left out on the macOS runner: it reaches for a real user keychain whatever HOME
 # says ("the system keyring did not respond within 5s" on 2026-10-27), and a nightly on the
-# operator's own Mac must never touch their keychain or pop a dialog there. canary-linux
-# keeps Junie.
+# macOS runner must never touch the keychain or pop a dialog there. canary-linux keeps
+# Junie.
 [[job]]
 name = "canary-macos"
 run = "sh ci/canary.sh --skip junie"

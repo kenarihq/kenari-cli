@@ -21,7 +21,7 @@
 //! harnesses themselves do to their own vendors.
 
 mod args;
-mod hub_ci;
+mod ci_env;
 mod install;
 mod outside;
 mod prefix;
@@ -154,7 +154,7 @@ pub fn run(argv: impl Iterator<Item = String>) -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     // Outside-home watching needs a HOME that is an absolute directory (M5-4). The account
     // database's home comes first: it is where a JVM program writes whatever HOME says, and a
-    // CI runner may move HOME (the hub's Mac runner does).
+    // CI runner may move HOME (the macOS runner does).
     let home_var = outside::account_home()
         .map(PathBuf::into_os_string)
         .or_else(|| std::env::var_os("HOME"));

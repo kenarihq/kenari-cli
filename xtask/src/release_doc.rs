@@ -53,9 +53,9 @@ mod tests {
             "`@kenarihq/cli`",
             "npm deprecate",
             // the canary
-            "7 consecutive hub nightlies that are green on both Linux and macOS",
+            "7 consecutive CI nightlies that are green on both Linux and macOS",
             "cargo xtask canary",
-            "`kw ci --job canary-macos`",
+            "`sh ci/canary.sh --skip junie`",
         ] {
             assert!(
                 doc.contains(needle),
