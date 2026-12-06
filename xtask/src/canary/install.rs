@@ -850,11 +850,13 @@ impl InstallCx<'_> {
                 })
             }
             Install::GooseRelease => {
+                // The `stable` tag, as Goose's own installer (download_cli.sh) uses: GitHub's
+                // latest release can lack the CLI archives (v1.62.0 shipped only goose-acp).
                 let triple = Platform::current()?.goose_triple();
                 let archive = dir.join("goose.tar.gz");
                 self.download(
                     id,
-                    &format!("https://github.com/aaif-goose/goose/releases/latest/download/goose-{triple}.tar.gz"),
+                    &format!("https://github.com/aaif-goose/goose/releases/download/stable/goose-{triple}.tar.gz"),
                     &archive,
                 )?;
                 let out = dir.join("extract");
