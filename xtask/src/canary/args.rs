@@ -10,7 +10,7 @@ pub const USAGE: &str =
 pub struct Args {
     /// The harness ids to run; empty means every harness with a recipe.
     pub harnesses: Vec<String>,
-    /// Harness ids to leave out of that set (the hub's Mac leaves out Junie).
+    /// Harness ids to leave out of that set (the macOS runner leaves out Junie).
     pub skip: Vec<String>,
     /// Where installs and scratch worlds go. `None`: `target/canary` of the checkout.
     pub prefix: Option<PathBuf>,

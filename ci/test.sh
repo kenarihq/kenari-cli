@@ -6,7 +6,7 @@ set -eu
 use_target_dir test
 
 # The tests set this for every kenari they start; set here too, so no test in the process
-# itself can open the account's real keychain either (on the hub's Mac it is the owner's).
+# itself can open a real user keychain (for example on the macOS runner).
 KENARI_NO_KEYCHAIN=1
 export KENARI_NO_KEYCHAIN
 cargo test --workspace --no-fail-fast

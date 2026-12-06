@@ -26,7 +26,7 @@ pub const STORE_ENV: &str = "KENARI_CREDENTIAL_STORE";
 pub const KEYCHAIN_SERVICE_ENV: &str = "KENARI_KEYCHAIN_SERVICE";
 /// Test-only: `1` makes kenari act as if the machine had no OS keychain, without opening
 /// one. The test suites and CI set it, so a run under a real account (a developer's Mac, a
-/// CI runner that is someone's own machine) never reads, writes or deletes an entry in that
+/// CI runner with a real user keychain) never reads, writes or deletes an entry in that
 /// account's keychain or Credential Manager. It is not documented for people.
 pub const NO_KEYCHAIN_ENV: &str = "KENARI_NO_KEYCHAIN";
 const KEYCHAIN_SERVICE: &str = "kenari";

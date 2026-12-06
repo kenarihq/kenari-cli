@@ -26,7 +26,7 @@ use serde_json::{json, Map, Value};
 
 const MODELS: usize = 500;
 /// The budget is there to catch the minutes-long merge that fe13c01 fixed, not to time a
-/// fast run. A debug build on a shared hub machine (the msrv job) runs near 1 s, so debug
+/// fast run. A debug build on a shared CI runner (the msrv job) runs near 1 s, so debug
 /// builds get 5 s; a release build keeps 1 s.
 const BUDGET: Duration = if cfg!(debug_assertions) {
     Duration::from_secs(5)

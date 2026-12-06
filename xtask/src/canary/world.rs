@@ -274,8 +274,9 @@ impl World {
             .env("KENARI_ALLOW_HTTP", "1")
             .env("KENARI_CREDENTIAL_STORE", "file")
             // The forced file store still clears the keychain on `remove`, under the real
-            // `kenari` service: on a machine someone uses (the hub's Mac), that would delete
-            // their own child keys. The canary never opens the keychain.
+            // `kenari` service: on a runner with a real user keychain (such as the macOS
+            // runner), that would delete existing child keys. The canary never opens the
+            // keychain.
             .env("KENARI_NO_KEYCHAIN", "1")
             .env("HOSTNAME", "canaryhost");
         cmd
