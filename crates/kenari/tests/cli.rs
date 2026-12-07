@@ -1681,7 +1681,7 @@ fn missing_harness_in_terminal_offers_install_and_respects_no_and_yes() {
     // Answering `n` does not run npm and exits 1 with the hint.
     let mut no_cmd = home.std_command(&["opencode"]);
     no_cmd.env("PATH", &bin).env("NO_COLOR", "1");
-    let declined = common::pty::run(no_cmd, &[("[Y/n]:", "n")]);
+    let declined = common::pty::run(no_cmd, &[("[y/N]:", "n")]);
     assert_eq!(declined.status.code(), Some(1), "{}", declined.output);
     contains(
         &declined.output,
@@ -1692,7 +1692,7 @@ fn missing_harness_in_terminal_offers_install_and_respects_no_and_yes() {
     // Answering `y` runs the shown command and launches the installed harness.
     let mut yes_cmd = home.std_command(&["opencode"]);
     yes_cmd.env("PATH", &bin).env("NO_COLOR", "1");
-    let accepted = common::pty::run(yes_cmd, &[("[Y/n]:", "y")]);
+    let accepted = common::pty::run(yes_cmd, &[("[y/N]:", "y")]);
     assert_eq!(accepted.status.code(), Some(0), "{}", accepted.output);
     contains(
         &accepted.output,

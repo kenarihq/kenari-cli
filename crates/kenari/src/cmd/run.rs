@@ -214,20 +214,24 @@ fn run_harness(ctx: &Ctx, mut opts: Options) -> Result<i32> {
         reject_undeclared_flags(harness, &opts)?;
     }
 
-    // Correct near-miss model ids against the cached catalog on disk (never fetches).
-    if let Some(cached) = kenari_core::catalog::read_cached(&ctx.paths, &ctx.gateway.origin()) {
-        let ids: Vec<String> = cached.models.into_iter().map(|m| m.id).collect();
-        for (typed, matched) in
-            correct_launch_models(&mut opts.model, &mut opts.args, harness.model_flags(), &ids)
-        {
-            ctx.out
-                .note(&t!("run.model_corrected", model = matched, typed = typed));
-        }
-    }
-
     // A native-only launch needs no login and no model list. Anything that sends a
     // request to Kenari needs both.
     let needs_kenari = routed.as_ref().is_none_or(routing::routes_to_kenari);
+
+    // Correct a model id that differs from a catalog id only in case or separators, from
+    // the cached catalog on disk (never fetches). Only for a launch through Kenari: a
+    // native launch's ids are the harness's own.
+    if needs_kenari {
+        if let Some(cached) = kenari_core::catalog::read_cached(&ctx.paths, &ctx.gateway.origin()) {
+            let ids: Vec<String> = cached.models.into_iter().map(|m| m.id).collect();
+            for (typed, matched) in
+                correct_launch_models(&mut opts.model, &mut opts.args, harness.model_flags(), &ids)
+            {
+                ctx.out
+                    .note(&t!("run.model_corrected", model = matched, typed = typed));
+            }
+        }
+    }
     let key = key?.map(|(key, _)| key);
     if needs_kenari && key.is_none() && !opts.dry_run {
         return Err(Error::LoginRequired);
@@ -348,7 +352,9 @@ fn run_harness(ctx: &Ctx, mut opts: Options) -> Result<i32> {
     let code = launch(&plan, key.as_ref(), &ctx.paths, &router)?;
     // A launch goes through the local router on the login key, whose id the gateway names
     // (`GET /v1/account/keys`), so the session's usage is read by that id.
-    crate::cmd::session_cost::maybe_print(ctx, key.as_ref(), None, launched_at);
+    if needs_kenari {
+        crate::cmd::session_cost::maybe_print(ctx, key.as_ref(), None, launched_at);
+    }
     Ok(code)
 }
 
@@ -382,7 +388,7 @@ fn offer_install(
     };
     let cmd_text = install.display();
     let question = t!("run.install_offer", name = meta.name, cmd = cmd_text);
-    let agreed = match ask_yes_no(prompt, &question, true) {
+    let agreed = match ask_yes_no(prompt, &question, false) {
         Ok(yes) => yes,
         Err(_) => return Err(not_installed_error(meta, cmd)),
     };
@@ -411,8 +417,10 @@ fn run_install_command(cmd: InstallCommand) -> std::io::Result<std::process::Exi
             c
         }
         InstallCommand::Shell(script) => {
-            let mut c = std::process::Command::new("sh");
-            c.arg("-c").arg(script);
+            // bash with pipefail: a failed `curl` must fail the install, not hand bash
+            // an empty script that exits 0.
+            let mut c = std::process::Command::new("bash");
+            c.arg("-c").arg(format!("set -o pipefail; {script}"));
             c
         }
         InstallCommand::PowerShell(script) => {
@@ -674,7 +682,23 @@ fn strip_separators(text: &str) -> String {
         .collect()
 }
 
-/// Match `raw` (a bare id or `kenari/<id>`) against `catalog` using [`nearest`].
+/// The one catalog id that `word` equals once case and `-`, `_`, `.` are ignored. An edit
+/// distance match is never applied: a cache older than a new release would turn a real new
+/// id (`claude-opus-4-8`) into its sibling (`claude-opus-4-7`), and route and bill that.
+fn same_but_case_or_separators<'a>(word: &str, catalog: &'a [String]) -> Option<&'a str> {
+    let norm = strip_separators(&word.to_ascii_lowercase());
+    if norm.is_empty() || catalog.iter().any(|id| id == word) {
+        return None;
+    }
+    let mut hits = catalog
+        .iter()
+        .filter(|id| strip_separators(&id.to_ascii_lowercase()) == norm);
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first.as_str())
+}
+
+/// Match `raw` (a bare id or `kenari/<id>`) against `catalog` using
+/// [`same_but_case_or_separators`].
 /// Returns `(replacement_value, typed_bare, matched_id)` when there is one clear close match.
 fn correct_model_value(raw: &str, catalog: &[String]) -> Option<(String, String, String)> {
     if raw.is_empty() || raw.starts_with('-') {
@@ -685,7 +709,7 @@ fn correct_model_value(raw: &str, catalog: &[String]) -> Option<(String, String,
         None if !raw.contains('/') => ("", raw),
         None => return None,
     };
-    let matched = nearest(bare, catalog.iter().map(String::as_str))?;
+    let matched = same_but_case_or_separators(bare, catalog)?;
     Some((
         format!("{prefix}{matched}"),
         bare.to_string(),
@@ -972,7 +996,7 @@ mod tests {
         let cmd = kenari_harnesses::install_command("codex", kenari_core::paths::Os::Linux);
         assert!(cmd.is_some());
 
-        for answer in ["y", ""] {
+        for answer in ["y"] {
             let mut prompt = crate::prompt::Scripted::new(&[answer]);
             let mut notes = Vec::new();
             let mut ran = Vec::new();
@@ -1020,21 +1044,24 @@ mod tests {
         let codex = kenari_harnesses::find("codex").unwrap().meta();
         let cmd = kenari_harnesses::install_command("codex", kenari_core::paths::Os::Linux);
 
-        // User says no -> stub never runs, error includes install hint.
-        let mut prompt = crate::prompt::Scripted::new(&["n"]);
-        let mut ran = false;
-        let err = offer_install(codex, cmd, true, &mut prompt, &mut |_| {}, &mut |_| {
-            ran = true;
-            stub_status(0)
-        })
-        .unwrap_err()
-        .to_string();
-        assert!(!ran);
-        assert!(
-            err.contains("Codex CLI is not installed")
-                && err.contains("npm install -g @openai/codex"),
-            "{err}"
-        );
+        // User says no, or presses Enter alone (the default is no) -> stub never runs,
+        // error includes install hint.
+        for answer in ["n", ""] {
+            let mut prompt = crate::prompt::Scripted::new(&[answer]);
+            let mut ran = false;
+            let err = offer_install(codex, cmd, true, &mut prompt, &mut |_| {}, &mut |_| {
+                ran = true;
+                stub_status(0)
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(!ran, "{answer:?}");
+            assert!(
+                err.contains("Codex CLI is not installed")
+                    && err.contains("npm install -g @openai/codex"),
+                "{err}"
+            );
+        }
 
         // Non-interactive (or -q) -> never asks, never runs, error includes install hint.
         let mut prompt = crate::prompt::Scripted::new(&[]);
@@ -1088,7 +1115,7 @@ mod tests {
         assert_eq!(correct_model_value("glm-5.4", &catalog), None);
         assert_eq!(correct_model_value("kenari/glm-5.4", &catalog), None);
 
-        // Near misses: missing/extra separator, case, edit distance <= 2, kenari/ prefix.
+        // Case and separator variants, and the kenari/ prefix.
         for (typed, want_val, want_typed, want_matched) in [
             ("glm5.4", "glm-5.4", "glm5.4", "glm-5.4"),
             ("glm--5.4", "glm-5.4", "glm--5.4", "glm-5.4"),
@@ -1098,18 +1125,6 @@ mod tests {
                 "claudesonnet45",
                 "claude-sonnet-4-5",
                 "claudesonnet45",
-                "claude-sonnet-4-5",
-            ),
-            (
-                "claude-sonet-4-5",
-                "claude-sonnet-4-5",
-                "claude-sonet-4-5",
-                "claude-sonnet-4-5",
-            ),
-            (
-                "claud-sonet-4-5",
-                "claude-sonnet-4-5",
-                "claud-sonet-4-5",
                 "claude-sonnet-4-5",
             ),
             ("kenari/glm5.4", "kenari/glm-5.4", "glm5.4", "glm-5.4"),
@@ -1123,6 +1138,12 @@ mod tests {
                 )),
                 "typed={typed}"
             );
+        }
+
+        // An edit-distance near miss is never rewritten: it may be a model newer than the
+        // cache (claude-opus-4-8 next to a cached claude-opus-4-7).
+        for typed in ["claude-sonet-4-5", "claud-sonet-4-5", "glm-5.5"] {
+            assert_eq!(correct_model_value(typed, &catalog), None, "typed={typed}");
         }
 
         // Ambiguous ties -> unchanged, silent.

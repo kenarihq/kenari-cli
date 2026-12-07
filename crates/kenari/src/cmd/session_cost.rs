@@ -31,8 +31,8 @@ pub(crate) struct Timing {
 
 impl Timing {
     pub const DEFAULT: Timing = Timing {
-        initial_wait: Duration::from_millis(1_500),
-        retry_wait: Duration::from_millis(2_000),
+        initial_wait: Duration::from_millis(500),
+        retry_wait: Duration::from_millis(1_500),
         hard_cap: Duration::from_secs(5),
     };
 }

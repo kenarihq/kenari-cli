@@ -114,19 +114,9 @@ const TABLE: &[Entry] = &[
             args: &["tool", "install", "--python", "3.12", "aider-chat"],
         },
     ),
-    unix_only(
-        "hermes",
-        "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
-    ),
     all_os("cline", npm!("cline")),
     all_os("copilot-cli", npm!("@github/copilot")),
     all_os("dsh", npm!("@deepseek-ai/dsh")),
-    unix_only(
-        "junie",
-        "curl -fsSL https://junie.jetbrains.com/install.sh | bash",
-    ),
-    all_os("openclaw", npm!("openclaw")),
-    all_os("amp", npm!("@ampcode/cli")),
 ];
 
 /// The official one-line install command for `id` on `os`, or `None` when none exists.
