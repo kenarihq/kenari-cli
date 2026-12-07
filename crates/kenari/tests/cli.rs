@@ -1710,8 +1710,8 @@ fn missing_harness_in_terminal_offers_install_and_respects_no_and_yes() {
 #[test]
 fn near_miss_model_is_corrected_from_cached_catalog_without_network() {
     let gateway = gateway_with_models(serde_json::json!([
-        {"id": "glm-5.4", "modalities": {"input": ["text"], "output": ["text"]}},
-        {"id": "claude-sonnet-4-5", "modalities": {"input": ["text"], "output": ["text"]}}
+        {"id": "glm-5.4", "endpoints": ["chat"], "modalities": {"input": ["text"], "output": ["text"]}},
+        {"id": "claude-sonnet-4-5", "endpoints": ["chat"], "modalities": {"input": ["text"], "output": ["text"]}}
     ]));
     let home = Home::with_gateway(&gateway.url());
     home.login();
