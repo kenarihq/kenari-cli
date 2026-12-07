@@ -1164,7 +1164,7 @@ mod tests {
             "run",
             "-m",
             "kenari/glm5.4",
-            "--model=claude-sonet-4-5",
+            "--model=Claude-Sonnet-4-5",
             "--",
             "-m",
             "glm5.4",
@@ -1184,7 +1184,7 @@ mod tests {
                 ("glm5.4".to_string(), "glm-5.4".to_string()),
                 ("glm5.4".to_string(), "glm-5.4".to_string()),
                 (
-                    "claude-sonet-4-5".to_string(),
+                    "Claude-Sonnet-4-5".to_string(),
                     "claude-sonnet-4-5".to_string()
                 ),
             ]
