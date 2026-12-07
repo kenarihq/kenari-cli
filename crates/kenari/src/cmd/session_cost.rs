@@ -161,7 +161,9 @@ fn query_once(
         rem.min(CONNECT_CAP),
         rem,
     );
-    client.usage(start, end, api_key_id).ok()
+    let total = client.usage(start, end, api_key_id).ok()?;
+    // An answer that lands after the cap is dropped, so the line is never late.
+    remaining(deadline).map(|_| total)
 }
 
 /// Micro-rupiah divided by 1,000,000, rounded half away from zero to whole rupiah.
