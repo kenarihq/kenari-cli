@@ -996,7 +996,8 @@ mod tests {
         let cmd = kenari_harnesses::install_command("codex", kenari_core::paths::Os::Linux);
         assert!(cmd.is_some());
 
-        for answer in ["y"] {
+        {
+            let answer = "y";
             let mut prompt = crate::prompt::Scripted::new(&[answer]);
             let mut notes = Vec::new();
             let mut ran = Vec::new();
