@@ -40,7 +40,10 @@ mod common;
 #[cfg(feature = "fake-target")]
 pub mod fake_target;
 mod gwmodel;
+pub mod install_cmd;
 mod manual;
+
+pub use install_cmd::{install_command, InstallCommand};
 #[cfg(test)]
 mod manual_tests;
 mod ocfamily;

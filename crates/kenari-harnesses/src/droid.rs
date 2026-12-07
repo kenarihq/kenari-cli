@@ -79,6 +79,10 @@ impl Harness for Droid {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model", "-m"]
+    }
+
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         // Nothing beyond the binary and its version is needed to launch, so Quick and
         // Full agree.

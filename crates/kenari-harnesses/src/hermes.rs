@@ -267,6 +267,10 @@ impl Harness for Hermes {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model", "-m"]
+    }
+
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let env = |name: &str| probe.env(name);
         let dir = hermes_home(&env, probe.home(), probe.os());

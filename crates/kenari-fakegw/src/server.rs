@@ -38,6 +38,11 @@ pub struct Shared {
     mint_delay_ms: AtomicU64,
     /// The body of `GET /v1/account/quota`. A plan-less account unless a test sets one.
     quota: Mutex<Value>,
+    /// Scripted `(status, body)` replies for `GET /v1/usage`, consumed in order with the
+    /// last entry repeated. Empty means a zero-usage 200.
+    usage_replies: Mutex<Vec<(u16, Value)>>,
+    usage_delay_ms: AtomicU64,
+    usage_queries: Mutex<Vec<String>>,
     /// The levers of kenari Connect's routes (`mcp.rs`).
     pub(crate) tools: crate::mcp::ToolsState,
 }
@@ -70,12 +75,27 @@ impl Shared {
             revoke_failure: AtomicU16::new(0),
             mint_delay_ms: AtomicU64::new(0),
             quota: Mutex::new(json!({"plan": null, "coupon": null})),
+            usage_replies: Mutex::new(Vec::new()),
+            usage_delay_ms: AtomicU64::new(0),
+            usage_queries: Mutex::new(Vec::new()),
             tools: crate::mcp::ToolsState::new(),
         })
     }
 
     pub fn set_quota(&self, body: Value) {
         *lock(&self.quota) = body;
+    }
+
+    pub fn set_usage_sequence(&self, replies: Vec<(u16, Value)>) {
+        *lock(&self.usage_replies) = replies;
+    }
+
+    pub fn delay_usage(&self, millis: u64) {
+        self.usage_delay_ms.store(millis, Ordering::Relaxed);
+    }
+
+    pub fn usage_queries(&self) -> Vec<String> {
+        lock(&self.usage_queries).clone()
     }
 
     pub fn fail_revokes_with(&self, status: Option<u16>) {
@@ -148,10 +168,15 @@ async fn handler(State(shared): State<Arc<Shared>>, req: Request) -> Response {
             if pause > 0 && parts.method == Method::POST && parts.uri.path() == "/v1/account/keys" {
                 tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
             }
+            let usage_pause = shared.usage_delay_ms.load(Ordering::Relaxed);
+            if usage_pause > 0 && parts.method == Method::GET && parts.uri.path() == "/v1/usage" {
+                tokio::time::sleep(std::time::Duration::from_millis(usage_pause)).await;
+            }
             let (status, response) = route(
                 &shared,
                 &parts.method,
                 parts.uri.path(),
+                parts.uri.query(),
                 &parts.headers,
                 json.as_ref(),
                 &mut key_id,
@@ -182,6 +207,7 @@ fn route(
     shared: &Shared,
     method: &Method,
     path: &str,
+    query: Option<&str>,
     headers: &HeaderMap,
     body: Option<&Value>,
     key_id: &mut Option<String>,
@@ -191,6 +217,9 @@ fn route(
     }
     if method == Method::GET && matches!(path, "/v1/account/balance" | "/v1/account/quota") {
         return account_read(shared, path, headers, key_id);
+    }
+    if method == Method::GET && path == "/v1/usage" {
+        return usage_read(shared, query, headers, key_id);
     }
     if let Some(answer) = crate::mcp::route(shared, method, path, headers, body, key_id) {
         return answer;
@@ -368,6 +397,71 @@ fn account_read(
     }
 }
 
+/// `GET /v1/usage?start=<unix>&end=<unix>&api_key_id=<id>`.
+fn usage_read(
+    shared: &Shared,
+    query: Option<&str>,
+    headers: &HeaderMap,
+    key_id: &mut Option<String>,
+) -> (StatusCode, Response) {
+    let key = match check_auth(headers) {
+        Ok(key) => key,
+        Err(why) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                plain(StatusCode::UNAUTHORIZED, why),
+            )
+        }
+    };
+    match lock(&shared.accounts).classify(&key) {
+        Caller::Revoked => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                plain(StatusCode::UNAUTHORIZED, "invalid key"),
+            )
+        }
+        Caller::Child { id } => *key_id = Some(id),
+        Caller::Login(_) => {}
+    }
+    lock(&shared.usage_queries).push(redact_path(query.unwrap_or("")));
+    let (status_u16, body) = {
+        let mut seq = lock(&shared.usage_replies);
+        if seq.is_empty() {
+            (
+                200,
+                json!({
+                    "total": {
+                        "requests": 0,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "cost_micro_idr": 0,
+                    }
+                }),
+            )
+        } else if seq.len() == 1 {
+            seq[0].clone()
+        } else {
+            seq.remove(0)
+        }
+    };
+    let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let (_, mut response) = ok_json(&body);
+    *response.status_mut() = status;
+    (status, response)
+}
+
+/// The id the fake gives the key that calls it, as the real server's list reports
+/// `api_key_id`: stable per key, never the key itself.
+pub fn caller_key_id(key: &str) -> String {
+    let tail: String = key
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .skip(2)
+        .take(8)
+        .collect();
+    format!("key_login_{tail}")
+}
+
 /// `/v1/account/keys` and `/v1/account/keys/:id`.
 fn account_keys(
     shared: &Shared,
@@ -483,7 +577,7 @@ fn account_keys(
                     })
                 })
                 .collect();
-            ok_json(&json!({"object": "list", "data": data}))
+            ok_json(&json!({"object": "list", "api_key_id": caller_key_id(&key), "data": data}))
         }
         (&Method::DELETE, Some(id)) => {
             let injected = shared.revoke_failure.load(Ordering::Relaxed);

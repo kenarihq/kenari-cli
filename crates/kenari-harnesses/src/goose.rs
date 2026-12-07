@@ -241,6 +241,10 @@ impl Harness for Goose {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model"]
+    }
+
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         // Where the config lives is a function of the environment, which the launch
         // reads from its own snapshot, so Quick and Full agree.

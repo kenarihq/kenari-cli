@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-702 keys in 36 groups.
+716 keys in 36 groups.
 
 
 ## Judgement calls to confirm
@@ -226,7 +226,21 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `run.use_instead` | `Use {alternative} instead.` | `Gunakan {alternative} sebagai gantinya.` |
 | `run.not_launchable.in_place` | ``{name} is not a program kenari can start with the Kenari settings, so there is nothing to run through kenari. `kenari setup {id}` configures it in place`` | ``{name} bukan program yang dapat dijalankan kenari dengan pengaturan Kenari, jadi tidak ada yang bisa dijalankan lewat kenari. `kenari setup {id}` mengonfigurasinya di tempat`` |
 | `run.not_launchable.manual` | ``{name} is not a program kenari can start with the Kenari settings, so there is nothing to run through kenari. `kenari setup {id}` shows how to point it at Kenari`` | ``{name} bukan program yang dapat dijalankan kenari dengan pengaturan Kenari, jadi tidak ada yang bisa dijalankan lewat kenari. `kenari setup {id}` menunjukkan cara mengarahkannya ke Kenari`` |
-| `run.not_installed` | ``{name} is not installed (no `{id}` found on PATH). Install it, then run: kenari {id}`` | ``{name} belum terpasang (`{id}` tidak ditemukan di PATH). Pasang dulu, lalu jalankan: kenari {id}`` |
+| `run.not_installed` | ``{name} is not installed (no `{id}` found on PATH). Install it with: {cmd}, then run: kenari {id}`` | ``{name} belum terpasang (`{id}` tidak ditemukan di PATH). Pasang dengan: {cmd}, lalu jalankan: kenari {id}`` |
+| `run.not_installed.docs` | ``{name} is not installed (no `{id}` found on PATH). See {url}, then run: kenari {id}`` | ``{name} belum terpasang (`{id}` tidak ditemukan di PATH). Lihat {url}, lalu jalankan: kenari {id}`` |
+| `run.install_offer` | `{name} is not installed. Install it now with: {cmd}` | `{name} belum terpasang. Pasang sekarang dengan: {cmd}` |
+| `run.installing` | `kenari: running {cmd}` | `kenari: menjalankan {cmd}` |
+| `run.install_failed` | `could not run the installer for {name}: {why}` | `tidak dapat menjalankan pemasang untuk {name}: {why}` |
+| `run.install_exited` | `installing {name} failed (exit status {code})` | `pemasangan {name} gagal (kode keluar {code})` |
+| `run.install_signal` | `installing {name} was interrupted` | `pemasangan {name} dihentikan` |
+| `run.install_not_on_path` | ``{name} finished installing, but `{id}` is still not on PATH. Open a new shell or update PATH, then run: kenari {id}`` | ``{name} selesai dipasang, tetapi `{id}` belum ditemukan di PATH. Buka shell baru atau perbarui PATH, lalu jalankan: kenari {id}`` |
+| `run.model_corrected` | `kenari: using {model} (you typed {typed})` | `kenari: menggunakan {model} (kamu mengetik {typed})` |
+| `run.session_cost.thousands` | `{n}k` | `{n} rb` |
+| `run.session_cost.millions` | `{n}M` | `{n} jt` |
+| `run.session_cost.tokens.one` | `{count} token` | `{count} token` |
+| `run.session_cost.tokens.other` | `{count} tokens` | `{count} token` |
+| `run.session_cost.line.one` | `kenari: this session {cost} · {tokens} · {n} request` | `kenari: sesi ini {cost} · {tokens} · {n} permintaan` |
+| `run.session_cost.line.other` | `kenari: this session {cost} · {tokens} · {n} requests` | `kenari: sesi ini {cost} · {tokens} · {n} permintaan` |
 | `run.outside_range` | `{name} {version} is outside the tested range ({range}); continuing` | `{name} {version} berada di luar rentang yang diuji ({range}), tetap dilanjutkan` |
 | `run.not_verified` | `{name} {version} is not yet verified by the canary; continuing` | `{name} {version} belum diverifikasi oleh canary, tetap dilanjutkan` |
 | `run.missing_config` | `missing {id} configuration, run: kenari configure {id}` | `konfigurasi {id} belum ada, jalankan: kenari configure {id}` |

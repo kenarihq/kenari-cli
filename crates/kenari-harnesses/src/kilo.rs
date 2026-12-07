@@ -85,6 +85,10 @@ impl Harness for Kilo {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model", "-m"]
+    }
+
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let mut detection = ocfamily::detect(&FLAVOR, probe, depth);
         persist::extend_detection(&mut detection, probe);

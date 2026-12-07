@@ -13,6 +13,7 @@ use kenari_core::paths::{EnvSource, RealEnv};
 use kenari_core::{Effort, Error, ModelSpec, Result};
 use kenari_exec::describe::describe_launch;
 use kenari_exec::launch::{launch, RouterInputs};
+use kenari_harnesses::InstallCommand;
 use kenari_plan::{Choices, Depth, Harness, LaunchCx, PlanError, SharedCx};
 
 use crate::cli::RunArgs;
@@ -20,18 +21,19 @@ use crate::cmd::configure::{configure_interactively_and_save, configure_model_ha
 use crate::cmd::harnesses::real_probe;
 use crate::cmd::models::{load_catalog, warn_on_fallback};
 use crate::cmd::routing::{self, ModelFlags, NO_SMALL_MODEL};
-use crate::ctx::{now, say, stdin_is_tty, stdout_is_tty, Ctx};
+use crate::ctx::{now, say, stderr_is_tty, stdin_is_tty, stdout_is_tty, Ctx};
 use crate::i18n::t;
+use crate::prompt::{ask_yes_no, Prompt, StderrPrompt};
 
 pub fn run(ctx: &Ctx, args: &RunArgs) -> Result<i32> {
-    run_harness(ctx, &Options::from(args))
+    run_harness(ctx, Options::from(args))
 }
 
 /// `kenari trace <harness> [args...]`: `kenari run <harness> --trace -- args...`.
 pub fn traced(ctx: &Ctx, harness: &str, args: &[String]) -> Result<i32> {
     run_harness(
         ctx,
-        &Options {
+        Options {
             harness: harness.to_string(),
             model: None,
             small_model: None,
@@ -50,7 +52,7 @@ pub fn shorthand(ctx: &Ctx, words: &[String]) -> Result<i32> {
         .ok_or_else(|| Error::msg(t!("run.no_harness")))?;
     run_harness(
         ctx,
-        &Options {
+        Options {
             harness: id.clone(),
             model: None,
             small_model: None,
@@ -136,7 +138,7 @@ fn refuse_unlaunchable(harness: &dyn Harness) -> Result<()> {
     }))
 }
 
-fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
+fn run_harness(ctx: &Ctx, mut opts: Options) -> Result<i32> {
     let harness: &'static dyn Harness =
         kenari_harnesses::find(&opts.harness).ok_or_else(|| unknown_harness(&opts.harness))?;
     let meta = harness.meta();
@@ -150,13 +152,26 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         ctx,
         key.as_ref().ok().and_then(Option::as_ref).map(|(k, _)| k),
     );
-    let detection = harness.detect(&probe, Depth::Full);
+    let mut detection = harness.detect(&probe, Depth::Full);
     if !detection.installed {
-        return Err(Error::msg(t!(
-            "run.not_installed",
-            name = meta.name,
-            id = meta.id
-        )));
+        let install_cmd = kenari_harnesses::install_command(meta.id, RealEnv.os());
+        let interactive = !ctx.out.quiet && !opts.dry_run && stdin_is_tty() && stderr_is_tty();
+        offer_install(
+            meta,
+            install_cmd,
+            interactive,
+            &mut StderrPrompt,
+            &mut |msg| ctx.out.note(msg),
+            &mut run_install_command,
+        )?;
+        detection = harness.detect(&probe, Depth::Full);
+        if !detection.installed {
+            return Err(Error::msg(t!(
+                "run.install_not_on_path",
+                name = meta.name,
+                id = meta.id
+            )));
+        }
     }
     if let Some(version) = &detection.version {
         match harness.tested() {
@@ -182,7 +197,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
     // flags of the other harnesses have no meaning for them.
     let mut routed: Option<BTreeMap<String, Role>> = None;
     if routing::is_routed(harness) {
-        reject_model_flags(meta.id, opts)?;
+        reject_model_flags(meta.id, &opts)?;
         let roles = match routing::configured(&config, meta.id)? {
             Some(roles) => roles,
             // A preview must not ask questions or write a file.
@@ -196,7 +211,18 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         };
         routed = Some(roles);
     } else {
-        reject_undeclared_flags(harness, opts)?;
+        reject_undeclared_flags(harness, &opts)?;
+    }
+
+    // Correct near-miss model ids against the cached catalog on disk (never fetches).
+    if let Some(cached) = kenari_core::catalog::read_cached(&ctx.paths, &ctx.gateway.origin()) {
+        let ids: Vec<String> = cached.models.into_iter().map(|m| m.id).collect();
+        for (typed, matched) in
+            correct_launch_models(&mut opts.model, &mut opts.args, harness.model_flags(), &ids)
+        {
+            ctx.out
+                .note(&t!("run.model_corrected", model = matched, typed = typed));
+        }
     }
 
     // A native-only launch needs no login and no model list. Anything that sends a
@@ -225,7 +251,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         }
     }
 
-    let mut choices = resolve_choices(&config, harness, opts)?;
+    let mut choices = resolve_choices(&config, harness, &opts)?;
     // The default model and small model belong to harnesses that take one of each (R47).
     // A slot-routed harness never reads them, and an unrelated default the catalog lacks
     // must not stop it, all native or mixed.
@@ -294,7 +320,7 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
             ctx.out.note(&t!("run.needs_model", name = meta.name));
             configure_model_harness_and_save(ctx, harness, &models, &config)?;
             config = ctx.load_config()?;
-            choices = resolve_choices(&config, harness, opts)?;
+            choices = resolve_choices(&config, harness, &opts)?;
             build(&choices).map_err(plan_error)?
         }
         other => other.map_err(plan_error)?,
@@ -318,7 +344,84 @@ fn run_harness(ctx: &Ctx, opts: &Options) -> Result<i32> {
         // What the person typed: a kenari placeholder in it is their mistake (R99).
         user_args: &opts.args,
     };
-    launch(&plan, key.as_ref(), &ctx.paths, &router)
+    let launched_at = now();
+    let code = launch(&plan, key.as_ref(), &ctx.paths, &router)?;
+    // A launch goes through the local router on the login key, whose id the gateway names
+    // (`GET /v1/account/keys`), so the session's usage is read by that id.
+    crate::cmd::session_cost::maybe_print(ctx, key.as_ref(), None, launched_at);
+    Ok(code)
+}
+
+fn not_installed_error(meta: &kenari_plan::Meta, cmd: Option<InstallCommand>) -> Error {
+    Error::msg(match cmd {
+        Some(cmd) => t!(
+            "run.not_installed",
+            name = meta.name,
+            id = meta.id,
+            cmd = cmd.display()
+        ),
+        None => t!(
+            "run.not_installed.docs",
+            name = meta.name,
+            id = meta.id,
+            url = meta.homepage
+        ),
+    })
+}
+
+fn offer_install(
+    meta: &kenari_plan::Meta,
+    cmd: Option<InstallCommand>,
+    interactive: bool,
+    prompt: &mut dyn Prompt,
+    note: &mut dyn FnMut(&str),
+    run_cmd: &mut dyn FnMut(InstallCommand) -> std::io::Result<std::process::ExitStatus>,
+) -> Result<()> {
+    let Some(install) = cmd.filter(|_| interactive) else {
+        return Err(not_installed_error(meta, cmd));
+    };
+    let cmd_text = install.display();
+    let question = t!("run.install_offer", name = meta.name, cmd = cmd_text);
+    let agreed = match ask_yes_no(prompt, &question, true) {
+        Ok(yes) => yes,
+        Err(_) => return Err(not_installed_error(meta, cmd)),
+    };
+    if !agreed {
+        return Err(not_installed_error(meta, cmd));
+    }
+    note(&t!("run.installing", cmd = cmd_text));
+    let status = run_cmd(install)
+        .map_err(|e| Error::msg(t!("run.install_failed", name = meta.name, why = e)))?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(Error::msg(match status.code() {
+        Some(code) => t!("run.install_exited", name = meta.name, code = code),
+        None => t!("run.install_signal", name = meta.name),
+    }))
+}
+
+fn run_install_command(cmd: InstallCommand) -> std::io::Result<std::process::ExitStatus> {
+    let mut command = match cmd {
+        InstallCommand::Exec { program, args } => {
+            #[cfg(windows)]
+            let program = if program == "npm" { "npm.cmd" } else { program };
+            let mut c = std::process::Command::new(program);
+            c.args(args);
+            c
+        }
+        InstallCommand::Shell(script) => {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c").arg(script);
+            c
+        }
+        InstallCommand::PowerShell(script) => {
+            let mut c = std::process::Command::new("powershell");
+            c.args(["-NoProfile", "-Command", script]);
+            c
+        }
+    };
+    command.status()
 }
 
 /// Whether a failed plan is the one that means "ask which model" (R67): the typed
@@ -511,14 +614,133 @@ fn resolve_choices(config: &Config, harness: &dyn Harness, opts: &Options) -> Re
     })
 }
 
-/// The closest of `names` to `word`, when it is plausibly a typo (edit distance 2 or
-/// less, and less than the word's length).
+/// The single closest of `names` to `word`, when it is plausibly a typo:
+/// case-insensitive edit distance 2 or less (and less than `word`'s length), or differing
+/// only in `-`, `_`, `.` separators. Returns `None` when `word` is an exact match, when
+/// nothing is close enough, or when two names tie for closest.
 fn nearest<'a>(word: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    names
-        .map(|name| (edit_distance(word, name), name))
-        .filter(|(d, _)| *d <= 2 && *d < word.chars().count())
-        .min_by_key(|(d, _)| *d)
-        .map(|(_, name)| name)
+    let word_len = word.chars().count();
+    if word_len == 0 {
+        return None;
+    }
+    let word_low = word.to_ascii_lowercase();
+    let word_norm = strip_separators(&word_low);
+    let mut best_score: Option<(u8, usize)> = None;
+    let mut best: Option<&'a str> = None;
+    let mut tied = false;
+    for name in names {
+        if name == word {
+            return None;
+        }
+        let name_low = name.to_ascii_lowercase();
+        let d = edit_distance(&word_low, &name_low);
+        let score = if d == 0 {
+            Some((0, 0))
+        } else if !word_norm.is_empty() && word_norm == strip_separators(&name_low) {
+            Some((1, d))
+        } else if d <= 2 && d < word_len {
+            Some((2, d))
+        } else {
+            None
+        };
+        let Some(score) = score else { continue };
+        match best_score {
+            None => {
+                best_score = Some(score);
+                best = Some(name);
+                tied = false;
+            }
+            Some(prev) if score < prev => {
+                best_score = Some(score);
+                best = Some(name);
+                tied = false;
+            }
+            Some(prev) if score == prev && best != Some(name) => {
+                tied = true;
+            }
+            Some(_) => {}
+        }
+    }
+    if tied {
+        None
+    } else {
+        best
+    }
+}
+
+fn strip_separators(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '-' | '_' | '.'))
+        .collect()
+}
+
+/// Match `raw` (a bare id or `kenari/<id>`) against `catalog` using [`nearest`].
+/// Returns `(replacement_value, typed_bare, matched_id)` when there is one clear close match.
+fn correct_model_value(raw: &str, catalog: &[String]) -> Option<(String, String, String)> {
+    if raw.is_empty() || raw.starts_with('-') {
+        return None;
+    }
+    let (prefix, bare) = match raw.strip_prefix("kenari/") {
+        Some(rest) => ("kenari/", rest),
+        None if !raw.contains('/') => ("", raw),
+        None => return None,
+    };
+    let matched = nearest(bare, catalog.iter().map(String::as_str))?;
+    Some((
+        format!("{prefix}{matched}"),
+        bare.to_string(),
+        matched.to_string(),
+    ))
+}
+
+/// Correct near-miss model ids in `--model` (`opt_model`) and in any of `flags` within
+/// `args` (before `--`), returning `(typed, matched)` for every replacement made.
+fn correct_launch_models(
+    opt_model: &mut Option<String>,
+    args: &mut [String],
+    flags: &[&str],
+    catalog: &[String],
+) -> Vec<(String, String)> {
+    let mut corrections = Vec::new();
+    if let Some(raw) = opt_model.as_mut() {
+        if let Some((new_val, typed, matched)) = correct_model_value(raw, catalog) {
+            *raw = new_val;
+            corrections.push((typed, matched));
+        }
+    }
+    if flags.is_empty() {
+        return corrections;
+    }
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if flags.contains(&arg) {
+            if let Some(val) = args.get_mut(i + 1) {
+                if !val.starts_with('-') {
+                    if let Some((new_val, typed, matched)) = correct_model_value(val, catalog) {
+                        *val = new_val;
+                        corrections.push((typed, matched));
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+        } else if let Some(flag) = flags
+            .iter()
+            .find(|f| arg.starts_with(*f) && arg.as_bytes().get(f.len()) == Some(&b'='))
+        {
+            let raw = &arg[flag.len() + 1..];
+            if let Some((new_val, typed, matched)) = correct_model_value(raw, catalog) {
+                args[i] = format!("{flag}={new_val}");
+                corrections.push((typed, matched));
+            }
+        }
+        i += 1;
+    }
+    corrections
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -728,5 +950,234 @@ mod tests {
             resolve_choices(&config, h, &opts).unwrap().model.as_deref(),
             Some("flag")
         );
+    }
+
+    #[cfg(unix)]
+    fn stub_status(code: i32) -> std::io::Result<std::process::ExitStatus> {
+        std::process::Command::new("sh")
+            .args(["-c", &format!("exit {code}")])
+            .status()
+    }
+
+    #[cfg(windows)]
+    fn stub_status(code: i32) -> std::io::Result<std::process::ExitStatus> {
+        std::process::Command::new("cmd")
+            .args(["/C", &format!("exit /b {code}")])
+            .status()
+    }
+
+    #[test]
+    fn install_offer_runs_stub_on_yes_and_reports_failure() {
+        let meta = kenari_harnesses::find("codex").unwrap().meta();
+        let cmd = kenari_harnesses::install_command("codex", kenari_core::paths::Os::Linux);
+        assert!(cmd.is_some());
+
+        for answer in ["y", ""] {
+            let mut prompt = crate::prompt::Scripted::new(&[answer]);
+            let mut notes = Vec::new();
+            let mut ran = Vec::new();
+            let res = offer_install(
+                meta,
+                cmd,
+                true,
+                &mut prompt,
+                &mut |m| notes.push(m.to_string()),
+                &mut |c| {
+                    ran.push(c.display());
+                    stub_status(0)
+                },
+            );
+            assert!(res.is_ok(), "{answer:?}: {res:?}");
+            assert_eq!(ran, vec!["npm install -g @openai/codex"]);
+            assert_eq!(notes, vec!["kenari: running npm install -g @openai/codex"]);
+            assert_eq!(prompt.transcript.len(), 1);
+            assert!(
+                prompt.transcript[0].contains(
+                    "Codex CLI is not installed. Install it now with: npm install -g @openai/codex"
+                ),
+                "{:?}",
+                prompt.transcript
+            );
+        }
+
+        let mut prompt = crate::prompt::Scripted::new(&["y"]);
+        let mut notes = Vec::new();
+        let err = offer_install(
+            meta,
+            cmd,
+            true,
+            &mut prompt,
+            &mut |m| notes.push(m.to_string()),
+            &mut |_| stub_status(2),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("exit status 2"), "{err}");
+    }
+
+    #[test]
+    fn install_offer_never_runs_on_no_non_interactive_or_unknown_command() {
+        let codex = kenari_harnesses::find("codex").unwrap().meta();
+        let cmd = kenari_harnesses::install_command("codex", kenari_core::paths::Os::Linux);
+
+        // User says no -> stub never runs, error includes install hint.
+        let mut prompt = crate::prompt::Scripted::new(&["n"]);
+        let mut ran = false;
+        let err = offer_install(codex, cmd, true, &mut prompt, &mut |_| {}, &mut |_| {
+            ran = true;
+            stub_status(0)
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(!ran);
+        assert!(
+            err.contains("Codex CLI is not installed")
+                && err.contains("npm install -g @openai/codex"),
+            "{err}"
+        );
+
+        // Non-interactive (or -q) -> never asks, never runs, error includes install hint.
+        let mut prompt = crate::prompt::Scripted::new(&[]);
+        let mut ran = false;
+        let err = offer_install(codex, cmd, false, &mut prompt, &mut |_| {}, &mut |_| {
+            ran = true;
+            stub_status(0)
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(!ran);
+        assert!(prompt.transcript.is_empty());
+        assert!(
+            err.contains("Codex CLI is not installed")
+                && err.contains("npm install -g @openai/codex"),
+            "{err}"
+        );
+
+        // No known install command -> never asks, never runs, error includes docs URL.
+        let omp = kenari_harnesses::find("omp").unwrap().meta();
+        let mut prompt = crate::prompt::Scripted::new(&[]);
+        let mut ran = false;
+        let err = offer_install(omp, None, true, &mut prompt, &mut |_| {}, &mut |_| {
+            ran = true;
+            stub_status(0)
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(!ran);
+        assert!(prompt.transcript.is_empty());
+        assert!(
+            err.contains("oh-my-pi is not installed") && err.contains("https://omp.sh"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn model_correction_table_covers_exact_near_miss_ambiguous_unknown_and_no_cache() {
+        let catalog: Vec<String> = [
+            "glm-5.4",
+            "glm-5.3",
+            "claude-sonnet-4-5",
+            "gpt-5.4",
+            "gpt-5.5",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        // Exact match -> unchanged, silent.
+        assert_eq!(correct_model_value("glm-5.4", &catalog), None);
+        assert_eq!(correct_model_value("kenari/glm-5.4", &catalog), None);
+
+        // Near misses: missing/extra separator, case, edit distance <= 2, kenari/ prefix.
+        for (typed, want_val, want_typed, want_matched) in [
+            ("glm5.4", "glm-5.4", "glm5.4", "glm-5.4"),
+            ("glm--5.4", "glm-5.4", "glm--5.4", "glm-5.4"),
+            ("GLM-5.4", "glm-5.4", "GLM-5.4", "glm-5.4"),
+            ("GLM5.4", "glm-5.4", "GLM5.4", "glm-5.4"),
+            (
+                "claudesonnet45",
+                "claude-sonnet-4-5",
+                "claudesonnet45",
+                "claude-sonnet-4-5",
+            ),
+            (
+                "claude-sonet-4-5",
+                "claude-sonnet-4-5",
+                "claude-sonet-4-5",
+                "claude-sonnet-4-5",
+            ),
+            (
+                "claud-sonet-4-5",
+                "claude-sonnet-4-5",
+                "claud-sonet-4-5",
+                "claude-sonnet-4-5",
+            ),
+            ("kenari/glm5.4", "kenari/glm-5.4", "glm5.4", "glm-5.4"),
+        ] {
+            assert_eq!(
+                correct_model_value(typed, &catalog),
+                Some((
+                    want_val.to_string(),
+                    want_typed.to_string(),
+                    want_matched.to_string(),
+                )),
+                "typed={typed}"
+            );
+        }
+
+        // Ambiguous ties -> unchanged, silent.
+        let pair: Vec<String> = ["glm-5.4", "glm-5.6"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(correct_model_value("glm-5.5", &pair), None);
+        assert_eq!(correct_model_value("gpt-5.3", &catalog), None);
+
+        // Unknown / other provider prefix -> unchanged, silent.
+        assert_eq!(correct_model_value("totally-unknown", &catalog), None);
+        assert_eq!(correct_model_value("openai/glm5.4", &catalog), None);
+
+        // Flag parsing in harness args: -m, --model, --model=, -m=, and stop at --.
+        let mut opt_model = Some("glm5.4".to_string());
+        let mut args: Vec<String> = [
+            "run",
+            "-m",
+            "kenari/glm5.4",
+            "--model=claude-sonet-4-5",
+            "--",
+            "-m",
+            "glm5.4",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let changes =
+            correct_launch_models(&mut opt_model, &mut args, &["--model", "-m"], &catalog);
+        assert_eq!(opt_model.as_deref(), Some("glm-5.4"));
+        assert_eq!(args[2], "kenari/glm-5.4");
+        assert_eq!(args[3], "--model=claude-sonnet-4-5");
+        assert_eq!(args[6], "glm5.4", "arguments after `--` stay untouched");
+        assert_eq!(
+            changes,
+            vec![
+                ("glm5.4".to_string(), "glm-5.4".to_string()),
+                ("glm5.4".to_string(), "glm-5.4".to_string()),
+                (
+                    "claude-sonet-4-5".to_string(),
+                    "claude-sonnet-4-5".to_string()
+                ),
+            ]
+        );
+
+        // No cache -> read_cached returns None without touching the network.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = kenari_core::paths::Paths {
+            config: dir.path().join("config"),
+            state: dir.path().join("state"),
+            cache: dir.path().join("cache"),
+            runtime: dir.path().join("run"),
+            legacy_home: dir.path().join("legacy"),
+        };
+        assert!(kenari_core::catalog::read_cached(&paths, "https://kenari.id").is_none());
     }
 }

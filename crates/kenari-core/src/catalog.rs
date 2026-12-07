@@ -465,6 +465,13 @@ fn write_cache(path: &std::path::Path, catalog: &Catalog) -> Result<()> {
     crate::fsx::write_atomic(path, &bytes, crate::fsx::Mode::Private)
 }
 
+/// Read the cached catalog for `gateway` from disk without touching the network or falling
+/// back to the embedded snapshot. Returns `None` when no valid cache exists for this gateway.
+pub fn read_cached(paths: &crate::paths::Paths, gateway: &str) -> Option<Catalog> {
+    let gateway = gateway.trim_end_matches('/');
+    read_cache(&paths.catalog_cache(), gateway)
+}
+
 /// A usable cache for `gateway`, or `None`. Everything wrong with a cache (missing,
 /// unreadable, corrupt, other version, other gateway, bad ids) means "no cache": it is
 /// regenerable, so blocking a launch over one would trade a refresh for an outage.

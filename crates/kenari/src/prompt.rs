@@ -44,6 +44,30 @@ impl Prompt for Stdio {
     }
 }
 
+/// Standard input and standard error, for launch-time prompts that must never touch stdout.
+pub struct StderrPrompt;
+
+impl Prompt for StderrPrompt {
+    fn ask(&mut self, question: &str) -> Result<String> {
+        let mut err = std::io::stderr();
+        let _ = write!(err, "{}", redact(question));
+        let _ = err.flush();
+        let mut line = String::new();
+        let n = std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| Error::msg(t!("prompt.read_failed", why = e)))?;
+        if n == 0 {
+            return Err(Error::msg(t!("prompt.input_closed")));
+        }
+        Ok(line.trim().to_string())
+    }
+
+    fn say(&mut self, line: &str) {
+        let _ = writeln!(std::io::stderr(), "{}", redact(line));
+    }
+}
+
 /// Numbered list, default on Enter.
 pub fn pick_number(
     prompt: &mut dyn Prompt,

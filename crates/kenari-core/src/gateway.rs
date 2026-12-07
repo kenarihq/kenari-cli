@@ -255,6 +255,31 @@ impl Client {
         self.account("/v1/account/quota")
     }
 
+    /// `GET /v1/usage?start=<unix>&end=<unix>&api_key_id=<id>`.
+    /// Returns the `total` summary only on HTTP 200 with the documented JSON shape.
+    pub fn usage(&self, start: i64, end: i64, api_key_id: &str) -> Result<UsageTotal> {
+        if !self.has_key() {
+            return Err(Error::LoginRequired);
+        }
+        let path = format!(
+            "/v1/usage?start={start}&end={end}&api_key_id={}",
+            encode_query(api_key_id)
+        );
+        let (status, body) = self.account_call(Verb::Get, &path, None).map_err(|cause| {
+            Error::msg(format!("cannot reach {}: {cause}", self.gateway.origin()))
+        })?;
+        if status != 200 {
+            check(status, &body, "usage")?;
+            return Err(Error::msg(format!("Kenari usage error (HTTP {status})")));
+        }
+        let parsed: UsageResponse = serde_json::from_str(&body).map_err(|e| {
+            Error::msg(format!(
+                "Kenari usage response is not what was documented: {e}"
+            ))
+        })?;
+        Ok(parsed.total)
+    }
+
     /// What `kenari whoami` shows: the gateway, the masked key, the balance and the plan.
     pub fn whoami(&self) -> Result<Whoami> {
         let key = self.key.as_ref().ok_or(Error::LoginRequired)?;
@@ -488,6 +513,36 @@ pub struct Coupon {
     pub expires_at: String,
     #[serde(default)]
     pub scope_models: Vec<String>,
+}
+
+fn encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// `GET /v1/usage?start=<unix>&end=<unix>&api_key_id=<id>`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct UsageResponse {
+    pub total: UsageTotal,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct UsageTotal {
+    #[serde(default)]
+    pub requests: u64,
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub completion_tokens: u64,
+    #[serde(default)]
+    pub cost_micro_idr: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1189,5 +1244,47 @@ mod tests {
             .to_string();
         assert!(err.contains("does not look right"), "{err}");
         assert!(!err.contains("sk-surprise"));
+    }
+
+    #[test]
+    fn usage_queries_with_window_and_api_key_id_and_rejects_non_200() {
+        let server = TestServer::start(|_| {
+            Reply::json(
+                200,
+                r#"{"total":{"requests":14,"prompt_tokens":150000,"completion_tokens":60000,"cost_micro_idr":3420000000}}"#,
+            )
+        });
+        let total = client_for(&server, Some(KEY))
+            .usage(1_700_000_000, 1_700_000_200, "key_00000001")
+            .unwrap();
+        assert_eq!(
+            total,
+            UsageTotal {
+                requests: 14,
+                prompt_tokens: 150_000,
+                completion_tokens: 60_000,
+                cost_micro_idr: 3_420_000_000,
+            }
+        );
+        let seen = &server.recorded()[0];
+        assert_eq!(seen.method, "GET");
+        assert_eq!(
+            seen.target,
+            "/v1/usage?start=1700000000&end=1700000200&api_key_id=key_00000001"
+        );
+        assert_eq!(
+            seen.header("authorization"),
+            Some(format!("Bearer {KEY}").as_str())
+        );
+
+        let err_server = TestServer::start(|_| Reply::text(204, ""));
+        assert!(client_for(&err_server, Some(KEY))
+            .usage(1, 2, "key_1")
+            .is_err());
+
+        assert!(matches!(
+            client_for(&server, None).usage(1, 2, "key_1"),
+            Err(Error::LoginRequired)
+        ));
     }
 }

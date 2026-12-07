@@ -1525,4 +1525,73 @@ mod accounts {
         assert_eq!(gw.requests()[0].path, "/v1/account/keys");
         assert_eq!(gw.requests()[0].status, 201);
     }
+
+    #[test]
+    fn usage_route_authenticates_sequences_replies_and_records_queries() {
+        let gw = gateway(Script::Echo);
+        assert_eq!(
+            call(
+                &gw,
+                "GET",
+                "/v1/usage?start=1&end=2&api_key_id=k1",
+                None,
+                None
+            )
+            .status,
+            401
+        );
+        let default = call(
+            &gw,
+            "GET",
+            "/v1/usage?start=1&end=2&api_key_id=k1",
+            Some(LOGIN),
+            None,
+        );
+        assert_eq!(default.status, 200);
+        assert_eq!(default.json()["total"]["requests"], 0);
+
+        gw.set_usage_sequence(vec![
+            (
+                200,
+                json!({"total": {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost_micro_idr": 0}}),
+            ),
+            (
+                200,
+                json!({"total": {"requests": 3, "prompt_tokens": 100, "completion_tokens": 50, "cost_micro_idr": 2_000_000}}),
+            ),
+        ]);
+        let first = call(
+            &gw,
+            "GET",
+            "/v1/usage?start=10&end=20&api_key_id=k2",
+            Some(LOGIN),
+            None,
+        );
+        let second = call(
+            &gw,
+            "GET",
+            "/v1/usage?start=10&end=22&api_key_id=k2",
+            Some(LOGIN),
+            None,
+        );
+        let third = call(
+            &gw,
+            "GET",
+            "/v1/usage?start=10&end=24&api_key_id=k2",
+            Some(LOGIN),
+            None,
+        );
+        assert_eq!(first.json()["total"]["requests"], 0);
+        assert_eq!(second.json()["total"]["requests"], 3);
+        assert_eq!(third.json()["total"]["requests"], 3);
+        assert_eq!(
+            gw.usage_queries(),
+            vec![
+                "start=1&end=2&api_key_id=k1",
+                "start=10&end=20&api_key_id=k2",
+                "start=10&end=22&api_key_id=k2",
+                "start=10&end=24&api_key_id=k2",
+            ]
+        );
+    }
 }

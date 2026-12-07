@@ -129,6 +129,10 @@ impl Harness for Claude {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model"]
+    }
+
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let dir = probe_home(probe, "CLAUDE_CONFIG_DIR", ".claude");
         let settings = dir.join("settings.json");

@@ -11,6 +11,7 @@ pub mod persist;
 pub mod remove;
 pub mod routing;
 pub mod run;
+pub mod session_cost;
 pub mod setup;
 pub mod shim;
 pub mod status;

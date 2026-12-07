@@ -170,6 +170,10 @@ impl Harness for Cline {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model", "-m"]
+    }
+
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         // Quick and Full are the same: nothing but the binary and its version decides a
         // launch.

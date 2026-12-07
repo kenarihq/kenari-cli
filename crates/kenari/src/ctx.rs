@@ -236,6 +236,10 @@ pub fn stdout_is_tty() -> bool {
     std::io::stdout().is_terminal()
 }
 
+pub fn stderr_is_tty() -> bool {
+    std::io::stderr().is_terminal()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
