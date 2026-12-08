@@ -2,7 +2,7 @@
 
 The official Kenari client: run and configure every coding agent on [Kenari](https://kenari.id).
 
-Status: beta. `1.0.0-beta.3` is out for macOS, Linux and Windows. npm and Homebrew come later. It replaces the Node CLI ([`kenarihq/cli`](https://github.com/kenarihq/cli), `npm i -g @kenarihq/cli`). The plan is in [DESIGN.md](DESIGN.md).
+Status: beta. `1.0.0-beta.4` is out for macOS, Linux and Windows. npm and Homebrew come later. It replaces the Node CLI ([`kenarihq/cli`](https://github.com/kenarihq/cli), `npm i -g @kenarihq/cli`). The plan is in [DESIGN.md](DESIGN.md).
 
 ## Install
 
