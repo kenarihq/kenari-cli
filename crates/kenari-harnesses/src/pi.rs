@@ -106,6 +106,10 @@ impl Harness for Pi {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model"]
+    }
+
     fn detect(&self, probe: &dyn Probe, _depth: Depth) -> Detection {
         let home = probe_home(probe, HOME_VAR, HOME_DEFAULT);
         detect_binary(

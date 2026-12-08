@@ -370,6 +370,20 @@ pub fn list(client: &Client) -> Result<Vec<ChildInfo>, ChildKeyError> {
     Ok(wire.data)
 }
 
+#[derive(Deserialize)]
+struct CallerWire {
+    #[serde(default)]
+    api_key_id: Option<String>,
+}
+
+/// The id of the key that calls `GET /v1/account/keys` (the login key), when the gateway
+/// reports it. `None` from a gateway that does not, or for a key it refuses there.
+pub fn caller_id(client: &Client) -> Option<String> {
+    let (_, text) = call(client, Verb::Get, KEYS_PATH, None).ok()?;
+    let wire: CallerWire = serde_json::from_str(&text).ok()?;
+    wire.api_key_id.filter(|id| !id.is_empty())
+}
+
 /// `DELETE /v1/account/keys/:id`. [`ChildKeyError::NotFound`] means there is no such active
 /// child: an id already revoked is as good as one just revoked, and the caller decides.
 pub fn revoke(client: &Client, id: &str) -> Result<(), ChildKeyError> {

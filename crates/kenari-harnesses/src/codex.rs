@@ -128,6 +128,10 @@ impl Harness for Codex {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model", "-m"]
+    }
+
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let home = probe_home(probe, "CODEX_HOME", ".codex");
         let mut detection = detect_binary(probe, "codex", vec![home.join("config.toml")]);

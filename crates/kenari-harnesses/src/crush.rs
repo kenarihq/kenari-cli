@@ -179,6 +179,10 @@ impl Harness for Crush {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model", "-m"]
+    }
+
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let _ = depth;
         let dir = config_dir(

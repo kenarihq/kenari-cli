@@ -310,6 +310,12 @@ pub trait Harness: Sync {
         self.strategies(None).iter().any(|s| s.is_persistent())
     }
 
+    /// The CLI flags this harness accepts to pick a model at launch (e.g. `&["--model", "-m"]`).
+    /// Empty when the harness takes no model flag or refuses one on passthrough.
+    fn model_flags(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn launch(&self, cx: &LaunchCx<'_>) -> Result<LaunchPlan, PlanError> {
         let _ = cx;
         Err(PlanError::LaunchUnsupported {

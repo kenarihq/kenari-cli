@@ -123,6 +123,10 @@ impl Harness for Aider {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model"]
+    }
+
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let home = probe.home();
         let mut detection = detect_binary(

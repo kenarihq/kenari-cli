@@ -138,6 +138,10 @@ impl Harness for Qwen {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model", "-m"]
+    }
+
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         let home = probe_home(probe, "QWEN_HOME", ".qwen");
         let settings = home.join("settings.json");

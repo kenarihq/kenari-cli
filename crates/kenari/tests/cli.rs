@@ -1605,3 +1605,190 @@ fn a_config_warning_is_printed_once_per_command() {
     let err = stderr(&out);
     assert_eq!(err.matches("future_setting").count(), 1, "{err}");
 }
+
+// ---- missing harness install offer and hints
+
+#[test]
+fn missing_harness_non_interactive_and_quiet_show_install_hint() {
+    let home = Home::new();
+    let empty = home.empty_bin();
+
+    // Known install command -> error includes the official command as a hint.
+    let out = home.kenari_with_path(&empty, &["codex"]).assert().code(1);
+    let err = stderr(&out);
+    contains(&err, "Codex CLI is not installed");
+    contains(&err, "npm install -g @openai/codex");
+    assert_eq!(stdout(&out), "");
+
+    // Quiet mode still reports the error with its hint and never prompts.
+    let out = home
+        .kenari_with_path(&empty, &["-q", "run", "codex"])
+        .assert()
+        .code(1);
+    let err = stderr(&out);
+    contains(&err, "Codex CLI is not installed");
+    contains(&err, "npm install -g @openai/codex");
+
+    // Harness with no one-line install command -> error points at its homepage URL.
+    let out = home.kenari_with_path(&empty, &["omp"]).assert().code(1);
+    let err = stderr(&out);
+    contains(&err, "oh-my-pi is not installed");
+    contains(&err, "https://omp.sh");
+
+    // Indonesian locale translates the sentence while keeping the command intact.
+    let mut cmd = home.kenari_with_path(&empty, &["codex"]);
+    cmd.env("KENARI_LANG", "id");
+    let out = cmd.assert().code(1);
+    let err = stderr(&out);
+    contains(&err, "Codex CLI belum terpasang");
+    contains(&err, "npm install -g @openai/codex");
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_harness_in_terminal_offers_install_and_respects_no_and_yes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let gateway = fake_gateway();
+    let home = Home::with_gateway(&gateway.url());
+    home.login();
+
+    let bin = home.path().join("pty-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let marker = home.path().join("npm-called.txt");
+    let staged = home.path().join("staged-opencode");
+    std::fs::write(
+        &staged,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.18.35; else echo launched-opencode; fi\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Stub `npm` records its args and moves the staged `opencode` onto PATH.
+    let npm = bin.join("npm");
+    std::fs::write(
+        &npm,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\nPATH=/usr/bin:/bin mv \"{}\" \"{}\"\nexit 0\n",
+            marker.display(),
+            staged.display(),
+            bin.join("opencode").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Answering `n` does not run npm and exits 1 with the hint.
+    let mut no_cmd = home.std_command(&["opencode"]);
+    no_cmd.env("PATH", &bin).env("NO_COLOR", "1");
+    let declined = common::pty::run(no_cmd, &[("[y/N]:", "n")]);
+    assert_eq!(declined.status.code(), Some(1), "{}", declined.output);
+    contains(
+        &declined.output,
+        "OpenCode is not installed. Install it now with: npm install -g opencode-ai",
+    );
+    assert!(!marker.exists(), "npm must never run without yes");
+
+    // Answering `y` runs the shown command and launches the installed harness.
+    let mut yes_cmd = home.std_command(&["opencode"]);
+    yes_cmd.env("PATH", &bin).env("NO_COLOR", "1");
+    let accepted = common::pty::run(yes_cmd, &[("[y/N]:", "y")]);
+    assert_eq!(accepted.status.code(), Some(0), "{}", accepted.output);
+    contains(
+        &accepted.output,
+        "kenari: running npm install -g opencode-ai",
+    );
+    contains(&accepted.output, "launched-opencode");
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap().trim(),
+        "install -g opencode-ai"
+    );
+}
+
+// ---- near-miss model id correction
+
+#[test]
+fn near_miss_model_is_corrected_from_cached_catalog_without_network() {
+    let gateway = gateway_with_models(serde_json::json!([
+        {"id": "glm-5.4", "endpoints": ["chat"], "modalities": {"input": ["text"], "output": ["text"]}},
+        {"id": "claude-sonnet-4-5", "endpoints": ["chat"], "modalities": {"input": ["text"], "output": ["text"]}}
+    ]));
+    let home = Home::with_gateway(&gateway.url());
+    home.login();
+    // Populate the cache once, then shut down the gateway so no network fetch can happen.
+    home.kenari(&["models"]).assert().success();
+    gateway.shutdown();
+
+    let bin = home.bin_with_tool("opencode", "1.18.35");
+
+    // `kenari run opencode --model glm5.4` corrects the flag and prints the note to stderr.
+    let out = home
+        .kenari_with_path(&bin, &["run", "opencode", "--dry-run", "--model", "glm5.4"])
+        .assert()
+        .success();
+    contains(&stderr(&out), "kenari: using glm-5.4 (you typed glm5.4)");
+    contains(&stdout(&out), "kenari/glm-5.4");
+
+    // `-q` suppresses the informational line while still applying the correction.
+    let out = home
+        .kenari_with_path(
+            &bin,
+            &["-q", "run", "opencode", "--dry-run", "--model", "glm5.4"],
+        )
+        .assert()
+        .success();
+    assert_eq!(stderr(&out), "");
+    contains(&stdout(&out), "kenari/glm-5.4");
+
+    // Harness's own `-m` flag in `kenari opencode -m glm5.4` is corrected too.
+    let out = home
+        .kenari_with_path(
+            &bin,
+            &["run", "opencode", "--dry-run", "--", "-m", "glm5.4"],
+        )
+        .assert()
+        .success();
+    contains(&stderr(&out), "kenari: using glm-5.4 (you typed glm5.4)");
+    contains(&stdout(&out), "glm-5.4");
+    lacks(&stdout(&out), "glm5.4");
+
+    // Exact match prints nothing.
+    let out = home
+        .kenari_with_path(
+            &bin,
+            &["run", "opencode", "--dry-run", "--model", "glm-5.4"],
+        )
+        .assert()
+        .success();
+    lacks(&stderr(&out), "kenari: using");
+
+    // No cache at all: passes through unchanged and never touches the network.
+    let uncached = Home::with_gateway(&dead_origin());
+    uncached.configure(
+        "claude",
+        &[
+            "--main",
+            "native",
+            "--opus",
+            "native",
+            "--sonnet",
+            "native",
+            "--haiku",
+            "native",
+            "--fable",
+            "native",
+            "--subagents",
+            "native",
+        ],
+    );
+    let cbin = uncached.bin_with_tool("claude", "2.1.206 (Claude Code)");
+    let out = uncached
+        .kenari_with_path(
+            &cbin,
+            &["run", "claude", "--dry-run", "--", "--model", "glm5.4"],
+        )
+        .assert()
+        .success();
+    lacks(&stderr(&out), "kenari: using");
+    contains(&stdout(&out), "glm5.4");
+}

@@ -41,6 +41,7 @@ use tokio::sync::oneshot;
 pub use accounts::{ChildKey, LoginKind};
 pub use mcp::{MEDIA_BYTES, TOOLS_FIXTURE};
 pub use record::Recorded;
+pub use server::caller_key_id;
 pub use wire::Wire;
 
 /// How the gateway answers chat requests.
@@ -252,6 +253,27 @@ impl Handle {
     /// [`quota_with_windows`] is a plan with a week and a month window.
     pub fn set_quota(&self, body: Value) {
         self.state.set_quota(body);
+    }
+
+    /// Answer `GET /v1/usage` with HTTP 200 and `body` from now on.
+    pub fn set_usage(&self, body: Value) {
+        self.state.set_usage_sequence(vec![(200, body)]);
+    }
+
+    /// Answer successive `GET /v1/usage` requests with `(status, body)` in order, repeating
+    /// the last entry once exhausted.
+    pub fn set_usage_sequence(&self, replies: Vec<(u16, Value)>) {
+        self.state.set_usage_sequence(replies);
+    }
+
+    /// Hold every `GET /v1/usage` reply for `millis` before answering.
+    pub fn delay_usage(&self, millis: u64) {
+        self.state.delay_usage(millis);
+    }
+
+    /// Every redacted query string received by `GET /v1/usage`, oldest first.
+    pub fn usage_queries(&self) -> Vec<String> {
+        self.state.usage_queries()
     }
 
     /// Answer every `tools/call` with this result instead of its own, until called with

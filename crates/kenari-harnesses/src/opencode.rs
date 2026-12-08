@@ -74,6 +74,10 @@ impl Harness for OpenCode {
         &META
     }
 
+    fn model_flags(&self) -> &'static [&'static str] {
+        &["--model", "-m"]
+    }
+
     fn detect(&self, probe: &dyn Probe, depth: Depth) -> Detection {
         ocfamily::detect(&FLAVOR, probe, depth)
     }
