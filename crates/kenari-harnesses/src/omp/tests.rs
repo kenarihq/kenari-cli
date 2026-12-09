@@ -572,7 +572,7 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
             ))
             .to_string();
         assert!(
-            err.contains(env_path) && !err.contains("kn-supersecret"),
+            slashed(&err).contains(env_path) && !err.contains("kn-supersecret"),
             "{err}"
         );
     }
@@ -595,7 +595,7 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
             .expect_err(&format!("expected fail-closed refusal for {bad_line:?}"))
             .to_string();
         assert!(
-            err.contains("/home/u/.omp/agent/.env")
+            slashed(&err).contains("/home/u/.omp/agent/.env")
                 && !err.contains("kn-supersecret")
                 && !err.contains("kn-real"),
             "{err}"
