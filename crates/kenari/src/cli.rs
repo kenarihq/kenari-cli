@@ -628,10 +628,11 @@ where
             // Built, so the usage line is `kenari topup ...`.
             let mut command = command();
             command.build();
-            let topup = command
-                .find_subcommand_mut("topup")
-                .expect("topup is a subcommand");
-            return Err(topup.error(clap::error::ErrorKind::ArgumentConflict, why));
+            let kind = clap::error::ErrorKind::ArgumentConflict;
+            return Err(match command.find_subcommand_mut("topup") {
+                Some(topup) => topup.error(kind, why),
+                None => command.error(kind, why),
+            });
         }
     }
     Ok(cli)
