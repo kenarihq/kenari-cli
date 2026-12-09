@@ -63,7 +63,7 @@ After a change to the catalog run `cargo xtask i18n-review` and commit `docs/i18
 
 ## Releases
 
-Releases are built by [cargo-dist](https://axodotdev.github.io/cargo-dist/) from `dist-workspace.toml`. `.github/workflows/release.yml` is generated: change the config, run `dist generate`, and commit both. CI (the `lint` job) fails if they drift. Nothing is built or published except when a version tag (`v1.2.3`) is pushed. The Release workflow is still disabled: releases are built with `ci/release.sh` until it is switched back on (see `docs/release.md`).
+Releases are built by [cargo-dist](https://axodotdev.github.io/cargo-dist/) from `dist-workspace.toml`. `.github/workflows/release.yml` is generated: change the config, run `dist generate`, and commit both. CI (the `lint` job) fails if they drift. Nothing is built or published except when a version tag (`v1.2.3`) is pushed. Pushing the tag runs the Release workflow, which builds every target and publishes the GitHub release. `ci/release.sh` is the manual fallback (see `docs/release.md`).
 
 ## Commits
 

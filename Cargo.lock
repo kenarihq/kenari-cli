@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "kenari"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 dependencies = [
  "assert_cmd",
  "base64",
@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "kenari-core"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 dependencies = [
  "base64",
  "crossterm",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "kenari-edit"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 dependencies = [
  "kenari-plan",
  "proptest",
@@ -1402,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "kenari-exec"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 dependencies = [
  "ctrlc",
  "dunce",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "kenari-fakegw"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 dependencies = [
  "axum",
  "futures-util",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "kenari-harnesses"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 dependencies = [
  "insta",
  "kenari-core",
@@ -1452,7 +1452,7 @@ dependencies = [
 
 [[package]]
 name = "kenari-plan"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 dependencies = [
  "kenari-core",
  "semver",
@@ -1463,7 +1463,7 @@ dependencies = [
 
 [[package]]
 name = "kenari-router"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 dependencies = [
  "base64",
  "bytes",
@@ -3107,7 +3107,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 dependencies = [
  "ctrlc",
  "getrandom 0.4.3",
