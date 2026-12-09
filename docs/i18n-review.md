@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-716 keys in 36 groups.
+804 keys in 37 groups.
 
 
 ## Judgement calls to confirm
@@ -848,6 +848,82 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `tool.help.out` | `Save the result's files in this directory` | `Simpan file hasil di direktori ini` |
 | `tool.help.json` | `Print the raw result as JSON and save no files` | `Cetak hasil mentah sebagai JSON dan jangan simpan file apa pun` |
 
+### kenari topup, plan, pack and payment
+
+| Key | English | Bahasa Indonesia |
+|---|---|---|
+| `pay.amount.invalid` | ``invalid amount `{raw}`. Enter whole Rupiah, for example 50000 or 50.000`` | ``jumlah `{raw}` tidak valid. Masukkan Rupiah bulat, misalnya 50000 atau 50.000`` |
+| `pay.amount.below_minimum` | `amount must be at least {min}` | `jumlah paling kecil {min}` |
+| `pay.amount.above_maximum` | `amount must be at most {max}` | `jumlah paling besar {max}` |
+| `pay.invoice.scan` | `Scan the QRIS code with your banking or e-wallet app, or open the payment link:` | `Pindai kode QRIS dengan aplikasi bank atau e-wallet kamu, atau buka tautan pembayaran:` |
+| `pay.invoice.amount` | `Amount:  {amount}` | `Jumlah:  {amount}` |
+| `pay.invoice.expires` | `Expires: {expires}` | `Berakhir: {expires}` |
+| `pay.invoice.pay_url` | `Pay URL: {url}` | `URL:     {url}` |
+| `pay.wait.polling` | `Waiting for payment {id} (press Ctrl-C to stop waiting)...` | `Sedang menunggu pembayaran {id} (tekan Ctrl-C untuk berhenti menunggu)...` |
+| `pay.wait.interrupted` | `Stopped waiting. Invoice {id} stays open until it expires. Check it later with: kenari payment {id}` | `Berhenti menunggu. Invoice {id} tetap terbuka sampai kedaluwarsa. Periksa lagi dengan: kenari payment {id}` |
+| `pay.wait.paid_balance` | `payment {id} paid. New balance: {balance}` | `pembayaran {id} berhasil. Saldo baru: {balance}` |
+| `pay.wait.paid` | `payment {id} paid` | `pembayaran {id} berhasil` |
+| `pay.wait.expired` | `payment {id} expired` | `pembayaran {id} sudah kedaluwarsa` |
+| `pay.wait.failed` | `payment {id} failed` | `pembayaran {id} gagal` |
+| `pay.status.pending` | `pending` | `menunggu` |
+| `pay.status.paid` | `paid` | `lunas` |
+| `pay.status.expired` | `expired` | `kedaluwarsa` |
+| `pay.status.failed` | `failed` | `gagal` |
+| `pay.status.unknown` | `unknown` | `tidak diketahui` |
+| `pay.payment.id` | `Payment: {id}` | `Pembayaran: {id}` |
+| `pay.payment.status` | `Status:  {status}` | `Status:     {status}` |
+| `pay.payment.amount` | `Amount:  {amount}` | `Jumlah:     {amount}` |
+| `pay.payment.plan` | `Plan:    {plan}` | `Paket:      {plan}` |
+| `pay.payment.paid_at` | `Paid at: {at}` | `Dibayar:    {at}` |
+| `pay.payment.expires` | `Expires: {expires}` | `Berakhir:   {expires}` |
+| `pay.header.id` | `ID` | `ID` |
+| `pay.header.name` | `NAME` | `NAMA` |
+| `pay.header.price` | `PRICE` | `PRICE` |
+| `pay.header.net` | `NET` | `NET` |
+| `pay.header.current` | `CURRENT` | `AKTIF` |
+| `pay.header.model` | `MODEL` | `MODEL` |
+| `pay.header.tokens` | `TOKENS` | `TOKEN` |
+| `pay.header.duration` | `DURATION` | `DURASI` |
+| `pay.plan.current` | `current` | `aktif` |
+| `pay.plan.none` | `no plans are available` | `tidak ada paket yang tersedia` |
+| `pay.plan.not_found` | ``unknown plan `{name}`. Run: kenari plan`` | ``paket `{name}` tidak ditemukan. Jalankan: kenari plan`` |
+| `pay.plan.bought_saldo` | `switched to plan {plan} for {price}. New balance: {balance}` | `berhasil beralih ke paket {plan} seharga {price}. Saldo baru: {balance}` |
+| `pay.plan.bought_saldo_no_balance` | `switched to plan {plan} for {price}` | `berhasil beralih ke paket {plan} seharga {price}` |
+| `pay.plan.saldo_timeout_active` | `the purchase request failed ({cause}), but checking your plans shows {plan} is now active` | `request pembelian gagal ({cause}), tetapi pemeriksaan daftar paket menunjukkan {plan} sekarang aktif` |
+| `pay.plan.saldo_timeout_inactive` | `the purchase request failed ({cause}), and checking your plans shows {plan} is not active` | `request pembelian gagal ({cause}), dan pemeriksaan daftar paket menunjukkan {plan} belum aktif` |
+| `pay.plan.saldo_timeout_unknown` | ``the purchase request failed ({cause}), and kenari could not check your plans. Run `kenari plan` before trying again`` | ``request pembelian gagal ({cause}), dan kenari tidak dapat memeriksa daftar paket kamu. Jalankan `kenari plan` sebelum mencoba lagi`` |
+| `pay.pack.tokens` | `{input} in / {output} out` | `{input} masuk / {output} keluar` |
+| `pay.pack.none` | `no packs are available` | `tidak ada pack yang tersedia` |
+| `pay.pack.not_found` | ``unknown pack `{name}`. Run: kenari pack`` | ``pack `{name}` tidak ditemukan. Jalankan: kenari pack`` |
+| `pay.pack.bought` | `bought pack {pack} (claim {claim}). New balance: {balance}` | `berhasil membeli pack {pack} (klaim {claim}). Saldo baru: {balance}` |
+| `pay.pack.bought_replayed` | `pack {pack} was already purchased (claim {claim}). Balance: {balance}` | `pack {pack} sudah dibeli sebelumnya (klaim {claim}). Saldo: {balance}` |
+| `pay.saldo.needs_terminal` | `spending saldo requires an interactive terminal (stdin and stdout must be a terminal)` | `pembayaran dengan saldo memerlukan terminal interaktif (stdin dan stdout harus berupa terminal)` |
+| `pay.saldo.item` | `Item:            {item}` | `Item:           {item}` |
+| `pay.saldo.price` | `Price:           {price}` | `Harga:          {price}` |
+| `pay.saldo.current_balance` | `Current balance: {balance}` | `Saldo saat ini: {balance}` |
+| `pay.saldo.balance_after` | `Balance after:   {balance}` | `Saldo setelah:  {balance}` |
+| `pay.saldo.confirm_prompt` | `Type yes to confirm:` | `Ketik yes untuk konfirmasi:` |
+| `pay.saldo.cancelled` | `purchase cancelled, nothing was charged` | `pembelian dibatalkan, tidak ada saldo yang dipotong` |
+| `pay.err.invalid_amount` | `invalid payment amount. Enter whole Rupiah between Rp1,000 and Rp9,900,000` | `jumlah pembayaran tidak valid. Masukkan Rupiah bulat antara Rp1.000 dan Rp9.900.000` |
+| `pay.err.insufficient_saldo` | `insufficient saldo for this purchase. Top up first with: kenari topup <amount>` | `saldo tidak mencukupi untuk pembelian ini. Isi saldo terlebih dahulu dengan: kenari topup <jumlah>` |
+| `pay.err.saldo_needs_login_key` | `spending saldo requires your login key, not a per-tool or dashboard key. Run: kenari login` | `pembayaran dengan saldo memerlukan login key kamu, bukan key per tool atau key dashboard. Jalankan: kenari login` |
+| `pay.err.role_required` | `your account role is not allowed to make this purchase` | `peran akun kamu tidak diizinkan untuk melakukan pembelian ini` |
+| `pay.err.key_not_allowed` | `this API key is not allowed to access payment endpoints. Run: kenari login` | `API key ini tidak diizinkan mengakses endpoint pembayaran. Jalankan: kenari login` |
+| `pay.err.not_found` | `the requested plan, pack or payment was not found` | `paket, pack, atau pembayaran yang diminta tidak ditemukan` |
+| `pay.err.not_on_sale` | `this item is not currently on sale` | `item ini sedang tidak tersedia untuk dibeli` |
+| `pay.err.below_minimum` | `this plan is below the QRIS minimum amount. Add --saldo to pay from your saldo instead` | `harga paket ini di bawah batas minimum QRIS. Tambahkan --saldo untuk membayar dari saldo kamu` |
+| `pay.err.terms_changed` | ``the pack price or terms changed while you were confirming. Run `kenari pack` to see the current offer and try again`` | ``harga atau ketentuan pack berubah saat kamu mengonfirmasi. Jalankan `kenari pack` untuk melihat penawaran terbaru lalu coba lagi`` |
+| `pay.err.sold_out` | `this item is sold out` | `item ini sudah habis terjual` |
+| `pay.err.seat_mode` | `this account is managed in seat mode, so personal plan changes are not available` | `akun ini dikelola dalam mode seat, sehingga perubahan paket pribadi tidak tersedia` |
+| `pay.err.duplicate` | `a duplicate payment request was rejected. Check your current status before trying again` | `request pembayaran duplikat ditolak. Periksa status kamu saat ini sebelum mencoba lagi` |
+| `pay.err.rate_limited` | `too many payment requests. Try again shortly` | `terlalu banyak request pembayaran. Coba lagi beberapa saat lagi` |
+| `pay.err.rate_limited_after` | `too many payment requests. Try again in {secs} seconds` | `terlalu banyak request pembayaran. Coba lagi dalam {secs} detik` |
+| `pay.err.unavailable` | `payments are temporarily unavailable. Try again later` | `layanan pembayaran sedang tidak tersedia sementara. Coba lagi nanti` |
+| `pay.err.http` | `Kenari payment request failed (HTTP {status})` | `request pembayaran Kenari gagal (HTTP {status})` |
+| `pay.err.unreachable` | `cannot reach {gateway}: {cause}` | `tidak dapat menjangkau {gateway}: {cause}` |
+| `pay.err.bad_reply` | `Kenari payment response is not what was documented: {detail}` | `balasan pembayaran Kenari tidak sesuai format yang didokumentasikan: {detail}` |
+| `pay.err.qr_encode` | `could not render the QRIS code for this invoice` | `tidak dapat menampilkan kode QRIS untuk invoice ini` |
+
 ### Help text of the commands and flags (kenari --help)
 
 | Key | English | Bahasa Indonesia |
@@ -862,6 +938,23 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `help.arg.kenari_logout.forget_now` | `Drop the login key at once, even when per-tool keys are still waiting to be revoked with it. They are listed by label, to revoke from the dashboard (revoking the login key there revokes them too)` | `Buang login key saat ini juga, meskipun key per tool masih menunggu untuk dicabut bersamanya. Key tersebut ditampilkan menurut labelnya, untuk dicabut dari dashboard (mencabut login key di sana juga mencabut semuanya)` |
 | `help.cmd.kenari_whoami` | `Show the account behind the key: plan, balance and quota` | `Tampilkan akun di balik key: paket, saldo, dan kuota` |
 | `help.arg.kenari_whoami.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
+| `help.cmd.kenari_topup` | `Top up your Kenari saldo with QRIS` | `Isi saldo Kenari kamu dengan QRIS` |
+| `help.arg.kenari_topup.amount` | `Amount in whole Rupiah (1,000 to 9,900,000; dots or commas allowed)` | `Jumlah dalam Rupiah bulat (1.000 sampai 9.900.000, titik atau koma diperbolehkan)` |
+| `help.arg.kenari_topup.json` | `Print the invoice JSON and do not wait` | `Cetak JSON invoice tanpa menunggu pembayaran` |
+| `help.cmd.kenari_plan` | `List Kenari plans, or buy one with QRIS or saldo` | `Tampilkan daftar paket Kenari, atau beli paket dengan QRIS atau saldo` |
+| `help.arg.kenari_plan.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
+| `help.cmd.kenari_plan_buy` | `Buy or upgrade to a plan` | `Beli atau tingkatkan ke sebuah paket` |
+| `help.arg.kenari_plan_buy.plan` | `Plan id or name (case-insensitive)` | `Id atau nama paket (tidak peka huruf besar/kecil)` |
+| `help.arg.kenari_plan_buy.saldo` | `Pay from your Kenari saldo instead of QRIS` | `Bayar dari saldo Kenari kamu alih-alih QRIS` |
+| `help.arg.kenari_plan_buy.json` | `Print the invoice JSON and do not wait (QRIS only)` | `Cetak JSON invoice tanpa menunggu pembayaran (hanya QRIS)` |
+| `help.cmd.kenari_pack` | `List token packs, or buy one from your saldo` | `Tampilkan daftar pack token, atau beli dari saldo kamu` |
+| `help.arg.kenari_pack.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
+| `help.cmd.kenari_pack_buy` | `Buy a token pack from your Kenari saldo` | `Beli pack token dari saldo Kenari kamu` |
+| `help.arg.kenari_pack_buy.pack` | `Pack id or name (case-insensitive)` | `Id atau nama pack (tidak peka huruf besar/kecil)` |
+| `help.cmd.kenari_payment` | `Show the status of a payment, or wait until it finishes` | `Tampilkan status pembayaran, atau tunggu sampai selesai` |
+| `help.arg.kenari_payment.id` | `Payment id from a top-up or plan purchase` | `Id pembayaran dari top-up atau pembelian paket` |
+| `help.arg.kenari_payment.wait` | `Keep polling until the payment is paid, expired or failed` | `Terus periksa sampai pembayaran lunas, kedaluwarsa, atau gagal` |
+| `help.arg.kenari_payment.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
 | `help.cmd.kenari_status` | `Login state, gateway, catalog, config and detected harnesses` | `Status login, gateway, katalog, config, dan harness yang terdeteksi` |
 | `help.arg.kenari_status.check` | `Also probe the gateway (3 second limit)` | `Periksa juga gateway (batas 3 detik)` |
 | `help.arg.kenari_status.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |

@@ -7,6 +7,7 @@ pub mod doctor;
 pub mod env;
 pub mod harnesses;
 pub mod models;
+pub mod pay;
 pub mod persist;
 pub mod remove;
 pub mod routing;

@@ -1,0 +1,854 @@
+//! `kenari topup`, `kenari plan`, `kenari pack` and `kenari payment`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Once;
+use std::time::Duration;
+
+use kenari_core::gateway::{
+    micro_idr_to_rp, uuid_v4, Client, Invoice, Pack, PackExpected, PayError, Payment,
+    PaymentStatus, PlanOffer,
+};
+use kenari_core::{Error, Result};
+use qrcode::{Color, QrCode};
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
+
+use crate::cli::{
+    PackArgs, PackCommand, PaymentArgs, PlanArgs, PlanBuyArgs, PlanCommand, TopupArgs,
+};
+use crate::ctx::{say, sayerr, stdin_is_tty, stdout_is_tty, Ctx};
+use crate::fmt;
+use crate::i18n::t;
+use crate::prompt::{Prompt, Stdio};
+
+/// Minimum top-up amount in whole Rupiah.
+pub const MIN_TOPUP_IDR: i64 = 1_000;
+/// Maximum top-up amount in whole Rupiah.
+pub const MAX_TOPUP_IDR: i64 = 9_900_000;
+/// Quiet zone around the QR code, in modules.
+pub const QR_QUIET_ZONE: usize = 4;
+
+const POLL_INTERVAL: Duration = Duration::from_secs(3);
+const SLEEP_SLICE: Duration = Duration::from_millis(100);
+const MAX_RETRY_AFTER_SECS: u64 = 60;
+const EXIT_NO_TERMINAL: i32 = 2;
+
+static WAIT_CANCEL: AtomicBool = AtomicBool::new(false);
+static WAIT_HANDLER: Once = Once::new();
+
+fn install_wait_interrupt_handler() {
+    WAIT_HANDLER.call_once(|| {
+        let _ = ctrlc::set_handler(|| {
+            WAIT_CANCEL.store(true, Ordering::SeqCst);
+            kenari_core::login::cancel_login();
+        });
+    });
+}
+
+/// Pure guard for saldo spending: both stdin and stdout must be a terminal.
+/// There is deliberately no `--yes` flag or environment override.
+pub fn may_ask_saldo(stdin_is_terminal: bool, stdout_is_terminal: bool) -> bool {
+    stdin_is_terminal && stdout_is_terminal
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmountError {
+    Invalid,
+    BelowMinimum,
+    AboveMaximum,
+}
+
+/// Parse a whole-Rupiah top-up amount with optional `.` or `,` thousands separators,
+/// checked locally against [`MIN_TOPUP_IDR`]..=[`MAX_TOPUP_IDR`].
+pub fn parse_amount_idr(raw: &str) -> std::result::Result<i64, AmountError> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err(AmountError::Invalid);
+    }
+    let has_dot = s.contains('.');
+    let has_comma = s.contains(',');
+    if has_dot && has_comma {
+        return Err(AmountError::Invalid);
+    }
+    let digits = if has_dot || has_comma {
+        let sep = if has_dot { '.' } else { ',' };
+        let parts: Vec<&str> = s.split(sep).collect();
+        let Some((first, rest)) = parts.split_first() else {
+            return Err(AmountError::Invalid);
+        };
+        if first.is_empty()
+            || first.len() > 3
+            || !first.bytes().all(|b| b.is_ascii_digit())
+            || rest.is_empty()
+            || !rest
+                .iter()
+                .all(|part| part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(AmountError::Invalid);
+        }
+        parts.concat()
+    } else {
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(AmountError::Invalid);
+        }
+        s.to_string()
+    };
+
+    let amount = match digits.parse::<i64>() {
+        Ok(v) => v,
+        Err(_) => return Err(AmountError::AboveMaximum),
+    };
+    if amount < MIN_TOPUP_IDR {
+        return Err(AmountError::BelowMinimum);
+    }
+    if amount > MAX_TOPUP_IDR {
+        return Err(AmountError::AboveMaximum);
+    }
+    Ok(amount)
+}
+
+/// Render `payload` as a QR code using Unicode half blocks (`▀`, `▄`, `█`, ` `), drawing
+/// dark modules on the terminal's background with a quiet zone of [`QR_QUIET_ZONE`] modules.
+pub fn render_qr_half_blocks(payload: &str) -> Option<String> {
+    let code = QrCode::new(payload.as_bytes()).ok()?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let total = width + 2 * QR_QUIET_ZONE;
+
+    let is_dark = |row: usize, col: usize| -> bool {
+        if row < QR_QUIET_ZONE
+            || row >= QR_QUIET_ZONE + width
+            || col < QR_QUIET_ZONE
+            || col >= QR_QUIET_ZONE + width
+        {
+            return false;
+        }
+        colors[(row - QR_QUIET_ZONE) * width + (col - QR_QUIET_ZONE)] == Color::Dark
+    };
+
+    let rows = total.div_ceil(2);
+    let mut out = String::with_capacity(rows * (total * 3 + 1));
+    for r in (0..total).step_by(2) {
+        if r > 0 {
+            out.push('\n');
+        }
+        for c in 0..total {
+            let top = is_dark(r, c);
+            let bottom = r + 1 < total && is_dark(r + 1, c);
+            let ch = match (top, bottom) {
+                (false, false) => ' ',
+                (true, false) => '\u{2580}',
+                (false, true) => '\u{2584}',
+                (true, true) => '\u{2588}',
+            };
+            out.push(ch);
+        }
+    }
+    Some(out)
+}
+
+/// Format an RFC 3339 timestamp in the caller's local offset (or UTC when unavailable).
+pub fn format_local_time(rfc3339: &str, offset: Option<UtcOffset>) -> String {
+    let Ok(parsed) = OffsetDateTime::parse(rfc3339, &Rfc3339) else {
+        return rfc3339.to_string();
+    };
+    let off = offset.unwrap_or(UtcOffset::UTC);
+    let local = parsed.to_offset(off);
+    let tz = if off == UtcOffset::UTC {
+        "UTC".to_string()
+    } else {
+        let (h, m, _) = off.as_hms();
+        let sign = if off.is_negative() { '-' } else { '+' };
+        format!("{sign}{:02}:{:02}", h.unsigned_abs(), m.unsigned_abs())
+    };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02} {tz}",
+        local.year(),
+        u8::from(local.month()),
+        local.day(),
+        local.hour(),
+        local.minute(),
+    )
+}
+
+/// Map a [`PayError`] to a catalog-worded CLI [`Error`]. Never includes the server's message.
+pub fn pay_error_message(error: &PayError, gateway: &str) -> Error {
+    match error {
+        PayError::NoKey => Error::LoginRequired,
+        PayError::Unauthorized => Error::Unauthorized { status: 401 },
+        PayError::Unreachable(cause) => {
+            Error::msg(t!("pay.err.unreachable", gateway = gateway, cause = cause))
+        }
+        PayError::BadReply(detail) => Error::msg(t!("pay.err.bad_reply", detail = detail)),
+        PayError::Api {
+            status,
+            code,
+            retry_after_secs,
+        } => {
+            let text = match code.as_deref() {
+                Some("invalid_amount") => t!("pay.err.invalid_amount"),
+                Some("insufficient_saldo") => t!("pay.err.insufficient_saldo"),
+                Some("saldo_needs_login_key") => t!("pay.err.saldo_needs_login_key"),
+                Some("role_required") => t!("pay.err.role_required"),
+                Some("key_not_allowed") => t!("pay.err.key_not_allowed"),
+                Some("not_found") => t!("pay.err.not_found"),
+                Some("not_on_sale") => t!("pay.err.not_on_sale"),
+                Some("below_minimum") => t!("pay.err.below_minimum"),
+                Some("terms_changed") => t!("pay.err.terms_changed"),
+                Some("sold_out") => t!("pay.err.sold_out"),
+                Some("seat_mode") => t!("pay.err.seat_mode"),
+                Some("duplicate") => t!("pay.err.duplicate"),
+                Some("rate_limited") => rate_limited_text(*retry_after_secs),
+                Some("unavailable") => t!("pay.err.unavailable"),
+                _ if *status == 429 => rate_limited_text(*retry_after_secs),
+                _ if *status == 503 => t!("pay.err.unavailable"),
+                _ => t!("pay.err.http", status = status),
+            };
+            Error::msg(text)
+        }
+    }
+}
+
+fn rate_limited_text(retry_after_secs: Option<u64>) -> String {
+    match retry_after_secs {
+        Some(secs) => t!("pay.err.rate_limited_after", secs = secs),
+        None => t!("pay.err.rate_limited"),
+    }
+}
+
+fn status_word(status: PaymentStatus) -> String {
+    match status {
+        PaymentStatus::Pending => t!("pay.status.pending"),
+        PaymentStatus::Paid => t!("pay.status.paid"),
+        PaymentStatus::Expired => t!("pay.status.expired"),
+        PaymentStatus::Failed => t!("pay.status.failed"),
+        PaymentStatus::Unknown => t!("pay.status.unknown"),
+    }
+}
+
+fn login_client(ctx: &Ctx) -> Result<Client> {
+    let (key, _) = ctx.key()?.ok_or(Error::LoginRequired)?;
+    Ok(ctx.client(Some(key)))
+}
+
+/// Show what is being bought, the price, the current balance and the balance after,
+/// then require the person to type `yes`. Anything else cancels.
+pub fn confirm_saldo(
+    prompt: &mut dyn Prompt,
+    item: &str,
+    price_idr: i64,
+    current_balance_rp: i64,
+) -> bool {
+    let after_rp = current_balance_rp - price_idr;
+    prompt.say(&t!("pay.saldo.item", item = item));
+    prompt.say(&t!("pay.saldo.price", price = fmt::rp_locale(price_idr)));
+    prompt.say(&t!(
+        "pay.saldo.current_balance",
+        balance = fmt::rp_locale(current_balance_rp)
+    ));
+    prompt.say(&t!(
+        "pay.saldo.balance_after",
+        balance = fmt::rp_locale(after_rp)
+    ));
+    match prompt.ask(&format!("{} ", t!("pay.saldo.confirm_prompt"))) {
+        Ok(answer) => answer == "yes",
+        Err(_) => false,
+    }
+}
+
+/// `kenari topup <amount> [--json]`.
+pub fn topup(ctx: &Ctx, args: &TopupArgs) -> Result<i32> {
+    let amount = parse_amount_idr(&args.amount).map_err(|err| match err {
+        AmountError::Invalid => Error::msg(t!("pay.amount.invalid", raw = args.amount)),
+        AmountError::BelowMinimum => Error::msg(t!(
+            "pay.amount.below_minimum",
+            min = fmt::rp_locale(MIN_TOPUP_IDR)
+        )),
+        AmountError::AboveMaximum => Error::msg(t!(
+            "pay.amount.above_maximum",
+            max = fmt::rp_locale(MAX_TOPUP_IDR)
+        )),
+    })?;
+    let client = login_client(ctx)?;
+    let origin = ctx.gateway.origin();
+    // Read local offset before installing the Ctrl-C handler (which spawns a signal thread).
+    let local_offset = UtcOffset::current_local_offset().ok();
+    let invoice = client
+        .topup(amount)
+        .map_err(|e| pay_error_message(&e, &origin))?;
+    if args.json {
+        say!("{}", fmt::json(&invoice));
+        return Ok(0);
+    }
+    print_invoice(&invoice, local_offset)?;
+    wait_for_payment(ctx, &client, &invoice.id, false)
+}
+
+/// `kenari plan [--json]` and `kenari plan buy <plan> [--saldo] [--json]`.
+pub fn plan(ctx: &Ctx, args: &PlanArgs) -> Result<i32> {
+    match &args.command {
+        None => list_plans(ctx, args.json),
+        Some(PlanCommand::Buy(buy)) => buy_plan(ctx, buy),
+    }
+}
+
+fn list_plans(ctx: &Ctx, json: bool) -> Result<i32> {
+    let client = login_client(ctx)?;
+    let origin = ctx.gateway.origin();
+    let response = client.plans().map_err(|e| pay_error_message(&e, &origin))?;
+    if json {
+        say!("{}", fmt::json(&response));
+        return Ok(0);
+    }
+    if response.plans.is_empty() {
+        say!("{}", t!("pay.plan.none"));
+        return Ok(0);
+    }
+    let show_net = response.plans.iter().any(|p| p.net_idr != p.price_idr);
+    let mut rows = Vec::with_capacity(response.plans.len() + 1);
+    if show_net {
+        rows.push(vec![
+            t!("pay.header.id"),
+            t!("pay.header.name"),
+            t!("pay.header.price"),
+            t!("pay.header.net"),
+            t!("pay.header.current"),
+        ]);
+    } else {
+        rows.push(vec![
+            t!("pay.header.id"),
+            t!("pay.header.name"),
+            t!("pay.header.price"),
+            t!("pay.header.current"),
+        ]);
+    }
+    for p in &response.plans {
+        let mark = if p.current {
+            t!("pay.plan.current")
+        } else {
+            String::new()
+        };
+        if show_net {
+            let net = if p.net_idr != p.price_idr {
+                fmt::rp_locale(p.net_idr)
+            } else {
+                "-".to_string()
+            };
+            rows.push(vec![
+                p.id.clone(),
+                p.name.clone(),
+                fmt::rp_locale(p.price_idr),
+                net,
+                mark,
+            ]);
+        } else {
+            rows.push(vec![
+                p.id.clone(),
+                p.name.clone(),
+                fmt::rp_locale(p.price_idr),
+                mark,
+            ]);
+        }
+    }
+    let right: &[bool] = if show_net {
+        &[false, false, true, true, false]
+    } else {
+        &[false, false, true, false]
+    };
+    say!("{}", fmt::table(&rows, right).trim_end());
+    Ok(0)
+}
+
+fn find_plan<'a>(plans: &'a [PlanOffer], query: &str) -> Option<&'a PlanOffer> {
+    plans
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(query))
+        .or_else(|| plans.iter().find(|p| p.name.eq_ignore_ascii_case(query)))
+}
+
+fn buy_plan(ctx: &Ctx, args: &PlanBuyArgs) -> Result<i32> {
+    if args.saldo {
+        if !may_ask_saldo(stdin_is_tty(), stdout_is_tty()) {
+            sayerr!("{} {}", ctx.out.error_label(), t!("pay.saldo.needs_terminal"));
+            return Ok(EXIT_NO_TERMINAL);
+        }
+        let client = login_client(ctx)?;
+        let origin = ctx.gateway.origin();
+        let listed = client.plans().map_err(|e| pay_error_message(&e, &origin))?;
+        let plan = find_plan(&listed.plans, &args.plan)
+            .ok_or_else(|| Error::msg(t!("pay.plan.not_found", name = args.plan)))?;
+        let balance = client.balance()?;
+        let current_rp = micro_idr_to_rp(balance.available_micro_idr);
+        let mut prompt = Stdio;
+        if !confirm_saldo(&mut prompt, &plan.name, plan.net_idr, current_rp) {
+            ctx.out.note(&t!("pay.saldo.cancelled"));
+            return Ok(1);
+        }
+        return finish_plan_saldo(ctx, &client, plan);
+    }
+
+    let client = login_client(ctx)?;
+    let origin = ctx.gateway.origin();
+    let local_offset = UtcOffset::current_local_offset().ok();
+    let listed = client.plans().map_err(|e| pay_error_message(&e, &origin))?;
+    let plan = find_plan(&listed.plans, &args.plan)
+        .ok_or_else(|| Error::msg(t!("pay.plan.not_found", name = args.plan)))?;
+    let invoice = client
+        .buy_plan_qris(&plan.id)
+        .map_err(|e| pay_error_message(&e, &origin))?;
+    if args.json {
+        say!("{}", fmt::json(&invoice));
+        return Ok(0);
+    }
+    print_invoice(&invoice, local_offset)?;
+    wait_for_payment(ctx, &client, &invoice.id, false)
+}
+
+/// Send a saldo plan purchase. After a network error or timeout, never retry the POST;
+/// instead read `GET /v1/account/plans` and report whether the plan is now current.
+fn finish_plan_saldo(ctx: &Ctx, client: &Client, plan: &PlanOffer) -> Result<i32> {
+    let origin = ctx.gateway.origin();
+    match client.buy_plan_saldo(&plan.id) {
+        Ok(_receipt) => {
+            let price = fmt::rp_locale(plan.net_idr);
+            match client.balance() {
+                Ok(balance) => {
+                    let new_bal = fmt::rp_locale(micro_idr_to_rp(balance.available_micro_idr));
+                    ctx.out.ok(&t!(
+                        "pay.plan.bought_saldo",
+                        plan = plan.name,
+                        price = price,
+                        balance = new_bal
+                    ));
+                }
+                Err(_) => {
+                    ctx.out.ok(&t!(
+                        "pay.plan.bought_saldo_no_balance",
+                        plan = plan.name,
+                        price = price
+                    ));
+                }
+            }
+            Ok(0)
+        }
+        Err(PayError::Unreachable(cause)) => match client.plans() {
+            Ok(updated) => {
+                let is_current = updated.plans.iter().any(|p| p.id == plan.id && p.current);
+                if is_current {
+                    ctx.out.ok(&t!(
+                        "pay.plan.saldo_timeout_active",
+                        cause = cause,
+                        plan = plan.name
+                    ));
+                    Ok(0)
+                } else {
+                    Err(Error::msg(t!(
+                        "pay.plan.saldo_timeout_inactive",
+                        cause = cause,
+                        plan = plan.name
+                    )))
+                }
+            }
+            Err(_) => Err(Error::msg(t!("pay.plan.saldo_timeout_unknown", cause = cause))),
+        },
+        Err(other) => Err(pay_error_message(&other, &origin)),
+    }
+}
+
+/// `kenari pack [--json]` and `kenari pack buy <pack>`.
+pub fn pack(ctx: &Ctx, args: &PackArgs) -> Result<i32> {
+    match &args.command {
+        None => list_packs(ctx, args.json),
+        Some(PackCommand::Buy(buy)) => buy_pack(ctx, &buy.pack),
+    }
+}
+
+fn list_packs(ctx: &Ctx, json: bool) -> Result<i32> {
+    let client = login_client(ctx)?;
+    let origin = ctx.gateway.origin();
+    let response = client.packs().map_err(|e| pay_error_message(&e, &origin))?;
+    if json {
+        say!("{}", fmt::json(&response));
+        return Ok(0);
+    }
+    if response.packs.is_empty() {
+        say!("{}", t!("pay.pack.none"));
+        return Ok(0);
+    }
+    let mut rows = vec![vec![
+        t!("pay.header.id"),
+        t!("pay.header.name"),
+        t!("pay.header.model"),
+        t!("pay.header.tokens"),
+        t!("pay.header.duration"),
+        t!("pay.header.price"),
+    ]];
+    for p in &response.packs {
+        let name = p.display_name.as_deref().unwrap_or(&p.name).to_string();
+        let model = p.model.as_deref().unwrap_or("-").to_string();
+        let tokens = match (p.input_tokens, p.output_tokens) {
+            (Some(i), Some(o)) => t!(
+                "pay.pack.tokens",
+                input = fmt::compact_count(i),
+                output = fmt::compact_count(o)
+            ),
+            _ => "-".to_string(),
+        };
+        let duration = p.duration_secs.map_or_else(|| "-".to_string(), fmt::age);
+        rows.push(vec![
+            p.id.clone(),
+            name,
+            model,
+            tokens,
+            duration,
+            fmt::rp_locale(p.price_idr),
+        ]);
+    }
+    let right = [false, false, false, false, true, true];
+    say!("{}", fmt::table(&rows, &right).trim_end());
+    Ok(0)
+}
+
+fn find_pack<'a>(packs: &'a [Pack], query: &str) -> Option<&'a Pack> {
+    packs
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(query))
+        .or_else(|| packs.iter().find(|p| p.name.eq_ignore_ascii_case(query)))
+        .or_else(|| {
+            packs.iter().find(|p| {
+                p.display_name
+                    .as_deref()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(query))
+            })
+        })
+}
+
+fn buy_pack(ctx: &Ctx, query: &str) -> Result<i32> {
+    if !may_ask_saldo(stdin_is_tty(), stdout_is_tty()) {
+        sayerr!("{} {}", ctx.out.error_label(), t!("pay.saldo.needs_terminal"));
+        return Ok(EXIT_NO_TERMINAL);
+    }
+    let client = login_client(ctx)?;
+    let origin = ctx.gateway.origin();
+    let listed = client.packs().map_err(|e| pay_error_message(&e, &origin))?;
+    let pack = find_pack(&listed.packs, query)
+        .ok_or_else(|| Error::msg(t!("pay.pack.not_found", name = query)))?;
+    let balance = client.balance()?;
+    let current_rp = micro_idr_to_rp(balance.available_micro_idr);
+    let label = pack.display_name.as_deref().unwrap_or(&pack.name);
+    let mut prompt = Stdio;
+    if !confirm_saldo(&mut prompt, label, pack.price_idr, current_rp) {
+        ctx.out.note(&t!("pay.saldo.cancelled"));
+        return Ok(1);
+    }
+    let idempotency_key = uuid_v4()?;
+    let expected = PackExpected::from(pack);
+    let receipt = client
+        .buy_pack(&pack.id, &idempotency_key, &expected)
+        .map_err(|e| pay_error_message(&e, &origin))?;
+    let new_bal = fmt::rp_locale(micro_idr_to_rp(receipt.balance_micro_idr));
+    if receipt.replayed {
+        ctx.out.ok(&t!(
+            "pay.pack.bought_replayed",
+            pack = receipt.pack,
+            claim = receipt.claim_id,
+            balance = new_bal
+        ));
+    } else {
+        ctx.out.ok(&t!(
+            "pay.pack.bought",
+            pack = receipt.pack,
+            claim = receipt.claim_id,
+            balance = new_bal
+        ));
+    }
+    Ok(0)
+}
+
+/// `kenari payment <id> [--wait] [--json]`.
+pub fn payment(ctx: &Ctx, args: &PaymentArgs) -> Result<i32> {
+    let client = login_client(ctx)?;
+    let origin = ctx.gateway.origin();
+    let local_offset = UtcOffset::current_local_offset().ok();
+    if args.wait {
+        return wait_for_payment(ctx, &client, &args.id, true);
+    }
+    let p = client
+        .payment(&args.id)
+        .map_err(|e| pay_error_message(&e, &origin))?;
+    if args.json {
+        say!("{}", fmt::json(&p));
+        return Ok(0);
+    }
+    print_payment(&p, local_offset);
+    Ok(0)
+}
+
+fn print_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) -> Result<()> {
+    let qr = render_qr_half_blocks(&invoice.qris)
+        .ok_or_else(|| Error::msg(t!("pay.err.qr_encode")))?;
+    say!("{}", t!("pay.invoice.scan"));
+    say!("{qr}");
+    say!(
+        "{}",
+        t!("pay.invoice.amount", amount = fmt::rp_locale(invoice.payable_idr()))
+    );
+    say!(
+        "{}",
+        t!(
+            "pay.invoice.expires",
+            expires = format_local_time(&invoice.expires_at, local_offset)
+        )
+    );
+    say!("{}", t!("pay.invoice.pay_url", url = invoice.pay_url));
+    Ok(())
+}
+
+fn print_payment(p: &Payment, local_offset: Option<UtcOffset>) {
+    say!("{}", t!("pay.payment.id", id = p.id));
+    say!("{}", t!("pay.payment.status", status = status_word(p.status)));
+    say!(
+        "{}",
+        t!("pay.payment.amount", amount = fmt::rp_locale(p.amount_idr))
+    );
+    if let Some(plan) = &p.plan_name {
+        say!("{}", t!("pay.payment.plan", plan = plan));
+    }
+    if let Some(paid_at) = &p.paid_at {
+        say!(
+            "{}",
+            t!(
+                "pay.payment.paid_at",
+                at = format_local_time(paid_at, local_offset)
+            )
+        );
+    }
+    if let Some(expires_at) = &p.expires_at {
+        say!(
+            "{}",
+            t!(
+                "pay.payment.expires",
+                expires = format_local_time(expires_at, local_offset)
+            )
+        );
+    }
+}
+
+fn sleep_interruptible(duration: Duration) -> bool {
+    let mut remaining = duration;
+    while !remaining.is_zero() {
+        if WAIT_CANCEL.load(Ordering::SeqCst) {
+            return false;
+        }
+        let step = remaining.min(SLEEP_SLICE);
+        std::thread::sleep(step);
+        remaining = remaining.saturating_sub(step);
+    }
+    !WAIT_CANCEL.load(Ordering::SeqCst)
+}
+
+fn wait_for_payment(ctx: &Ctx, client: &Client, id: &str, poll_immediately: bool) -> Result<i32> {
+    install_wait_interrupt_handler();
+    WAIT_CANCEL.store(false, Ordering::SeqCst);
+    ctx.out.note(&t!("pay.wait.polling", id = id));
+
+    let origin = ctx.gateway.origin();
+    let mut first = poll_immediately;
+    loop {
+        if !first && !sleep_interruptible(POLL_INTERVAL) {
+            say!("{}", t!("pay.wait.interrupted", id = id));
+            return Ok(0);
+        }
+        first = false;
+        if WAIT_CANCEL.load(Ordering::SeqCst) {
+            say!("{}", t!("pay.wait.interrupted", id = id));
+            return Ok(0);
+        }
+        match client.payment(id) {
+            Ok(payment) => match payment.status {
+                PaymentStatus::Paid => {
+                    match client.balance() {
+                        Ok(balance) => {
+                            let amount =
+                                fmt::rp_locale(micro_idr_to_rp(balance.available_micro_idr));
+                            ctx.out.ok(&t!("pay.wait.paid_balance", id = id, balance = amount));
+                        }
+                        Err(_) => {
+                            ctx.out.ok(&t!("pay.wait.paid", id = id));
+                        }
+                    }
+                    return Ok(0);
+                }
+                PaymentStatus::Expired => {
+                    return Err(Error::msg(t!("pay.wait.expired", id = id)));
+                }
+                PaymentStatus::Failed => {
+                    return Err(Error::msg(t!("pay.wait.failed", id = id)));
+                }
+                PaymentStatus::Pending | PaymentStatus::Unknown => {}
+            },
+            Err(PayError::Api {
+                status: 429,
+                retry_after_secs,
+                ..
+            }) => {
+                let wait_secs = retry_after_secs
+                    .unwrap_or(POLL_INTERVAL.as_secs())
+                    .clamp(1, MAX_RETRY_AFTER_SECS);
+                if !sleep_interruptible(Duration::from_secs(wait_secs)) {
+                    say!("{}", t!("pay.wait.interrupted", id = id));
+                    return Ok(0);
+                }
+                first = true;
+            }
+            Err(err) => return Err(pay_error_message(&err, &origin)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{with_lang, Lang};
+    use crate::prompt::Scripted;
+
+    #[test]
+    fn may_ask_saldo_requires_both_stdin_and_stdout_terminals() {
+        assert!(may_ask_saldo(true, true));
+        assert!(!may_ask_saldo(true, false));
+        assert!(!may_ask_saldo(false, true));
+        assert!(!may_ask_saldo(false, false));
+    }
+
+    #[test]
+    fn parse_amount_accepts_plain_and_grouped_rupiah_within_bounds() {
+        assert_eq!(parse_amount_idr("1000"), Ok(1_000));
+        assert_eq!(parse_amount_idr("50000"), Ok(50_000));
+        assert_eq!(parse_amount_idr("50.000"), Ok(50_000));
+        assert_eq!(parse_amount_idr("50,000"), Ok(50_000));
+        assert_eq!(parse_amount_idr("1.500.000"), Ok(1_500_000));
+        assert_eq!(parse_amount_idr("9,900,000"), Ok(9_900_000));
+        assert_eq!(parse_amount_idr("9.900.000"), Ok(9_900_000));
+    }
+
+    #[test]
+    fn parse_amount_rejects_out_of_bounds_and_malformed_input() {
+        assert_eq!(parse_amount_idr("0"), Err(AmountError::BelowMinimum));
+        assert_eq!(parse_amount_idr("999"), Err(AmountError::BelowMinimum));
+        assert_eq!(parse_amount_idr("9.900.001"), Err(AmountError::AboveMaximum));
+        assert_eq!(parse_amount_idr("10000000"), Err(AmountError::AboveMaximum));
+        assert_eq!(
+            parse_amount_idr("999999999999999999999"),
+            Err(AmountError::AboveMaximum)
+        );
+        for bad in ["", "abc", "-50000", "50.00", "50.000,00", ".500", "50..000"] {
+            assert_eq!(parse_amount_idr(bad), Err(AmountError::Invalid), "{bad}");
+        }
+    }
+
+    #[test]
+    fn qr_half_blocks_match_matrix_dimensions_and_four_module_quiet_zone() {
+        let payload = "KENARI";
+        let code = QrCode::new(payload.as_bytes()).unwrap();
+        let matrix_width = code.width();
+        let expected_cols = matrix_width + 2 * QR_QUIET_ZONE;
+        let expected_lines = expected_cols.div_ceil(2);
+
+        let rendered = render_qr_half_blocks(payload).unwrap();
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(lines.len(), expected_lines);
+        for line in &lines {
+            assert_eq!(line.chars().count(), expected_cols);
+            // Left and right 4-module quiet zones are terminal background spaces.
+            assert!(line.starts_with("    "), "{line:?}");
+            assert!(line.ends_with("    "), "{line:?}");
+        }
+        // Top 2 lines cover quiet-zone rows 0..4 (all spaces).
+        let blank = " ".repeat(expected_cols);
+        assert_eq!(lines[0], blank);
+        assert_eq!(lines[1], blank);
+        // Bottom 2 lines cover quiet-zone rows at the end, and the bottom half of the
+        // preceding line is the first row of the bottom quiet zone (never bottom-dark).
+        assert_eq!(lines[expected_lines - 1], blank);
+        assert_eq!(lines[expected_lines - 2], blank);
+        assert!(!lines[expected_lines - 3]
+            .chars()
+            .any(|c| matches!(c, '\u{2584}' | '\u{2588}')));
+        // And the body contains actual half-block / full-block modules.
+        assert!(rendered.chars().any(|c| matches!(c, '\u{2580}' | '\u{2584}' | '\u{2588}')));
+    }
+
+    #[test]
+    fn confirm_saldo_requires_exact_yes_and_shows_balances() {
+        let mut yes_prompt = Scripted::new(&["yes"]);
+        assert!(confirm_saldo(&mut yes_prompt, "Indie", 101_000, 150_000));
+        let shown = yes_prompt.transcript.join("\n");
+        assert!(shown.contains("Indie"), "{shown}");
+        assert!(shown.contains("Rp101,000"), "{shown}");
+        assert!(shown.contains("Rp150,000"), "{shown}");
+        assert!(shown.contains("Rp49,000"), "{shown}");
+
+        for decline in ["y", "YES", "ya", "no", ""] {
+            let mut p = Scripted::new(&[decline]);
+            assert!(!confirm_saldo(&mut p, "Indie", 101_000, 150_000), "{decline}");
+        }
+        let mut closed = Scripted::new(&[]);
+        assert!(!confirm_saldo(&mut closed, "Indie", 101_000, 150_000));
+    }
+
+    #[test]
+    fn format_local_time_applies_offset_and_keeps_unparseable_text() {
+        let wib = UtcOffset::from_hms(7, 0, 0).unwrap();
+        assert_eq!(
+            format_local_time("2026-12-09T10:30:00Z", Some(wib)),
+            "2026-12-09 17:30 +07:00"
+        );
+        assert_eq!(
+            format_local_time("2026-12-09T10:30:00Z", None),
+            "2026-12-09 10:30 UTC"
+        );
+        assert_eq!(format_local_time("soon", Some(wib)), "soon");
+    }
+
+    #[test]
+    fn every_documented_error_code_maps_to_catalog_message() {
+        let cases = [
+            (400, "invalid_amount", "Rp1,000"),
+            (402, "insufficient_saldo", "kenari topup"),
+            (403, "saldo_needs_login_key", "login key"),
+            (403, "role_required", "role"),
+            (403, "key_not_allowed", "not allowed"),
+            (404, "not_found", "not found"),
+            (400, "not_on_sale", "not currently on sale"),
+            (400, "below_minimum", "--saldo"),
+            (409, "terms_changed", "changed"),
+            (409, "sold_out", "sold out"),
+            (409, "seat_mode", "seat mode"),
+            (409, "duplicate", "duplicate"),
+            (429, "rate_limited", "Try again"),
+            (503, "unavailable", "unavailable"),
+        ];
+        for (status, code, needle) in cases {
+            let err = PayError::Api {
+                status,
+                code: Some(code.to_string()),
+                retry_after_secs: None,
+            };
+            let en = with_lang(Lang::En, || {
+                pay_error_message(&err, "https://kenari.id").to_string()
+            });
+            assert!(en.contains(needle), "{code}: {en}");
+            let id = with_lang(Lang::Id, || {
+                pay_error_message(&err, "https://kenari.id").to_string()
+            });
+            assert!(!id.is_empty() && id != en, "{code}: id={id}, en={en}");
+        }
+        let retry = PayError::Api {
+            status: 429,
+            code: Some("rate_limited".to_string()),
+            retry_after_secs: Some(15),
+        };
+        let msg = pay_error_message(&retry, "https://kenari.id").to_string();
+        assert!(msg.contains("15 seconds"), "{msg}");
+    }
+}

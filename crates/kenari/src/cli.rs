@@ -37,6 +37,14 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Top up your Kenari saldo with QRIS.
+    Topup(TopupArgs),
+    /// List Kenari plans, or buy one with QRIS or saldo.
+    Plan(PlanArgs),
+    /// List token packs, or buy one from your saldo.
+    Pack(PackArgs),
+    /// Show the status of a payment, or wait until it finishes.
+    Payment(PaymentArgs),
     /// Login state, gateway, catalog, config and detected harnesses.
     Status {
         /// Also probe the gateway (3 second limit).
@@ -132,6 +140,75 @@ pub enum Command {
     /// `kenari <harness> [args...]`: launch a harness.
     #[command(external_subcommand)]
     External(Vec<String>),
+}
+
+#[derive(Debug, Args)]
+pub struct TopupArgs {
+    /// Amount in whole Rupiah (1,000 to 9,900,000; dots or commas allowed).
+    pub amount: String,
+    /// Print the invoice JSON and do not wait.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PlanArgs {
+    /// Machine-readable output.
+    #[arg(long)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Option<PlanCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PlanCommand {
+    /// Buy or upgrade to a plan.
+    Buy(PlanBuyArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PlanBuyArgs {
+    /// Plan id or name (case-insensitive).
+    pub plan: String,
+    /// Pay from your Kenari saldo instead of QRIS.
+    #[arg(long)]
+    pub saldo: bool,
+    /// Print the invoice JSON and do not wait (QRIS only).
+    #[arg(long, conflicts_with = "saldo")]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PackArgs {
+    /// Machine-readable output.
+    #[arg(long)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Option<PackCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PackCommand {
+    /// Buy a token pack from your Kenari saldo.
+    Buy(PackBuyArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PackBuyArgs {
+    /// Pack id or name (case-insensitive).
+    pub pack: String,
+}
+
+#[derive(Debug, Args)]
+pub struct PaymentArgs {
+    /// Payment id from a top-up or plan purchase.
+    pub id: String,
+    /// Keep polling until the payment is paid, expired or failed.
+    #[arg(long, conflicts_with = "json")]
+    pub wait: bool,
+    /// Machine-readable output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args, Default)]
@@ -277,6 +354,12 @@ impl Cli {
             | Some(Command::Harnesses { json })
             | Some(Command::Tools { json, .. }) => *json,
             Some(Command::Doctor(args)) => args.json,
+            Some(Command::Topup(args)) => args.json,
+            Some(Command::Plan(args)) => {
+                args.json || matches!(&args.command, Some(PlanCommand::Buy(buy)) if buy.json)
+            }
+            Some(Command::Pack(args)) => args.json,
+            Some(Command::Payment(args)) => args.json,
             _ => false,
         }
     }

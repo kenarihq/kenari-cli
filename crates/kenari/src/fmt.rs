@@ -60,6 +60,21 @@ pub fn rp(amount: i64) -> String {
     }
 }
 
+/// Whole rupiah grouped for the reader's language: `Rp49.000` in Indonesian,
+/// `Rp49,000` in English.
+pub fn rp_locale(amount: i64) -> String {
+    let separator = match crate::i18n::lang() {
+        crate::i18n::Lang::Id => '.',
+        crate::i18n::Lang::En => ',',
+    };
+    let grouped = group_with(amount, separator);
+    if let Some(rest) = grouped.strip_prefix('-') {
+        format!("-Rp{rest}")
+    } else {
+        format!("Rp{grouped}")
+    }
+}
+
 /// Whole rupiah for a sentence: `Rp 12.400` in Indonesian, `Rp 12,400` in English, each
 /// with the grouping its readers use.
 pub fn rp_spaced(amount: i64) -> String {
@@ -191,6 +206,15 @@ mod tests {
         assert_eq!(with_lang(Lang::En, || rp_spaced(1_234_567)), "Rp 1,234,567");
         assert_eq!(with_lang(Lang::Id, || rp_spaced(999)), "Rp 999");
         assert_eq!(with_lang(Lang::En, || rp_spaced(0)), "Rp 0");
+    }
+
+    #[test]
+    fn rupiah_locale_groups_without_space() {
+        use crate::i18n::{with_lang, Lang};
+        assert_eq!(with_lang(Lang::Id, || rp_locale(49_000)), "Rp49.000");
+        assert_eq!(with_lang(Lang::En, || rp_locale(49_000)), "Rp49,000");
+        assert_eq!(with_lang(Lang::Id, || rp_locale(-1_500)), "-Rp1.500");
+        assert_eq!(with_lang(Lang::En, || rp_locale(-1_500)), "-Rp1,500");
     }
 
     #[test]
