@@ -184,6 +184,7 @@ pub fn pay_error_message(error: &PayError, gateway: &str) -> Error {
             status,
             code,
             retry_after_secs,
+            ..
         } => {
             let text = match code.as_deref() {
                 Some("invalid_amount") => t!("pay.err.invalid_amount"),
@@ -598,8 +599,11 @@ pub fn payment(ctx: &Ctx, args: &PaymentArgs) -> Result<i32> {
 }
 
 fn print_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) -> Result<()> {
-    let qr =
-        render_qr_half_blocks(&invoice.qris).ok_or_else(|| Error::msg(t!("pay.err.qr_encode")))?;
+    let qr = invoice
+        .qris
+        .as_deref()
+        .and_then(render_qr_half_blocks)
+        .ok_or_else(|| Error::msg(t!("pay.err.qr_encode")))?;
     say!("{}", t!("pay.invoice.scan"));
     say!("{qr}");
     say!(
@@ -609,13 +613,15 @@ fn print_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) -> Result<(
             amount = fmt::rp_locale(invoice.payable_idr())
         )
     );
-    say!(
-        "{}",
-        t!(
-            "pay.invoice.expires",
-            expires = format_local_time(&invoice.expires_at, local_offset)
-        )
-    );
+    if let Some(expires_at) = &invoice.expires_at {
+        say!(
+            "{}",
+            t!(
+                "pay.invoice.expires",
+                expires = format_local_time(expires_at, local_offset)
+            )
+        );
+    }
     say!("{}", t!("pay.invoice.pay_url", url = invoice.pay_url));
     Ok(())
 }
@@ -863,6 +869,7 @@ mod tests {
                 status,
                 code: Some(code.to_string()),
                 retry_after_secs: None,
+                detail: None,
             };
             let en = with_lang(Lang::En, || {
                 pay_error_message(&err, "https://kenari.id").to_string()
@@ -877,6 +884,7 @@ mod tests {
             status: 429,
             code: Some("rate_limited".to_string()),
             retry_after_secs: Some(15),
+            detail: None,
         };
         let msg = pay_error_message(&retry, "https://kenari.id").to_string();
         assert!(msg.contains("15 seconds"), "{msg}");
