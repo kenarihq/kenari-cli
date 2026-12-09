@@ -82,6 +82,10 @@ fn run(cli: Cli, out: Out) -> Result<i32> {
         Some(Command::Login(args)) => cmd::account::login(&ctx, &args),
         Some(Command::Logout(args)) => cmd::account::logout(&ctx, &args),
         Some(Command::Whoami { json }) => cmd::account::whoami(&ctx, json),
+        Some(Command::Topup(args)) => cmd::pay::topup(&ctx, &args),
+        Some(Command::Plan(args)) => cmd::pay::plan(&ctx, &args),
+        Some(Command::Pack(args)) => cmd::pay::pack(&ctx, &args),
+        Some(Command::Payment(args)) => cmd::pay::payment(&ctx, &args),
         Some(Command::Status { check, json, .. }) => cmd::status::status(&ctx, check, json),
         Some(Command::Models {
             json,

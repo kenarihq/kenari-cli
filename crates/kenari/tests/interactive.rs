@@ -408,3 +408,69 @@ fn doctor_lists_unrecorded_keys_for_this_host_and_revokes_them_after_a_confirmat
     assert!(!children[0].active, "{}", children[0].label);
     assert!(children[1].active, "the other machine's key is untouched");
 }
+
+#[test]
+fn saldo_plan_and_pack_purchases_require_typing_yes_on_a_terminal() {
+    let rig = Rig::new();
+    rig.login();
+    rig.gw.set_balance_idr(200_000);
+
+    // Typing "y" instead of "yes" cancels plan purchase and sends no POST.
+    let cancel_plan = pty::run(
+        rig.std_command(&["plan", "buy", "indie", "--from-balance"]),
+        &[("Type yes to confirm: ", "y")],
+    );
+    assert_eq!(cancel_plan.status.code(), Some(1), "{}", cancel_plan.output);
+    assert!(
+        cancel_plan.output.contains("cancelled"),
+        "{}",
+        cancel_plan.output
+    );
+    assert_eq!(rig.gw.balance_micro_idr(), 200_000_000_000);
+    assert!(rig
+        .gw
+        .requests()
+        .iter()
+        .all(|r| !(r.method == "POST" && r.path.contains("/plans/"))));
+
+    // Typing "yes" completes plan purchase and debits net_idr (Rp101,000 -> Rp99,000).
+    let ok_plan = pty::run(
+        rig.std_command(&["plan", "buy", "indie", "--from-balance"]),
+        &[("Type yes to confirm: ", "yes")],
+    );
+    assert!(ok_plan.status.success(), "{}", ok_plan.output);
+    assert!(ok_plan.output.contains("Rp101,000"), "{}", ok_plan.output);
+    assert!(ok_plan.output.contains("Rp99,000"), "{}", ok_plan.output);
+    assert_eq!(rig.gw.balance_micro_idr(), 99_000_000_000);
+
+    // Typing "no" cancels pack purchase and sends no POST.
+    let cancel_pack = pty::run(
+        rig.std_command(&["pack", "buy", "pack-glm-1m"]),
+        &[("Type yes to confirm: ", "no")],
+    );
+    assert_eq!(cancel_pack.status.code(), Some(1), "{}", cancel_pack.output);
+    assert_eq!(rig.gw.balance_micro_idr(), 99_000_000_000);
+    assert!(rig
+        .gw
+        .requests()
+        .iter()
+        .all(|r| !(r.method == "POST" && r.path.contains("/packs/"))));
+
+    // Typing "yes" completes pack purchase, sends UUID idempotency_key + expected, and debits Rp25,000.
+    let ok_pack = pty::run(
+        rig.std_command(&["pack", "buy", "pack-glm-1m"]),
+        &[("Type yes to confirm: ", "yes")],
+    );
+    assert!(ok_pack.status.success(), "{}", ok_pack.output);
+    assert!(ok_pack.output.contains("Rp74,000"), "{}", ok_pack.output);
+    assert_eq!(rig.gw.balance_micro_idr(), 74_000_000_000);
+    let pack_post = rig
+        .gw
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "POST" && r.path == "/v1/account/packs/pack-glm-1m/buy")
+        .expect("expected pack buy POST");
+    assert_eq!(pack_post.body_json["expected"]["price_idr"], 25_000);
+    let idem_key = pack_post.body_json["idempotency_key"].as_str().unwrap();
+    assert_eq!(idem_key.len(), 36);
+}

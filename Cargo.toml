@@ -26,7 +26,7 @@ url = { version = "2", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
 toml = "1.1"
 dirs = "7"
-time = { version = "0.3", features = ["parsing", "formatting", "macros"] }
+time = { version = "0.3", features = ["parsing", "formatting", "macros", "local-offset"] }
 # core-net: gateway client, credentials, login. TLS is rustls only (static musl builds).
 ureq = { version = "3", default-features = false, features = ["rustls", "json", "gzip"] }
 keyring = "4"
@@ -49,6 +49,7 @@ fs4 = "1"
 junction = "2"
 dunce = "1"
 similar = "3"
+qrcode = { version = "0.14", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tokio = { version = "1", features = ["rt", "net", "sync", "macros", "signal", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
