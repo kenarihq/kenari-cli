@@ -367,7 +367,7 @@ fn deposit_panel(shared: &Shared) -> (StatusCode, Response) {
         "credit_to": "personal",
         "acting_in_team": acting_in_team,
         "rate_idr_per_usd": RATE_IDR_PER_USD,
-        "min_usd": 1,
+        "min_usd": "1",
         "networks": [
             {
                 "chain": "base",

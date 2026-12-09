@@ -135,8 +135,9 @@ pub struct DepositPanel {
     pub acting_in_team: bool,
     /// Rupiah per US dollar at which a deposit is credited.
     pub rate_idr_per_usd: serde_json::Number,
+    /// The smallest deposit credited, in US dollars, a decimal string on the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_usd: Option<serde_json::Number>,
+    pub min_usd: Option<Decimal>,
     #[serde(default)]
     pub networks: Vec<DepositNetwork>,
     #[serde(default)]
@@ -741,7 +742,7 @@ mod tests {
 
     #[test]
     fn crypto_deposit_reads_the_panel_and_allocate_sends_the_family() {
-        let panel = r#"{"credit_to":"personal","acting_in_team":true,"rate_idr_per_usd":17500,"min_usd":1,"networks":[{"chain":"base","family":"evm","name":"Base","tokens":[{"symbol":"USDC","min_amount":"1"},{"symbol":"USDT","min_amount":1.5}],"confirm_hint_secs":60,"address":ADDR}],"deposits":[{"payment_id":"pay_d","network":"base","token":"USDC","amount":"10","amount_idr":175000,"state":"credited","tx_hash":"0xab","explorer_url":"https://basescan.org/tx/0xab","detected_at":"2026-12-09T09:00:00Z","new_field":true}],"unknown":[]}"#;
+        let panel = r#"{"credit_to":"personal","acting_in_team":true,"rate_idr_per_usd":17500,"min_usd":"1","networks":[{"chain":"base","family":"evm","name":"Base","tokens":[{"symbol":"USDC","min_amount":"1"},{"symbol":"USDT","min_amount":1.5}],"confirm_hint_secs":60,"address":ADDR}],"deposits":[{"payment_id":"pay_d","network":"base","token":"USDC","amount":"10","amount_idr":175000,"state":"credited","tx_hash":"0xab","explorer_url":"https://basescan.org/tx/0xab","detected_at":"2026-12-09T09:00:00Z","new_field":true}],"unknown":[]}"#;
         let server = TestServer::start(move |req: &Recorded| {
             match (req.method.as_str(), req.target.as_str()) {
                 ("GET", "/v1/account/crypto/deposit") => {
@@ -770,6 +771,7 @@ mod tests {
         );
         let back = serde_json::to_value(&shown).unwrap();
         assert_eq!(back["rate_idr_per_usd"], json!(17500));
+        assert_eq!(back["min_usd"], json!("1"));
         assert_eq!(back["networks"][0]["tokens"][0]["min_amount"], json!("1"));
         assert_eq!(back["networks"][0]["tokens"][1]["min_amount"], json!(1.5));
         assert_eq!(back["networks"][0]["address"], Value::Null);
