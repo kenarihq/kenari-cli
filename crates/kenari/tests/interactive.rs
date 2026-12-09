@@ -421,7 +421,11 @@ fn saldo_plan_and_pack_purchases_require_typing_yes_on_a_terminal() {
         &[("Type yes to confirm: ", "y")],
     );
     assert_eq!(cancel_plan.status.code(), Some(1), "{}", cancel_plan.output);
-    assert!(cancel_plan.output.contains("cancelled"), "{}", cancel_plan.output);
+    assert!(
+        cancel_plan.output.contains("cancelled"),
+        "{}",
+        cancel_plan.output
+    );
     assert_eq!(rig.gw.balance_micro_idr(), 200_000_000_000);
     assert!(rig
         .gw

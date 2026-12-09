@@ -225,7 +225,9 @@ fn match_route(method: &Method, path: &str) -> Option<Target> {
 }
 
 fn handle_topup(shared: &Shared, body: Option<&Value>) -> (StatusCode, Response) {
-    let amount = body.and_then(|b| b.get("amount_idr")).and_then(Value::as_i64);
+    let amount = body
+        .and_then(|b| b.get("amount_idr"))
+        .and_then(Value::as_i64);
     let Some(amount) = amount.filter(|&a| (1_000..=9_900_000).contains(&a)) else {
         return pay_error(
             StatusCode::BAD_REQUEST,

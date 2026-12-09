@@ -369,7 +369,11 @@ fn find_plan<'a>(plans: &'a [PlanOffer], query: &str) -> Option<&'a PlanOffer> {
 fn buy_plan(ctx: &Ctx, args: &PlanBuyArgs) -> Result<i32> {
     if args.saldo {
         if !may_ask_saldo(stdin_is_tty(), stdout_is_tty()) {
-            sayerr!("{} {}", ctx.out.error_label(), t!("pay.saldo.needs_terminal"));
+            sayerr!(
+                "{} {}",
+                ctx.out.error_label(),
+                t!("pay.saldo.needs_terminal")
+            );
             return Ok(EXIT_NO_TERMINAL);
         }
         let client = login_client(ctx)?;
@@ -449,7 +453,10 @@ fn finish_plan_saldo(ctx: &Ctx, client: &Client, plan: &PlanOffer) -> Result<i32
                     )))
                 }
             }
-            Err(_) => Err(Error::msg(t!("pay.plan.saldo_timeout_unknown", cause = cause))),
+            Err(_) => Err(Error::msg(t!(
+                "pay.plan.saldo_timeout_unknown",
+                cause = cause
+            ))),
         },
         Err(other) => Err(pay_error_message(&other, &origin)),
     }
@@ -525,7 +532,11 @@ fn find_pack<'a>(packs: &'a [Pack], query: &str) -> Option<&'a Pack> {
 
 fn buy_pack(ctx: &Ctx, query: &str) -> Result<i32> {
     if !may_ask_saldo(stdin_is_tty(), stdout_is_tty()) {
-        sayerr!("{} {}", ctx.out.error_label(), t!("pay.saldo.needs_terminal"));
+        sayerr!(
+            "{} {}",
+            ctx.out.error_label(),
+            t!("pay.saldo.needs_terminal")
+        );
         return Ok(EXIT_NO_TERMINAL);
     }
     let client = login_client(ctx)?;
@@ -585,13 +596,16 @@ pub fn payment(ctx: &Ctx, args: &PaymentArgs) -> Result<i32> {
 }
 
 fn print_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) -> Result<()> {
-    let qr = render_qr_half_blocks(&invoice.qris)
-        .ok_or_else(|| Error::msg(t!("pay.err.qr_encode")))?;
+    let qr =
+        render_qr_half_blocks(&invoice.qris).ok_or_else(|| Error::msg(t!("pay.err.qr_encode")))?;
     say!("{}", t!("pay.invoice.scan"));
     say!("{qr}");
     say!(
         "{}",
-        t!("pay.invoice.amount", amount = fmt::rp_locale(invoice.payable_idr()))
+        t!(
+            "pay.invoice.amount",
+            amount = fmt::rp_locale(invoice.payable_idr())
+        )
     );
     say!(
         "{}",
@@ -606,7 +620,10 @@ fn print_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) -> Result<(
 
 fn print_payment(p: &Payment, local_offset: Option<UtcOffset>) {
     say!("{}", t!("pay.payment.id", id = p.id));
-    say!("{}", t!("pay.payment.status", status = status_word(p.status)));
+    say!(
+        "{}",
+        t!("pay.payment.status", status = status_word(p.status))
+    );
     say!(
         "{}",
         t!("pay.payment.amount", amount = fmt::rp_locale(p.amount_idr))
@@ -671,7 +688,8 @@ fn wait_for_payment(ctx: &Ctx, client: &Client, id: &str, poll_immediately: bool
                         Ok(balance) => {
                             let amount =
                                 fmt::rp_locale(micro_idr_to_rp(balance.available_micro_idr));
-                            ctx.out.ok(&t!("pay.wait.paid_balance", id = id, balance = amount));
+                            ctx.out
+                                .ok(&t!("pay.wait.paid_balance", id = id, balance = amount));
                         }
                         Err(_) => {
                             ctx.out.ok(&t!("pay.wait.paid", id = id));
@@ -735,7 +753,10 @@ mod tests {
     fn parse_amount_rejects_out_of_bounds_and_malformed_input() {
         assert_eq!(parse_amount_idr("0"), Err(AmountError::BelowMinimum));
         assert_eq!(parse_amount_idr("999"), Err(AmountError::BelowMinimum));
-        assert_eq!(parse_amount_idr("9.900.001"), Err(AmountError::AboveMaximum));
+        assert_eq!(
+            parse_amount_idr("9.900.001"),
+            Err(AmountError::AboveMaximum)
+        );
         assert_eq!(parse_amount_idr("10000000"), Err(AmountError::AboveMaximum));
         assert_eq!(
             parse_amount_idr("999999999999999999999"),
@@ -775,7 +796,9 @@ mod tests {
             .chars()
             .any(|c| matches!(c, '\u{2584}' | '\u{2588}')));
         // And the body contains actual half-block / full-block modules.
-        assert!(rendered.chars().any(|c| matches!(c, '\u{2580}' | '\u{2584}' | '\u{2588}')));
+        assert!(rendered
+            .chars()
+            .any(|c| matches!(c, '\u{2580}' | '\u{2584}' | '\u{2588}')));
     }
 
     #[test]
@@ -790,7 +813,10 @@ mod tests {
 
         for decline in ["y", "YES", "ya", "no", ""] {
             let mut p = Scripted::new(&[decline]);
-            assert!(!confirm_saldo(&mut p, "Indie", 101_000, 150_000), "{decline}");
+            assert!(
+                !confirm_saldo(&mut p, "Indie", 101_000, 150_000),
+                "{decline}"
+            );
         }
         let mut closed = Scripted::new(&[]);
         assert!(!confirm_saldo(&mut closed, "Indie", 101_000, 150_000));

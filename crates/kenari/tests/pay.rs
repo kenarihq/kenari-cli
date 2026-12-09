@@ -48,12 +48,18 @@ fn topup_json_prints_invoice_and_does_not_poll() {
     let gw = fake_gateway();
     let home = logged_in(&gw);
 
-    let out = home.kenari(&["topup", "50,000", "--json"]).assert().success();
+    let out = home
+        .kenari(&["topup", "50,000", "--json"])
+        .assert()
+        .success();
     let doc: Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(doc["amount_idr"], 50_000);
     assert_eq!(doc["total_paid_idr"], 50_350);
     assert_eq!(doc["status"], "pending");
-    assert!(doc["pay_url"].as_str().unwrap().contains("https://kenari.id/pay/"));
+    assert!(doc["pay_url"]
+        .as_str()
+        .unwrap()
+        .contains("https://kenari.id/pay/"));
     assert!(!doc["qris"].as_str().unwrap().is_empty());
 
     let polls: Vec<_> = gw
@@ -122,7 +128,11 @@ fn plan_lists_table_and_json_and_qris_buy_matches_case_insensitively() {
     contains(&table, "Rp150,000");
     contains(&table, "Rp101,000");
 
-    let out_id = home.kenari(&["plan"]).env("KENARI_LANG", "id").assert().success();
+    let out_id = home
+        .kenari(&["plan"])
+        .env("KENARI_LANG", "id")
+        .assert()
+        .success();
     let table_id = stdout(&out_id);
     contains(&table_id, "Rp49.000");
     contains(&table_id, "Rp101.000");
@@ -132,7 +142,10 @@ fn plan_lists_table_and_json_and_qris_buy_matches_case_insensitively() {
     let doc: Value = serde_json::from_str(&stdout(&out_json)).unwrap();
     assert_eq!(doc["plans"].as_array().unwrap().len(), 2);
 
-    let inv = home.kenari(&["plan", "buy", "INDIE", "--json"]).assert().success();
+    let inv = home
+        .kenari(&["plan", "buy", "INDIE", "--json"])
+        .assert()
+        .success();
     let inv_doc: Value = serde_json::from_str(&stdout(&inv)).unwrap();
     assert_eq!(inv_doc["plan_id"], "indie");
     assert_eq!(inv_doc["amount_idr"], 101_000);
@@ -147,10 +160,16 @@ fn plan_buy_saldo_and_pack_buy_without_terminal_refuse_exit_two_and_send_nothing
     let gw = fake_gateway();
     let home = logged_in(&gw);
 
-    let plan_out = home.kenari(&["plan", "buy", "indie", "--saldo"]).assert().code(2);
+    let plan_out = home
+        .kenari(&["plan", "buy", "indie", "--saldo"])
+        .assert()
+        .code(2);
     contains(&stderr(&plan_out), "terminal");
 
-    let pack_out = home.kenari(&["pack", "buy", "pack-glm-1m"]).assert().code(2);
+    let pack_out = home
+        .kenari(&["pack", "buy", "pack-glm-1m"])
+        .assert()
+        .code(2);
     contains(&stderr(&pack_out), "terminal");
 
     // There is deliberately no --yes bypass on saldo purchases.
@@ -182,7 +201,11 @@ fn pack_lists_table_and_json() {
     contains(&table, "30d");
     contains(&table, "Rp25,000");
 
-    let out_id = home.kenari(&["pack"]).env("KENARI_LANG", "id").assert().success();
+    let out_id = home
+        .kenari(&["pack"])
+        .env("KENARI_LANG", "id")
+        .assert()
+        .success();
     contains(&stdout(&out_id), "Rp25.000");
     contains(&stdout(&out_id), "1M masuk / 250k keluar");
 
@@ -204,13 +227,19 @@ fn payment_prints_status_once_json_and_wait() {
     contains(&text, "paid");
     contains(&text, "Rp50,000");
 
-    let doc_out = home.kenari(&["payment", "pay_done", "--json"]).assert().success();
+    let doc_out = home
+        .kenari(&["payment", "pay_done", "--json"])
+        .assert()
+        .success();
     let doc: Value = serde_json::from_str(&stdout(&doc_out)).unwrap();
     assert_eq!(doc["id"], "pay_done");
     assert_eq!(doc["status"], "paid");
 
     gw.set_payment_polls_before_done(1);
-    let waited = home.kenari(&["payment", "pay_pending", "--wait"]).assert().success();
+    let waited = home
+        .kenari(&["payment", "pay_pending", "--wait"])
+        .assert()
+        .success();
     contains(&stdout(&waited), "pay_pending");
     contains(&stdout(&waited), "Rp100,000");
 }

@@ -314,11 +314,12 @@ impl Handle {
     /// Force every payment route to return `(status, code)` with an internal server message
     /// that the CLI must never print, until cleared with `None`.
     pub fn fail_payments_with(&self, error: Option<(u16, &str)>) {
-        *server::lock(&self.state.pay.forced_error) = error.map(|(status, code)| pay::ForcedError {
-            status,
-            code: code.to_string(),
-            retry_after_secs: None,
-        });
+        *server::lock(&self.state.pay.forced_error) =
+            error.map(|(status, code)| pay::ForcedError {
+                status,
+                code: code.to_string(),
+                retry_after_secs: None,
+            });
     }
 
     /// Force every payment route to return `(status, code)` plus a `Retry-After` header.

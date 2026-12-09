@@ -279,7 +279,10 @@ impl Client {
 
     /// `POST /v1/account/topup` with `{"amount_idr": n}`.
     pub fn topup(&self, amount_idr: i64) -> std::result::Result<Invoice, PayError> {
-        self.pay_call("/v1/account/topup", Some(&json!({ "amount_idr": amount_idr })))
+        self.pay_call(
+            "/v1/account/topup",
+            Some(&json!({ "amount_idr": amount_idr })),
+        )
     }
 
     /// `GET /v1/account/plans`.
@@ -486,7 +489,10 @@ mod tests {
             }
         );
 
-        assert_eq!(client.payment("pay_401").unwrap_err(), PayError::Unauthorized);
+        assert_eq!(
+            client.payment("pay_401").unwrap_err(),
+            PayError::Unauthorized
+        );
         assert_eq!(
             client.payment("pay_missing").unwrap_err(),
             PayError::Api {
