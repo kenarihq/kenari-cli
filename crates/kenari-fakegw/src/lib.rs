@@ -42,8 +42,8 @@ use tokio::sync::oneshot;
 pub use accounts::{ChildKey, LoginKind};
 pub use mcp::{MEDIA_BYTES, TOOLS_FIXTURE};
 pub use pay::{
-    CRYPTO_MIN_IDR, CRYPTO_MIN_MESSAGE, DEFAULT_BALANCE_MICRO_IDR, SAMPLE_EVM_ADDRESS,
-    SAMPLE_QRIS, SERVER_SECRET_MESSAGE,
+    CRYPTO_MIN_IDR, CRYPTO_MIN_MESSAGE, DEFAULT_BALANCE_MICRO_IDR, SAMPLE_EVM_ADDRESS, SAMPLE_QRIS,
+    SERVER_SECRET_MESSAGE,
 };
 pub use record::Recorded;
 pub use server::caller_key_id;

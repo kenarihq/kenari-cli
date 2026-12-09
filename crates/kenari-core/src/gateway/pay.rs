@@ -761,7 +761,11 @@ mod tests {
         assert_eq!(shown.rate_idr(), Some(17_500));
         assert_eq!(shown.networks[0].address, None);
         assert_eq!(
-            shown.networks[0].tokens[1].min_amount.as_ref().unwrap().to_string(),
+            shown.networks[0].tokens[1]
+                .min_amount
+                .as_ref()
+                .unwrap()
+                .to_string(),
             "1.5"
         );
         let back = serde_json::to_value(&shown).unwrap();
