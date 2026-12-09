@@ -42,8 +42,12 @@ pub struct Invoice {
     pub id: String,
     pub amount_idr: i64,
     pub status: PaymentStatus,
-    pub qris: String,
-    pub expires_at: String,
+    /// The QRIS payload, or `None` when the invoice is paid on its `pay_url` page only.
+    #[serde(default)]
+    pub qris: Option<String>,
+    /// Unix seconds, or `None` when the invoice has no expiry.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fee_idr: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,14 +165,18 @@ impl From<&Pack> for PackExpected {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PackReceipt {
     pub claim_id: String,
-    pub payment_id: String,
-    pub pack: String,
+    #[serde(default)]
+    pub payment_id: Option<String>,
+    /// The pack as `GET /v1/account/packs` lists it, kept as sent.
+    #[serde(default)]
+    pub pack: Option<serde_json::Value>,
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
     pub output_tokens: u64,
+    /// Unix seconds.
     #[serde(default)]
-    pub expires_at: Option<String>,
+    pub expires_at: Option<i64>,
     pub balance_micro_idr: i64,
     #[serde(default)]
     pub replayed: bool,
@@ -184,10 +192,12 @@ pub struct Payment {
     pub kind: Option<String>,
     #[serde(default)]
     pub plan_name: Option<String>,
+    /// Unix seconds.
     #[serde(default)]
-    pub paid_at: Option<String>,
+    pub paid_at: Option<i64>,
+    /// Unix seconds.
     #[serde(default)]
-    pub expires_at: Option<String>,
+    pub expires_at: Option<i64>,
     #[serde(default)]
     pub qris: Option<String>,
 }
@@ -359,6 +369,34 @@ mod tests {
         Client::direct(gateway, key.map(|k| ApiKey::parse(k).unwrap()))
     }
 
+    /// The edge shapes the gateway sends (engine `engine/static/openapi.json`, `AccountPay*`):
+    /// times are unix seconds or null, `qris` may be null, a pack claim's `payment_id` may be
+    /// null and its `pack` is the listed pack object.
+    #[test]
+    fn engine_answers_parse_with_null_and_unix_second_fields() {
+        let invoice: Invoice = serde_json::from_str(
+            r#"{"id":"pay_1","amount_idr":50000,"status":"pending","qris":null,"expires_at":null,"pay_url":"https://kenari.id/pay/pay_1"}"#,
+        )
+        .unwrap();
+        assert_eq!((invoice.qris, invoice.expires_at), (None, None));
+        let invoice: Invoice = serde_json::from_str(
+            r#"{"id":"pay_1","amount_idr":50000,"status":"pending","qris":"000201","expires_at":1796812200,"fee_idr":350,"total_paid_idr":50350,"pay_url":"https://kenari.id/pay/pay_1"}"#,
+        )
+        .unwrap();
+        assert_eq!(invoice.expires_at, Some(1_796_812_200));
+        let payment: Payment = serde_json::from_str(
+            r#"{"id":"pay_1","status":"paid","amount_idr":50000,"kind":"topup","plan_name":null,"paid_at":1796809800,"expires_at":null,"qris":null}"#,
+        )
+        .unwrap();
+        assert_eq!(payment.paid_at, Some(1_796_809_800));
+        let receipt: PackReceipt = serde_json::from_str(
+            r#"{"claim_id":"cl_1","payment_id":null,"pack":{"id":"pack-1","name":"Pack 1M","model":"glm-5-2","display_name":null,"input_tokens":1000000,"output_tokens":250000,"duration_secs":null,"price_idr":25000},"input_tokens":1000000,"output_tokens":250000,"expires_at":null,"balance_micro_idr":0,"replayed":true}"#,
+        )
+        .unwrap();
+        assert_eq!(receipt.payment_id, None);
+        assert_eq!(receipt.pack.unwrap()["name"], "Pack 1M");
+    }
+
     #[test]
     fn uuid_v4_has_canonical_shape_and_version_bits() {
         let a = uuid_v4().unwrap();
@@ -390,7 +428,7 @@ mod tests {
             assert_eq!(sent, json!({"amount_idr": 50_000}));
             Reply::json(
                 200,
-                r#"{"id":"pay_1","amount_idr":50000,"status":"pending","qris":"000201","expires_at":"2026-12-09T10:30:00Z","fee_idr":350,"total_paid_idr":50350,"pay_url":"https://kenari.id/pay/pay_1"}"#,
+                r#"{"id":"pay_1","amount_idr":50000,"status":"pending","qris":"000201","expires_at":1796812200,"fee_idr":350,"total_paid_idr":50350,"pay_url":"https://kenari.id/pay/pay_1"}"#,
             )
         });
         let invoice = client_for(&server, Some(KEY)).topup(50_000).unwrap();
@@ -414,7 +452,7 @@ mod tests {
                     } else {
                         Reply::json(
                             200,
-                            r#"{"id":"pay_2","plan_id":"indie","amount_idr":100000,"status":"pending","qris":"000201","expires_at":"2026-12-09T10:30:00Z","pay_url":"https://kenari.id/pay/pay_2"}"#,
+                            r#"{"id":"pay_2","plan_id":"indie","amount_idr":100000,"status":"pending","qris":"000201","expires_at":1796812200,"pay_url":"https://kenari.id/pay/pay_2"}"#,
                         )
                     }
                 }
@@ -456,7 +494,7 @@ mod tests {
                     assert_eq!(sent["expected"]["model"], "glm-5-2");
                     Reply::json(
                         200,
-                        r#"{"claim_id":"cl_1","payment_id":"pay_3","pack":"pack-1","input_tokens":1000000,"output_tokens":250000,"expires_at":"2027-01-08T00:00:00Z","balance_micro_idr":25000000000,"replayed":false}"#,
+                        r#"{"claim_id":"cl_1","payment_id":"pay_3","pack":{"id":"pack-1","name":"Pack 1M"},"input_tokens":1000000,"output_tokens":250000,"expires_at":1799366400,"balance_micro_idr":25000000000,"replayed":false}"#,
                     )
                 }
                 _ => Reply::text(404, "missing"),
@@ -477,7 +515,7 @@ mod tests {
         let server = TestServer::start(|req: &Recorded| match req.target.as_str() {
             "/v1/account/payments/pay_ok" => Reply::json(
                 200,
-                r#"{"id":"pay_ok","status":"paid","amount_idr":50000,"kind":"topup","plan_name":null,"paid_at":"2026-12-09T09:50:00Z","expires_at":"2026-12-09T10:30:00Z","qris":null}"#,
+                r#"{"id":"pay_ok","status":"paid","amount_idr":50000,"kind":"topup","plan_name":null,"paid_at":1796809800,"expires_at":1796812200,"qris":null}"#,
             ),
             "/v1/account/payments/pay_429" => {
                 let body = r#"{"error":{"message":"never show this","type":"rate_limit","code":"rate_limited"}}"#;

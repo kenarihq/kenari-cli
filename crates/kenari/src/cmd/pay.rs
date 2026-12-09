@@ -10,7 +10,6 @@ use kenari_core::gateway::{
 };
 use kenari_core::{Error, Result};
 use qrcode::{Color, QrCode};
-use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::cli::{
@@ -147,10 +146,10 @@ pub fn render_qr_half_blocks(payload: &str) -> Option<String> {
     Some(out)
 }
 
-/// Format an RFC 3339 timestamp in the caller's local offset (or UTC when unavailable).
-pub fn format_local_time(rfc3339: &str, offset: Option<UtcOffset>) -> String {
-    let Ok(parsed) = OffsetDateTime::parse(rfc3339, &Rfc3339) else {
-        return rfc3339.to_string();
+/// Format unix seconds in the caller's local offset (or UTC when unavailable).
+pub fn format_local_time(unix: i64, offset: Option<UtcOffset>) -> String {
+    let Ok(parsed) = OffsetDateTime::from_unix_timestamp(unix) else {
+        return unix.to_string();
     };
     let off = offset.unwrap_or(UtcOffset::UTC);
     let local = parsed.to_offset(off);
@@ -563,14 +562,14 @@ fn buy_pack(ctx: &Ctx, query: &str) -> Result<i32> {
     if receipt.replayed {
         ctx.out.ok(&t!(
             "pay.pack.bought_replayed",
-            pack = receipt.pack,
+            pack = label,
             claim = receipt.claim_id,
             balance = new_bal
         ));
     } else {
         ctx.out.ok(&t!(
             "pay.pack.bought",
-            pack = receipt.pack,
+            pack = label,
             claim = receipt.claim_id,
             balance = new_bal
         ));
@@ -598,10 +597,11 @@ pub fn payment(ctx: &Ctx, args: &PaymentArgs) -> Result<i32> {
 }
 
 fn print_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) -> Result<()> {
-    let qr =
-        render_qr_half_blocks(&invoice.qris).ok_or_else(|| Error::msg(t!("pay.err.qr_encode")))?;
-    say!("{}", t!("pay.invoice.scan"));
-    say!("{qr}");
+    if let Some(qris) = invoice.qris.as_deref() {
+        let qr = render_qr_half_blocks(qris).ok_or_else(|| Error::msg(t!("pay.err.qr_encode")))?;
+        say!("{}", t!("pay.invoice.scan"));
+        say!("{qr}");
+    }
     say!(
         "{}",
         t!(
@@ -609,13 +609,15 @@ fn print_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) -> Result<(
             amount = fmt::rp_locale(invoice.payable_idr())
         )
     );
-    say!(
-        "{}",
-        t!(
-            "pay.invoice.expires",
-            expires = format_local_time(&invoice.expires_at, local_offset)
-        )
-    );
+    if let Some(expires_at) = invoice.expires_at {
+        say!(
+            "{}",
+            t!(
+                "pay.invoice.expires",
+                expires = format_local_time(expires_at, local_offset)
+            )
+        );
+    }
     say!("{}", t!("pay.invoice.pay_url", url = invoice.pay_url));
     Ok(())
 }
@@ -633,7 +635,7 @@ fn print_payment(p: &Payment, local_offset: Option<UtcOffset>) {
     if let Some(plan) = &p.plan_name {
         say!("{}", t!("pay.payment.plan", plan = plan));
     }
-    if let Some(paid_at) = &p.paid_at {
+    if let Some(paid_at) = p.paid_at {
         say!(
             "{}",
             t!(
@@ -642,7 +644,7 @@ fn print_payment(p: &Payment, local_offset: Option<UtcOffset>) {
             )
         );
     }
-    if let Some(expires_at) = &p.expires_at {
+    if let Some(expires_at) = p.expires_at {
         say!(
             "{}",
             t!(
@@ -825,17 +827,17 @@ mod tests {
     }
 
     #[test]
-    fn format_local_time_applies_offset_and_keeps_unparseable_text() {
+    fn format_local_time_applies_offset_and_keeps_out_of_range_numbers() {
         let wib = UtcOffset::from_hms(7, 0, 0).unwrap();
         assert_eq!(
-            format_local_time("2026-12-09T10:30:00Z", Some(wib)),
+            format_local_time(1_796_812_200, Some(wib)),
             "2026-12-09 17:30 +07:00"
         );
         assert_eq!(
-            format_local_time("2026-12-09T10:30:00Z", None),
+            format_local_time(1_796_812_200, None),
             "2026-12-09 10:30 UTC"
         );
-        assert_eq!(format_local_time("soon", Some(wib)), "soon");
+        assert_eq!(format_local_time(i64::MAX, Some(wib)), i64::MAX.to_string());
     }
 
     #[test]
