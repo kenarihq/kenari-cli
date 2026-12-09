@@ -350,7 +350,7 @@ fn handle_topup_crypto(shared: &Shared, amount: Option<i64>) -> (StatusCode, Res
         "amount_idr": amount,
         "amount_usd": amount_usd,
         "status": "pending",
-        "expires_at": null,
+        "expires_at": 1_796_814_000,
         "pay_url": format!("https://kenari.id/pay/{id}"),
         "qris": null,
     }))
