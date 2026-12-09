@@ -25,6 +25,7 @@
 mod accounts;
 mod inspect;
 mod mcp;
+mod pay;
 mod record;
 mod server;
 pub mod wire;
@@ -40,6 +41,7 @@ use tokio::sync::oneshot;
 
 pub use accounts::{ChildKey, LoginKind};
 pub use mcp::{MEDIA_BYTES, TOOLS_FIXTURE};
+pub use pay::{DEFAULT_BALANCE_MICRO_IDR, SAMPLE_QRIS, SERVER_SECRET_MESSAGE};
 pub use record::Recorded;
 pub use server::caller_key_id;
 pub use wire::Wire;
@@ -297,6 +299,75 @@ impl Handle {
     /// Answer every `GET /media/...` with `status` (and no file) until called with `None`.
     pub fn fail_media_with(&self, status: Option<u16>) {
         *server::lock(&self.state.tools.media_failure) = status;
+    }
+
+    /// Set the fake account's saldo in whole Rupiah (default: Rp 50,000).
+    pub fn set_balance_idr(&self, idr: i64) {
+        *server::lock(&self.state.pay.balance_micro_idr) = idr.saturating_mul(1_000_000);
+    }
+
+    /// Current fake account saldo in micro-IDR.
+    pub fn balance_micro_idr(&self) -> i64 {
+        *server::lock(&self.state.pay.balance_micro_idr)
+    }
+
+    /// Force every payment route to return `(status, code)` with an internal server message
+    /// that the CLI must never print, until cleared with `None`.
+    pub fn fail_payments_with(&self, error: Option<(u16, &str)>) {
+        *server::lock(&self.state.pay.forced_error) = error.map(|(status, code)| pay::ForcedError {
+            status,
+            code: code.to_string(),
+            retry_after_secs: None,
+        });
+    }
+
+    /// Force every payment route to return `(status, code)` plus a `Retry-After` header.
+    pub fn fail_payments_with_retry_after(&self, status: u16, code: &str, retry_after_secs: u64) {
+        *server::lock(&self.state.pay.forced_error) = Some(pay::ForcedError {
+            status,
+            code: code.to_string(),
+            retry_after_secs: Some(retry_after_secs),
+        });
+    }
+
+    /// Set the terminal status a pending payment moves to once polled enough times
+    /// (`"paid"`, `"expired"` or `"failed"`; default `"paid"`).
+    pub fn set_payment_terminal_status(&self, status: &str) {
+        *server::lock(&self.state.pay.terminal_status) = status.to_string();
+    }
+
+    /// How many `GET /v1/account/payments/{id}` polls before a pending payment transitions
+    /// (default: 2, so the first poll returns `pending` and the second returns `paid`).
+    pub fn set_payment_polls_before_done(&self, polls: u32) {
+        *server::lock(&self.state.pay.polls_before_done) = polls;
+    }
+
+    /// Change a pack's price on the server (for testing `terms_changed`).
+    pub fn set_pack_price_idr(&self, pack_id: &str, price_idr: i64) {
+        for pack in server::lock(&self.state.pay.packs).iter_mut() {
+            if pack.id == pack_id {
+                pack.price_idr = price_idr;
+            }
+        }
+    }
+
+    /// Seed a payment record directly for `GET /v1/account/payments/{id}`.
+    pub fn seed_payment(&self, id: &str, status: &str, amount_idr: i64) {
+        server::lock(&self.state.pay.payments).insert(
+            id.to_string(),
+            pay::FakePayment {
+                id: id.to_string(),
+                status: status.to_string(),
+                amount_idr,
+                kind: "topup".to_string(),
+                plan_id: None,
+                plan_name: None,
+                paid_at: (status == "paid").then(|| "2026-12-09T09:50:00Z".to_string()),
+                expires_at: "2026-12-09T10:30:00Z".to_string(),
+                qris: pay::SAMPLE_QRIS.to_string(),
+                polls: 0,
+            },
+        );
     }
 
     pub fn shutdown(mut self) {
