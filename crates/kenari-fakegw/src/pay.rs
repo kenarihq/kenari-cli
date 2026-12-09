@@ -75,8 +75,10 @@ pub(crate) struct FakePayment {
     pub kind: String,
     pub plan_id: Option<String>,
     pub plan_name: Option<String>,
-    pub paid_at: Option<String>,
-    pub expires_at: String,
+    /// Unix seconds, as the gateway sends them.
+    pub paid_at: Option<i64>,
+    /// Unix seconds.
+    pub expires_at: i64,
     pub qris: Option<String>,
     pub polls: u32,
 }
@@ -281,7 +283,7 @@ fn handle_topup(shared: &Shared, body: Option<&Value>) -> (StatusCode, Response)
     let id = format!("pay_{}", shared.next_id());
     let fee_idr = 350_i64;
     let total_paid_idr = amount + fee_idr;
-    let expires_at = "2026-12-09T10:30:00Z".to_string();
+    let expires_at: i64 = 1_796_812_200;
     let payment = FakePayment {
         id: id.clone(),
         status: "pending".to_string(),
@@ -290,7 +292,7 @@ fn handle_topup(shared: &Shared, body: Option<&Value>) -> (StatusCode, Response)
         plan_id: None,
         plan_name: None,
         paid_at: None,
-        expires_at: expires_at.clone(),
+        expires_at,
         qris: Some(SAMPLE_QRIS.to_string()),
         polls: 0,
     };
@@ -326,7 +328,6 @@ fn handle_topup_crypto(shared: &Shared, amount: Option<i64>) -> (StatusCode, Res
         );
     }
     let id = format!("pay_{}", shared.next_id());
-    let expires_at = "2026-12-09T11:00:00Z".to_string();
     // Cents, rounded half up: Rp 50,000 at Rp 17,500 is USD 2.86.
     let cents = (amount * 100 + RATE_IDR_PER_USD / 2) / RATE_IDR_PER_USD;
     let amount_usd = format!("{}.{:02}", cents / 100, cents % 100);
@@ -338,7 +339,7 @@ fn handle_topup_crypto(shared: &Shared, amount: Option<i64>) -> (StatusCode, Res
         plan_id: None,
         plan_name: None,
         paid_at: None,
-        expires_at: expires_at.clone(),
+        expires_at: 1_796_814_000,
         qris: None,
         polls: 0,
     };
@@ -349,7 +350,7 @@ fn handle_topup_crypto(shared: &Shared, amount: Option<i64>) -> (StatusCode, Res
         "amount_idr": amount,
         "amount_usd": amount_usd,
         "status": "pending",
-        "expires_at": expires_at,
+        "expires_at": null,
         "pay_url": format!("https://kenari.id/pay/{id}"),
         "qris": null,
     }))
@@ -396,7 +397,7 @@ fn deposit_panel(shared: &Shared) -> (StatusCode, Response) {
                 "state": "credited",
                 "tx_hash": "0x9f2c",
                 "explorer_url": "https://basescan.org/tx/0x9f2c",
-                "detected_at": "2026-12-08T03:15:00Z",
+                "detected_at": 1_796_699_700,
             },
         ],
     }))
@@ -506,7 +507,7 @@ fn handle_buy_plan(
         );
     }
     let id = format!("pay_{}", shared.next_id());
-    let expires_at = "2026-12-09T10:30:00Z".to_string();
+    let expires_at: i64 = 1_796_812_200;
     let payment = FakePayment {
         id: id.clone(),
         status: "pending".to_string(),
@@ -515,7 +516,7 @@ fn handle_buy_plan(
         plan_id: Some(plan.id.clone()),
         plan_name: Some(plan.name.clone()),
         paid_at: None,
-        expires_at: expires_at.clone(),
+        expires_at,
         qris: Some(SAMPLE_QRIS.to_string()),
         polls: 0,
     };
@@ -640,10 +641,19 @@ fn handle_buy_pack(
     let receipt = json!({
         "claim_id": claim_id,
         "payment_id": payment_id,
-        "pack": pack.id,
+        "pack": {
+            "id": pack.id,
+            "name": pack.name,
+            "model": pack.model,
+            "display_name": pack.display_name,
+            "input_tokens": pack.input_tokens,
+            "output_tokens": pack.output_tokens,
+            "duration_secs": pack.duration_secs,
+            "price_idr": pack.price_idr,
+        },
         "input_tokens": pack.input_tokens,
         "output_tokens": pack.output_tokens,
-        "expires_at": "2027-01-08T00:00:00Z",
+        "expires_at": 1_799_366_400,
         "balance_micro_idr": new_balance,
         "replayed": false,
     });
@@ -674,7 +684,7 @@ fn handle_payment(shared: &Shared, id: &str) -> (StatusCode, Response) {
             if p.polls >= polls_needed {
                 p.status = terminal.clone();
                 if p.status == "paid" {
-                    p.paid_at = Some("2026-12-09T09:50:00Z".to_string());
+                    p.paid_at = Some(1_796_809_800);
                     if p.kind == "topup" {
                         credit_topup = Some(p.amount_idr);
                     } else if let Some(ref pid) = p.plan_id {

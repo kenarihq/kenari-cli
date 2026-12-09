@@ -11,7 +11,6 @@ use kenari_core::gateway::{
 };
 use kenari_core::{Error, Result};
 use qrcode::{Color, QrCode};
-use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::cli::{
@@ -153,10 +152,10 @@ pub fn render_qr_half_blocks(payload: &str) -> Option<String> {
     Some(out)
 }
 
-/// Format an RFC 3339 timestamp in the caller's local offset (or UTC when unavailable).
-pub fn format_local_time(rfc3339: &str, offset: Option<UtcOffset>) -> String {
-    let Ok(parsed) = OffsetDateTime::parse(rfc3339, &Rfc3339) else {
-        return rfc3339.to_string();
+/// Format unix seconds in the caller's local offset (or UTC when unavailable).
+pub fn format_local_time(unix: i64, offset: Option<UtcOffset>) -> String {
+    let Ok(parsed) = OffsetDateTime::from_unix_timestamp(unix) else {
+        return unix.to_string();
     };
     let off = offset.unwrap_or(UtcOffset::UTC);
     let local = parsed.to_offset(off);
@@ -364,7 +363,7 @@ fn print_crypto_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) {
         Some(usd) => say!("{}", t!("pay.crypto.invoice.amount", idr = idr, usd = usd)),
         None => say!("{}", t!("pay.invoice.amount", amount = idr)),
     }
-    if let Some(expires_at) = &invoice.expires_at {
+    if let Some(expires_at) = invoice.expires_at {
         say!(
             "{}",
             t!(
@@ -517,7 +516,6 @@ fn print_deposit_panel(
             d.amount_idr.map_or_else(|| "-".to_string(), fmt::rp_locale),
             d.state.clone(),
             d.detected_at
-                .as_deref()
                 .map_or_else(|| "-".to_string(), |at| format_local_time(at, local_offset)),
         ]);
     }
@@ -530,13 +528,7 @@ fn print_deposit_panel(
 /// otherwise in the server's order).
 pub fn recent_deposits(deposits: &[Deposit]) -> Vec<&Deposit> {
     let mut sorted: Vec<&Deposit> = deposits.iter().collect();
-    sorted.sort_by_key(|d| {
-        std::cmp::Reverse(
-            d.detected_at
-                .as_deref()
-                .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok()),
-        )
-    });
+    sorted.sort_by_key(|d| std::cmp::Reverse(d.detected_at));
     sorted.truncate(RECENT_DEPOSITS);
     sorted
 }
@@ -818,14 +810,14 @@ fn buy_pack(ctx: &Ctx, query: &str) -> Result<i32> {
     if receipt.replayed {
         ctx.out.ok(&t!(
             "pay.pack.bought_replayed",
-            pack = receipt.pack,
+            pack = label,
             claim = receipt.claim_id,
             balance = new_bal
         ));
     } else {
         ctx.out.ok(&t!(
             "pay.pack.bought",
-            pack = receipt.pack,
+            pack = label,
             claim = receipt.claim_id,
             balance = new_bal
         ));
@@ -853,13 +845,11 @@ pub fn payment(ctx: &Ctx, args: &PaymentArgs) -> Result<i32> {
 }
 
 fn print_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) -> Result<()> {
-    let qr = invoice
-        .qris
-        .as_deref()
-        .and_then(render_qr_half_blocks)
-        .ok_or_else(|| Error::msg(t!("pay.err.qr_encode")))?;
-    say!("{}", t!("pay.invoice.scan"));
-    say!("{qr}");
+    if let Some(qris) = invoice.qris.as_deref() {
+        let qr = render_qr_half_blocks(qris).ok_or_else(|| Error::msg(t!("pay.err.qr_encode")))?;
+        say!("{}", t!("pay.invoice.scan"));
+        say!("{qr}");
+    }
     say!(
         "{}",
         t!(
@@ -867,7 +857,7 @@ fn print_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) -> Result<(
             amount = fmt::rp_locale(invoice.payable_idr())
         )
     );
-    if let Some(expires_at) = &invoice.expires_at {
+    if let Some(expires_at) = invoice.expires_at {
         say!(
             "{}",
             t!(
@@ -893,7 +883,7 @@ fn print_payment(p: &Payment, local_offset: Option<UtcOffset>) {
     if let Some(plan) = &p.plan_name {
         say!("{}", t!("pay.payment.plan", plan = plan));
     }
-    if let Some(paid_at) = &p.paid_at {
+    if let Some(paid_at) = p.paid_at {
         say!(
             "{}",
             t!(
@@ -902,7 +892,7 @@ fn print_payment(p: &Payment, local_offset: Option<UtcOffset>) {
             )
         );
     }
-    if let Some(expires_at) = &p.expires_at {
+    if let Some(expires_at) = p.expires_at {
         say!(
             "{}",
             t!(
@@ -1098,17 +1088,17 @@ mod tests {
     }
 
     #[test]
-    fn format_local_time_applies_offset_and_keeps_unparseable_text() {
+    fn format_local_time_applies_offset_and_keeps_out_of_range_numbers() {
         let wib = UtcOffset::from_hms(7, 0, 0).unwrap();
         assert_eq!(
-            format_local_time("2026-12-09T10:30:00Z", Some(wib)),
+            format_local_time(1_796_812_200, Some(wib)),
             "2026-12-09 17:30 +07:00"
         );
         assert_eq!(
-            format_local_time("2026-12-09T10:30:00Z", None),
+            format_local_time(1_796_812_200, None),
             "2026-12-09 10:30 UTC"
         );
-        assert_eq!(format_local_time("soon", Some(wib)), "soon");
+        assert_eq!(format_local_time(i64::MAX, Some(wib)), i64::MAX.to_string());
     }
 
     #[test]
@@ -1211,7 +1201,7 @@ mod tests {
         assert!(none.contains("no crypto deposit network"), "{none}");
     }
 
-    fn deposit(at: Option<&str>, token: &str) -> Deposit {
+    fn deposit(at: Option<i64>, token: &str) -> Deposit {
         Deposit {
             payment_id: None,
             network: "base".to_string(),
@@ -1221,30 +1211,27 @@ mod tests {
             state: "credited".to_string(),
             tx_hash: None,
             explorer_url: None,
-            detected_at: at.map(str::to_string),
+            detected_at: at,
         }
     }
 
     #[test]
     fn recent_deposits_are_the_newest_five_with_undated_last() {
         let all = vec![
-            deposit(Some("2026-12-01T00:00:00Z"), "a"),
+            deposit(Some(1_796_100_000), "a"),
             deposit(None, "undated"),
-            deposit(Some("2026-12-06T00:00:00Z"), "f"),
-            deposit(Some("2026-12-03T00:00:00+07:00"), "c"),
-            deposit(Some("2026-12-05T00:00:00Z"), "e"),
-            deposit(Some("2026-12-04T00:00:00Z"), "d"),
-            deposit(Some("2026-12-02T00:00:00Z"), "b"),
+            deposit(Some(1_796_600_000), "f"),
+            deposit(Some(1_796_300_000), "c"),
+            deposit(Some(1_796_500_000), "e"),
+            deposit(Some(1_796_400_000), "d"),
+            deposit(Some(1_796_200_000), "b"),
         ];
         let tokens: Vec<&str> = recent_deposits(&all)
             .iter()
             .map(|d| d.token.as_str())
             .collect();
         assert_eq!(tokens, ["f", "e", "d", "c", "b"]);
-        let few = vec![
-            deposit(None, "undated"),
-            deposit(Some("2026-12-01T00:00:00Z"), "a"),
-        ];
+        let few = vec![deposit(None, "undated"), deposit(Some(1_796_100_000), "a")];
         let tokens: Vec<&str> = recent_deposits(&few)
             .iter()
             .map(|d| d.token.as_str())
