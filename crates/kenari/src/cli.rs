@@ -37,7 +37,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Top up your Kenari balance with QRIS.
+    /// Top up your Kenari balance with QRIS or crypto.
     Topup(TopupArgs),
     /// List Kenari plans, or buy one with QRIS or your balance.
     Plan(PlanArgs),
@@ -142,13 +142,39 @@ pub enum Command {
     External(Vec<String>),
 }
 
+/// `kenari topup <amount>` (QRIS), `kenari topup --crypto [--network <name>]` (the deposit
+/// address) and `kenari topup <amount> --crypto --other-coin` (a crypto invoice). An amount
+/// with `--crypto` alone is refused in [`parse`], since clap cannot say "conflicts unless".
 #[derive(Debug, Args)]
 pub struct TopupArgs {
-    /// Amount in whole Rupiah (1,000 to 9,900,000; dots or commas allowed).
-    pub amount: String,
-    /// Print the invoice JSON and do not wait.
+    /// Amount in whole Rupiah, dots or commas allowed: 1,000 to 9,900,000, or up to 100,000,000 with --other-coin.
+    #[arg(required_unless_present = "crypto")]
+    pub amount: Option<String>,
+    /// Pay with crypto: show your deposit address, or with --other-coin and an amount, make an invoice.
+    #[arg(long)]
+    pub crypto: bool,
+    /// The deposit network, by name or chain, for example Base (default: the first one offered).
+    #[arg(
+        long,
+        value_name = "NAME",
+        requires = "crypto",
+        conflicts_with = "other_coin"
+    )]
+    pub network: Option<String>,
+    /// With --crypto and an amount: an invoice for coins the deposit address does not take.
+    #[arg(long = "other-coin", requires_all = ["crypto", "amount"])]
+    pub other_coin: bool,
+    /// Print the invoice JSON and do not wait (with --crypto alone, the deposit panel).
     #[arg(long)]
     pub json: bool,
+}
+
+impl TopupArgs {
+    /// The usage error of an amount given with `--crypto` but without `--other-coin`.
+    fn usage_error(&self) -> Option<String> {
+        (self.crypto && !self.other_coin && self.amount.is_some())
+            .then(|| crate::i18n::t!("pay.crypto.amount_needs_other_coin"))
+    }
 }
 
 #[derive(Debug, Args)]
@@ -585,9 +611,30 @@ fn localize(mut command: clap::Command, path: &str) -> clap::Command {
 
 /// Parse `argv` as `Parser::try_parse` does, over [`command`].
 pub fn parse() -> Result<Cli, clap::Error> {
+    parse_from(std::env::args_os())
+}
+
+/// [`parse`] over the given words, the first being the program name.
+pub fn parse_from<I, T>(words: I) -> Result<Cli, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
     use clap::FromArgMatches;
-    let mut matches = command().try_get_matches()?;
-    Cli::from_arg_matches_mut(&mut matches).map_err(|e| e.format(&mut command()))
+    let mut matches = command().try_get_matches_from(words)?;
+    let cli = Cli::from_arg_matches_mut(&mut matches).map_err(|e| e.format(&mut command()))?;
+    if let Some(Command::Topup(args)) = &cli.command {
+        if let Some(why) = args.usage_error() {
+            // Built, so the usage line is `kenari topup ...`.
+            let mut command = command();
+            command.build();
+            let topup = command
+                .find_subcommand_mut("topup")
+                .expect("topup is a subcommand");
+            return Err(topup.error(clap::error::ErrorKind::ArgumentConflict, why));
+        }
+    }
+    Ok(cli)
 }
 
 /// Every command and flag a person can read the help of, with the key its help has in the
@@ -703,6 +750,68 @@ mod tests {
                 .collect()
         };
         assert_eq!(flags(&english), flags(&indonesian));
+    }
+
+    #[test]
+    fn topup_flags_take_an_amount_only_where_it_means_something() {
+        use clap::error::ErrorKind;
+        let parse = |words: &[&str]| {
+            crate::i18n::with_lang(crate::i18n::Lang::En, || {
+                parse_from(std::iter::once("kenari").chain(words.iter().copied()))
+            })
+        };
+        let topup = |words: &[&str]| match parse(words).unwrap().command {
+            Some(Command::Topup(args)) => args,
+            other => panic!("{other:?}"),
+        };
+        let plain = topup(&["topup", "50000"]);
+        assert_eq!(plain.amount.as_deref(), Some("50000"));
+        assert!(!plain.crypto);
+        let deposit = topup(&["topup", "--crypto", "--network", "polygon"]);
+        assert!(deposit.crypto && deposit.amount.is_none());
+        assert_eq!(deposit.network.as_deref(), Some("polygon"));
+        let invoice = topup(&["topup", "50000", "--crypto", "--other-coin"]);
+        assert!(invoice.crypto && invoice.other_coin);
+
+        for (words, kind) in [
+            (&["topup"][..], ErrorKind::MissingRequiredArgument),
+            (
+                &["topup", "50000", "--crypto"][..],
+                ErrorKind::ArgumentConflict,
+            ),
+            (
+                &["topup", "50000", "--other-coin"][..],
+                ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                &["topup", "--crypto", "--other-coin"][..],
+                ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                &["topup", "--network", "base"][..],
+                ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                &[
+                    "topup",
+                    "50000",
+                    "--crypto",
+                    "--other-coin",
+                    "--network",
+                    "base",
+                ][..],
+                ErrorKind::ArgumentConflict,
+            ),
+        ] {
+            let err = parse(words).unwrap_err();
+            assert_eq!(err.kind(), kind, "{words:?}: {err}");
+            assert_eq!(err.exit_code(), 2, "{words:?}");
+        }
+        let err = parse(&["topup", "50000", "--crypto"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--other-coin"), "{err}");
+        assert!(err.contains("Usage: kenari topup"), "{err}");
     }
 
     #[test]
