@@ -1,0 +1,69 @@
+name: CI
+
+# Every job runs a script from ci/, the same command a contributor runs locally.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Lets a branch be tested without a pull request: gh workflow run CI --ref <branch>.
+  workflow_dispatch:
+
+# A newer push to the same PR supersedes the older run; main always runs fully.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # ci/common.sh keeps a target directory that is already set, so the build lands where
+  # rust-cache saves and restores it.
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  # cargo fmt, clippy, `dist plan` and `dist generate --check`.
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: sh ci/lint.sh
+
+  # Build and test on the rust-version declared in Cargo.toml.
+  msrv:
+    name: msrv
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - run: sh ci/msrv.sh
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - shell: bash
+        run: sh ci/test.sh
