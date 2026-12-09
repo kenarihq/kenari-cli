@@ -45,6 +45,8 @@ pub struct Shared {
     usage_queries: Mutex<Vec<String>>,
     /// The levers of kenari Connect's routes (`mcp.rs`).
     pub(crate) tools: crate::mcp::ToolsState,
+    /// The payment, plan and pack routes (`pay.rs`) plus the shared saldo balance.
+    pub(crate) pay: crate::pay::PayState,
 }
 
 impl Shared {
@@ -79,6 +81,7 @@ impl Shared {
             usage_delay_ms: AtomicU64::new(0),
             usage_queries: Mutex::new(Vec::new()),
             tools: crate::mcp::ToolsState::new(),
+            pay: crate::pay::PayState::new(),
         })
     }
 
@@ -217,6 +220,9 @@ fn route(
     }
     if method == Method::GET && matches!(path, "/v1/account/balance" | "/v1/account/quota") {
         return account_read(shared, path, headers, key_id);
+    }
+    if let Some(answer) = crate::pay::route(shared, method, path, headers, body, key_id) {
+        return answer;
     }
     if method == Method::GET && path == "/v1/usage" {
         return usage_read(shared, query, headers, key_id);
@@ -386,10 +392,11 @@ fn account_read(
         Caller::Login(_) => {}
     }
     if path.ends_with("/balance") {
+        let balance = *lock(&shared.pay.balance_micro_idr);
         ok_json(&json!({
-            "balance_micro_idr": 50_000_000_000_i64,
+            "balance_micro_idr": balance,
             "reserved_micro_idr": 0,
-            "available_micro_idr": 50_000_000_000_i64,
+            "available_micro_idr": balance,
             "currency": "IDR",
         }))
     } else {

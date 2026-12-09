@@ -24,6 +24,8 @@ toml.workspace = true
 time.workspace = true
 ureq.workspace = true
 base64.workspace = true
+ctrlc.workspace = true
+qrcode.workspace = true
 clap = { version = "4", features = ["derive", "wrap_help", "string"] }
 clap_complete = "4"
 

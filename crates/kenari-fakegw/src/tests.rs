@@ -1594,4 +1594,115 @@ mod accounts {
             ]
         );
     }
+
+    #[test]
+    fn payment_topup_turns_paid_on_second_poll_and_credits_balance() {
+        let gw = gateway(Script::Echo);
+        let inv = call(
+            &gw,
+            "POST",
+            "/v1/account/topup",
+            Some(LOGIN),
+            Some(json!({"amount_idr": 50_000})),
+        );
+        assert_eq!(inv.status, 200);
+        let body = inv.json();
+        let id = body["id"].as_str().unwrap();
+        assert_eq!(body["status"], "pending");
+        assert_eq!(body["amount_idr"], 50_000);
+        assert!(body["pay_url"].as_str().unwrap().contains(id));
+
+        let path = format!("/v1/account/payments/{id}");
+        let poll1 = call(&gw, "GET", &path, Some(LOGIN), None);
+        assert_eq!(poll1.status, 200);
+        assert_eq!(poll1.json()["status"], "pending");
+
+        let poll2 = call(&gw, "GET", &path, Some(LOGIN), None);
+        assert_eq!(poll2.status, 200);
+        assert_eq!(poll2.json()["status"], "paid");
+        assert_eq!(gw.balance_micro_idr(), 100_000_000_000);
+    }
+
+    #[test]
+    fn payment_plans_and_packs_debit_saldo_and_check_terms() {
+        let gw = gateway(Script::Echo);
+        gw.set_balance_idr(200_000);
+
+        let plans = call(&gw, "GET", "/v1/account/plans", Some(LOGIN), None);
+        assert_eq!(plans.status, 200);
+        assert_eq!(plans.json()["plans"].as_array().unwrap().len(), 2);
+
+        let bought_plan = call(
+            &gw,
+            "POST",
+            "/v1/account/plans/indie/buy",
+            Some(LOGIN),
+            Some(json!({"pay_from_balance": true})),
+        );
+        assert_eq!(bought_plan.status, 200);
+        assert_eq!(bought_plan.json()["paid_from_balance"], true);
+        assert_eq!(gw.balance_micro_idr(), 99_000_000_000);
+
+        let packs = call(&gw, "GET", "/v1/account/packs", Some(LOGIN), None);
+        assert_eq!(packs.status, 200);
+        let pack = &packs.json()["packs"][0];
+        let expected = json!({
+            "price_idr": pack["price_idr"],
+            "input_tokens": pack["input_tokens"],
+            "output_tokens": pack["output_tokens"],
+            "duration_secs": pack["duration_secs"],
+            "model": pack["model"],
+        });
+
+        let mismatch = call(
+            &gw,
+            "POST",
+            "/v1/account/packs/pack-glm-1m/buy",
+            Some(LOGIN),
+            Some(json!({
+                "idempotency_key": "k-mismatch",
+                "expected": {"price_idr": 1},
+            })),
+        );
+        assert_eq!(mismatch.status, 409);
+        assert_eq!(mismatch.json()["error"]["code"], "terms_changed");
+
+        let bought_pack = call(
+            &gw,
+            "POST",
+            "/v1/account/packs/pack-glm-1m/buy",
+            Some(LOGIN),
+            Some(json!({
+                "idempotency_key": "k-ok",
+                "expected": expected,
+            })),
+        );
+        assert_eq!(bought_pack.status, 200);
+        assert_eq!(bought_pack.json()["replayed"], false);
+        assert_eq!(gw.balance_micro_idr(), 74_000_000_000);
+
+        let replay = call(
+            &gw,
+            "POST",
+            "/v1/account/packs/pack-glm-1m/buy",
+            Some(LOGIN),
+            Some(json!({
+                "idempotency_key": "k-ok",
+                "expected": expected,
+            })),
+        );
+        assert_eq!(replay.status, 200);
+        assert_eq!(replay.json()["replayed"], true);
+        assert_eq!(gw.balance_micro_idr(), 74_000_000_000);
+    }
+
+    #[test]
+    fn payment_error_switch_injects_code_and_retry_after() {
+        let gw = gateway(Script::Echo);
+        gw.fail_payments_with_retry_after(429, "rate_limited", 9);
+        let r = call(&gw, "GET", "/v1/account/plans", Some(LOGIN), None);
+        assert_eq!(r.status, 429);
+        assert_eq!(r.header("retry-after"), Some("9"));
+        assert_eq!(r.json()["error"]["code"], "rate_limited");
+    }
 }
