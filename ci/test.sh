@@ -1,6 +1,5 @@
 #!/bin/sh
-# The `test-linux` and `test-macos` jobs (test-windows runs the same command from
-# .kw/ci.toml).
+# The `test` job on Linux, macOS and Windows (.github/workflows/ci.yml).
 set -eu
 . ci/common.sh
 use_target_dir test

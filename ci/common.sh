@@ -11,7 +11,7 @@ cache_root() {
 }
 
 # Build into `<cache root>/target-<name>` unless CARGO_TARGET_DIR is already set (the
-# macOS and Windows CI runners set one per repository).
+# workflows in .github/workflows set one in the checkout, where rust-cache keeps it).
 use_target_dir() {
     if [ -z "${CARGO_TARGET_DIR:-}" ]; then
         CARGO_TARGET_DIR="$(cache_root)/target-$1"
