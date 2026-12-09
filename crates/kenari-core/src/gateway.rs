@@ -30,7 +30,12 @@ use crate::endpoint::Gateway;
 use crate::redact::redact_capped;
 use crate::{Error, Result};
 
+mod pay;
 mod tools;
+pub use pay::{
+    uuid_v4, Invoice, Pack, PackExpected, PackReceipt, PacksResponse, PayError, Payment,
+    PaymentStatus, PlanOffer, PlanSaldoReceipt, PlansResponse,
+};
 pub use tools::ToolError;
 
 /// What went wrong with a request, for a person: `timed out`, or the transport's own words.
