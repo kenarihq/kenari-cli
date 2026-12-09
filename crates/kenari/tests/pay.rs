@@ -261,6 +261,8 @@ fn every_error_code_maps_to_catalog_message_without_server_message() {
         (409, "terms_changed", "changed"),
         (409, "sold_out", "sold out"),
         (409, "seat_mode", "seat mode"),
+        (400, "downgrade_refused", "cheaper than your current"),
+        (403, "account_inactive", "not active"),
         (409, "duplicate", "duplicate"),
         (503, "unavailable", "unavailable"),
     ];
