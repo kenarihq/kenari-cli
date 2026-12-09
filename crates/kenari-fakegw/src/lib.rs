@@ -41,7 +41,10 @@ use tokio::sync::oneshot;
 
 pub use accounts::{ChildKey, LoginKind};
 pub use mcp::{MEDIA_BYTES, TOOLS_FIXTURE};
-pub use pay::{DEFAULT_BALANCE_MICRO_IDR, SAMPLE_QRIS, SERVER_SECRET_MESSAGE};
+pub use pay::{
+    CRYPTO_MIN_IDR, CRYPTO_MIN_MESSAGE, DEFAULT_BALANCE_MICRO_IDR, SAMPLE_EVM_ADDRESS,
+    SAMPLE_QRIS, SERVER_SECRET_MESSAGE,
+};
 pub use record::Recorded;
 pub use server::caller_key_id;
 pub use wire::Wire;
@@ -343,6 +346,11 @@ impl Handle {
         *server::lock(&self.state.pay.polls_before_done) = polls;
     }
 
+    /// Whether the deposit panel says the key acts in a team workspace (default: false).
+    pub fn set_acting_in_team(&self, team: bool) {
+        *server::lock(&self.state.pay.acting_in_team) = team;
+    }
+
     /// Change a pack's price on the server (for testing `terms_changed`).
     pub fn set_pack_price_idr(&self, pack_id: &str, price_idr: i64) {
         for pack in server::lock(&self.state.pay.packs).iter_mut() {
@@ -365,7 +373,7 @@ impl Handle {
                 plan_name: None,
                 paid_at: (status == "paid").then(|| "2026-12-09T09:50:00Z".to_string()),
                 expires_at: "2026-12-09T10:30:00Z".to_string(),
-                qris: pay::SAMPLE_QRIS.to_string(),
+                qris: Some(pay::SAMPLE_QRIS.to_string()),
                 polls: 0,
             },
         );
