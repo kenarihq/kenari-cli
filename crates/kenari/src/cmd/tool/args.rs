@@ -132,6 +132,11 @@ fn read_capped(r: impl Read, what: &str, budget: &Budget) -> Result<Vec<u8>, Str
 /// A local file, [`MAX_INPUT`] at most.
 fn read_file(path: &Path, budget: &Budget) -> Result<Vec<u8>, String> {
     let what = path.display().to_string();
+    // Windows refuses to open a directory ("Access is denied"), so the kind is checked before
+    // the open to answer the same on every system. The opened handle is checked again below.
+    if std::fs::metadata(path).is_ok_and(|m| !m.is_file()) {
+        return Err(t!("tool.input.not_a_file", what = what));
+    }
     let f = std::fs::File::open(path)
         .map_err(|e| t!("tool.input.cannot_read", what = what, why = e))?;
     if !f.metadata().is_ok_and(|m| m.is_file()) {

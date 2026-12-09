@@ -464,7 +464,7 @@ fn config_overlay_and_shadow_clear_roles_fallback_advisor_launch_extensions_and_
             ))
             .to_string();
         assert!(
-            err.contains(path) && err.contains("could not be parsed"),
+            slashed(&err).contains(path) && err.contains("could not be parsed"),
             "{err}"
         );
     }
@@ -527,7 +527,7 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
             .launch(&Omp, &[])
             .expect_err(&format!("expected refusal for {path} ({line:?})"))
             .to_string();
-        assert!(err.contains(path), "{err}");
+        assert!(slashed(&err).contains(path), "{err}");
         assert!(!err.contains("kn-supersecret"), "{err}");
         assert!(!err.contains("kn-real"), "{err}");
     }
@@ -620,7 +620,7 @@ fn dotenv_shadow_filtering_and_external_dotenv_refusal_fail_closed() {
             .expect_err(&format!("expected unread refusal for {path}"))
             .to_string();
         assert!(
-            err.contains(path) && err.contains("could not be read"),
+            slashed(&err).contains(path) && err.contains("could not be read"),
             "{err}"
         );
     }
@@ -943,4 +943,10 @@ fn snapshot_empty_catalog_is_an_error() {
         .expect_err("empty catalog")
         .to_string();
     crate::snapshot_text!(err);
+}
+
+/// The message with Windows path separators turned into `/`: the code joins a directory and a
+/// file name with the platform's separator, and the expected paths here are written with `/`.
+fn slashed(s: &str) -> String {
+    s.replace('\\', "/")
 }
