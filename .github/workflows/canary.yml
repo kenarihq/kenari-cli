@@ -1,0 +1,115 @@
+# The nightly canary (DESIGN.md §10, docs/m5-spec.md D5).
+#
+# Installs the latest release of every tier-1 harness into a scratch prefix, runs each
+# through kenari against a fake gateway, checks the headless persistent targets (Kilo, Junie,
+# OpenClaw, Goose) with `setup --persist`, a plain run and `remove`, and reports the version
+# of each against the range the module was verified with. Nothing talks to a Kenari endpoint.
+#
+# Linux checks the process tree of every harness through /proc; macOS has no /proc, so its
+# report marks those steps "skipped" rather than "pass". Junie is left out on macOS: it
+# reaches for the user keychain whatever HOME says, and the canary never touches a keychain.
+#
+# A failing run on main opens one issue labelled `canary`, or adds a comment to the one that
+# is open; a run by hand can name harnesses (the `harness` input) and, from another branch,
+# opens no issue. It never runs for a push or a pull request: it installs software from the
+# network.
+
+name: Canary
+
+on:
+  schedule:
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+    inputs:
+      harness:
+        description: "Harness ids to run, separated by commas (for example vibe,kilo). Empty: all of them."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  canary:
+    name: canary (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            skip: ""
+          - os: macos-latest
+            skip: junie
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the canary
+        shell: bash
+        env:
+          # Through the environment, never pasted into the script: an input is data.
+          HARNESS: ${{ inputs.harness }}
+          SKIP: ${{ matrix.skip }}
+        run: |
+          set --
+          if [ -n "$SKIP" ]; then set -- --skip "$SKIP"; fi
+          if [ -n "$HARNESS" ]; then set -- "$@" --harness "$HARNESS"; fi
+          sh ci/canary.sh "$@"
+      - name: Put the report on the run page
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          if [ -f canary.md ]; then cat canary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Keep the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: canary-${{ matrix.os }}
+          path: |
+            canary.json
+            canary.md
+          if-no-files-found: ignore
+
+  issue:
+    name: summary issue
+    needs: canary
+    if: ${{ always() && needs.canary.result == 'failure' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: canary-*
+          path: reports
+      - name: Open the issue, or add to the open one
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          {
+            echo "The nightly canary failed: $RUN_URL"
+            echo
+            echo "Failing harnesses (harness, version, range, failing step):"
+            echo
+            grep -h -E '^\| [a-z0-9-]+ \| .* \| fail \| ' reports/*/canary.md || echo "(no report was produced: see the run)"
+          } > body.md
+          gh label create canary --description "Nightly canary" --color B60205 2>/dev/null || true
+          number=$(gh issue list --label canary --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh issue create --label canary --title "Nightly canary failed" --body-file body.md
+          fi

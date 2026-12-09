@@ -474,7 +474,7 @@ This is the part the current CLI has no answer for. It has four layers.
    - inside the range: silent
    - newer: one line, "OpenCode 1.19.0 is newer than kenari has tested (≤1.18.x); running anyway. If something breaks: kenari update / report"
    - below the minimum: refuse persistent edits and suggest upgrading the harness
-2. **Nightly canary (CI, `.kw/ci.toml`; GitHub Actions until 2026-10-26).** For each tier-1 and tier-2 harness, the matrix:
+2. **Nightly canary (GitHub Actions, `.github/workflows/canary.yml`).** For each tier-1 and tier-2 harness, the matrix:
    1. Installs the **latest** release with the official installer, on a Linux CI runner. macOS runs nightly, natively on the macOS runner. There is no Windows canary yet.
    2. Runs `kenari setup --yes <h>` in an isolated HOME.
    3. Drives a headless prompt: `opencode run`, `crush run`, `pi -p`, `aider --message`, `goose run`, `qwen -p`, `kimi -p`, `vibe -p`, `droid exec`, `hermes -z`, `claude -p`, `codex exec`, `cline -p`, `kilo run`.

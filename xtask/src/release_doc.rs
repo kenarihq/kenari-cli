@@ -157,7 +157,7 @@ mod tests {
         let doc = doc();
         let mut checked = 0;
         for token in doc.split('`').skip(1).step_by(2) {
-            let is_path = ["docs/", ".github/", "xtask/", "crates/", "ci/", ".kw/"]
+            let is_path = ["docs/", ".github/", "xtask/", "crates/", "ci/"]
                 .iter()
                 .any(|p| token.starts_with(p))
                 && !token.contains(' ');
