@@ -187,8 +187,8 @@ pub fn pay_error_message(error: &PayError, gateway: &str) -> Error {
         } => {
             let text = match code.as_deref() {
                 Some("invalid_amount") => t!("pay.err.invalid_amount"),
-                Some("insufficient_saldo") => t!("pay.err.insufficient_saldo"),
-                Some("saldo_needs_login_key") => t!("pay.err.saldo_needs_login_key"),
+                Some("insufficient_balance") => t!("pay.err.insufficient_saldo"),
+                Some("balance_needs_login_key") => t!("pay.err.saldo_needs_login_key"),
                 Some("role_required") => t!("pay.err.role_required"),
                 Some("key_not_allowed") => t!("pay.err.key_not_allowed"),
                 Some("not_found") => t!("pay.err.not_found"),
@@ -286,7 +286,7 @@ pub fn topup(ctx: &Ctx, args: &TopupArgs) -> Result<i32> {
     wait_for_payment(ctx, &client, &invoice.id, false)
 }
 
-/// `kenari plan [--json]` and `kenari plan buy <plan> [--saldo] [--json]`.
+/// `kenari plan [--json]` and `kenari plan buy <plan> [--from-balance] [--json]`.
 pub fn plan(ctx: &Ctx, args: &PlanArgs) -> Result<i32> {
     match &args.command {
         None => list_plans(ctx, args.json),
@@ -369,7 +369,7 @@ fn find_plan<'a>(plans: &'a [PlanOffer], query: &str) -> Option<&'a PlanOffer> {
 }
 
 fn buy_plan(ctx: &Ctx, args: &PlanBuyArgs) -> Result<i32> {
-    if args.saldo {
+    if args.from_balance {
         if !may_ask_saldo(stdin_is_tty(), stdout_is_tty()) {
             sayerr!(
                 "{} {}",
@@ -842,13 +842,13 @@ mod tests {
     fn every_documented_error_code_maps_to_catalog_message() {
         let cases = [
             (400, "invalid_amount", "Rp1,000"),
-            (402, "insufficient_saldo", "kenari topup"),
-            (403, "saldo_needs_login_key", "login key"),
+            (402, "insufficient_balance", "kenari topup"),
+            (403, "balance_needs_login_key", "login key"),
             (403, "role_required", "role"),
             (403, "key_not_allowed", "not allowed"),
             (404, "not_found", "not found"),
             (400, "not_on_sale", "not currently on sale"),
-            (400, "below_minimum", "--saldo"),
+            (400, "below_minimum", "--from-balance"),
             (409, "terms_changed", "changed"),
             (409, "sold_out", "sold out"),
             (409, "seat_mode", "seat mode"),

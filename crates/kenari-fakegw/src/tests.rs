@@ -1637,10 +1637,10 @@ mod accounts {
             "POST",
             "/v1/account/plans/indie/buy",
             Some(LOGIN),
-            Some(json!({"pay_from_saldo": true})),
+            Some(json!({"pay_from_balance": true})),
         );
         assert_eq!(bought_plan.status, 200);
-        assert_eq!(bought_plan.json()["paid_from_saldo"], true);
+        assert_eq!(bought_plan.json()["paid_from_balance"], true);
         assert_eq!(gw.balance_micro_idr(), 99_000_000_000);
 
         let packs = call(&gw, "GET", "/v1/account/packs", Some(LOGIN), None);

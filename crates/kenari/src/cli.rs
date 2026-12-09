@@ -37,11 +37,11 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Top up your Kenari saldo with QRIS.
+    /// Top up your Kenari balance with QRIS.
     Topup(TopupArgs),
-    /// List Kenari plans, or buy one with QRIS or saldo.
+    /// List Kenari plans, or buy one with QRIS or your balance.
     Plan(PlanArgs),
-    /// List token packs, or buy one from your saldo.
+    /// List token packs, or buy one from your balance.
     Pack(PackArgs),
     /// Show the status of a payment, or wait until it finishes.
     Payment(PaymentArgs),
@@ -170,11 +170,11 @@ pub enum PlanCommand {
 pub struct PlanBuyArgs {
     /// Plan id or name (case-insensitive).
     pub plan: String,
-    /// Pay from your Kenari saldo instead of QRIS.
+    /// Pay from your Kenari balance instead of QRIS.
     #[arg(long)]
-    pub saldo: bool,
+    pub from_balance: bool,
     /// Print the invoice JSON and do not wait (QRIS only).
-    #[arg(long, conflicts_with = "saldo")]
+    #[arg(long, conflicts_with = "from_balance")]
     pub json: bool,
 }
 
@@ -189,7 +189,7 @@ pub struct PackArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum PackCommand {
-    /// Buy a token pack from your Kenari saldo.
+    /// Buy a token pack from your Kenari balance.
     Buy(PackBuyArgs),
 }
 

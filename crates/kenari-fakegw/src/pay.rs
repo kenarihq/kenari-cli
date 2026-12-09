@@ -291,7 +291,7 @@ fn handle_buy_plan(
     body: Option<&Value>,
 ) -> (StatusCode, Response) {
     let pay_from_saldo = body
-        .and_then(|b| b.get("pay_from_saldo"))
+        .and_then(|b| b.get("pay_from_balance"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
@@ -312,7 +312,7 @@ fn handle_buy_plan(
         if !matches!(caller, Caller::Login(LoginKind::CliLogin)) {
             return pay_error(
                 StatusCode::FORBIDDEN,
-                "saldo_needs_login_key",
+                "balance_needs_login_key",
                 SERVER_SECRET_MESSAGE,
                 None,
             );
@@ -322,7 +322,7 @@ fn handle_buy_plan(
         if *balance < cost_micro {
             return pay_error(
                 StatusCode::PAYMENT_REQUIRED,
-                "insufficient_saldo",
+                "insufficient_balance",
                 SERVER_SECRET_MESSAGE,
                 None,
             );
@@ -334,7 +334,7 @@ fn handle_buy_plan(
             p.current = p.id == plan.id;
         }
         return ok_json(&json!({
-            "paid_from_saldo": true,
+            "paid_from_balance": true,
             "plan_id": plan.id,
         }));
     }
@@ -404,7 +404,7 @@ fn handle_buy_pack(
     if !matches!(caller, Caller::Login(LoginKind::CliLogin)) {
         return pay_error(
             StatusCode::FORBIDDEN,
-            "saldo_needs_login_key",
+            "balance_needs_login_key",
             SERVER_SECRET_MESSAGE,
             None,
         );
@@ -468,7 +468,7 @@ fn handle_buy_pack(
         if *balance < cost_micro {
             return pay_error(
                 StatusCode::PAYMENT_REQUIRED,
-                "insufficient_saldo",
+                "insufficient_balance",
                 SERVER_SECRET_MESSAGE,
                 None,
             );

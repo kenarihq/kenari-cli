@@ -36,7 +36,7 @@ pub enum PayError {
 }
 
 /// Invoice returned by `POST /v1/account/topup` and `POST /v1/account/plans/{id}/buy`
-/// (with `pay_from_saldo: false`).
+/// (with `pay_from_balance: false`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Invoice {
     pub id: String,
@@ -97,10 +97,10 @@ impl PlanOffer {
     }
 }
 
-/// `POST /v1/account/plans/{plan_id}/buy` with `{"pay_from_saldo": true}`.
+/// `POST /v1/account/plans/{plan_id}/buy` with `{"pay_from_balance": true}`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PlanSaldoReceipt {
-    pub paid_from_saldo: bool,
+    pub paid_from_balance: bool,
     pub plan_id: String,
 }
 
@@ -306,16 +306,16 @@ impl Client {
         self.pay_call("/v1/account/plans", None)
     }
 
-    /// `POST /v1/account/plans/{plan_id}/buy` with `{"pay_from_saldo": false}`.
+    /// `POST /v1/account/plans/{plan_id}/buy` with `{"pay_from_balance": false}`.
     pub fn buy_plan_qris(&self, plan_id: &str) -> std::result::Result<Invoice, PayError> {
         let path = format!("/v1/account/plans/{}/buy", encode_query(plan_id));
-        self.pay_call(&path, Some(&json!({ "pay_from_saldo": false })))
+        self.pay_call(&path, Some(&json!({ "pay_from_balance": false })))
     }
 
-    /// `POST /v1/account/plans/{plan_id}/buy` with `{"pay_from_saldo": true}`.
+    /// `POST /v1/account/plans/{plan_id}/buy` with `{"pay_from_balance": true}`.
     pub fn buy_plan_saldo(&self, plan_id: &str) -> std::result::Result<PlanSaldoReceipt, PayError> {
         let path = format!("/v1/account/plans/{}/buy", encode_query(plan_id));
-        self.pay_call(&path, Some(&json!({ "pay_from_saldo": true })))
+        self.pay_call(&path, Some(&json!({ "pay_from_balance": true })))
     }
 
     /// `GET /v1/account/packs`.
@@ -409,8 +409,8 @@ mod tests {
                 ),
                 ("POST", "/v1/account/plans/indie/buy") => {
                     let sent: Value = serde_json::from_str(&req.body).unwrap();
-                    if sent["pay_from_saldo"] == true {
-                        Reply::json(200, r#"{"paid_from_saldo":true,"plan_id":"indie"}"#)
+                    if sent["pay_from_balance"] == true {
+                        Reply::json(200, r#"{"paid_from_balance":true,"plan_id":"indie"}"#)
                     } else {
                         Reply::json(
                             200,
@@ -437,7 +437,7 @@ mod tests {
         assert_eq!(inv.payable_idr(), 100_000);
 
         let receipt = client.buy_plan_saldo("indie").unwrap();
-        assert!(receipt.paid_from_saldo);
+        assert!(receipt.paid_from_balance);
         assert_eq!(receipt.plan_id, "indie");
     }
 

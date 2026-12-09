@@ -417,7 +417,7 @@ fn saldo_plan_and_pack_purchases_require_typing_yes_on_a_terminal() {
 
     // Typing "y" instead of "yes" cancels plan purchase and sends no POST.
     let cancel_plan = pty::run(
-        rig.std_command(&["plan", "buy", "indie", "--saldo"]),
+        rig.std_command(&["plan", "buy", "indie", "--from-balance"]),
         &[("Type yes to confirm: ", "y")],
     );
     assert_eq!(cancel_plan.status.code(), Some(1), "{}", cancel_plan.output);
@@ -435,7 +435,7 @@ fn saldo_plan_and_pack_purchases_require_typing_yes_on_a_terminal() {
 
     // Typing "yes" completes plan purchase and debits net_idr (Rp101,000 -> Rp99,000).
     let ok_plan = pty::run(
-        rig.std_command(&["plan", "buy", "indie", "--saldo"]),
+        rig.std_command(&["plan", "buy", "indie", "--from-balance"]),
         &[("Type yes to confirm: ", "yes")],
     );
     assert!(ok_plan.status.success(), "{}", ok_plan.output);

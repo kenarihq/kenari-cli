@@ -161,7 +161,7 @@ fn plan_buy_saldo_and_pack_buy_without_terminal_refuse_exit_two_and_send_nothing
     let home = logged_in(&gw);
 
     let plan_out = home
-        .kenari(&["plan", "buy", "indie", "--saldo"])
+        .kenari(&["plan", "buy", "indie", "--from-balance"])
         .assert()
         .code(2);
     contains(&stderr(&plan_out), "terminal");
@@ -173,7 +173,7 @@ fn plan_buy_saldo_and_pack_buy_without_terminal_refuse_exit_two_and_send_nothing
     contains(&stderr(&pack_out), "terminal");
 
     // There is deliberately no --yes bypass on saldo purchases.
-    home.kenari(&["plan", "buy", "indie", "--saldo", "--yes"])
+    home.kenari(&["plan", "buy", "indie", "--from-balance", "--yes"])
         .assert()
         .code(2);
     home.kenari(&["pack", "buy", "pack-glm-1m", "--yes"])
@@ -251,13 +251,13 @@ fn every_error_code_maps_to_catalog_message_without_server_message() {
 
     let cases = [
         (400_u16, "invalid_amount", "Rp1,000"),
-        (402, "insufficient_saldo", "kenari topup"),
-        (403, "saldo_needs_login_key", "login key"),
+        (402, "insufficient_balance", "kenari topup"),
+        (403, "balance_needs_login_key", "login key"),
         (403, "role_required", "role"),
         (403, "key_not_allowed", "not allowed"),
         (404, "not_found", "not found"),
         (400, "not_on_sale", "not currently on sale"),
-        (400, "below_minimum", "--saldo"),
+        (400, "below_minimum", "--from-balance"),
         (409, "terms_changed", "changed"),
         (409, "sold_out", "sold out"),
         (409, "seat_mode", "seat mode"),

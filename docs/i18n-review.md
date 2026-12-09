@@ -897,7 +897,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `pay.pack.not_found` | ``unknown pack `{name}`. Run: kenari pack`` | ``pack `{name}` tidak ditemukan. Jalankan: kenari pack`` |
 | `pay.pack.bought` | `bought pack {pack} (claim {claim}). New balance: {balance}` | `berhasil membeli pack {pack} (klaim {claim}). Saldo baru: {balance}` |
 | `pay.pack.bought_replayed` | `pack {pack} was already purchased (claim {claim}). Balance: {balance}` | `pack {pack} sudah dibeli sebelumnya (klaim {claim}). Saldo: {balance}` |
-| `pay.saldo.needs_terminal` | `spending saldo requires an interactive terminal (stdin and stdout must be a terminal)` | `pembayaran dengan saldo memerlukan terminal interaktif (stdin dan stdout harus berupa terminal)` |
+| `pay.saldo.needs_terminal` | `paying from your balance requires an interactive terminal (stdin and stdout must be a terminal)` | `pembayaran dengan saldo memerlukan terminal interaktif (stdin dan stdout harus berupa terminal)` |
 | `pay.saldo.item` | `Item:            {item}` | `Item:           {item}` |
 | `pay.saldo.price` | `Price:           {price}` | `Harga:          {price}` |
 | `pay.saldo.current_balance` | `Current balance: {balance}` | `Saldo saat ini: {balance}` |
@@ -905,13 +905,13 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `pay.saldo.confirm_prompt` | `Type yes to confirm:` | `Ketik yes untuk konfirmasi:` |
 | `pay.saldo.cancelled` | `purchase cancelled, nothing was charged` | `pembelian dibatalkan, tidak ada saldo yang dipotong` |
 | `pay.err.invalid_amount` | `invalid payment amount. Enter whole Rupiah between Rp1,000 and Rp9,900,000` | `jumlah pembayaran tidak valid. Masukkan Rupiah bulat antara Rp1.000 dan Rp9.900.000` |
-| `pay.err.insufficient_saldo` | `insufficient saldo for this purchase. Top up first with: kenari topup <amount>` | `saldo tidak mencukupi untuk pembelian ini. Isi saldo terlebih dahulu dengan: kenari topup <jumlah>` |
-| `pay.err.saldo_needs_login_key` | `spending saldo requires your login key, not a per-tool or dashboard key. Run: kenari login` | `pembayaran dengan saldo memerlukan login key kamu, bukan key per tool atau key dashboard. Jalankan: kenari login` |
+| `pay.err.insufficient_saldo` | `your balance does not cover this purchase. Top up first with: kenari topup <amount>` | `saldo tidak mencukupi untuk pembelian ini. Isi saldo terlebih dahulu dengan: kenari topup <jumlah>` |
+| `pay.err.saldo_needs_login_key` | `paying from your balance requires your login key, not a per-tool or dashboard key. Run: kenari login` | `pembayaran dengan saldo memerlukan login key kamu, bukan key per tool atau key dashboard. Jalankan: kenari login` |
 | `pay.err.role_required` | `your account role is not allowed to make this purchase` | `peran akun kamu tidak diizinkan untuk melakukan pembelian ini` |
 | `pay.err.key_not_allowed` | `this API key is not allowed to access payment endpoints. Run: kenari login` | `API key ini tidak diizinkan mengakses endpoint pembayaran. Jalankan: kenari login` |
 | `pay.err.not_found` | `the requested plan, pack or payment was not found` | `paket, pack, atau pembayaran yang diminta tidak ditemukan` |
 | `pay.err.not_on_sale` | `this item is not currently on sale` | `item ini sedang tidak tersedia untuk dibeli` |
-| `pay.err.below_minimum` | `this plan is below the QRIS minimum amount. Add --saldo to pay from your saldo instead` | `harga paket ini di bawah batas minimum QRIS. Tambahkan --saldo untuk membayar dari saldo kamu` |
+| `pay.err.below_minimum` | `this plan is below the QRIS minimum amount. Add --from-balance to pay from your balance instead` | `harga paket ini di bawah batas minimum QRIS. Tambahkan --from-balance untuk membayar dari saldo kamu` |
 | `pay.err.terms_changed` | ``the pack price or terms changed while you were confirming. Run `kenari pack` to see the current offer and try again`` | ``harga atau ketentuan pack berubah saat kamu mengonfirmasi. Jalankan `kenari pack` untuk melihat penawaran terbaru lalu coba lagi`` |
 | `pay.err.sold_out` | `this item is sold out` | `item ini sudah habis terjual` |
 | `pay.err.seat_mode` | `this account is managed in seat mode, so personal plan changes are not available` | `akun ini dikelola dalam mode seat, sehingga perubahan paket pribadi tidak tersedia` |
@@ -940,18 +940,18 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `help.arg.kenari_logout.forget_now` | `Drop the login key at once, even when per-tool keys are still waiting to be revoked with it. They are listed by label, to revoke from the dashboard (revoking the login key there revokes them too)` | `Buang login key saat ini juga, meskipun key per tool masih menunggu untuk dicabut bersamanya. Key tersebut ditampilkan menurut labelnya, untuk dicabut dari dashboard (mencabut login key di sana juga mencabut semuanya)` |
 | `help.cmd.kenari_whoami` | `Show the account behind the key: plan, balance and quota` | `Tampilkan akun di balik key: paket, saldo, dan kuota` |
 | `help.arg.kenari_whoami.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
-| `help.cmd.kenari_topup` | `Top up your Kenari saldo with QRIS` | `Isi saldo Kenari kamu dengan QRIS` |
+| `help.cmd.kenari_topup` | `Top up your Kenari balance with QRIS` | `Isi saldo Kenari kamu dengan QRIS` |
 | `help.arg.kenari_topup.amount` | `Amount in whole Rupiah (1,000 to 9,900,000; dots or commas allowed)` | `Jumlah dalam Rupiah bulat (1.000 sampai 9.900.000, titik atau koma diperbolehkan)` |
 | `help.arg.kenari_topup.json` | `Print the invoice JSON and do not wait` | `Cetak JSON invoice tanpa menunggu pembayaran` |
-| `help.cmd.kenari_plan` | `List Kenari plans, or buy one with QRIS or saldo` | `Tampilkan daftar paket Kenari, atau beli paket dengan QRIS atau saldo` |
+| `help.cmd.kenari_plan` | `List Kenari plans, or buy one with QRIS or your balance` | `Tampilkan daftar paket Kenari, atau beli paket dengan QRIS atau saldo` |
 | `help.arg.kenari_plan.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
 | `help.cmd.kenari_plan_buy` | `Buy or upgrade to a plan` | `Beli atau tingkatkan ke sebuah paket` |
 | `help.arg.kenari_plan_buy.plan` | `Plan id or name (case-insensitive)` | `Id atau nama paket (tidak peka huruf besar/kecil)` |
-| `help.arg.kenari_plan_buy.saldo` | `Pay from your Kenari saldo instead of QRIS` | `Bayar dari saldo Kenari kamu alih-alih QRIS` |
+| `help.arg.kenari_plan_buy.from_balance` | `Pay from your Kenari balance instead of QRIS` | `Bayar dari saldo Kenari kamu alih-alih QRIS` |
 | `help.arg.kenari_plan_buy.json` | `Print the invoice JSON and do not wait (QRIS only)` | `Cetak JSON invoice tanpa menunggu pembayaran (hanya QRIS)` |
-| `help.cmd.kenari_pack` | `List token packs, or buy one from your saldo` | `Tampilkan daftar pack token, atau beli dari saldo kamu` |
+| `help.cmd.kenari_pack` | `List token packs, or buy one from your balance` | `Tampilkan daftar pack token, atau beli dari saldo kamu` |
 | `help.arg.kenari_pack.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
-| `help.cmd.kenari_pack_buy` | `Buy a token pack from your Kenari saldo` | `Beli pack token dari saldo Kenari kamu` |
+| `help.cmd.kenari_pack_buy` | `Buy a token pack from your Kenari balance` | `Beli pack token dari saldo Kenari kamu` |
 | `help.arg.kenari_pack_buy.pack` | `Pack id or name (case-insensitive)` | `Id atau nama pack (tidak peka huruf besar/kecil)` |
 | `help.cmd.kenari_payment` | `Show the status of a payment, or wait until it finishes` | `Tampilkan status pembayaran, atau tunggu sampai selesai` |
 | `help.arg.kenari_payment.id` | `Payment id from a top-up or plan purchase` | `Id pembayaran dari top-up atau pembelian paket` |
