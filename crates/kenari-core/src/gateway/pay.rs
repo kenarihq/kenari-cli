@@ -73,12 +73,28 @@ pub struct PlanOffer {
     pub name: String,
     pub price_idr: i64,
     pub net_idr: i64,
+    /// The exact net price in micro-rupiah (rupiah x 1,000,000): what a payment from saldo
+    /// debits. `net_idr` is the QRIS invoice amount, which can be lower by under one rupiah.
+    #[serde(default)]
+    pub net_micro_idr: Option<i64>,
     #[serde(default)]
     pub credit_idr: i64,
     #[serde(default)]
     pub is_upgrade: bool,
     #[serde(default)]
     pub current: bool,
+}
+
+impl PlanOffer {
+    /// The price a payment from saldo is shown at: the exact quote rounded up to whole rupiah,
+    /// so the price the person confirms is never below what is debited.
+    pub fn saldo_price_idr(&self) -> i64 {
+        match self.net_micro_idr {
+            Some(m) if m > 0 => (m + 999_999) / 1_000_000,
+            Some(_) => 0,
+            None => self.net_idr,
+        }
+    }
 }
 
 /// `POST /v1/account/plans/{plan_id}/buy` with `{"pay_from_saldo": true}`.
@@ -409,6 +425,12 @@ mod tests {
         let list = client.plans().unwrap();
         assert_eq!(list.plans.len(), 1);
         assert_eq!(list.plans[0].net_idr, 100_000);
+        assert_eq!(list.plans[0].saldo_price_idr(), 100_000);
+        let fractional = PlanOffer {
+            net_micro_idr: Some(100_000_333_333),
+            ..list.plans[0].clone()
+        };
+        assert_eq!(fractional.saldo_price_idr(), 100_001);
 
         let inv = client.buy_plan_qris("indie").unwrap();
         assert_eq!(inv.plan_id.as_deref(), Some("indie"));

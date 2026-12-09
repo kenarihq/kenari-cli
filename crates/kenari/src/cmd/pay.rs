@@ -386,7 +386,7 @@ fn buy_plan(ctx: &Ctx, args: &PlanBuyArgs) -> Result<i32> {
         let balance = client.balance()?;
         let current_rp = micro_idr_to_rp(balance.available_micro_idr);
         let mut prompt = Stdio;
-        if !confirm_saldo(&mut prompt, &plan.name, plan.net_idr, current_rp) {
+        if !confirm_saldo(&mut prompt, &plan.name, plan.saldo_price_idr(), current_rp) {
             ctx.out.note(&t!("pay.saldo.cancelled"));
             return Ok(1);
         }
@@ -416,7 +416,7 @@ fn finish_plan_saldo(ctx: &Ctx, client: &Client, plan: &PlanOffer) -> Result<i32
     let origin = ctx.gateway.origin();
     match client.buy_plan_saldo(&plan.id) {
         Ok(_receipt) => {
-            let price = fmt::rp_locale(plan.net_idr);
+            let price = fmt::rp_locale(plan.saldo_price_idr());
             match client.balance() {
                 Ok(balance) => {
                     let new_bal = fmt::rp_locale(micro_idr_to_rp(balance.available_micro_idr));

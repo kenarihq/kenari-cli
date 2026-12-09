@@ -274,6 +274,7 @@ fn handle_plans(shared: &Shared) -> (StatusCode, Response) {
                 "name": p.name,
                 "price_idr": p.price_idr,
                 "net_idr": p.net_idr,
+                "net_micro_idr": p.net_idr * 1_000_000,
                 "credit_idr": p.credit_idr,
                 "is_upgrade": p.is_upgrade,
                 "current": p.current,
