@@ -943,7 +943,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `pay.crypto.no_address` | `Kenari returned no deposit address for {network}. Try again later` | `Kenari tidak memberikan alamat deposit untuk {network}. Coba lagi nanti` |
 | `pay.crypto.qr_encode` | `could not render the QR code of this deposit address` | `tidak dapat menampilkan kode QR untuk alamat deposit ini` |
 | `pay.crypto.invoice.amount` | `Amount:  {idr} (USD {usd})` | `Jumlah:  {idr} (USD {usd})` |
-| `pay.crypto.invoice.open` | `Open the link on any device signed in to kenari.id to choose a coin and pay.` | `Buka tautan ini di perangkat mana pun yang sudah login ke kenari.id untuk memilih koin dan membayar.` |
+| `pay.crypto.invoice.open` | `Open the link on any device signed in to kenari.id, in this workspace, to choose a coin and pay.` | `Buka tautan ini di perangkat mana pun yang sudah login ke kenari.id, di workspace ini, untuk memilih koin dan membayar.` |
 | `pay.header.network` | `NETWORK` | `JARINGAN` |
 | `pay.header.token` | `TOKEN` | `KOIN` |
 | `pay.header.amount` | `AMOUNT` | `JUMLAH` |
