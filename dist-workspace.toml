@@ -26,3 +26,8 @@ pr-run-mode = "plan"
 # The npm publish job is edited by hand for trusted publishing (OIDC, no NPM_TOKEN), so
 # dist must not regenerate or flag the CI file.
 allow-dirty = ["ci"]
+
+# GitHub no longer schedules dist's default Apple Silicon runner (macos-14).
+[dist.github-custom-runners.aarch64-apple-darwin]
+runner = "macos-latest"
+host = "aarch64-apple-darwin"
