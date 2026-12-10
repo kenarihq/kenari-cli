@@ -1,9 +1,11 @@
 //! Account payment endpoints: top-up, plans, packs and payment status.
 //!
-//! All seven routes authenticate with `Authorization: Bearer <key>` using the stored
-//! login key. Server error bodies carry `{"error": {"message", "type", "code"}}`; only
-//! `code` (and `Retry-After` on HTTP 429) is kept here so the CLI words every error from
-//! its own catalog and never prints the server's message.
+//! Every route authenticates with `Authorization: Bearer <key>` using the stored login key.
+//! Server error bodies carry `{"error": {"message", "type", "code"}}`; only `code` (and
+//! `Retry-After` on HTTP 429) is kept here so the CLI words every error from its own catalog
+//! and never prints the server's message. The one exception is `below_minimum`, whose message
+//! names the server's minimum: it is kept, stripped of control characters, redacted and capped,
+//! as [`PayError::Api`]'s `detail`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,22 +27,35 @@ pub enum PayError {
     /// HTTP 401: the gateway rejected the credential.
     Unauthorized,
     /// Another non-2xx response. Only the server's `code` and optional `Retry-After`
-    /// delay are preserved; the server's `message` is deliberately discarded.
+    /// delay are preserved; the server's `message` is deliberately discarded, except for
+    /// `below_minimum` (see [`DETAIL_CODES`]), where it is the `detail`.
     Api {
         status: u16,
         code: Option<String>,
         retry_after_secs: Option<u64>,
+        detail: Option<String>,
     },
     /// HTTP 200 whose body did not match the documented JSON shape.
     BadReply(String),
 }
 
+/// Error codes whose server message is kept as [`PayError::Api`]'s `detail`: the message of
+/// `below_minimum` names the server's minimum amount.
+pub const DETAIL_CODES: &[&str] = &["below_minimum"];
+
 /// Invoice returned by `POST /v1/account/topup` and `POST /v1/account/plans/{id}/buy`
-/// (with `pay_from_balance: false`).
+/// (with `pay_from_balance: false`). A crypto invoice (`method: "crypto"`) has no `qris` and
+/// carries `amount_usd`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Invoice {
     pub id: String,
+    /// `"qris"` or `"crypto"`; absent from older servers, which only made QRIS invoices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
     pub amount_idr: i64,
+    /// The USD amount of a crypto invoice, as the decimal string the server sends (`"12.34"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_usd: Option<String>,
     pub status: PaymentStatus,
     /// The QRIS payload, or `None` when the invoice is paid on its `pay_url` page only.
     #[serde(default)]
@@ -62,6 +77,128 @@ impl Invoice {
     pub fn payable_idr(&self) -> i64 {
         self.total_paid_idr.unwrap_or(self.amount_idr)
     }
+}
+
+/// Which address family a deposit address belongs to, for
+/// `POST /v1/account/crypto/deposit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DepositFamily {
+    Evm,
+    Solana,
+}
+
+impl DepositFamily {
+    /// The family named by a network's `family` field, case-insensitively.
+    pub fn parse(name: &str) -> Option<DepositFamily> {
+        if name.eq_ignore_ascii_case("evm") {
+            Some(DepositFamily::Evm)
+        } else if name.eq_ignore_ascii_case("solana") {
+            Some(DepositFamily::Solana)
+        } else {
+            None
+        }
+    }
+
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DepositFamily::Evm => "evm",
+            DepositFamily::Solana => "solana",
+        }
+    }
+}
+
+/// A decimal amount the server sends either as a JSON string (`"12.5"`) or a number. It is
+/// kept exactly as sent, so `--json` prints the wire shape back.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Decimal {
+    Text(String),
+    Number(serde_json::Number),
+}
+
+impl std::fmt::Display for Decimal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Decimal::Text(text) => f.write_str(text),
+            Decimal::Number(number) => write!(f, "{number}"),
+        }
+    }
+}
+
+/// `GET` and `POST /v1/account/crypto/deposit`: the deposit panel.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct DepositPanel {
+    /// Whose balance a deposit credits: always `"personal"` today.
+    #[serde(default)]
+    pub credit_to: String,
+    /// The login key acts in a team workspace, while deposits credit the personal one.
+    #[serde(default)]
+    pub acting_in_team: bool,
+    /// Rupiah per US dollar at which a deposit is credited.
+    pub rate_idr_per_usd: serde_json::Number,
+    /// The smallest deposit credited, in US dollars, a decimal string on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_usd: Option<Decimal>,
+    #[serde(default)]
+    pub networks: Vec<DepositNetwork>,
+    #[serde(default)]
+    pub deposits: Vec<Deposit>,
+}
+
+impl DepositPanel {
+    /// [`DepositPanel::rate_idr_per_usd`] rounded to whole Rupiah.
+    pub fn rate_idr(&self) -> Option<i64> {
+        let rate = self.rate_idr_per_usd.as_f64()?;
+        (rate.is_finite() && rate >= 0.0 && rate < i64::MAX as f64).then(|| rate.round() as i64)
+    }
+}
+
+/// One network the deposit address takes. Several networks may share one address (every
+/// network of a family does).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DepositNetwork {
+    pub chain: String,
+    pub family: String,
+    pub name: String,
+    #[serde(default)]
+    pub tokens: Vec<DepositToken>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_hint_secs: Option<u64>,
+    /// The person's address on this network, or `None` until one is allocated for the family.
+    #[serde(default)]
+    pub address: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DepositToken {
+    pub symbol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_amount: Option<Decimal>,
+}
+
+/// One deposit the gateway has seen on the person's addresses.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Deposit {
+    #[serde(default)]
+    pub payment_id: Option<String>,
+    #[serde(default)]
+    pub network: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub amount: Option<Decimal>,
+    #[serde(default)]
+    pub amount_idr: Option<i64>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub tx_hash: Option<String>,
+    #[serde(default)]
+    pub explorer_url: Option<String>,
+    /// Unix seconds.
+    #[serde(default)]
+    pub detected_at: Option<i64>,
 }
 
 /// `GET /v1/account/plans`.
@@ -252,6 +389,26 @@ fn parse_error_code(body: &str) -> Option<String> {
         .filter(|c| !c.is_empty())
 }
 
+/// The server's message for a code in [`DETAIL_CODES`]: control characters dropped (no
+/// terminal escapes), whitespace collapsed, redacted and capped. `None` for any other code.
+fn parse_error_detail(body: &str, code: Option<&str>) -> Option<String> {
+    if !code.is_some_and(|c| DETAIL_CODES.contains(&c)) {
+        return None;
+    }
+    let message = serde_json::from_str::<Value>(body)
+        .ok()?
+        .get("error")?
+        .get("message")?
+        .as_str()?
+        .to_string();
+    let cleaned: String = message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then(|| redact_capped(&collapsed, DETAIL_CAP))
+}
+
 fn parse_retry_after(response: &ureq::http::Response<ureq::Body>) -> Option<u64> {
     response
         .headers()
@@ -293,10 +450,13 @@ impl Client {
             return Err(PayError::Unauthorized);
         }
         if !(200..300).contains(&status) {
+            let code = parse_error_code(&text);
+            let detail = parse_error_detail(&text, code.as_deref());
             return Err(PayError::Api {
                 status,
-                code: parse_error_code(&text),
+                code,
                 retry_after_secs,
+                detail,
             });
         }
         serde_json::from_str(&text)
@@ -308,6 +468,32 @@ impl Client {
         self.pay_call(
             "/v1/account/topup",
             Some(&json!({ "amount_idr": amount_idr })),
+        )
+    }
+
+    /// `POST /v1/account/topup` with `{"amount_idr": n, "method": "crypto"}`: an invoice for
+    /// the coins the deposit address does not take, paid on the `pay_url` page.
+    pub fn topup_crypto(&self, amount_idr: i64) -> std::result::Result<Invoice, PayError> {
+        self.pay_call(
+            "/v1/account/topup",
+            Some(&json!({ "amount_idr": amount_idr, "method": "crypto" })),
+        )
+    }
+
+    /// `GET /v1/account/crypto/deposit`: the deposit panel. Allocates nothing.
+    pub fn crypto_deposit(&self) -> std::result::Result<DepositPanel, PayError> {
+        self.pay_call("/v1/account/crypto/deposit", None)
+    }
+
+    /// `POST /v1/account/crypto/deposit` with `{"family": ...}`: shows the person's address
+    /// for that family, allocating it the first time, and answers the same panel.
+    pub fn crypto_deposit_allocate(
+        &self,
+        family: DepositFamily,
+    ) -> std::result::Result<DepositPanel, PayError> {
+        self.pay_call(
+            "/v1/account/crypto/deposit",
+            Some(&json!({ "family": family.as_str() })),
         )
     }
 
@@ -546,6 +732,7 @@ mod tests {
                 status: 429,
                 code: Some("rate_limited".to_string()),
                 retry_after_secs: Some(12),
+                detail: None,
             }
         );
 
@@ -559,11 +746,113 @@ mod tests {
                 status: 404,
                 code: Some("not_found".to_string()),
                 retry_after_secs: None,
+                detail: None,
             }
         );
         assert_eq!(
             client_for(&server, None).payment("pay_ok").unwrap_err(),
             PayError::NoKey
         );
+    }
+
+    #[test]
+    fn topup_crypto_sends_method_and_parses_an_invoice_without_qris() {
+        let server = TestServer::start(|req: &Recorded| {
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.target, "/v1/account/topup");
+            let sent: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(sent, json!({"amount_idr": 50_000, "method": "crypto"}));
+            Reply::json(
+                200,
+                r#"{"id":"pay_c","method":"crypto","amount_idr":50000,"amount_usd":"2.86","status":"pending","expires_at":null,"pay_url":"https://kenari.id/pay/pay_c","qris":null,"extra":1}"#,
+            )
+        });
+        let invoice = client_for(&server, Some(KEY)).topup_crypto(50_000).unwrap();
+        assert_eq!(invoice.method.as_deref(), Some("crypto"));
+        assert_eq!(invoice.amount_usd.as_deref(), Some("2.86"));
+        assert_eq!(invoice.qris, None);
+        assert_eq!(invoice.expires_at, None);
+        let back = serde_json::to_value(&invoice).unwrap();
+        assert_eq!(back["qris"], Value::Null);
+        assert_eq!(back["method"], "crypto");
+    }
+
+    #[test]
+    fn crypto_deposit_reads_the_panel_and_allocate_sends_the_family() {
+        let panel = r#"{"credit_to":"personal","acting_in_team":true,"rate_idr_per_usd":17500,"min_usd":"1","networks":[{"chain":"base","family":"evm","name":"Base","tokens":[{"symbol":"USDC","min_amount":"1"},{"symbol":"USDT","min_amount":1.5}],"confirm_hint_secs":60,"address":ADDR}],"deposits":[{"payment_id":"pay_d","network":"base","token":"USDC","amount":"10","amount_idr":175000,"state":"credited","tx_hash":"0xab","explorer_url":"https://basescan.org/tx/0xab","detected_at":1796806800,"new_field":true}],"unknown":[]}"#;
+        let server = TestServer::start(move |req: &Recorded| {
+            match (req.method.as_str(), req.target.as_str()) {
+                ("GET", "/v1/account/crypto/deposit") => {
+                    Reply::json(200, &panel.replace("ADDR", "null"))
+                }
+                ("POST", "/v1/account/crypto/deposit") => {
+                    let sent: Value = serde_json::from_str(&req.body).unwrap();
+                    assert_eq!(sent, json!({"family": "evm"}));
+                    Reply::json(200, &panel.replace("ADDR", "\"0xabc\""))
+                }
+                _ => Reply::text(404, "missing"),
+            }
+        });
+        let client = client_for(&server, Some(KEY));
+        let shown = client.crypto_deposit().unwrap();
+        assert!(shown.acting_in_team);
+        assert_eq!(shown.rate_idr(), Some(17_500));
+        assert_eq!(shown.networks[0].address, None);
+        assert_eq!(
+            shown.networks[0].tokens[1]
+                .min_amount
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            "1.5"
+        );
+        let back = serde_json::to_value(&shown).unwrap();
+        assert_eq!(back["rate_idr_per_usd"], json!(17500));
+        assert_eq!(back["min_usd"], json!("1"));
+        assert_eq!(back["networks"][0]["tokens"][0]["min_amount"], json!("1"));
+        assert_eq!(back["networks"][0]["tokens"][1]["min_amount"], json!(1.5));
+        assert_eq!(back["networks"][0]["address"], Value::Null);
+
+        let allocated = client.crypto_deposit_allocate(DepositFamily::Evm).unwrap();
+        assert_eq!(allocated.networks[0].address.as_deref(), Some("0xabc"));
+        assert_eq!(allocated.deposits[0].amount_idr, Some(175_000));
+        assert_eq!(DepositFamily::parse("EVM"), Some(DepositFamily::Evm));
+        assert_eq!(DepositFamily::parse("solana"), Some(DepositFamily::Solana));
+        assert_eq!(DepositFamily::parse("btc"), None);
+    }
+
+    #[test]
+    fn only_below_minimum_keeps_the_server_message_cleaned_and_capped() {
+        let server = TestServer::start(|req: &Recorded| match req.target.as_str() {
+            "/v1/account/topup" => {
+                let sent: Value = serde_json::from_str(&req.body).unwrap();
+                if sent["amount_idr"] == 1_000 {
+                    Reply::json(
+                        400,
+                        r#"{"error":{"message":"Minimum crypto top-up is\u001b[31m Rp20,000\n","type":"invalid_request_error","code":"below_minimum"}}"#,
+                    )
+                } else {
+                    Reply::json(
+                        400,
+                        r#"{"error":{"message":"never show this","type":"invalid_request_error","code":"invalid_request"}}"#,
+                    )
+                }
+            }
+            _ => Reply::text(404, "missing"),
+        });
+        let client = client_for(&server, Some(KEY));
+        let PayError::Api { code, detail, .. } = client.topup_crypto(1_000).unwrap_err() else {
+            panic!("expected an API error");
+        };
+        assert_eq!(code.as_deref(), Some("below_minimum"));
+        assert_eq!(
+            detail.as_deref(),
+            Some("Minimum crypto top-up is [31m Rp20,000")
+        );
+        let PayError::Api { code, detail, .. } = client.topup_crypto(2_000).unwrap_err() else {
+            panic!("expected an API error");
+        };
+        assert_eq!(code.as_deref(), Some("invalid_request"));
+        assert_eq!(detail, None);
     }
 }

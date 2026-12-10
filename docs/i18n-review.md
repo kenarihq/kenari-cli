@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-806 keys in 37 groups.
+834 keys in 37 groups.
 
 
 ## Judgement calls to confirm
@@ -925,6 +925,31 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `pay.err.unreachable` | `cannot reach {gateway}: {cause}` | `tidak dapat menjangkau {gateway}: {cause}` |
 | `pay.err.bad_reply` | `Kenari payment response is not what was documented: {detail}` | `balasan pembayaran Kenari tidak sesuai format yang didokumentasikan: {detail}` |
 | `pay.err.qr_encode` | `could not render the QRIS code for this invoice` | `tidak dapat menampilkan kode QRIS untuk invoice ini` |
+| `pay.err.invalid_request` | ``Kenari refused the payment request as invalid. Update kenari with `kenari update` and try again`` | ``Kenari menolak request pembayaran karena tidak valid. Perbarui kenari dengan `kenari update` lalu coba lagi`` |
+| `pay.err.crypto_below_minimum` | `the amount is below the crypto top-up minimum` | `jumlah di bawah batas minimum top-up kripto` |
+| `pay.err.crypto_below_minimum_detail` | `the amount is below the crypto top-up minimum: {detail}` | `jumlah di bawah batas minimum top-up kripto: {detail}` |
+| `pay.err.crypto_invalid_amount` | `invalid crypto top-up amount. Enter whole Rupiah between {min} and {max}` | `jumlah top-up kripto tidak valid. Masukkan Rupiah bulat antara {min} dan {max}` |
+| `pay.crypto.amount_needs_other_coin` | `an amount with --crypto makes no invoice. Add --other-coin to pay that amount with another coin, or leave the amount out to see your deposit address` | `jumlah dengan --crypto tidak membuat invoice. Tambahkan --other-coin untuk membayar jumlah itu dengan koin lain, atau hapus jumlahnya untuk melihat alamat deposit kamu` |
+| `pay.crypto.heading` | `Deposit address on {network}:` | `Alamat deposit di {network}:` |
+| `pay.crypto.send_only` | `Send {tokens} on {network} only` | `Kirim {tokens} hanya di jaringan {network}` |
+| `pay.crypto.minimum` | `Minimum: {list}` | `Jumlah minimum: {list}` |
+| `pay.crypto.rate` | `Rate: {rate} per USD` | `Kurs: {rate} per USD` |
+| `pay.crypto.personal` | `Deposits credit your personal (Pribadi) balance, not this team's` | `Deposit masuk ke saldo Pribadi kamu, bukan ke saldo tim ini` |
+| `pay.crypto.recent` | `Recent deposits:` | `Deposit terakhir:` |
+| `pay.crypto.no_networks` | `no crypto deposit network is available right now. Try again later` | `belum ada jaringan deposit kripto yang tersedia. Coba lagi nanti` |
+| `pay.crypto.unknown_network` | ``unknown network `{name}`. Choose one of: {names}`` | ``jaringan `{name}` tidak dikenal. Pilih salah satu: {names}`` |
+| `pay.crypto.unknown_family` | ``this kenari does not know the address family `{family}` of {network}. Update it with: kenari update`` | ``versi kenari ini belum mengenal jenis alamat `{family}` untuk {network}. Perbarui dengan: kenari update`` |
+| `pay.crypto.network_gone` | ``the deposit panel no longer offers the network `{network}`. Run the command again`` | ``panel deposit tidak lagi menawarkan jaringan `{network}`. Jalankan perintah ini lagi`` |
+| `pay.crypto.no_address` | `Kenari returned no deposit address for {network}. Try again later` | `Kenari tidak memberikan alamat deposit untuk {network}. Coba lagi nanti` |
+| `pay.crypto.qr_encode` | `could not render the QR code of this deposit address` | `tidak dapat menampilkan kode QR untuk alamat deposit ini` |
+| `pay.crypto.invoice.amount` | `Amount:  {idr} (USD {usd})` | `Jumlah:  {idr} (USD {usd})` |
+| `pay.crypto.invoice.open` | `Open the link on any device signed in to kenari.id, in this workspace, to choose a coin and pay.` | `Buka tautan ini di perangkat mana pun yang sudah login ke kenari.id, di workspace ini, untuk memilih koin dan membayar.` |
+| `pay.header.network` | `NETWORK` | `JARINGAN` |
+| `pay.header.token` | `TOKEN` | `KOIN` |
+| `pay.header.amount` | `AMOUNT` | `JUMLAH` |
+| `pay.header.idr` | `IDR` | `IDR` |
+| `pay.header.state` | `STATE` | `STATUS` |
+| `pay.header.time` | `TIME` | `WAKTU` |
 
 ### Help text of the commands and flags (kenari --help)
 
@@ -940,9 +965,12 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `help.arg.kenari_logout.forget_now` | `Drop the login key at once, even when per-tool keys are still waiting to be revoked with it. They are listed by label, to revoke from the dashboard (revoking the login key there revokes them too)` | `Buang login key saat ini juga, meskipun key per tool masih menunggu untuk dicabut bersamanya. Key tersebut ditampilkan menurut labelnya, untuk dicabut dari dashboard (mencabut login key di sana juga mencabut semuanya)` |
 | `help.cmd.kenari_whoami` | `Show the account behind the key: plan, balance and quota` | `Tampilkan akun di balik key: paket, saldo, dan kuota` |
 | `help.arg.kenari_whoami.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
-| `help.cmd.kenari_topup` | `Top up your Kenari balance with QRIS` | `Isi saldo Kenari kamu dengan QRIS` |
-| `help.arg.kenari_topup.amount` | `Amount in whole Rupiah (1,000 to 9,900,000; dots or commas allowed)` | `Jumlah dalam Rupiah bulat (1.000 sampai 9.900.000, titik atau koma diperbolehkan)` |
-| `help.arg.kenari_topup.json` | `Print the invoice JSON and do not wait` | `Cetak JSON invoice tanpa menunggu pembayaran` |
+| `help.cmd.kenari_topup` | `Top up your Kenari balance with QRIS or crypto` | `Isi saldo Kenari kamu dengan QRIS atau kripto` |
+| `help.arg.kenari_topup.amount` | `Amount in whole Rupiah, dots or commas allowed: 1,000 to 9,900,000, or up to 100,000,000 with --other-coin` | `Jumlah dalam Rupiah bulat, titik atau koma diperbolehkan: 1.000 sampai 9.900.000, atau sampai 100.000.000 dengan --other-coin` |
+| `help.arg.kenari_topup.crypto` | `Pay with crypto: show your deposit address, or with --other-coin and an amount, make an invoice` | `Bayar dengan kripto: tampilkan alamat deposit kamu, atau buat invoice dengan --other-coin dan jumlah` |
+| `help.arg.kenari_topup.network` | `The deposit network, by name or chain, for example Base (default: the first one offered)` | `Jaringan deposit, berdasarkan nama atau chain, misalnya Base (bawaan: jaringan pertama yang ditawarkan)` |
+| `help.arg.kenari_topup.other_coin` | `With --crypto and an amount: an invoice for coins the deposit address does not take` | `Dengan --crypto dan jumlah: invoice untuk koin yang tidak diterima alamat deposit` |
+| `help.arg.kenari_topup.json` | `Print the invoice JSON and do not wait (with --crypto alone, the deposit panel)` | `Cetak JSON invoice tanpa menunggu pembayaran (dengan --crypto saja, panel deposit)` |
 | `help.cmd.kenari_plan` | `List Kenari plans, or buy one with QRIS or your balance` | `Tampilkan daftar paket Kenari, atau beli paket dengan QRIS atau saldo` |
 | `help.arg.kenari_plan.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
 | `help.cmd.kenari_plan_buy` | `Buy or upgrade to a plan` | `Beli atau tingkatkan ke sebuah paket` |

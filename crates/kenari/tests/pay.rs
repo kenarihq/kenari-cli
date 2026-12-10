@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use kenari_fakegw::SERVER_SECRET_MESSAGE;
+use kenari_fakegw::{CRYPTO_MIN_MESSAGE, SAMPLE_EVM_ADDRESS, SERVER_SECRET_MESSAGE};
 use serde_json::Value;
 
 fn logged_in(gw: &kenari_fakegw::Handle) -> Home {
@@ -279,4 +279,290 @@ fn every_error_code_maps_to_catalog_message_without_server_message() {
     let err = stderr(&out);
     contains(&err, "7 seconds");
     lacks(&err, SERVER_SECRET_MESSAGE);
+}
+
+fn deposit_posts(gw: &kenari_fakegw::Handle) -> usize {
+    gw.requests()
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/v1/account/crypto/deposit")
+        .count()
+}
+
+#[test]
+fn topup_crypto_allocates_once_and_prints_the_qr_address_and_terms() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+
+    let out = home.kenari(&["topup", "--crypto"]).assert().success();
+    let text = stdout(&out);
+    assert!(
+        text.chars()
+            .any(|c| matches!(c, '\u{2580}' | '\u{2584}' | '\u{2588}')),
+        "expected Unicode half-block QR in output:\n{text}"
+    );
+    assert!(
+        text.lines().any(|line| line == SAMPLE_EVM_ADDRESS),
+        "the address on its own line:\n{text}"
+    );
+    contains(&text, "Deposit address on Base:");
+    contains(&text, "Send USDC or USDT on Base only");
+    contains(&text, "Minimum: 1 USDC, 1 USDT");
+    contains(&text, "Rate: Rp17,500 per USD");
+    contains(&text, "Recent deposits:");
+    contains(&text, "Rp437,500");
+    contains(&text, "credited");
+    lacks(&text, "Pribadi");
+    let heading = text.find("Deposit address on Base").unwrap();
+    let address = text.find(SAMPLE_EVM_ADDRESS).unwrap();
+    let send = text.find("Send USDC").unwrap();
+    let rate = text.find("Rate:").unwrap();
+    let recent = text.find("Recent deposits").unwrap();
+    assert!(heading < address && address < send && send < rate && rate < recent);
+
+    let posts: Vec<_> = gw
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "POST" && r.path == "/v1/account/crypto/deposit")
+        .collect();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].body_json["family"], "evm");
+
+    let again = home.kenari(&["topup", "--crypto"]).assert().success();
+    contains(&stdout(&again), SAMPLE_EVM_ADDRESS);
+    assert_eq!(deposit_posts(&gw), 1, "the second run must not allocate");
+    let polls = gw
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.starts_with("/v1/account/payments/"))
+        .count();
+    assert_eq!(polls, 0, "the deposit address does not wait");
+
+    let id = home
+        .kenari(&["topup", "--crypto"])
+        .env("KENARI_LANG", "id")
+        .assert()
+        .success();
+    let text_id = stdout(&id);
+    contains(&text_id, "Kurs: Rp17.500 per USD");
+    contains(&text_id, "Kirim USDC atau USDT hanya di jaringan Base");
+    contains(&text_id, "Rp437.500");
+}
+
+#[test]
+fn topup_crypto_network_picks_by_name_or_chain_and_lists_the_offer_on_a_miss() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+
+    let out = home
+        .kenari(&["topup", "--crypto", "--network", "polygon"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    contains(&text, "Deposit address on Polygon:");
+    contains(&text, "Send USDC or USDT on Polygon only");
+    contains(&text, SAMPLE_EVM_ADDRESS);
+
+    let miss = home
+        .kenari(&["topup", "--crypto", "--network", "btc"])
+        .assert()
+        .code(1);
+    let err = stderr(&miss);
+    contains(&err, "`btc`");
+    contains(&err, "Base, Polygon");
+    assert_eq!(
+        deposit_posts(&gw),
+        1,
+        "an unknown network allocates nothing"
+    );
+}
+
+#[test]
+fn topup_crypto_says_personal_balance_only_when_acting_in_a_team() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+
+    let solo = home.kenari(&["topup", "--crypto"]).assert().success();
+    lacks(&stdout(&solo), "personal (Pribadi)");
+
+    gw.set_acting_in_team(true);
+    let team = home.kenari(&["topup", "--crypto"]).assert().success();
+    contains(
+        &stdout(&team),
+        "Deposits credit your personal (Pribadi) balance",
+    );
+    let team_id = home
+        .kenari(&["topup", "--crypto"])
+        .env("KENARI_LANG", "id")
+        .assert()
+        .success();
+    contains(&stdout(&team_id), "saldo Pribadi kamu");
+}
+
+#[test]
+fn topup_crypto_other_coin_prints_the_link_and_usd_waits_and_ends_paid() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+
+    let out = home
+        .kenari(&["topup", "50000", "--crypto", "--other-coin"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    contains(&text, "https://kenari.id/pay/");
+    contains(&text, "Rp50,000 (USD 2.86)");
+    contains(&text, "any device signed in to kenari.id");
+    contains(&text, "Rp100,000");
+    assert!(
+        !text
+            .chars()
+            .any(|c| matches!(c, '\u{2580}' | '\u{2584}' | '\u{2588}')),
+        "a crypto invoice has no QR:\n{text}"
+    );
+
+    let reqs = gw.requests();
+    let topups: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/v1/account/topup")
+        .collect();
+    assert_eq!(topups.len(), 1);
+    assert_eq!(topups[0].body_json["amount_idr"], 50_000);
+    assert_eq!(topups[0].body_json["method"], "crypto");
+    let polls = reqs
+        .iter()
+        .filter(|r| r.method == "GET" && r.path.starts_with("/v1/account/payments/"))
+        .count();
+    assert_eq!(polls, 2);
+}
+
+#[test]
+fn topup_crypto_flag_rules_are_usage_errors_that_send_nothing() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+
+    let amount_alone = home
+        .kenari(&["topup", "50000", "--crypto"])
+        .assert()
+        .code(2);
+    contains(&stderr(&amount_alone), "--other-coin");
+    for words in [
+        &["topup", "50000", "--other-coin"][..],
+        &["topup", "--crypto", "--other-coin"][..],
+        &[
+            "topup",
+            "50000",
+            "--crypto",
+            "--other-coin",
+            "--network",
+            "base",
+        ][..],
+        &["topup", "--network", "base"][..],
+        &["topup"][..],
+    ] {
+        home.kenari(words).assert().code(2);
+    }
+    for (raw, needle) in [("100.000.001", "Rp100,000,000"), ("999", "at least")] {
+        let out = home
+            .kenari(&["topup", raw, "--crypto", "--other-coin"])
+            .assert()
+            .code(1);
+        contains(&stderr(&out), needle);
+    }
+    assert!(
+        gw.requests().is_empty(),
+        "no request may reach the gateway: {:?}",
+        gw.requests()
+    );
+
+    let top = home
+        .kenari(&["topup", "100.000.000", "--crypto", "--other-coin", "--json"])
+        .assert()
+        .success();
+    let doc: Value = serde_json::from_str(&stdout(&top)).unwrap();
+    assert_eq!(doc["amount_idr"], 100_000_000);
+}
+
+#[test]
+fn topup_crypto_below_minimum_and_invalid_request_map_to_their_catalog_messages() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+
+    let below = home
+        .kenari(&["topup", "5000", "--crypto", "--other-coin"])
+        .assert()
+        .code(1);
+    let err = stderr(&below);
+    contains(&err, "the amount is below the crypto top-up minimum: ");
+    contains(&err, CRYPTO_MIN_MESSAGE);
+
+    gw.fail_payments_with(Some((400, "invalid_request")));
+    for words in [
+        &["topup", "--crypto"][..],
+        &["topup", "50000", "--crypto", "--other-coin"][..],
+    ] {
+        let out = home.kenari(words).assert().code(1);
+        let err = stderr(&out);
+        contains(&err, "refused the payment request as invalid");
+        lacks(&err, SERVER_SECRET_MESSAGE);
+    }
+    let id = home
+        .kenari(&["topup", "--crypto"])
+        .env("KENARI_LANG", "id")
+        .assert()
+        .code(1);
+    contains(
+        &stderr(&id),
+        "Kenari menolak request pembayaran karena tidak valid",
+    );
+
+    // Every other code keeps its catalog wording and never the server's message.
+    gw.fail_payments_with(Some((429, "rate_limited")));
+    let limited = home.kenari(&["topup", "--crypto"]).assert().code(1);
+    contains(&stderr(&limited), "too many payment requests");
+    lacks(&stderr(&limited), SERVER_SECRET_MESSAGE);
+}
+
+#[test]
+fn topup_crypto_json_prints_the_wire_shape_of_the_panel_and_the_invoice() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+
+    let panel = home
+        .kenari(&["topup", "--crypto", "--json"])
+        .assert()
+        .success();
+    let doc: Value = serde_json::from_str(&stdout(&panel)).unwrap();
+    assert_eq!(doc["credit_to"], "personal");
+    assert_eq!(doc["acting_in_team"], false);
+    assert_eq!(doc["rate_idr_per_usd"], serde_json::json!(17_500));
+    assert_eq!(doc["networks"][0]["chain"], "base");
+    assert_eq!(doc["networks"][0]["family"], "evm");
+    assert_eq!(doc["networks"][0]["address"], SAMPLE_EVM_ADDRESS);
+    assert_eq!(doc["networks"][1]["address"], SAMPLE_EVM_ADDRESS);
+    assert_eq!(doc["networks"][0]["tokens"][0]["symbol"], "USDC");
+    assert_eq!(doc["networks"][0]["tokens"][0]["min_amount"], "1");
+    assert_eq!(doc["deposits"][0]["amount"], "25");
+    assert_eq!(doc["deposits"][0]["amount_idr"], 437_500);
+    assert_eq!(doc["deposits"][0]["state"], "credited");
+    assert_eq!(deposit_posts(&gw), 1);
+
+    let invoice = home
+        .kenari(&["topup", "50000", "--crypto", "--other-coin", "--json"])
+        .assert()
+        .success();
+    let doc: Value = serde_json::from_str(&stdout(&invoice)).unwrap();
+    assert_eq!(doc["method"], "crypto");
+    assert_eq!(doc["amount_idr"], 50_000);
+    assert_eq!(doc["amount_usd"], "2.86");
+    assert_eq!(doc["status"], "pending");
+    assert_eq!(doc["qris"], Value::Null);
+    assert!(doc["pay_url"]
+        .as_str()
+        .unwrap()
+        .contains("https://kenari.id/pay/"));
+    let polls = gw
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.starts_with("/v1/account/payments/"))
+        .count();
+    assert_eq!(polls, 0, "--json does not wait");
 }

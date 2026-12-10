@@ -1705,4 +1705,91 @@ mod accounts {
         assert_eq!(r.header("retry-after"), Some("9"));
         assert_eq!(r.json()["error"]["code"], "rate_limited");
     }
+
+    #[test]
+    fn crypto_deposit_allocates_the_shared_evm_address_once() {
+        let gw = gateway(Script::Echo);
+        let shown = call(&gw, "GET", "/v1/account/crypto/deposit", Some(LOGIN), None);
+        assert_eq!(shown.status, 200);
+        let panel = shown.json();
+        assert_eq!(panel["networks"][0]["chain"], "base");
+        assert_eq!(panel["networks"][1]["chain"], "polygon");
+        assert_eq!(panel["networks"][0]["address"], Value::Null);
+        assert_eq!(panel["acting_in_team"], false);
+        assert_eq!(panel["deposits"].as_array().unwrap().len(), 1);
+
+        for _ in 0..2 {
+            let allocated = call(
+                &gw,
+                "POST",
+                "/v1/account/crypto/deposit",
+                Some(LOGIN),
+                Some(json!({"family": "evm"})),
+            );
+            assert_eq!(allocated.status, 200);
+            let panel = allocated.json();
+            assert_eq!(panel["networks"][0]["address"], crate::SAMPLE_EVM_ADDRESS);
+            assert_eq!(panel["networks"][1]["address"], crate::SAMPLE_EVM_ADDRESS);
+        }
+
+        gw.set_acting_in_team(true);
+        let team = call(&gw, "GET", "/v1/account/crypto/deposit", Some(LOGIN), None);
+        assert_eq!(team.json()["acting_in_team"], true);
+
+        let bad = call(
+            &gw,
+            "POST",
+            "/v1/account/crypto/deposit",
+            Some(LOGIN),
+            Some(json!({"family": "btc"})),
+        );
+        assert_eq!(bad.status, 400);
+        assert_eq!(bad.json()["error"]["code"], "invalid_request");
+    }
+
+    #[test]
+    fn crypto_topup_has_no_qris_names_its_minimum_and_turns_paid() {
+        let gw = gateway(Script::Echo);
+        let low = call(
+            &gw,
+            "POST",
+            "/v1/account/topup",
+            Some(LOGIN),
+            Some(json!({"amount_idr": 5_000, "method": "crypto"})),
+        );
+        assert_eq!(low.status, 400);
+        assert_eq!(low.json()["error"]["code"], "below_minimum");
+        assert_eq!(low.json()["error"]["message"], crate::CRYPTO_MIN_MESSAGE);
+
+        let inv = call(
+            &gw,
+            "POST",
+            "/v1/account/topup",
+            Some(LOGIN),
+            Some(json!({"amount_idr": 50_000, "method": "crypto"})),
+        );
+        assert_eq!(inv.status, 200);
+        let body = inv.json();
+        assert_eq!(body["method"], "crypto");
+        assert_eq!(body["amount_usd"], "2.86");
+        assert_eq!(body["qris"], Value::Null);
+        let id = body["id"].as_str().unwrap();
+        let path = format!("/v1/account/payments/{id}");
+        assert_eq!(
+            call(&gw, "GET", &path, Some(LOGIN), None).json()["status"],
+            "pending"
+        );
+        let paid = call(&gw, "GET", &path, Some(LOGIN), None).json();
+        assert_eq!(paid["status"], "paid");
+        assert_eq!(paid["qris"], Value::Null);
+
+        let qris = call(
+            &gw,
+            "POST",
+            "/v1/account/topup",
+            Some(LOGIN),
+            Some(json!({"amount_idr": 50_000})),
+        );
+        assert_eq!(qris.json()["method"], "qris");
+    }
 }

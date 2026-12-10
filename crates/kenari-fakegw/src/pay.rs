@@ -1,4 +1,5 @@
-//! Account payment routes on the fake gateway: top-up, plans, packs and payment status.
+//! Account payment routes on the fake gateway: top-up (QRIS and crypto), the crypto deposit
+//! panel, plans, packs and payment status.
 //!
 //! Canned defaults:
 //! - balance: Rp 50,000 (`50_000_000_000` micro-IDR), debited by saldo purchases and credited
@@ -6,6 +7,11 @@
 //! - two plans: `starter` (current, Rp 49,000) and `indie` (upgrade, Rp 150,000, net Rp 101,000).
 //! - one pack: `pack-glm-1m` (Rp 25,000).
 //! - top-up / plan QRIS payments turn `paid` on the second status poll (`GET /v1/account/payments/{id}`).
+//! - crypto top-up invoices (`"method": "crypto"`, Rp 1,000 to Rp 100,000,000, refused as
+//!   `below_minimum` under [`CRYPTO_MIN_IDR`]) carry no QRIS and turn `paid` the same way.
+//! - the deposit panel: `base` and `polygon` (family `evm`) share one address, which is null
+//!   until `POST /v1/account/crypto/deposit {"family": "evm"}`, one past deposit, and
+//!   `acting_in_team` false unless a test sets it.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -25,6 +31,18 @@ pub const SAMPLE_QRIS: &str = "00020101021226580014ID.CO.KENARI.WWW0118936009990
 
 /// Server message attached to injected errors so tests can assert the CLI never prints it.
 pub const SERVER_SECRET_MESSAGE: &str = "server internal detail do not display";
+
+/// The fake's minimum crypto invoice, in whole Rupiah.
+pub const CRYPTO_MIN_IDR: i64 = 20_000;
+
+/// The message of a `below_minimum` crypto top-up: the one server message the CLI shows.
+pub const CRYPTO_MIN_MESSAGE: &str = "The minimum crypto top-up is Rp20,000";
+
+/// The EVM address `POST /v1/account/crypto/deposit {"family": "evm"}` allocates.
+pub const SAMPLE_EVM_ADDRESS: &str = "0x4B3c9E1a7D2f5A8b6C0e9F1d3A5b7C9e1F2a4B6c";
+
+/// Rupiah per US dollar on the deposit panel and in crypto invoices.
+const RATE_IDR_PER_USD: i64 = 17_500;
 
 #[derive(Debug, Clone)]
 pub(crate) struct FakePlan {
@@ -61,7 +79,7 @@ pub(crate) struct FakePayment {
     pub paid_at: Option<i64>,
     /// Unix seconds.
     pub expires_at: i64,
-    pub qris: String,
+    pub qris: Option<String>,
     pub polls: u32,
 }
 
@@ -81,6 +99,9 @@ pub(crate) struct PayState {
     pub forced_error: Mutex<Option<ForcedError>>,
     pub terminal_status: Mutex<String>,
     pub polls_before_done: Mutex<u32>,
+    /// The EVM deposit address once allocated.
+    pub evm_address: Mutex<Option<String>>,
+    pub acting_in_team: Mutex<bool>,
 }
 
 impl PayState {
@@ -94,6 +115,8 @@ impl PayState {
             forced_error: Mutex::new(None),
             terminal_status: Mutex::new("paid".to_string()),
             polls_before_done: Mutex::new(2),
+            evm_address: Mutex::new(None),
+            acting_in_team: Mutex::new(false),
         }
     }
 }
@@ -134,7 +157,7 @@ fn default_packs() -> Vec<FakePack> {
     }]
 }
 
-/// Payment routes, or `None` when `path` is not one of the seven payment endpoints.
+/// Payment routes, or `None` when `path` is not one of the payment endpoints.
 pub(crate) fn route(
     shared: &Shared,
     method: &Method,
@@ -177,6 +200,8 @@ pub(crate) fn route(
 
     Some(match target {
         Target::Topup => handle_topup(shared, body),
+        Target::DepositPanel => deposit_panel(shared),
+        Target::DepositAllocate => handle_deposit_allocate(shared, body),
         Target::Plans => handle_plans(shared),
         Target::BuyPlan(plan_id) => handle_buy_plan(shared, &plan_id, &caller, body),
         Target::Packs => handle_packs(shared),
@@ -187,6 +212,8 @@ pub(crate) fn route(
 
 enum Target {
     Topup,
+    DepositPanel,
+    DepositAllocate,
     Plans,
     BuyPlan(String),
     Packs,
@@ -197,6 +224,8 @@ enum Target {
 fn match_route(method: &Method, path: &str) -> Option<Target> {
     match (method, path) {
         (&Method::POST, "/v1/account/topup") => Some(Target::Topup),
+        (&Method::GET, "/v1/account/crypto/deposit") => Some(Target::DepositPanel),
+        (&Method::POST, "/v1/account/crypto/deposit") => Some(Target::DepositAllocate),
         (&Method::GET, "/v1/account/plans") => Some(Target::Plans),
         (&Method::GET, "/v1/account/packs") => Some(Target::Packs),
         (&Method::POST, p) => {
@@ -230,6 +259,19 @@ fn handle_topup(shared: &Shared, body: Option<&Value>) -> (StatusCode, Response)
     let amount = body
         .and_then(|b| b.get("amount_idr"))
         .and_then(Value::as_i64);
+    match body.and_then(|b| b.get("method")) {
+        None => {}
+        Some(m) if m == "qris" => {}
+        Some(m) if m == "crypto" => return handle_topup_crypto(shared, amount),
+        Some(_) => {
+            return pay_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                SERVER_SECRET_MESSAGE,
+                None,
+            )
+        }
+    }
     let Some(amount) = amount.filter(|&a| (1_000..=9_900_000).contains(&a)) else {
         return pay_error(
             StatusCode::BAD_REQUEST,
@@ -251,12 +293,13 @@ fn handle_topup(shared: &Shared, body: Option<&Value>) -> (StatusCode, Response)
         plan_name: None,
         paid_at: None,
         expires_at,
-        qris: SAMPLE_QRIS.to_string(),
+        qris: Some(SAMPLE_QRIS.to_string()),
         polls: 0,
     };
     lock(&shared.pay.payments).insert(id.clone(), payment);
     ok_json(&json!({
         "id": id,
+        "method": "qris",
         "amount_idr": amount,
         "status": "pending",
         "qris": SAMPLE_QRIS,
@@ -265,6 +308,120 @@ fn handle_topup(shared: &Shared, body: Option<&Value>) -> (StatusCode, Response)
         "total_paid_idr": total_paid_idr,
         "pay_url": format!("https://kenari.id/pay/{id}"),
     }))
+}
+
+fn handle_topup_crypto(shared: &Shared, amount: Option<i64>) -> (StatusCode, Response) {
+    let Some(amount) = amount.filter(|&a| (1_000..=100_000_000).contains(&a)) else {
+        return pay_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_amount",
+            SERVER_SECRET_MESSAGE,
+            None,
+        );
+    };
+    if amount < CRYPTO_MIN_IDR {
+        return pay_error(
+            StatusCode::BAD_REQUEST,
+            "below_minimum",
+            CRYPTO_MIN_MESSAGE,
+            None,
+        );
+    }
+    let id = format!("pay_{}", shared.next_id());
+    // Cents, rounded half up: Rp 50,000 at Rp 17,500 is USD 2.86.
+    let cents = (amount * 100 + RATE_IDR_PER_USD / 2) / RATE_IDR_PER_USD;
+    let amount_usd = format!("{}.{:02}", cents / 100, cents % 100);
+    let payment = FakePayment {
+        id: id.clone(),
+        status: "pending".to_string(),
+        amount_idr: amount,
+        kind: "topup".to_string(),
+        plan_id: None,
+        plan_name: None,
+        paid_at: None,
+        expires_at: 1_796_814_000,
+        qris: None,
+        polls: 0,
+    };
+    lock(&shared.pay.payments).insert(id.clone(), payment);
+    ok_json(&json!({
+        "id": id,
+        "method": "crypto",
+        "amount_idr": amount,
+        "amount_usd": amount_usd,
+        "status": "pending",
+        "expires_at": 1_796_814_000,
+        "pay_url": format!("https://kenari.id/pay/{id}"),
+        "qris": null,
+    }))
+}
+
+/// `GET /v1/account/crypto/deposit`: the panel, allocating nothing.
+fn deposit_panel(shared: &Shared) -> (StatusCode, Response) {
+    let address = lock(&shared.pay.evm_address).clone();
+    let acting_in_team = *lock(&shared.pay.acting_in_team);
+    let tokens = json!([
+        {"symbol": "USDC", "min_amount": "1"},
+        {"symbol": "USDT", "min_amount": "1"},
+    ]);
+    ok_json(&json!({
+        "credit_to": "personal",
+        "acting_in_team": acting_in_team,
+        "rate_idr_per_usd": RATE_IDR_PER_USD,
+        "min_usd": "1",
+        "networks": [
+            {
+                "chain": "base",
+                "family": "evm",
+                "name": "Base",
+                "tokens": tokens,
+                "confirm_hint_secs": 60,
+                "address": address,
+            },
+            {
+                "chain": "polygon",
+                "family": "evm",
+                "name": "Polygon",
+                "tokens": tokens,
+                "confirm_hint_secs": 120,
+                "address": address,
+            },
+        ],
+        "deposits": [
+            {
+                "payment_id": "pay_dep_1",
+                "network": "base",
+                "token": "USDC",
+                "amount": "25",
+                "amount_idr": 437_500,
+                "state": "credited",
+                "tx_hash": "0x9f2c",
+                "explorer_url": "https://basescan.org/tx/0x9f2c",
+                "detected_at": 1_796_699_700,
+            },
+        ],
+    }))
+}
+
+/// `POST /v1/account/crypto/deposit {"family"}`: allocate the family's address once, then
+/// answer the panel.
+fn handle_deposit_allocate(shared: &Shared, body: Option<&Value>) -> (StatusCode, Response) {
+    match body.and_then(|b| b.get("family")).and_then(Value::as_str) {
+        Some("evm") => {
+            lock(&shared.pay.evm_address).get_or_insert_with(|| SAMPLE_EVM_ADDRESS.to_string());
+        }
+        // The fake offers no Solana network, so there is nothing to allocate.
+        Some("solana") => {}
+        _ => {
+            return pay_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                SERVER_SECRET_MESSAGE,
+                None,
+            );
+        }
+    }
+    deposit_panel(shared)
 }
 
 fn handle_plans(shared: &Shared) -> (StatusCode, Response) {
@@ -360,7 +517,7 @@ fn handle_buy_plan(
         plan_name: Some(plan.name.clone()),
         paid_at: None,
         expires_at,
-        qris: SAMPLE_QRIS.to_string(),
+        qris: Some(SAMPLE_QRIS.to_string()),
         polls: 0,
     };
     lock(&shared.pay.payments).insert(id.clone(), payment);

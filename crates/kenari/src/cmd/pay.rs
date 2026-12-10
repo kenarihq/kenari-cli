@@ -1,12 +1,13 @@
-//! `kenari topup`, `kenari plan`, `kenari pack` and `kenari payment`.
+//! `kenari topup` (QRIS, the crypto deposit address and the crypto invoice), `kenari plan`,
+//! `kenari pack` and `kenari payment`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
 use std::time::Duration;
 
 use kenari_core::gateway::{
-    micro_idr_to_rp, uuid_v4, Client, Invoice, Pack, PackExpected, PayError, Payment,
-    PaymentStatus, PlanOffer,
+    micro_idr_to_rp, uuid_v4, Client, Deposit, DepositFamily, DepositNetwork, DepositPanel,
+    Invoice, Pack, PackExpected, PayError, Payment, PaymentStatus, PlanOffer,
 };
 use kenari_core::{Error, Result};
 use qrcode::{Color, QrCode};
@@ -24,6 +25,10 @@ use crate::prompt::{Prompt, Stdio};
 pub const MIN_TOPUP_IDR: i64 = 1_000;
 /// Maximum top-up amount in whole Rupiah.
 pub const MAX_TOPUP_IDR: i64 = 9_900_000;
+/// Maximum crypto invoice amount in whole Rupiah (the server enforces its own minimum).
+pub const MAX_CRYPTO_TOPUP_IDR: i64 = 100_000_000;
+/// How many past deposits `kenari topup --crypto` lists.
+pub const RECENT_DEPOSITS: usize = 5;
 /// Quiet zone around the QR code, in modules.
 pub const QR_QUIET_ZONE: usize = 4;
 
@@ -58,8 +63,9 @@ pub enum AmountError {
 }
 
 /// Parse a whole-Rupiah top-up amount with optional `.` or `,` thousands separators,
-/// checked locally against [`MIN_TOPUP_IDR`]..=[`MAX_TOPUP_IDR`].
-pub fn parse_amount_idr(raw: &str) -> std::result::Result<i64, AmountError> {
+/// checked locally against [`MIN_TOPUP_IDR`]..=`max` ([`MAX_TOPUP_IDR`] for QRIS,
+/// [`MAX_CRYPTO_TOPUP_IDR`] for a crypto invoice).
+pub fn parse_amount_idr(raw: &str, max: i64) -> std::result::Result<i64, AmountError> {
     let s = raw.trim();
     if s.is_empty() {
         return Err(AmountError::Invalid);
@@ -100,7 +106,7 @@ pub fn parse_amount_idr(raw: &str) -> std::result::Result<i64, AmountError> {
     if amount < MIN_TOPUP_IDR {
         return Err(AmountError::BelowMinimum);
     }
-    if amount > MAX_TOPUP_IDR {
+    if amount > max {
         return Err(AmountError::AboveMaximum);
     }
     Ok(amount)
@@ -183,6 +189,7 @@ pub fn pay_error_message(error: &PayError, gateway: &str) -> Error {
             status,
             code,
             retry_after_secs,
+            ..
         } => {
             let text = match code.as_deref() {
                 Some("invalid_amount") => t!("pay.err.invalid_amount"),
@@ -199,6 +206,7 @@ pub fn pay_error_message(error: &PayError, gateway: &str) -> Error {
                 Some("downgrade_refused") => t!("pay.err.downgrade_refused"),
                 Some("account_inactive") => t!("pay.err.account_inactive"),
                 Some("duplicate") => t!("pay.err.duplicate"),
+                Some("invalid_request") => t!("pay.err.invalid_request"),
                 Some("rate_limited") => rate_limited_text(*retry_after_secs),
                 Some("unavailable") => t!("pay.err.unavailable"),
                 _ if *status == 429 => rate_limited_text(*retry_after_secs),
@@ -257,19 +265,41 @@ pub fn confirm_saldo(
     }
 }
 
-/// `kenari topup <amount> [--json]`.
-pub fn topup(ctx: &Ctx, args: &TopupArgs) -> Result<i32> {
-    let amount = parse_amount_idr(&args.amount).map_err(|err| match err {
-        AmountError::Invalid => Error::msg(t!("pay.amount.invalid", raw = args.amount)),
+/// An amount that failed [`parse_amount_idr`], worded.
+fn amount_error(err: AmountError, raw: &str, max: i64) -> Error {
+    match err {
+        AmountError::Invalid => Error::msg(t!("pay.amount.invalid", raw = raw)),
         AmountError::BelowMinimum => Error::msg(t!(
             "pay.amount.below_minimum",
             min = fmt::rp_locale(MIN_TOPUP_IDR)
         )),
-        AmountError::AboveMaximum => Error::msg(t!(
-            "pay.amount.above_maximum",
-            max = fmt::rp_locale(MAX_TOPUP_IDR)
-        )),
-    })?;
+        AmountError::AboveMaximum => {
+            Error::msg(t!("pay.amount.above_maximum", max = fmt::rp_locale(max)))
+        }
+    }
+}
+
+/// `kenari topup <amount> [--json]`, `kenari topup --crypto [--network <name>] [--json]` and
+/// `kenari topup <amount> --crypto --other-coin [--json]`.
+pub fn topup(ctx: &Ctx, args: &TopupArgs) -> Result<i32> {
+    if args.crypto && !args.other_coin {
+        // `cli::parse` refuses an amount here as a usage error; this is the same rule for a
+        // caller that built the arguments some other way.
+        if args.amount.is_some() {
+            return Err(Error::msg(t!("pay.crypto.amount_needs_other_coin")));
+        }
+        return crypto_deposit(ctx, args);
+    }
+    let raw = args.amount.as_deref().unwrap_or_default();
+    let max = if args.crypto {
+        MAX_CRYPTO_TOPUP_IDR
+    } else {
+        MAX_TOPUP_IDR
+    };
+    let amount = parse_amount_idr(raw, max).map_err(|e| amount_error(e, raw, max))?;
+    if args.crypto {
+        return crypto_invoice(ctx, amount, args.json);
+    }
     let client = login_client(ctx)?;
     let origin = ctx.gateway.origin();
     // Read local offset before installing the Ctrl-C handler (which spawns a signal thread).
@@ -283,6 +313,224 @@ pub fn topup(ctx: &Ctx, args: &TopupArgs) -> Result<i32> {
     }
     print_invoice(&invoice, local_offset)?;
     wait_for_payment(ctx, &client, &invoice.id, false)
+}
+
+/// A crypto invoice error, worded: `below_minimum` shows the server's message (it names the
+/// minimum) and `invalid_amount` names the crypto range. Every other code as
+/// [`pay_error_message`].
+pub fn crypto_invoice_error(error: &PayError, gateway: &str) -> Error {
+    match error {
+        PayError::Api {
+            code: Some(code),
+            detail,
+            ..
+        } if code == "below_minimum" => match detail {
+            Some(detail) => Error::msg(t!("pay.err.crypto_below_minimum_detail", detail = detail)),
+            None => Error::msg(t!("pay.err.crypto_below_minimum")),
+        },
+        PayError::Api {
+            code: Some(code), ..
+        } if code == "invalid_amount" => Error::msg(t!(
+            "pay.err.crypto_invalid_amount",
+            min = fmt::rp_locale(MIN_TOPUP_IDR),
+            max = fmt::rp_locale(MAX_CRYPTO_TOPUP_IDR)
+        )),
+        other => pay_error_message(other, gateway),
+    }
+}
+
+/// `kenari topup <amount> --crypto --other-coin`: an invoice paid on the `pay_url` page, then
+/// the same wait as QRIS.
+fn crypto_invoice(ctx: &Ctx, amount: i64, json: bool) -> Result<i32> {
+    let client = login_client(ctx)?;
+    let origin = ctx.gateway.origin();
+    // Read local offset before installing the Ctrl-C handler (which spawns a signal thread).
+    let local_offset = UtcOffset::current_local_offset().ok();
+    let invoice = client
+        .topup_crypto(amount)
+        .map_err(|e| crypto_invoice_error(&e, &origin))?;
+    if json {
+        say!("{}", fmt::json(&invoice));
+        return Ok(0);
+    }
+    print_crypto_invoice(&invoice, local_offset);
+    wait_for_payment(ctx, &client, &invoice.id, false)
+}
+
+fn print_crypto_invoice(invoice: &Invoice, local_offset: Option<UtcOffset>) {
+    let idr = fmt::rp_locale(invoice.payable_idr());
+    match &invoice.amount_usd {
+        Some(usd) => say!("{}", t!("pay.crypto.invoice.amount", idr = idr, usd = usd)),
+        None => say!("{}", t!("pay.invoice.amount", amount = idr)),
+    }
+    if let Some(expires_at) = invoice.expires_at {
+        say!(
+            "{}",
+            t!(
+                "pay.invoice.expires",
+                expires = format_local_time(expires_at, local_offset)
+            )
+        );
+    }
+    say!("{}", t!("pay.invoice.pay_url", url = invoice.pay_url));
+    say!("{}", t!("pay.crypto.invoice.open"));
+}
+
+/// The network `query` names, by `name` or `chain` case-insensitively, or the first one.
+/// An unknown name is an error that lists the names on offer.
+pub fn pick_network(networks: &[DepositNetwork], query: Option<&str>) -> Result<usize> {
+    if networks.is_empty() {
+        return Err(Error::msg(t!("pay.crypto.no_networks")));
+    }
+    let Some(query) = query else {
+        return Ok(0);
+    };
+    let query = query.trim();
+    networks
+        .iter()
+        .position(|n| n.name.eq_ignore_ascii_case(query) || n.chain.eq_ignore_ascii_case(query))
+        .ok_or_else(|| {
+            let names: Vec<&str> = networks.iter().map(|n| n.name.as_str()).collect();
+            Error::msg(t!(
+                "pay.crypto.unknown_network",
+                name = query,
+                names = names.join(", ")
+            ))
+        })
+}
+
+/// `kenari topup --crypto [--network <name>]`: the deposit address, allocated for the network's
+/// family the first time. No waiting: a deposit is credited when the chain confirms it.
+fn crypto_deposit(ctx: &Ctx, args: &TopupArgs) -> Result<i32> {
+    let client = login_client(ctx)?;
+    let origin = ctx.gateway.origin();
+    let local_offset = UtcOffset::current_local_offset().ok();
+    let mut panel = client
+        .crypto_deposit()
+        .map_err(|e| pay_error_message(&e, &origin))?;
+    let mut index = pick_network(&panel.networks, args.network.as_deref())?;
+    if panel.networks[index].address.is_none() {
+        let network = &panel.networks[index];
+        let family = DepositFamily::parse(&network.family).ok_or_else(|| {
+            Error::msg(t!(
+                "pay.crypto.unknown_family",
+                family = network.family,
+                network = network.name
+            ))
+        })?;
+        let chain = network.chain.clone();
+        panel = client
+            .crypto_deposit_allocate(family)
+            .map_err(|e| pay_error_message(&e, &origin))?;
+        index = panel
+            .networks
+            .iter()
+            .position(|n| n.chain == chain)
+            .ok_or_else(|| Error::msg(t!("pay.crypto.network_gone", network = chain)))?;
+    }
+    let network = &panel.networks[index];
+    let Some(address) = network.address.as_deref().filter(|a| !a.is_empty()) else {
+        return Err(Error::msg(t!(
+            "pay.crypto.no_address",
+            network = network.name
+        )));
+    };
+    if args.json {
+        say!("{}", fmt::json(&panel));
+        return Ok(0);
+    }
+    print_deposit_panel(&panel, network, address, local_offset)?;
+    Ok(0)
+}
+
+/// The token symbols joined with the language's "or": `USDC or USDT`.
+fn token_list(network: &DepositNetwork) -> String {
+    let symbols: Vec<&str> = network.tokens.iter().map(|t| t.symbol.as_str()).collect();
+    crate::i18n::join_or(&symbols)
+}
+
+fn print_deposit_panel(
+    panel: &DepositPanel,
+    network: &DepositNetwork,
+    address: &str,
+    local_offset: Option<UtcOffset>,
+) -> Result<()> {
+    let qr =
+        render_qr_half_blocks(address).ok_or_else(|| Error::msg(t!("pay.crypto.qr_encode")))?;
+    say!("{}", t!("pay.crypto.heading", network = network.name));
+    say!("{qr}");
+    say!("{address}");
+    if !network.tokens.is_empty() {
+        say!(
+            "{}",
+            t!(
+                "pay.crypto.send_only",
+                tokens = token_list(network),
+                network = network.name
+            )
+        );
+        let minimums: Vec<String> = network
+            .tokens
+            .iter()
+            .filter_map(|t| {
+                let min = t.min_amount.as_ref()?;
+                Some(format!("{min} {}", t.symbol))
+            })
+            .collect();
+        if !minimums.is_empty() {
+            say!("{}", t!("pay.crypto.minimum", list = minimums.join(", ")));
+        }
+    }
+    if let Some(rate) = panel.rate_idr() {
+        say!("{}", t!("pay.crypto.rate", rate = fmt::rp_locale(rate)));
+    }
+    if panel.acting_in_team {
+        say!("{}", t!("pay.crypto.personal"));
+    }
+    let recent = recent_deposits(&panel.deposits);
+    if recent.is_empty() {
+        return Ok(());
+    }
+    say!();
+    say!("{}", t!("pay.crypto.recent"));
+    let mut rows = vec![vec![
+        t!("pay.header.network"),
+        t!("pay.header.token"),
+        t!("pay.header.amount"),
+        t!("pay.header.idr"),
+        t!("pay.header.state"),
+        t!("pay.header.time"),
+    ]];
+    for d in recent {
+        let network_name = panel
+            .networks
+            .iter()
+            .find(|n| n.chain.eq_ignore_ascii_case(&d.network))
+            .map_or_else(|| d.network.clone(), |n| n.name.clone());
+        rows.push(vec![
+            network_name,
+            d.token.clone(),
+            d.amount
+                .as_ref()
+                .map_or_else(|| "-".to_string(), ToString::to_string),
+            d.amount_idr.map_or_else(|| "-".to_string(), fmt::rp_locale),
+            d.state.clone(),
+            d.detected_at
+                .map_or_else(|| "-".to_string(), |at| format_local_time(at, local_offset)),
+        ]);
+    }
+    let right = [false, false, true, true, false, false];
+    say!("{}", fmt::table(&rows, &right).trim_end());
+    Ok(())
+}
+
+/// The newest [`RECENT_DEPOSITS`] deposits, newest first by `detected_at` (undated last,
+/// otherwise in the server's order).
+pub fn recent_deposits(deposits: &[Deposit]) -> Vec<&Deposit> {
+    let mut sorted: Vec<&Deposit> = deposits.iter().collect();
+    sorted.sort_by_key(|d| std::cmp::Reverse(d.detected_at));
+    sorted.truncate(RECENT_DEPOSITS);
+    sorted
 }
 
 /// `kenari plan [--json]` and `kenari plan buy <plan> [--from-balance] [--json]`.
@@ -744,30 +992,43 @@ mod tests {
 
     #[test]
     fn parse_amount_accepts_plain_and_grouped_rupiah_within_bounds() {
-        assert_eq!(parse_amount_idr("1000"), Ok(1_000));
-        assert_eq!(parse_amount_idr("50000"), Ok(50_000));
-        assert_eq!(parse_amount_idr("50.000"), Ok(50_000));
-        assert_eq!(parse_amount_idr("50,000"), Ok(50_000));
-        assert_eq!(parse_amount_idr("1.500.000"), Ok(1_500_000));
-        assert_eq!(parse_amount_idr("9,900,000"), Ok(9_900_000));
-        assert_eq!(parse_amount_idr("9.900.000"), Ok(9_900_000));
+        assert_eq!(parse_amount_idr("1000", MAX_TOPUP_IDR), Ok(1_000));
+        assert_eq!(parse_amount_idr("50000", MAX_TOPUP_IDR), Ok(50_000));
+        assert_eq!(parse_amount_idr("50.000", MAX_TOPUP_IDR), Ok(50_000));
+        assert_eq!(parse_amount_idr("50,000", MAX_TOPUP_IDR), Ok(50_000));
+        assert_eq!(parse_amount_idr("1.500.000", MAX_TOPUP_IDR), Ok(1_500_000));
+        assert_eq!(parse_amount_idr("9,900,000", MAX_TOPUP_IDR), Ok(9_900_000));
+        assert_eq!(parse_amount_idr("9.900.000", MAX_TOPUP_IDR), Ok(9_900_000));
     }
 
     #[test]
     fn parse_amount_rejects_out_of_bounds_and_malformed_input() {
-        assert_eq!(parse_amount_idr("0"), Err(AmountError::BelowMinimum));
-        assert_eq!(parse_amount_idr("999"), Err(AmountError::BelowMinimum));
         assert_eq!(
-            parse_amount_idr("9.900.001"),
+            parse_amount_idr("0", MAX_TOPUP_IDR),
+            Err(AmountError::BelowMinimum)
+        );
+        assert_eq!(
+            parse_amount_idr("999", MAX_TOPUP_IDR),
+            Err(AmountError::BelowMinimum)
+        );
+        assert_eq!(
+            parse_amount_idr("9.900.001", MAX_TOPUP_IDR),
             Err(AmountError::AboveMaximum)
         );
-        assert_eq!(parse_amount_idr("10000000"), Err(AmountError::AboveMaximum));
         assert_eq!(
-            parse_amount_idr("999999999999999999999"),
+            parse_amount_idr("10000000", MAX_TOPUP_IDR),
+            Err(AmountError::AboveMaximum)
+        );
+        assert_eq!(
+            parse_amount_idr("999999999999999999999", MAX_TOPUP_IDR),
             Err(AmountError::AboveMaximum)
         );
         for bad in ["", "abc", "-50000", "50.00", "50.000,00", ".500", "50..000"] {
-            assert_eq!(parse_amount_idr(bad), Err(AmountError::Invalid), "{bad}");
+            assert_eq!(
+                parse_amount_idr(bad, MAX_TOPUP_IDR),
+                Err(AmountError::Invalid),
+                "{bad}"
+            );
         }
     }
 
@@ -865,6 +1126,7 @@ mod tests {
                 status,
                 code: Some(code.to_string()),
                 retry_after_secs: None,
+                detail: None,
             };
             let en = with_lang(Lang::En, || {
                 pay_error_message(&err, "https://kenari.id").to_string()
@@ -879,8 +1141,178 @@ mod tests {
             status: 429,
             code: Some("rate_limited".to_string()),
             retry_after_secs: Some(15),
+            detail: None,
         };
         let msg = pay_error_message(&retry, "https://kenari.id").to_string();
         assert!(msg.contains("15 seconds"), "{msg}");
+    }
+
+    #[test]
+    fn crypto_amounts_reach_one_hundred_million() {
+        assert_eq!(
+            parse_amount_idr("100.000.000", MAX_CRYPTO_TOPUP_IDR),
+            Ok(100_000_000)
+        );
+        assert_eq!(
+            parse_amount_idr("100.000.001", MAX_CRYPTO_TOPUP_IDR),
+            Err(AmountError::AboveMaximum)
+        );
+        assert_eq!(
+            parse_amount_idr("999", MAX_CRYPTO_TOPUP_IDR),
+            Err(AmountError::BelowMinimum)
+        );
+        assert_eq!(
+            parse_amount_idr("10.000.000", MAX_TOPUP_IDR),
+            Err(AmountError::AboveMaximum)
+        );
+    }
+
+    fn network(chain: &str, name: &str) -> DepositNetwork {
+        DepositNetwork {
+            chain: chain.to_string(),
+            family: "evm".to_string(),
+            name: name.to_string(),
+            tokens: Vec::new(),
+            confirm_hint_secs: None,
+            address: None,
+        }
+    }
+
+    #[test]
+    fn pick_network_matches_name_or_chain_and_lists_the_names_on_a_miss() {
+        let networks = [network("base", "Base"), network("polygon", "Polygon")];
+        assert_eq!(pick_network(&networks, None).unwrap(), 0);
+        assert_eq!(pick_network(&networks, Some("POLYGON")).unwrap(), 1);
+        assert_eq!(pick_network(&networks, Some("base")).unwrap(), 0);
+        let mut by_chain = network("matic", "Polygon PoS");
+        by_chain.chain = "matic".to_string();
+        assert_eq!(pick_network(&[by_chain], Some("Matic")).unwrap(), 0);
+
+        let miss = with_lang(Lang::En, || {
+            pick_network(&networks, Some("btc"))
+                .unwrap_err()
+                .to_string()
+        });
+        assert!(miss.contains("`btc`"), "{miss}");
+        assert!(miss.contains("Base, Polygon"), "{miss}");
+        let none = with_lang(Lang::En, || {
+            pick_network(&[], None).unwrap_err().to_string()
+        });
+        assert!(none.contains("no crypto deposit network"), "{none}");
+    }
+
+    fn deposit(at: Option<i64>, token: &str) -> Deposit {
+        Deposit {
+            payment_id: None,
+            network: "base".to_string(),
+            token: token.to_string(),
+            amount: None,
+            amount_idr: None,
+            state: "credited".to_string(),
+            tx_hash: None,
+            explorer_url: None,
+            detected_at: at,
+        }
+    }
+
+    #[test]
+    fn recent_deposits_are_the_newest_five_with_undated_last() {
+        let all = vec![
+            deposit(Some(1_796_100_000), "a"),
+            deposit(None, "undated"),
+            deposit(Some(1_796_600_000), "f"),
+            deposit(Some(1_796_300_000), "c"),
+            deposit(Some(1_796_500_000), "e"),
+            deposit(Some(1_796_400_000), "d"),
+            deposit(Some(1_796_200_000), "b"),
+        ];
+        let tokens: Vec<&str> = recent_deposits(&all)
+            .iter()
+            .map(|d| d.token.as_str())
+            .collect();
+        assert_eq!(tokens, ["f", "e", "d", "c", "b"]);
+        let few = vec![deposit(None, "undated"), deposit(Some(1_796_100_000), "a")];
+        let tokens: Vec<&str> = recent_deposits(&few)
+            .iter()
+            .map(|d| d.token.as_str())
+            .collect();
+        assert_eq!(tokens, ["a", "undated"]);
+    }
+
+    #[test]
+    fn crypto_invoice_errors_name_the_server_minimum_and_the_crypto_range() {
+        let below = PayError::Api {
+            status: 400,
+            code: Some("below_minimum".to_string()),
+            retry_after_secs: None,
+            detail: Some("The minimum crypto top-up is Rp20,000".to_string()),
+        };
+        let en = with_lang(Lang::En, || {
+            crypto_invoice_error(&below, "https://kenari.id").to_string()
+        });
+        assert!(en.contains("crypto top-up minimum"), "{en}");
+        assert!(en.contains("Rp20,000"), "{en}");
+        let id = with_lang(Lang::Id, || {
+            crypto_invoice_error(&below, "https://kenari.id").to_string()
+        });
+        assert!(id.contains("minimum top-up kripto"), "{id}");
+
+        let bare = PayError::Api {
+            status: 400,
+            code: Some("below_minimum".to_string()),
+            retry_after_secs: None,
+            detail: None,
+        };
+        let en = with_lang(Lang::En, || {
+            crypto_invoice_error(&bare, "https://kenari.id").to_string()
+        });
+        assert_eq!(en, "the amount is below the crypto top-up minimum");
+
+        let invalid = PayError::Api {
+            status: 400,
+            code: Some("invalid_amount".to_string()),
+            retry_after_secs: None,
+            detail: None,
+        };
+        let en = with_lang(Lang::En, || {
+            crypto_invoice_error(&invalid, "https://kenari.id").to_string()
+        });
+        assert!(en.contains("Rp100,000,000"), "{en}");
+
+        let request = PayError::Api {
+            status: 400,
+            code: Some("invalid_request".to_string()),
+            retry_after_secs: None,
+            detail: None,
+        };
+        for err in [
+            crypto_invoice_error(&request, "https://kenari.id"),
+            pay_error_message(&request, "https://kenari.id"),
+        ] {
+            let en = with_lang(Lang::En, || err.to_string());
+            assert!(
+                en.contains("refused the payment request as invalid"),
+                "{en}"
+            );
+        }
+        let id = with_lang(Lang::Id, || {
+            pay_error_message(&request, "https://kenari.id").to_string()
+        });
+        assert!(id.contains("tidak valid"), "{id}");
+    }
+
+    #[test]
+    fn the_plan_below_minimum_still_points_at_from_balance_and_hides_any_detail() {
+        let below = PayError::Api {
+            status: 400,
+            code: Some("below_minimum".to_string()),
+            retry_after_secs: None,
+            detail: Some("server words".to_string()),
+        };
+        let en = with_lang(Lang::En, || {
+            pay_error_message(&below, "https://kenari.id").to_string()
+        });
+        assert!(en.contains("--from-balance"), "{en}");
+        assert!(!en.contains("server words"), "{en}");
     }
 }
