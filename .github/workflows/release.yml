@@ -139,6 +139,37 @@ jobs:
       - name: Install dependencies
         run: |
           ${{ matrix.packages_install }}
+      # The Windows ARM build cross-compiles with cargo-xwin, whose CFLAGS carry clang-cl flags
+      # (`/imsvc <dir>`). ring compiles its C with plain `clang`, which reads `/imsvc` as a file and
+      # fails, so a `clang` first on PATH rewrites `/imsvc` to `-isystem`.
+      - name: Wrap clang for the Windows ARM cross build
+        if: ${{ contains(join(matrix.targets, ','), 'aarch64-pc-windows-msvc') }}
+        shell: bash
+        run: |
+          real="$(command -v clang)"
+          wrap="$RUNNER_TEMP/clang-wrap"
+          mkdir -p "$wrap"
+          cat > "$wrap/clang" <<EOF
+          #!/bin/sh
+          case "\$(basename "\$0")" in
+              *clang-cl*) exec "$real" --driver-mode=cl "\$@" ;;
+          esac
+          i=1
+          n=\$#
+          while [ "\$i" -le "\$n" ]; do
+              arg="\$1"
+              shift
+              if [ "\$arg" = "/imsvc" ]; then
+                  set -- "\$@" "-isystem"
+              else
+                  set -- "\$@" "\$arg"
+              fi
+              i=\$((i + 1))
+          done
+          exec "$real" "\$@"
+          EOF
+          chmod 755 "$wrap/clang"
+          echo "$wrap" >> "$GITHUB_PATH"
       - name: Build artifacts
         run: |
           # Actually do builds and make zips and whatnot
