@@ -26,3 +26,11 @@ pr-run-mode = "plan"
 # The npm publish job is edited by hand for trusted publishing (OIDC, no NPM_TOKEN), so
 # dist must not regenerate or flag the CI file.
 allow-dirty = ["ci"]
+
+# The Windows ARM build cross-compiles in the cargo-xwin image. From cargo-xwin 0.24 its CFLAGS
+# carry `/imsvc <dir>`, which ring's plain `clang` reads as a file, so the build fails. Pinned to
+# 0.23.1, the version ci/release.sh pins and that built 1.0.0-beta.4.
+[dist.github-custom-runners.aarch64-pc-windows-msvc]
+runner = "ubuntu-22.04"
+host = "x86_64-unknown-linux-gnu"
+container = { image = "messense/cargo-xwin:0.23.1", host = "x86_64-unknown-linux-musl", package_manager = "apt" }
