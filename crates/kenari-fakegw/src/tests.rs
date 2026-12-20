@@ -1749,8 +1749,8 @@ mod accounts {
                 "expected": expected,
             })),
         );
-        assert_eq!(over_limit.status, 429);
-        assert_eq!(over_limit.json()["error"]["code"], "rate_limited");
+        assert_eq!(over_limit.status, 409);
+        assert_eq!(over_limit.json()["error"]["code"], "pack_limit_reached");
         assert_eq!(gw.balance_micro_idr(), 25_000_000_000);
 
         // Replay returns the original receipt even if can_buy is now 0.

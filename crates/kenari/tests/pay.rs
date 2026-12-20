@@ -298,6 +298,7 @@ fn every_error_code_maps_to_catalog_message_without_server_message() {
         (400, "below_minimum", "--from-balance"),
         (409, "terms_changed", "changed"),
         (409, "sold_out", "sold out"),
+        (409, "pack_limit_reached", "once one ends"),
         (409, "seat_mode", "seat mode"),
         (400, "downgrade_refused", "cheaper than your current"),
         (403, "account_inactive", "not active"),

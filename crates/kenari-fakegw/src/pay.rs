@@ -667,8 +667,8 @@ fn handle_buy_pack(
     if let Some(left) = pack.can_buy {
         if left < quantity {
             return pay_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
+                StatusCode::CONFLICT,
+                "pack_limit_reached",
                 SERVER_SECRET_MESSAGE,
                 None,
             );

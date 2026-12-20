@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-841 keys in 37 groups.
+842 keys in 37 groups.
 
 
 ## Judgement calls to confirm
@@ -920,6 +920,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `pay.err.below_minimum` | `this plan is below the QRIS minimum amount. Add --from-balance to pay from your balance instead` | `harga paket ini di bawah batas minimum QRIS. Tambahkan --from-balance untuk membayar dari saldo kamu` |
 | `pay.err.terms_changed` | ``the pack price or terms changed while you were confirming. Run `kenari pack` to see the current offer and try again`` | ``harga atau ketentuan pack berubah saat kamu mengonfirmasi. Jalankan `kenari pack` untuk melihat penawaran terbaru lalu coba lagi`` |
 | `pay.err.sold_out` | `this item is sold out` | `item ini sudah habis terjual` |
+| `pay.err.pack_limit_reached` | `you already hold the most packs allowed at once. You can buy again once one ends` | `kamu sudah memiliki jumlah pack maksimal. Kamu dapat membeli lagi setelah salah satunya berakhir` |
 | `pay.err.seat_mode` | `this account is managed in seat mode, so personal plan changes are not available` | `akun ini dikelola dalam mode seat, sehingga perubahan paket pribadi tidak tersedia` |
 | `pay.err.downgrade_refused` | `this plan is cheaper than your current one. Choose it when the current plan ends` | `paket ini lebih murah dari paket yang aktif. Pilih paket ini setelah paket yang aktif berakhir` |
 | `pay.err.account_inactive` | `this workspace is not active, so it cannot make purchases` | `workspace ini tidak aktif, sehingga tidak dapat melakukan pembelian` |

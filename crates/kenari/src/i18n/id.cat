@@ -761,6 +761,7 @@ pay.err.not_on_sale = item ini sedang tidak tersedia untuk dibeli
 pay.err.below_minimum = harga paket ini di bawah batas minimum QRIS. Tambahkan --from-balance untuk membayar dari saldo kamu
 pay.err.terms_changed = harga atau ketentuan pack berubah saat kamu mengonfirmasi. Jalankan `kenari pack` untuk melihat penawaran terbaru lalu coba lagi
 pay.err.sold_out = item ini sudah habis terjual
+pay.err.pack_limit_reached = kamu sudah memiliki jumlah pack maksimal. Kamu dapat membeli lagi setelah salah satunya berakhir
 pay.err.seat_mode = akun ini dikelola dalam mode seat, sehingga perubahan paket pribadi tidak tersedia
 pay.err.downgrade_refused = paket ini lebih murah dari paket yang aktif. Pilih paket ini setelah paket yang aktif berakhir
 pay.err.account_inactive = workspace ini tidak aktif, sehingga tidak dapat melakukan pembelian

@@ -761,6 +761,7 @@ pay.err.not_on_sale = this item is not currently on sale
 pay.err.below_minimum = this plan is below the QRIS minimum amount. Add --from-balance to pay from your balance instead
 pay.err.terms_changed = the pack price or terms changed while you were confirming. Run `kenari pack` to see the current offer and try again
 pay.err.sold_out = this item is sold out
+pay.err.pack_limit_reached = you already hold the most packs allowed at once. You can buy again once one ends
 pay.err.seat_mode = this account is managed in seat mode, so personal plan changes are not available
 pay.err.downgrade_refused = this plan is cheaper than your current one. Choose it when the current plan ends
 pay.err.account_inactive = this workspace is not active, so it cannot make purchases
