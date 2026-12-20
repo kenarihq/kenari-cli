@@ -781,12 +781,7 @@ fn pack_label(name: &str, count: u8) -> String {
     }
 }
 
-fn pack_limit_message(
-    pack: &Pack,
-    count: u8,
-    left: u8,
-    local_offset: Option<UtcOffset>,
-) -> String {
+fn pack_limit_message(pack: &Pack, count: u8, left: u8, local_offset: Option<UtcOffset>) -> String {
     let when = pack
         .can_buy_again_at
         .map(|at| format_local_time(at, local_offset));
@@ -1482,7 +1477,11 @@ mod tests {
             ..receipt
         };
         assert_eq!(
-            with_lang(Lang::Id, || pack_bought_message("3 x GLM 1M", &no_expiry, None)),
+            with_lang(Lang::Id, || pack_bought_message(
+                "3 x GLM 1M",
+                &no_expiry,
+                None
+            )),
             "berhasil membeli 3 x GLM 1M, 3M token (klaim claim_1). Saldo baru: Rp25.000"
         );
         let replayed_no_expiry = PackReceipt {
@@ -1490,7 +1489,11 @@ mod tests {
             ..no_expiry
         };
         assert_eq!(
-            with_lang(Lang::Id, || pack_bought_message("3 x GLM 1M", &replayed_no_expiry, None)),
+            with_lang(Lang::Id, || pack_bought_message(
+                "3 x GLM 1M",
+                &replayed_no_expiry,
+                None
+            )),
             "3 x GLM 1M sudah dibeli sebelumnya, 3M token (klaim claim_1). Saldo: Rp25.000"
         );
     }

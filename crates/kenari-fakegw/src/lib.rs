@@ -361,7 +361,12 @@ impl Handle {
     }
 
     /// Set a pack's purchase limit and optional unix-second retry timestamp.
-    pub fn set_pack_limit(&self, pack_id: &str, can_buy: Option<u8>, can_buy_again_at: Option<i64>) {
+    pub fn set_pack_limit(
+        &self,
+        pack_id: &str,
+        can_buy: Option<u8>,
+        can_buy_again_at: Option<i64>,
+    ) {
         for pack in server::lock(&self.state.pay.packs).iter_mut() {
             if pack.id == pack_id {
                 pack.can_buy = can_buy;
