@@ -456,12 +456,14 @@ fn saldo_plan_and_pack_purchases_require_typing_yes_on_a_terminal() {
         .iter()
         .all(|r| !(r.method == "POST" && r.path.contains("/packs/"))));
 
-    // Typing "yes" completes pack purchase, sends UUID idempotency_key + expected, and debits Rp25,000.
+    // Typing "yes" completes pack purchase, sends UUID idempotency_key + quantity + expected, and debits Rp25,000.
     let ok_pack = pty::run(
         rig.std_command(&["pack", "buy", "pack-glm-1m"]),
         &[("Type yes to confirm: ", "yes")],
     );
     assert!(ok_pack.status.success(), "{}", ok_pack.output);
+    assert!(ok_pack.output.contains("1M tokens"), "{}", ok_pack.output);
+    assert!(ok_pack.output.contains("2027-01-0"), "{}", ok_pack.output);
     assert!(ok_pack.output.contains("Rp74,000"), "{}", ok_pack.output);
     assert_eq!(rig.gw.balance_micro_idr(), 74_000_000_000);
     let pack_post = rig
@@ -470,7 +472,148 @@ fn saldo_plan_and_pack_purchases_require_typing_yes_on_a_terminal() {
         .into_iter()
         .find(|r| r.method == "POST" && r.path == "/v1/account/packs/pack-glm-1m/buy")
         .expect("expected pack buy POST");
-    assert_eq!(pack_post.body_json["expected"]["price_idr"], 25_000);
+    assert_eq!(pack_post.body_json["quantity"], 1);
+    assert_eq!(
+        pack_post.body_json["expected"],
+        serde_json::json!({
+            "price_idr": 25_000,
+            "models": ["glm-5-2", "glm-5-1"],
+            "tokens": 1_000_000,
+            "duration_secs": 2_592_000,
+        })
+    );
     let idem_key = pack_post.body_json["idempotency_key"].as_str().unwrap();
     assert_eq!(idem_key.len(), 36);
+}
+
+#[test]
+fn pack_buy_handles_count_three_and_limits() {
+    let rig = Rig::new();
+    rig.login();
+    rig.gw.set_balance_idr(200_000);
+
+    // Match by name and buy 3 packs: confirmation shows count + total price, expected describes 1 pack.
+    let bought = pty::run(
+        rig.std_command(&["pack", "buy", "GLM 1M", "--count", "3"]),
+        &[("Type yes to confirm: ", "yes")],
+    );
+    assert!(bought.status.success(), "{}", bought.output);
+    assert!(bought.output.contains("3 x GLM 1M"), "{}", bought.output);
+    assert!(bought.output.contains("Rp75,000"), "{}", bought.output);
+    assert!(bought.output.contains("Rp125,000"), "{}", bought.output);
+    assert!(bought.output.contains("3M tokens"), "{}", bought.output);
+    assert!(bought.output.contains("2027-01-0"), "{}", bought.output);
+    assert_eq!(rig.gw.balance_micro_idr(), 125_000_000_000);
+
+    let buy_posts = |gw: &kenari_fakegw::Handle| {
+        gw.requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == "/v1/account/packs/pack-glm-1m/buy")
+            .collect::<Vec<_>>()
+    };
+    let posts = buy_posts(&rig.gw);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].body_json["quantity"], 3);
+    assert_eq!(
+        posts[0].body_json["expected"],
+        serde_json::json!({
+            "price_idr": 25_000,
+            "models": ["glm-5-2", "glm-5-1"],
+            "tokens": 1_000_000,
+            "duration_secs": 2_592_000,
+        })
+    );
+
+    // After buying 3 of 5, asking for 3 stops before confirmation with one line (no retry time).
+    let partial = pty::run(
+        rig.std_command(&["pack", "buy", "pack-glm-1m", "--count", "3"]),
+        &[],
+    );
+    assert_eq!(partial.status.code(), Some(1), "{}", partial.output);
+    assert!(
+        partial.output.contains("only buy 2 of GLM 1M"),
+        "{}",
+        partial.output
+    );
+    assert!(
+        !partial.output.contains("Type yes to confirm"),
+        "{}",
+        partial.output
+    );
+    assert!(
+        !partial.output.contains("Try again after"),
+        "{}",
+        partial.output
+    );
+    assert_eq!(partial.output.lines().count(), 1, "{}", partial.output);
+
+    // With can_buy_again_at set, the partial-limit line names when buying opens again.
+    rig.gw
+        .set_pack_limit("pack-glm-1m", Some(2), Some(1_799_366_400));
+    let partial_at = pty::run(
+        rig.std_command(&["pack", "buy", "pack-glm-1m", "--count", "3"]),
+        &[],
+    );
+    assert_eq!(partial_at.status.code(), Some(1), "{}", partial_at.output);
+    assert!(
+        partial_at.output.contains("only buy 2 of GLM 1M"),
+        "{}",
+        partial_at.output
+    );
+    assert!(
+        partial_at.output.contains("2027-01-0"),
+        "{}",
+        partial_at.output
+    );
+    assert!(
+        !partial_at.output.contains("Type yes to confirm"),
+        "{}",
+        partial_at.output
+    );
+    assert_eq!(
+        partial_at.output.lines().count(),
+        1,
+        "{}",
+        partial_at.output
+    );
+
+    // At can_buy = 0 with can_buy_again_at, it stops before confirmation and names the time.
+    rig.gw
+        .set_pack_limit("pack-glm-1m", Some(0), Some(1_799_366_400));
+    let zero_at = pty::run(rig.std_command(&["pack", "buy", "pack-glm-1m"]), &[]);
+    assert_eq!(zero_at.status.code(), Some(1), "{}", zero_at.output);
+    assert!(
+        zero_at.output.contains("limit reached"),
+        "{}",
+        zero_at.output
+    );
+    assert!(zero_at.output.contains("2027-01-0"), "{}", zero_at.output);
+    assert!(
+        !zero_at.output.contains("Type yes to confirm"),
+        "{}",
+        zero_at.output
+    );
+    assert_eq!(zero_at.output.lines().count(), 1, "{}", zero_at.output);
+
+    // At can_buy = 0 without can_buy_again_at, it omits the retry time.
+    rig.gw.set_pack_limit("pack-glm-1m", Some(0), None);
+    let zero = pty::run(rig.std_command(&["pack", "buy", "pack-glm-1m"]), &[]);
+    assert_eq!(zero.status.code(), Some(1), "{}", zero.output);
+    assert!(zero.output.contains("limit reached"), "{}", zero.output);
+    assert!(!zero.output.contains("Try again after"), "{}", zero.output);
+    assert_eq!(zero.output.lines().count(), 1, "{}", zero.output);
+
+    // None of the refused runs sent a buy POST or changed the balance.
+    assert_eq!(buy_posts(&rig.gw).len(), 1);
+    assert_eq!(rig.gw.balance_micro_idr(), 125_000_000_000);
+
+    // When can_buy is null (unknown), kenari proceeds to confirmation.
+    rig.gw.set_pack_limit("pack-glm-1m", None, None);
+    let unknown = pty::run(
+        rig.std_command(&["pack", "buy", "pack-glm-1m"]),
+        &[("Type yes to confirm: ", "no")],
+    );
+    assert_eq!(unknown.status.code(), Some(1), "{}", unknown.output);
+    assert!(unknown.output.contains("cancelled"), "{}", unknown.output);
+    assert_eq!(buy_posts(&rig.gw).len(), 1);
 }

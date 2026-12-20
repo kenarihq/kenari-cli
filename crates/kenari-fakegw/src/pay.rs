@@ -5,7 +5,7 @@
 //! - balance: Rp 50,000 (`50_000_000_000` micro-IDR), debited by saldo purchases and credited
 //!   when a top-up payment turns `paid`.
 //! - two plans: `starter` (current, Rp 49,000) and `indie` (upgrade, Rp 150,000, net Rp 101,000).
-//! - one pack: `pack-glm-1m` (Rp 25,000).
+//! - one pack: `pack-glm-1m` (Rp 25,000, 1M tokens, 2 models, limit 5).
 //! - top-up / plan QRIS payments turn `paid` on the second status poll (`GET /v1/account/payments/{id}`).
 //! - crypto top-up invoices (`"method": "crypto"`, Rp 1,000 to Rp 100,000,000, refused as
 //!   `below_minimum` under [`CRYPTO_MIN_IDR`]) carry no QRIS and turn `paid` the same way.
@@ -56,15 +56,21 @@ pub(crate) struct FakePlan {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct FakePackModel {
+    pub model: String,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct FakePack {
     pub id: String,
     pub name: String,
-    pub model: String,
-    pub display_name: String,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub duration_secs: u64,
+    pub models: Vec<FakePackModel>,
+    pub tokens: u64,
+    pub duration_secs: Option<u64>,
     pub price_idr: i64,
+    pub can_buy: Option<u8>,
+    pub can_buy_again_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -147,13 +153,22 @@ fn default_plans() -> Vec<FakePlan> {
 fn default_packs() -> Vec<FakePack> {
     vec![FakePack {
         id: "pack-glm-1m".to_string(),
-        name: "glm-1m".to_string(),
-        model: "glm-5-2".to_string(),
-        display_name: "GLM 5.2 1M Pack".to_string(),
-        input_tokens: 1_000_000,
-        output_tokens: 250_000,
-        duration_secs: 2_592_000,
+        name: "GLM 1M".to_string(),
+        models: vec![
+            FakePackModel {
+                model: "glm-5-2".to_string(),
+                display_name: Some("GLM 5.2".to_string()),
+            },
+            FakePackModel {
+                model: "glm-5-1".to_string(),
+                display_name: None,
+            },
+        ],
+        tokens: 1_000_000,
+        duration_secs: Some(2_592_000),
         price_idr: 25_000,
+        can_buy: Some(5),
+        can_buy_again_at: None,
     }]
 }
 
@@ -532,22 +547,26 @@ fn handle_buy_plan(
     }))
 }
 
-fn handle_packs(shared: &Shared) -> (StatusCode, Response) {
-    let packs: Vec<Value> = lock(&shared.pay.packs)
+fn pack_json(p: &FakePack) -> Value {
+    let models: Vec<Value> = p
+        .models
         .iter()
-        .map(|p| {
-            json!({
-                "id": p.id,
-                "name": p.name,
-                "model": p.model,
-                "display_name": p.display_name,
-                "input_tokens": p.input_tokens,
-                "output_tokens": p.output_tokens,
-                "duration_secs": p.duration_secs,
-                "price_idr": p.price_idr,
-            })
-        })
+        .map(|m| json!({ "model": m.model, "display_name": m.display_name }))
         .collect();
+    json!({
+        "id": p.id,
+        "name": p.name,
+        "models": models,
+        "tokens": p.tokens,
+        "duration_secs": p.duration_secs,
+        "price_idr": p.price_idr,
+        "can_buy": p.can_buy,
+        "can_buy_again_at": p.can_buy_again_at,
+    })
+}
+
+fn handle_packs(shared: &Shared) -> (StatusCode, Response) {
+    let packs: Vec<Value> = lock(&shared.pay.packs).iter().map(pack_json).collect();
     ok_json(&json!({
         "packs": packs,
         "media_packs": [],
@@ -593,25 +612,49 @@ fn handle_buy_pack(
         }
     }
 
+    let quantity: u8 = match body.and_then(|b| b.get("quantity")) {
+        None => 1,
+        Some(v) => match v.as_u64() {
+            Some(q) if (1..=5).contains(&q) => q as u8,
+            _ => {
+                return pay_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    SERVER_SECRET_MESSAGE,
+                    None,
+                );
+            }
+        },
+    };
+
     if let Some(expected) = body.and_then(|b| b.get("expected")) {
         let price_ok = expected.get("price_idr").and_then(Value::as_i64) == Some(pack.price_idr);
-        let in_ok = expected
-            .get("input_tokens")
-            .and_then(Value::as_u64)
-            .is_none_or(|v| v == pack.input_tokens);
-        let out_ok = expected
-            .get("output_tokens")
-            .and_then(Value::as_u64)
-            .is_none_or(|v| v == pack.output_tokens);
-        let dur_ok = expected
-            .get("duration_secs")
-            .and_then(Value::as_u64)
-            .is_none_or(|v| v == pack.duration_secs);
-        let model_ok = expected
-            .get("model")
-            .and_then(Value::as_str)
-            .is_none_or(|v| v == pack.model);
-        if !(price_ok && in_ok && out_ok && dur_ok && model_ok) {
+        let tokens_ok = match expected.get("tokens") {
+            None => true,
+            Some(v) => v.as_u64() == Some(pack.tokens),
+        };
+        let dur_ok = match expected.get("duration_secs") {
+            None => true,
+            Some(Value::Null) => pack.duration_secs.is_none(),
+            Some(v) => v.as_u64() == pack.duration_secs,
+        };
+        let models_ok = match expected.get("models") {
+            None => true,
+            Some(v) => v.as_array().is_some_and(|arr| {
+                let mut got: Vec<&str> = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let Some(s) = item.as_str() else {
+                        return false;
+                    };
+                    got.push(s);
+                }
+                let mut want: Vec<&str> = pack.models.iter().map(|m| m.model.as_str()).collect();
+                got.sort_unstable();
+                want.sort_unstable();
+                got == want
+            }),
+        };
+        if !(price_ok && tokens_ok && dur_ok && models_ok) {
             return pay_error(
                 StatusCode::CONFLICT,
                 "terms_changed",
@@ -621,7 +664,21 @@ fn handle_buy_pack(
         }
     }
 
-    let cost_micro = pack.price_idr.saturating_mul(1_000_000);
+    if let Some(left) = pack.can_buy {
+        if left < quantity {
+            return pay_error(
+                StatusCode::CONFLICT,
+                "pack_limit_reached",
+                SERVER_SECRET_MESSAGE,
+                None,
+            );
+        }
+    }
+
+    let cost_micro = pack
+        .price_idr
+        .saturating_mul(i64::from(quantity))
+        .saturating_mul(1_000_000);
     let new_balance = {
         let mut balance = lock(&shared.pay.balance_micro_idr);
         if *balance < cost_micro {
@@ -635,24 +692,22 @@ fn handle_buy_pack(
         *balance -= cost_micro;
         *balance
     };
+    {
+        let mut packs = lock(&shared.pay.packs);
+        if let Some(p) = packs.iter_mut().find(|p| p.id == pack.id) {
+            p.can_buy = p.can_buy.map(|left| left.saturating_sub(quantity));
+        }
+    }
 
     let claim_id = format!("claim_{}", shared.next_id());
     let payment_id = format!("pay_{}", shared.next_id());
+    let total_tokens = pack.tokens.saturating_mul(u64::from(quantity));
     let receipt = json!({
         "claim_id": claim_id,
         "payment_id": payment_id,
-        "pack": {
-            "id": pack.id,
-            "name": pack.name,
-            "model": pack.model,
-            "display_name": pack.display_name,
-            "input_tokens": pack.input_tokens,
-            "output_tokens": pack.output_tokens,
-            "duration_secs": pack.duration_secs,
-            "price_idr": pack.price_idr,
-        },
-        "input_tokens": pack.input_tokens,
-        "output_tokens": pack.output_tokens,
+        "pack": pack_json(&pack),
+        "quantity": quantity,
+        "tokens": total_tokens,
         "expires_at": 1_799_366_400,
         "balance_micro_idr": new_balance,
         "replayed": false,

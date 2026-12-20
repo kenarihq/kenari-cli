@@ -360,6 +360,21 @@ impl Handle {
         }
     }
 
+    /// Set a pack's purchase limit and optional unix-second retry timestamp.
+    pub fn set_pack_limit(
+        &self,
+        pack_id: &str,
+        can_buy: Option<u8>,
+        can_buy_again_at: Option<i64>,
+    ) {
+        for pack in server::lock(&self.state.pay.packs).iter_mut() {
+            if pack.id == pack_id {
+                pack.can_buy = can_buy;
+                pack.can_buy_again_at = can_buy_again_at;
+            }
+        }
+    }
+
     /// Seed a payment record directly for `GET /v1/account/payments/{id}`.
     pub fn seed_payment(&self, id: &str, status: &str, amount_idr: i64) {
         server::lock(&self.state.pay.payments).insert(

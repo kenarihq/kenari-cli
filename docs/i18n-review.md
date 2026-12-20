@@ -5,7 +5,7 @@ Every sentence the CLI prints itself, English beside Indonesian, for the orchest
 
 How the language is chosen: `KENARI_LANG` (`en` or `id`), else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, read as in POSIX (`LC_ALL=C` is English whatever `LANG` says), Indonesian when it begins with `id`, else English.
 
-834 keys in 37 groups.
+842 keys in 37 groups.
 
 
 ## Judgement calls to confirm
@@ -881,7 +881,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `pay.header.price` | `PRICE` | `PRICE` |
 | `pay.header.net` | `NET` | `NET` |
 | `pay.header.current` | `CURRENT` | `AKTIF` |
-| `pay.header.model` | `MODEL` | `MODEL` |
+| `pay.header.models` | `MODELS` | `MODEL` |
 | `pay.header.tokens` | `TOKENS` | `TOKEN` |
 | `pay.header.duration` | `DURATION` | `DURASI` |
 | `pay.plan.current` | `current` | `aktif` |
@@ -892,11 +892,17 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `pay.plan.saldo_timeout_active` | `the purchase request failed ({cause}), but checking your plans shows {plan} is now active` | `request pembelian gagal ({cause}), tetapi pemeriksaan daftar paket menunjukkan {plan} sekarang aktif` |
 | `pay.plan.saldo_timeout_inactive` | `the purchase request failed ({cause}), and checking your plans shows {plan} is not active` | `request pembelian gagal ({cause}), dan pemeriksaan daftar paket menunjukkan {plan} belum aktif` |
 | `pay.plan.saldo_timeout_unknown` | ``the purchase request failed ({cause}), and kenari could not check your plans. Run `kenari plan` before trying again`` | ``request pembelian gagal ({cause}), dan kenari tidak dapat memeriksa daftar paket kamu. Jalankan `kenari plan` sebelum mencoba lagi`` |
-| `pay.pack.tokens` | `{input} in / {output} out` | `{input} masuk / {output} keluar` |
+| `pay.pack.item_count` | `{count} x {pack}` | `{count} x {pack}` |
 | `pay.pack.none` | `no packs are available` | `tidak ada pack yang tersedia` |
 | `pay.pack.not_found` | ``unknown pack `{name}`. Run: kenari pack`` | ``pack `{name}` tidak ditemukan. Jalankan: kenari pack`` |
-| `pay.pack.bought` | `bought pack {pack} (claim {claim}). New balance: {balance}` | `berhasil membeli pack {pack} (klaim {claim}). Saldo baru: {balance}` |
-| `pay.pack.bought_replayed` | `pack {pack} was already purchased (claim {claim}). Balance: {balance}` | `pack {pack} sudah dibeli sebelumnya (klaim {claim}). Saldo: {balance}` |
+| `pay.pack.limit_zero` | `you cannot buy {pack} right now (limit reached)` | `kamu belum dapat membeli {pack} saat ini (batas tercapai)` |
+| `pay.pack.limit_zero_after` | `you cannot buy {pack} right now (limit reached). Try again after {at}` | `kamu belum dapat membeli {pack} saat ini (batas tercapai). Coba lagi setelah {at}` |
+| `pay.pack.limit_left` | `you can only buy {left} of {pack} right now (asked for {count})` | `kamu hanya dapat membeli {left} pack {pack} saat ini (diminta {count})` |
+| `pay.pack.limit_left_after` | `you can only buy {left} of {pack} right now (asked for {count}). Try again after {at}` | `kamu hanya dapat membeli {left} pack {pack} saat ini (diminta {count}). Coba lagi setelah {at}` |
+| `pay.pack.bought` | `bought {pack}, {tokens} tokens (claim {claim}). New balance: {balance}` | `berhasil membeli {pack}, {tokens} token (klaim {claim}). Saldo baru: {balance}` |
+| `pay.pack.bought_expires` | `bought {pack}, {tokens} tokens until {expires} (claim {claim}). New balance: {balance}` | `berhasil membeli {pack}, {tokens} token sampai {expires} (klaim {claim}). Saldo baru: {balance}` |
+| `pay.pack.bought_replayed` | `{pack} was already purchased, {tokens} tokens (claim {claim}). Balance: {balance}` | `{pack} sudah dibeli sebelumnya, {tokens} token (klaim {claim}). Saldo: {balance}` |
+| `pay.pack.bought_replayed_expires` | `{pack} was already purchased, {tokens} tokens until {expires} (claim {claim}). Balance: {balance}` | `{pack} sudah dibeli sebelumnya, {tokens} token sampai {expires} (klaim {claim}). Saldo: {balance}` |
 | `pay.saldo.needs_terminal` | `paying from your balance requires an interactive terminal (stdin and stdout must be a terminal)` | `pembayaran dengan saldo memerlukan terminal interaktif (stdin dan stdout harus berupa terminal)` |
 | `pay.saldo.item` | `Item:            {item}` | `Item:           {item}` |
 | `pay.saldo.price` | `Price:           {price}` | `Harga:          {price}` |
@@ -914,6 +920,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `pay.err.below_minimum` | `this plan is below the QRIS minimum amount. Add --from-balance to pay from your balance instead` | `harga paket ini di bawah batas minimum QRIS. Tambahkan --from-balance untuk membayar dari saldo kamu` |
 | `pay.err.terms_changed` | ``the pack price or terms changed while you were confirming. Run `kenari pack` to see the current offer and try again`` | ``harga atau ketentuan pack berubah saat kamu mengonfirmasi. Jalankan `kenari pack` untuk melihat penawaran terbaru lalu coba lagi`` |
 | `pay.err.sold_out` | `this item is sold out` | `item ini sudah habis terjual` |
+| `pay.err.pack_limit_reached` | `you already hold the most packs allowed at once. You can buy again once one ends` | `kamu sudah memiliki jumlah pack maksimal. Kamu dapat membeli lagi setelah salah satunya berakhir` |
 | `pay.err.seat_mode` | `this account is managed in seat mode, so personal plan changes are not available` | `akun ini dikelola dalam mode seat, sehingga perubahan paket pribadi tidak tersedia` |
 | `pay.err.downgrade_refused` | `this plan is cheaper than your current one. Choose it when the current plan ends` | `paket ini lebih murah dari paket yang aktif. Pilih paket ini setelah paket yang aktif berakhir` |
 | `pay.err.account_inactive` | `this workspace is not active, so it cannot make purchases` | `workspace ini tidak aktif, sehingga tidak dapat melakukan pembelian` |
@@ -981,6 +988,7 @@ A `{name}` is a value the program fills in; it is the same in both columns. `.on
 | `help.arg.kenari_pack.json` | `Machine-readable output` | `Output yang dapat dibaca mesin` |
 | `help.cmd.kenari_pack_buy` | `Buy a token pack from your Kenari balance` | `Beli pack token dari saldo Kenari kamu` |
 | `help.arg.kenari_pack_buy.pack` | `Pack id or name (case-insensitive)` | `Id atau nama pack (tidak peka huruf besar/kecil)` |
+| `help.arg.kenari_pack_buy.count` | `How many packs to buy at once (1 to 5)` | `Jumlah pack yang dibeli sekaligus (1 sampai 5)` |
 | `help.cmd.kenari_payment` | `Show the status of a payment, or wait until it finishes` | `Tampilkan status pembayaran, atau tunggu sampai selesai` |
 | `help.arg.kenari_payment.id` | `Payment id from a top-up or plan purchase` | `Id pembayaran dari top-up atau pembelian paket` |
 | `help.arg.kenari_payment.wait` | `Keep polling until the payment is paid, expired or failed` | `Terus periksa sampai pembayaran lunas, kedaluwarsa, atau gagal` |

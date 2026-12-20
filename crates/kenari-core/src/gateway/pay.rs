@@ -254,48 +254,57 @@ pub struct PacksResponse {
     pub media_packs: Vec<Value>,
 }
 
+/// One model included in a [`Pack`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PackModel {
+    pub model: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Pack {
     pub id: String,
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    pub models: Vec<PackModel>,
+    /// Total tokens in one pack (input, output and cache together).
+    pub tokens: u64,
+    #[serde(default)]
     pub duration_secs: Option<u64>,
     pub price_idr: i64,
+    /// Remaining packs the account may buy right now (0 to 5), or `None` when unknown.
+    #[serde(default)]
+    pub can_buy: Option<u8>,
+    /// Unix seconds when buying is allowed again, or `None` when not given.
+    #[serde(default)]
+    pub can_buy_again_at: Option<i64>,
 }
 
 /// The `expected` snapshot sent with `POST /v1/account/packs/{pack_id}/buy` so the server
 /// rejects a purchase as `terms_changed` if the pack changed since it was listed.
+/// Always describes one pack regardless of `quantity`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PackExpected {
     pub price_idr: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Vec<String>,
+    pub tokens: u64,
     pub duration_secs: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
 }
 
 impl From<&Pack> for PackExpected {
     fn from(pack: &Pack) -> PackExpected {
         PackExpected {
             price_idr: pack.price_idr,
-            input_tokens: pack.input_tokens,
-            output_tokens: pack.output_tokens,
+            models: pack.models.iter().map(|m| m.model.clone()).collect(),
+            tokens: pack.tokens,
             duration_secs: pack.duration_secs,
-            model: pack.model.clone(),
         }
     }
+}
+
+fn default_pack_quantity() -> u8 {
+    1
 }
 
 /// `POST /v1/account/packs/{pack_id}/buy`.
@@ -307,10 +316,11 @@ pub struct PackReceipt {
     /// The pack as `GET /v1/account/packs` lists it, kept as sent.
     #[serde(default)]
     pub pack: Option<serde_json::Value>,
+    #[serde(default = "default_pack_quantity")]
+    pub quantity: u8,
+    /// Total tokens across all packs bought together.
     #[serde(default)]
-    pub input_tokens: u64,
-    #[serde(default)]
-    pub output_tokens: u64,
+    pub tokens: u64,
     /// Unix seconds.
     #[serde(default)]
     pub expires_at: Option<i64>,
@@ -524,11 +534,13 @@ impl Client {
         &self,
         pack_id: &str,
         idempotency_key: &str,
+        quantity: u8,
         expected: &PackExpected,
     ) -> std::result::Result<PackReceipt, PayError> {
         let path = format!("/v1/account/packs/{}/buy", encode_query(pack_id));
         let payload = json!({
             "idempotency_key": idempotency_key,
+            "quantity": quantity,
             "expected": expected,
         });
         self.pay_call(&path, Some(&payload))
@@ -576,10 +588,12 @@ mod tests {
         .unwrap();
         assert_eq!(payment.paid_at, Some(1_796_809_800));
         let receipt: PackReceipt = serde_json::from_str(
-            r#"{"claim_id":"cl_1","payment_id":null,"pack":{"id":"pack-1","name":"Pack 1M","model":"glm-5-2","display_name":null,"input_tokens":1000000,"output_tokens":250000,"duration_secs":null,"price_idr":25000},"input_tokens":1000000,"output_tokens":250000,"expires_at":null,"balance_micro_idr":0,"replayed":true}"#,
+            r#"{"claim_id":"cl_1","payment_id":null,"pack":{"id":"pack-1","name":"Pack 1M","models":[{"model":"glm-5-2","display_name":null}],"tokens":1000000,"duration_secs":null,"price_idr":25000,"can_buy":null,"can_buy_again_at":null},"quantity":1,"tokens":1000000,"expires_at":null,"balance_micro_idr":0,"replayed":true}"#,
         )
         .unwrap();
         assert_eq!(receipt.payment_id, None);
+        assert_eq!(receipt.quantity, 1);
+        assert_eq!(receipt.tokens, 1_000_000);
         assert_eq!(receipt.pack.unwrap()["name"], "Pack 1M");
     }
 
@@ -666,21 +680,29 @@ mod tests {
     }
 
     #[test]
-    fn packs_and_pack_buy_send_idempotency_key_and_expected() {
+    fn packs_and_pack_buy_send_idempotency_key_quantity_and_expected() {
         let server = TestServer::start(|req: &Recorded| {
             match (req.method.as_str(), req.target.as_str()) {
                 ("GET", "/v1/account/packs") => Reply::json(
                     200,
-                    r#"{"packs":[{"id":"pack-1","name":"glm-1m","model":"glm-5-2","display_name":"GLM 1M","input_tokens":1000000,"output_tokens":250000,"duration_secs":2592000,"price_idr":25000}],"media_packs":[]}"#,
+                    r#"{"packs":[{"id":"pack-1","name":"GLM 1M","models":[{"model":"glm-5-2","display_name":"GLM 5.2"},{"model":"glm-5-1","display_name":null}],"tokens":1000000,"duration_secs":2592000,"price_idr":25000,"can_buy":5,"can_buy_again_at":null}],"media_packs":[]}"#,
                 ),
                 ("POST", "/v1/account/packs/pack-1/buy") => {
                     let sent: Value = serde_json::from_str(&req.body).unwrap();
                     assert_eq!(sent["idempotency_key"], "idem-1");
-                    assert_eq!(sent["expected"]["price_idr"], 25_000);
-                    assert_eq!(sent["expected"]["model"], "glm-5-2");
+                    assert_eq!(sent["quantity"], 3);
+                    assert_eq!(
+                        sent["expected"],
+                        json!({
+                            "price_idr": 25_000,
+                            "models": ["glm-5-2", "glm-5-1"],
+                            "tokens": 1_000_000,
+                            "duration_secs": 2_592_000,
+                        })
+                    );
                     Reply::json(
                         200,
-                        r#"{"claim_id":"cl_1","payment_id":"pay_3","pack":{"id":"pack-1","name":"Pack 1M"},"input_tokens":1000000,"output_tokens":250000,"expires_at":1799366400,"balance_micro_idr":25000000000,"replayed":false}"#,
+                        r#"{"claim_id":"cl_1","payment_id":"pay_3","pack":{"id":"pack-1","name":"GLM 1M"},"quantity":3,"tokens":3000000,"expires_at":1799366400,"balance_micro_idr":25000000000,"replayed":false}"#,
                     )
                 }
                 _ => Reply::text(404, "missing"),
@@ -689,9 +711,18 @@ mod tests {
         let client = client_for(&server, Some(KEY));
         let listed = client.packs().unwrap();
         let pack = &listed.packs[0];
+        assert_eq!(pack.models.len(), 2);
+        assert_eq!(pack.models[0].model, "glm-5-2");
+        assert_eq!(pack.models[1].display_name, None);
+        assert_eq!(pack.tokens, 1_000_000);
+        assert_eq!(pack.can_buy, Some(5));
+        assert_eq!(pack.can_buy_again_at, None);
         let expected = PackExpected::from(pack);
-        let receipt = client.buy_pack(&pack.id, "idem-1", &expected).unwrap();
+        let receipt = client.buy_pack(&pack.id, "idem-1", 3, &expected).unwrap();
         assert_eq!(receipt.claim_id, "cl_1");
+        assert_eq!(receipt.quantity, 3);
+        assert_eq!(receipt.tokens, 3_000_000);
+        assert_eq!(receipt.expires_at, Some(1_799_366_400));
         assert_eq!(receipt.balance_micro_idr, 25_000_000_000);
         assert!(!receipt.replayed);
     }
