@@ -194,10 +194,16 @@ fn pack_lists_table_and_json() {
 
     let out = home.kenari(&["pack"]).assert().success();
     let table = stdout(&out);
+    contains(&table, "ID");
+    contains(&table, "NAME");
+    contains(&table, "MODELS");
+    contains(&table, "TOKENS");
+    contains(&table, "DURATION");
+    contains(&table, "PRICE");
     contains(&table, "pack-glm-1m");
-    contains(&table, "GLM 5.2 1M Pack");
-    contains(&table, "glm-5-2");
-    contains(&table, "1M in / 250k out");
+    contains(&table, "GLM 1M");
+    contains(&table, "glm-5-2, glm-5-1");
+    contains(&table, "1M");
     contains(&table, "30d");
     contains(&table, "Rp25,000");
 
@@ -206,12 +212,44 @@ fn pack_lists_table_and_json() {
         .env("KENARI_LANG", "id")
         .assert()
         .success();
-    contains(&stdout(&out_id), "Rp25.000");
-    contains(&stdout(&out_id), "1M masuk / 250k keluar");
+    let table_id = stdout(&out_id);
+    contains(&table_id, "MODEL");
+    contains(&table_id, "TOKEN");
+    contains(&table_id, "DURASI");
+    contains(&table_id, "Rp25.000");
 
     let out_json = home.kenari(&["pack", "--json"]).assert().success();
     let doc: Value = serde_json::from_str(&stdout(&out_json)).unwrap();
-    assert_eq!(doc["packs"][0]["id"], "pack-glm-1m");
+    let pack = &doc["packs"][0];
+    assert_eq!(pack["id"], "pack-glm-1m");
+    assert_eq!(pack["name"], "GLM 1M");
+    assert_eq!(pack["tokens"], 1_000_000);
+    assert_eq!(pack["models"][0]["model"], "glm-5-2");
+    assert_eq!(pack["models"][1]["model"], "glm-5-1");
+    assert_eq!(pack["models"][1]["display_name"], Value::Null);
+    assert_eq!(pack["can_buy"], 5);
+    assert_eq!(pack["can_buy_again_at"], Value::Null);
+    assert!(pack.get("model").is_none());
+    assert!(pack.get("display_name").is_none());
+    assert!(pack.get("input_tokens").is_none());
+    assert!(pack.get("output_tokens").is_none());
+}
+
+#[test]
+fn pack_buy_rejects_count_outside_one_to_five() {
+    let gw = fake_gateway();
+    let home = logged_in(&gw);
+
+    for bad in ["0", "6"] {
+        home.kenari(&["pack", "buy", "pack-glm-1m", "--count", bad])
+            .assert()
+            .code(2);
+    }
+    assert!(
+        gw.requests().is_empty(),
+        "invalid --count must fail locally before calling the gateway: {:?}",
+        gw.requests()
+    );
 }
 
 #[test]

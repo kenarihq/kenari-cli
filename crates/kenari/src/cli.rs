@@ -223,6 +223,14 @@ pub enum PackCommand {
 pub struct PackBuyArgs {
     /// Pack id or name (case-insensitive).
     pub pack: String,
+    /// How many packs to buy at once (1 to 5).
+    #[arg(
+        long,
+        default_value_t = 1,
+        value_name = "N",
+        value_parser = clap::value_parser!(u8).range(1..=5)
+    )]
+    pub count: u8,
 }
 
 #[derive(Debug, Args)]
@@ -813,6 +821,30 @@ mod tests {
             .to_string();
         assert!(err.contains("--other-coin"), "{err}");
         assert!(err.contains("Usage: kenari topup"), "{err}");
+    }
+
+    #[test]
+    fn pack_buy_count_defaults_to_one_and_accepts_one_to_five() {
+        let parse = |words: &[&str]| {
+            crate::i18n::with_lang(crate::i18n::Lang::En, || {
+                parse_from(std::iter::once("kenari").chain(words.iter().copied()))
+            })
+        };
+        let count = |words: &[&str]| match parse(words).unwrap().command {
+            Some(Command::Pack(PackArgs {
+                command: Some(PackCommand::Buy(buy)),
+                ..
+            })) => buy.count,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(count(&["pack", "buy", "pack-1"]), 1);
+        assert_eq!(count(&["pack", "buy", "pack-1", "--count", "1"]), 1);
+        assert_eq!(count(&["pack", "buy", "pack-1", "--count", "3"]), 3);
+        assert_eq!(count(&["pack", "buy", "pack-1", "--count", "5"]), 5);
+        for bad in ["0", "6", "-1", "abc"] {
+            let err = parse(&["pack", "buy", "pack-1", "--count", bad]).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad}: {err}");
+        }
     }
 
     #[test]

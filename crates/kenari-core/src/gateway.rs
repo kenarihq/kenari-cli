@@ -34,8 +34,8 @@ mod pay;
 mod tools;
 pub use pay::{
     uuid_v4, Decimal, Deposit, DepositFamily, DepositNetwork, DepositPanel, DepositToken, Invoice,
-    Pack, PackExpected, PackReceipt, PacksResponse, PayError, Payment, PaymentStatus, PlanOffer,
-    PlanSaldoReceipt, PlansResponse, DETAIL_CODES,
+    Pack, PackExpected, PackModel, PackReceipt, PacksResponse, PayError, Payment, PaymentStatus,
+    PlanOffer, PlanSaldoReceipt, PlansResponse, DETAIL_CODES,
 };
 pub use tools::ToolError;
 

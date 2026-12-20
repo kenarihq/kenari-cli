@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use kenari_core::gateway::{
     micro_idr_to_rp, uuid_v4, Client, Deposit, DepositFamily, DepositNetwork, DepositPanel,
-    Invoice, Pack, PackExpected, PayError, Payment, PaymentStatus, PlanOffer,
+    Invoice, Pack, PackExpected, PackReceipt, PayError, Payment, PaymentStatus, PlanOffer,
 };
 use kenari_core::{Error, Result};
 use qrcode::{Color, QrCode};
@@ -711,11 +711,11 @@ fn finish_plan_saldo(ctx: &Ctx, client: &Client, plan: &PlanOffer) -> Result<i32
     }
 }
 
-/// `kenari pack [--json]` and `kenari pack buy <pack>`.
+/// `kenari pack [--json]` and `kenari pack buy <pack> [--count <1-5>]`.
 pub fn pack(ctx: &Ctx, args: &PackArgs) -> Result<i32> {
     match &args.command {
         None => list_packs(ctx, args.json),
-        Some(PackCommand::Buy(buy)) => buy_pack(ctx, &buy.pack),
+        Some(PackCommand::Buy(buy)) => buy_pack(ctx, &buy.pack, buy.count),
     }
 }
 
@@ -734,33 +734,33 @@ fn list_packs(ctx: &Ctx, json: bool) -> Result<i32> {
     let mut rows = vec![vec![
         t!("pay.header.id"),
         t!("pay.header.name"),
-        t!("pay.header.model"),
+        t!("pay.header.models"),
         t!("pay.header.tokens"),
         t!("pay.header.duration"),
         t!("pay.header.price"),
     ]];
     for p in &response.packs {
-        let name = p.display_name.as_deref().unwrap_or(&p.name).to_string();
-        let model = p.model.as_deref().unwrap_or("-").to_string();
-        let tokens = match (p.input_tokens, p.output_tokens) {
-            (Some(i), Some(o)) => t!(
-                "pay.pack.tokens",
-                input = fmt::compact_count(i),
-                output = fmt::compact_count(o)
-            ),
-            _ => "-".to_string(),
+        let models = if p.models.is_empty() {
+            "-".to_string()
+        } else {
+            p.models
+                .iter()
+                .map(|m| m.model.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         };
+        let tokens = fmt::compact_count(p.tokens);
         let duration = p.duration_secs.map_or_else(|| "-".to_string(), fmt::age);
         rows.push(vec![
             p.id.clone(),
-            name,
-            model,
+            p.name.clone(),
+            models,
             tokens,
             duration,
             fmt::rp_locale(p.price_idr),
         ]);
     }
-    let right = [false, false, false, false, true, true];
+    let right = [false, false, false, true, true, true];
     say!("{}", fmt::table(&rows, &right).trim_end());
     Ok(0)
 }
@@ -770,16 +770,89 @@ fn find_pack<'a>(packs: &'a [Pack], query: &str) -> Option<&'a Pack> {
         .iter()
         .find(|p| p.id.eq_ignore_ascii_case(query))
         .or_else(|| packs.iter().find(|p| p.name.eq_ignore_ascii_case(query)))
-        .or_else(|| {
-            packs.iter().find(|p| {
-                p.display_name
-                    .as_deref()
-                    .is_some_and(|d| d.eq_ignore_ascii_case(query))
-            })
-        })
 }
 
-fn buy_pack(ctx: &Ctx, query: &str) -> Result<i32> {
+fn pack_label(name: &str, count: u8) -> String {
+    if count > 1 {
+        t!("pay.pack.item_count", count = count, pack = name)
+    } else {
+        name.to_string()
+    }
+}
+
+fn pack_limit_message(
+    pack: &Pack,
+    count: u8,
+    left: u8,
+    local_offset: Option<UtcOffset>,
+) -> String {
+    let when = pack
+        .can_buy_again_at
+        .map(|at| format_local_time(at, local_offset));
+    match (left, when) {
+        (0, Some(at)) => t!("pay.pack.limit_zero_after", pack = pack.name, at = at),
+        (0, None) => t!("pay.pack.limit_zero", pack = pack.name),
+        (_, Some(at)) => t!(
+            "pay.pack.limit_left_after",
+            left = left,
+            pack = pack.name,
+            count = count,
+            at = at
+        ),
+        (_, None) => t!(
+            "pay.pack.limit_left",
+            left = left,
+            pack = pack.name,
+            count = count
+        ),
+    }
+}
+
+fn pack_bought_message(
+    label: &str,
+    receipt: &PackReceipt,
+    local_offset: Option<UtcOffset>,
+) -> String {
+    let tokens = fmt::compact_count(receipt.tokens);
+    let balance = fmt::rp_locale(micro_idr_to_rp(receipt.balance_micro_idr));
+    let expires = receipt
+        .expires_at
+        .map(|at| format_local_time(at, local_offset));
+    match (receipt.replayed, expires) {
+        (false, Some(expires)) => t!(
+            "pay.pack.bought_expires",
+            pack = label,
+            tokens = tokens,
+            expires = expires,
+            claim = receipt.claim_id,
+            balance = balance
+        ),
+        (false, None) => t!(
+            "pay.pack.bought",
+            pack = label,
+            tokens = tokens,
+            claim = receipt.claim_id,
+            balance = balance
+        ),
+        (true, Some(expires)) => t!(
+            "pay.pack.bought_replayed_expires",
+            pack = label,
+            tokens = tokens,
+            expires = expires,
+            claim = receipt.claim_id,
+            balance = balance
+        ),
+        (true, None) => t!(
+            "pay.pack.bought_replayed",
+            pack = label,
+            tokens = tokens,
+            claim = receipt.claim_id,
+            balance = balance
+        ),
+    }
+}
+
+fn buy_pack(ctx: &Ctx, query: &str, count: u8) -> Result<i32> {
     if !may_ask_saldo(stdin_is_tty(), stdout_is_tty()) {
         sayerr!(
             "{} {}",
@@ -790,38 +863,37 @@ fn buy_pack(ctx: &Ctx, query: &str) -> Result<i32> {
     }
     let client = login_client(ctx)?;
     let origin = ctx.gateway.origin();
+    let local_offset = UtcOffset::current_local_offset().ok();
     let listed = client.packs().map_err(|e| pay_error_message(&e, &origin))?;
     let pack = find_pack(&listed.packs, query)
         .ok_or_else(|| Error::msg(t!("pay.pack.not_found", name = query)))?;
+    if let Some(left) = pack.can_buy {
+        if left == 0 || left < count {
+            return Err(Error::msg(pack_limit_message(
+                pack,
+                count,
+                left,
+                local_offset,
+            )));
+        }
+    }
     let balance = client.balance()?;
     let current_rp = micro_idr_to_rp(balance.available_micro_idr);
-    let label = pack.display_name.as_deref().unwrap_or(&pack.name);
+    let total_price = pack.price_idr.saturating_mul(i64::from(count));
+    let item = pack_label(&pack.name, count);
     let mut prompt = Stdio;
-    if !confirm_saldo(&mut prompt, label, pack.price_idr, current_rp) {
+    if !confirm_saldo(&mut prompt, &item, total_price, current_rp) {
         ctx.out.note(&t!("pay.saldo.cancelled"));
         return Ok(1);
     }
     let idempotency_key = uuid_v4()?;
     let expected = PackExpected::from(pack);
     let receipt = client
-        .buy_pack(&pack.id, &idempotency_key, &expected)
+        .buy_pack(&pack.id, &idempotency_key, count, &expected)
         .map_err(|e| pay_error_message(&e, &origin))?;
-    let new_bal = fmt::rp_locale(micro_idr_to_rp(receipt.balance_micro_idr));
-    if receipt.replayed {
-        ctx.out.ok(&t!(
-            "pay.pack.bought_replayed",
-            pack = label,
-            claim = receipt.claim_id,
-            balance = new_bal
-        ));
-    } else {
-        ctx.out.ok(&t!(
-            "pay.pack.bought",
-            pack = label,
-            claim = receipt.claim_id,
-            balance = new_bal
-        ));
-    }
+    let bought_label = pack_label(&pack.name, receipt.quantity);
+    ctx.out
+        .ok(&pack_bought_message(&bought_label, &receipt, local_offset));
     Ok(0)
 }
 
@@ -1314,5 +1386,110 @@ mod tests {
         });
         assert!(en.contains("--from-balance"), "{en}");
         assert!(!en.contains("server words"), "{en}");
+    }
+
+    fn sample_pack(can_buy: Option<u8>, can_buy_again_at: Option<i64>) -> Pack {
+        Pack {
+            id: "pack-glm-1m".to_string(),
+            name: "GLM 1M".to_string(),
+            models: vec![kenari_core::gateway::PackModel {
+                model: "glm-5-2".to_string(),
+                display_name: None,
+            }],
+            tokens: 1_000_000,
+            duration_secs: Some(2_592_000),
+            price_idr: 25_000,
+            can_buy,
+            can_buy_again_at,
+        }
+    }
+
+    #[test]
+    fn find_pack_matches_id_or_name_case_insensitively() {
+        let packs = [sample_pack(Some(5), None)];
+        assert_eq!(find_pack(&packs, "PACK-GLM-1M").unwrap().id, "pack-glm-1m");
+        assert_eq!(find_pack(&packs, "glm 1m").unwrap().id, "pack-glm-1m");
+        assert!(find_pack(&packs, "unknown").is_none());
+    }
+
+    #[test]
+    fn pack_label_names_count_only_above_one() {
+        assert_eq!(with_lang(Lang::En, || pack_label("GLM 1M", 1)), "GLM 1M");
+        assert_eq!(
+            with_lang(Lang::En, || pack_label("GLM 1M", 3)),
+            "3 x GLM 1M"
+        );
+        assert_eq!(
+            with_lang(Lang::Id, || pack_label("GLM 1M", 3)),
+            "3 x GLM 1M"
+        );
+    }
+
+    #[test]
+    fn pack_limit_message_covers_zero_and_partial_with_optional_time() {
+        let wib = UtcOffset::from_hms(7, 0, 0).unwrap();
+        let zero_at = sample_pack(Some(0), Some(1_799_366_400));
+        let msg = with_lang(Lang::En, || pack_limit_message(&zero_at, 1, 0, Some(wib)));
+        assert_eq!(
+            msg,
+            "you cannot buy GLM 1M right now (limit reached). Try again after 2027-01-08 07:00 +07:00"
+        );
+        let zero_plain = sample_pack(Some(0), None);
+        assert_eq!(
+            with_lang(Lang::En, || pack_limit_message(&zero_plain, 2, 0, None)),
+            "you cannot buy GLM 1M right now (limit reached)"
+        );
+        let left_at = sample_pack(Some(2), Some(1_799_366_400));
+        assert_eq!(
+            with_lang(Lang::En, || pack_limit_message(&left_at, 3, 2, None)),
+            "you can only buy 2 of GLM 1M right now (asked for 3). Try again after 2027-01-08 00:00 UTC"
+        );
+        let left_plain = sample_pack(Some(2), None);
+        assert_eq!(
+            with_lang(Lang::Id, || pack_limit_message(&left_plain, 3, 2, None)),
+            "kamu hanya dapat membeli 2 pack GLM 1M saat ini (diminta 3)"
+        );
+    }
+
+    #[test]
+    fn pack_bought_message_names_tokens_expiry_and_replay() {
+        let receipt = PackReceipt {
+            claim_id: "claim_1".to_string(),
+            payment_id: Some("pay_1".to_string()),
+            pack: None,
+            quantity: 3,
+            tokens: 3_000_000,
+            expires_at: Some(1_799_366_400),
+            balance_micro_idr: 25_000_000_000,
+            replayed: false,
+        };
+        assert_eq!(
+            with_lang(Lang::En, || pack_bought_message("3 x GLM 1M", &receipt, None)),
+            "bought 3 x GLM 1M, 3M tokens until 2027-01-08 00:00 UTC (claim claim_1). New balance: Rp25,000"
+        );
+        let replayed = PackReceipt {
+            replayed: true,
+            ..receipt.clone()
+        };
+        assert_eq!(
+            with_lang(Lang::En, || pack_bought_message("3 x GLM 1M", &replayed, None)),
+            "3 x GLM 1M was already purchased, 3M tokens until 2027-01-08 00:00 UTC (claim claim_1). Balance: Rp25,000"
+        );
+        let no_expiry = PackReceipt {
+            expires_at: None,
+            ..receipt
+        };
+        assert_eq!(
+            with_lang(Lang::Id, || pack_bought_message("3 x GLM 1M", &no_expiry, None)),
+            "berhasil membeli 3 x GLM 1M, 3M token (klaim claim_1). Saldo baru: Rp25.000"
+        );
+        let replayed_no_expiry = PackReceipt {
+            replayed: true,
+            ..no_expiry
+        };
+        assert_eq!(
+            with_lang(Lang::Id, || pack_bought_message("3 x GLM 1M", &replayed_no_expiry, None)),
+            "3 x GLM 1M sudah dibeli sebelumnya, 3M token (klaim claim_1). Saldo: Rp25.000"
+        );
     }
 }

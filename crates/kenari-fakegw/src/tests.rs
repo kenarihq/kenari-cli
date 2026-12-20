@@ -1646,54 +1646,132 @@ mod accounts {
         let packs = call(&gw, "GET", "/v1/account/packs", Some(LOGIN), None);
         assert_eq!(packs.status, 200);
         let pack = &packs.json()["packs"][0];
+        assert!(pack.get("model").is_none());
+        assert!(pack.get("display_name").is_none());
+        assert!(pack.get("input_tokens").is_none());
+        assert!(pack.get("output_tokens").is_none());
+        assert_eq!(pack["tokens"], 1_000_000);
+        assert_eq!(pack["can_buy"], 5);
+        assert_eq!(pack["can_buy_again_at"], Value::Null);
         let expected = json!({
             "price_idr": pack["price_idr"],
-            "input_tokens": pack["input_tokens"],
-            "output_tokens": pack["output_tokens"],
+            "models": ["glm-5-2", "glm-5-1"],
+            "tokens": pack["tokens"],
             "duration_secs": pack["duration_secs"],
-            "model": pack["model"],
         });
 
-        let mismatch = call(
-            &gw,
-            "POST",
-            "/v1/account/packs/pack-glm-1m/buy",
-            Some(LOGIN),
-            Some(json!({
-                "idempotency_key": "k-mismatch",
-                "expected": {"price_idr": 1},
-            })),
-        );
-        assert_eq!(mismatch.status, 409);
-        assert_eq!(mismatch.json()["error"]["code"], "terms_changed");
+        for bad_expected in [
+            json!({"price_idr": 1, "models": ["glm-5-2", "glm-5-1"], "tokens": 1_000_000, "duration_secs": 2_592_000}),
+            json!({"price_idr": 25_000, "models": ["glm-5-2"], "tokens": 1_000_000, "duration_secs": 2_592_000}),
+            json!({"price_idr": 25_000, "models": ["glm-5-2", "glm-5-1"], "tokens": 999, "duration_secs": 2_592_000}),
+            json!({"price_idr": 25_000, "models": ["glm-5-2", "glm-5-1"], "tokens": 1_000_000, "duration_secs": null}),
+        ] {
+            let mismatch = call(
+                &gw,
+                "POST",
+                "/v1/account/packs/pack-glm-1m/buy",
+                Some(LOGIN),
+                Some(json!({
+                    "idempotency_key": "k-mismatch",
+                    "expected": bad_expected,
+                })),
+            );
+            assert_eq!(mismatch.status, 409, "{bad_expected}");
+            assert_eq!(mismatch.json()["error"]["code"], "terms_changed");
+        }
 
-        let bought_pack = call(
+        for bad_qty in [json!(0), json!(6), json!("two"), Value::Null] {
+            let bad = call(
+                &gw,
+                "POST",
+                "/v1/account/packs/pack-glm-1m/buy",
+                Some(LOGIN),
+                Some(json!({
+                    "idempotency_key": "k-bad-qty",
+                    "quantity": bad_qty,
+                    "expected": expected,
+                })),
+            );
+            assert_eq!(bad.status, 400, "{bad_qty}");
+            assert_eq!(bad.json()["error"]["code"], "invalid_request");
+        }
+
+        // Omitting quantity defaults to 1.
+        let bought_one = call(
             &gw,
             "POST",
             "/v1/account/packs/pack-glm-1m/buy",
             Some(LOGIN),
             Some(json!({
-                "idempotency_key": "k-ok",
+                "idempotency_key": "k-one",
                 "expected": expected,
             })),
         );
-        assert_eq!(bought_pack.status, 200);
-        assert_eq!(bought_pack.json()["replayed"], false);
+        assert_eq!(bought_one.status, 200);
+        let one_doc = bought_one.json();
+        assert_eq!(one_doc["replayed"], false);
+        assert_eq!(one_doc["quantity"], 1);
+        assert_eq!(one_doc["tokens"], 1_000_000);
         assert_eq!(gw.balance_micro_idr(), 74_000_000_000);
 
+        // Buying 3 debits 3x price, returns 3x tokens, and leaves can_buy = 1.
+        gw.set_balance_idr(100_000);
+        let bought_three = call(
+            &gw,
+            "POST",
+            "/v1/account/packs/pack-glm-1m/buy",
+            Some(LOGIN),
+            Some(json!({
+                "idempotency_key": "k-three",
+                "quantity": 3,
+                "expected": expected,
+            })),
+        );
+        assert_eq!(bought_three.status, 200);
+        let three_doc = bought_three.json();
+        assert_eq!(three_doc["replayed"], false);
+        assert_eq!(three_doc["quantity"], 3);
+        assert_eq!(three_doc["tokens"], 3_000_000);
+        assert_eq!(gw.balance_micro_idr(), 25_000_000_000);
+
+        let after_packs = call(&gw, "GET", "/v1/account/packs", Some(LOGIN), None);
+        assert_eq!(after_packs.json()["packs"][0]["can_buy"], 1);
+
+        // Asking for 2 when only 1 remains fails without touching balance or can_buy.
+        let over_limit = call(
+            &gw,
+            "POST",
+            "/v1/account/packs/pack-glm-1m/buy",
+            Some(LOGIN),
+            Some(json!({
+                "idempotency_key": "k-over",
+                "quantity": 2,
+                "expected": expected,
+            })),
+        );
+        assert_eq!(over_limit.status, 429);
+        assert_eq!(over_limit.json()["error"]["code"], "rate_limited");
+        assert_eq!(gw.balance_micro_idr(), 25_000_000_000);
+
+        // Replay returns the original receipt even if can_buy is now 0.
+        gw.set_pack_limit("pack-glm-1m", Some(0), Some(1_799_366_400));
         let replay = call(
             &gw,
             "POST",
             "/v1/account/packs/pack-glm-1m/buy",
             Some(LOGIN),
             Some(json!({
-                "idempotency_key": "k-ok",
+                "idempotency_key": "k-three",
+                "quantity": 3,
                 "expected": expected,
             })),
         );
         assert_eq!(replay.status, 200);
-        assert_eq!(replay.json()["replayed"], true);
-        assert_eq!(gw.balance_micro_idr(), 74_000_000_000);
+        let replay_doc = replay.json();
+        assert_eq!(replay_doc["replayed"], true);
+        assert_eq!(replay_doc["quantity"], 3);
+        assert_eq!(replay_doc["tokens"], 3_000_000);
+        assert_eq!(gw.balance_micro_idr(), 25_000_000_000);
     }
 
     #[test]
