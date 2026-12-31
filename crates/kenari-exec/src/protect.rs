@@ -112,8 +112,20 @@ impl Protected {
             // `KENARI_HOME` makes the v2 home the root of all three: the root is not
             // kenari's alone (a person can point it at their home), so only the v2 files
             // that hold a credential are named.
-            for file in ["credentials.json", "config.json"] {
-                dirs.push(paths.legacy_home.join(file));
+            let mut protect_files = |dir: &Path| {
+                for file in ["credentials.json", "config.json"] {
+                    dirs.push(dir.join(file));
+                }
+            };
+            protect_files(&paths.legacy_home);
+            if let Ok(entries) = std::fs::read_dir(&paths.legacy_home) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().starts_with("migrated-")
+                        && entry.path().is_dir()
+                    {
+                        protect_files(&entry.path());
+                    }
+                }
             }
         } else {
             dirs.push(paths.legacy_home.clone());
@@ -315,6 +327,21 @@ mod tests {
         assert!(!p.is_or_inside(Path::new("/h/.config/goose")));
         assert!(!p.is_or_inside(Path::new("/h/.hermes")));
         assert!(!p.is_or_inside(Path::new("/h/run/1-ab")));
+    }
+
+    #[test]
+    fn a_shared_home_protects_the_migrated_files() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths_of(home.path().to_str().unwrap());
+        let archive = home.path().join("migrated-20261007T123456Z-2");
+        std::fs::create_dir(&archive).unwrap();
+        let p = Protected::of(&paths, Os::Linux);
+        assert_eq!(p.reach(&archive), Reach::Contains);
+        for file in ["credentials.json", "config.json"] {
+            assert!(p.is_or_inside(&archive.join(file)));
+        }
+        assert!(!p.is_or_inside(&archive.join("notes")));
+        assert!(!p.is_or_inside(&home.path().join("other/config.json")));
     }
 
     #[test]

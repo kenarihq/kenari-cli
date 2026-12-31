@@ -239,7 +239,8 @@ async fn a_client_that_goes_away_before_the_response_aborts_the_upstream_request
         let mut socket = raw_connect(rig.url()).await;
         let body = json!({ "model": model }).to_string();
         let request = format!(
-            "POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            "POST /v1/messages HTTP/1.1\r\nhost: {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            rig.host(),
             body.len()
         );
         socket.write_all(request.as_bytes()).await.unwrap();
@@ -287,12 +288,11 @@ async fn a_declared_length_over_the_limit_is_413_before_any_body_is_sent() {
     let (up, rig) = one_upstream_rig(|_| async { json_ok() }).await;
     let mut socket = raw_connect(rig.url()).await;
     // 64 MiB + 1, and not a byte of it follows: the refusal cannot depend on reading.
-    socket
-        .write_all(
-            b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: 67108865\r\n\r\n",
-        )
-        .await
-        .unwrap();
+    let host = rig.host();
+    let head = format!(
+        "POST /v1/messages HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: 67108865\r\n\r\n"
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
     assert!(read_status_line(&mut socket).await.contains("413"));
     assert_eq!(up.count(), 0);
 }
@@ -302,11 +302,12 @@ async fn a_streamed_body_over_the_limit_is_413_and_never_reaches_an_upstream() {
     let (up, rig) = one_upstream_rig(|_| async { json_ok() }).await;
     let socket = raw_connect(rig.url()).await;
     let (mut read, mut write) = socket.into_split();
+    let host = rig.host();
+    let head = format!(
+        "POST /v1/messages HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n"
+    );
     let writer = tokio::spawn(async move {
-        write
-            .write_all(b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n")
-            .await
-            .ok();
+        write.write_all(head.as_bytes()).await.ok();
         // 70 MiB with no declared length, 1 MiB at a time. Stops when the router
         // hangs up.
         let chunk = vec![b'a'; 1024 * 1024];
@@ -612,8 +613,12 @@ async fn the_capability_token_is_required_exactly_and_issued_per_router() {
     let up = upstream(|_| async { json_ok() }).await;
     let rig = Setup::new(&up.url, &up.url).capability().start();
     let token = rig.router.capability_token.clone().unwrap();
+    let random = token
+        .strip_prefix(kenari_core::endpoint::STAND_IN_PREFIX)
+        .unwrap();
+    assert!(!kenari_core::redact::redact_secrets(&token).contains(&token));
     assert_eq!(
-        token.len(),
+        random.len(),
         43,
         "32 random bytes, base64url without padding"
     );
@@ -630,7 +635,10 @@ async fn the_capability_token_is_required_exactly_and_issued_per_router() {
     for (headers, expected) in [
         (vec![], 403),
         (vec![("x-kenari-capability", "wrong")], 403),
-        (vec![("x-kenari-capability", &token[..42])], 403),
+        (
+            vec![("x-kenari-capability", &token[..token.len() - 1])],
+            403,
+        ),
         (vec![("x-kenari-capability", &*token)], 200),
     ] {
         let response = post(
@@ -1047,7 +1055,8 @@ async fn a_slow_trickling_client_is_not_cut_off_by_a_read_timeout() {
     socket
         .write_all(
             format!(
-                "POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+                "POST /v1/messages HTTP/1.1\r\nhost: {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+                rig.host(),
                 body.len()
             )
             .as_bytes(),

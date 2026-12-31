@@ -370,6 +370,10 @@ impl Rig {
         &self.router.url
     }
 
+    pub fn host(&self) -> &str {
+        self.url().trim_start_matches("http://")
+    }
+
     /// Effort events seen so far, after letting the proxy finish what it was doing.
     pub fn efforts(&self) -> Vec<RouterEvent> {
         self.drain()
@@ -454,7 +458,7 @@ pub async fn send(
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
-        .header("host", "router");
+        .header("host", url.trim_start_matches("http://"));
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }

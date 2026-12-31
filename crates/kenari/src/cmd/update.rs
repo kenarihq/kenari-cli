@@ -6,13 +6,13 @@
 //! tool, or says how to update when kenari must not (a source build, a `cargo install`).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use kenari_core::paths::{EnvSource, RealEnv};
 use kenari_core::{Error, Result};
 use semver::Version;
 
+use crate::cmd::harnesses::real_probe;
 use crate::ctx::{say, Ctx};
 use crate::i18n::t;
 
@@ -194,9 +194,9 @@ pub fn update(ctx: &Ctx, check_only: bool) -> Result<i32> {
     }
 
     match method {
-        Method::Npm => delegate(npm_bin(), &["i", "-g", "@kenarihq/kenari@latest"])?,
-        Method::Homebrew => delegate("brew", &["upgrade", "kenari"])?,
-        Method::Installer => run_installer_updater(&exe, prereleases)?,
+        Method::Npm => delegate(ctx, npm_bin(), &["i", "-g", "@kenarihq/kenari@latest"])?,
+        Method::Homebrew => delegate(ctx, "brew", &["upgrade", "kenari"])?,
+        Method::Installer => run_installer_updater(ctx, &exe, prereleases)?,
         Method::Unmanaged => unreachable!("refused above"),
     }
     ctx.out.ok(&t!("update.updated", latest = latest));
@@ -219,8 +219,11 @@ fn npm_bin() -> &'static str {
     }
 }
 
-fn delegate(program: &str, args: &[&str]) -> Result<()> {
-    let status = Command::new(program)
+fn delegate(ctx: &Ctx, program: &str, args: &[&str]) -> Result<()> {
+    let key = ctx.key().ok().flatten();
+    let probe = real_probe(ctx, key.as_ref().map(|(key, _)| key));
+    let status = probe
+        .command(program)
         .args(args)
         .status()
         .map_err(|e| Error::msg(t!("update.cannot_run", program = program, why = e)))?;
@@ -239,7 +242,7 @@ fn delegate(program: &str, args: &[&str]) -> Result<()> {
 /// records the receipt it reads. Running it is the supported way to update. Without
 /// `--prerelease` it looks for the latest stable release only, so a beta passes it to
 /// install the same version the check above printed.
-fn run_installer_updater(exe: &Path, prereleases: bool) -> Result<()> {
+fn run_installer_updater(ctx: &Ctx, exe: &Path, prereleases: bool) -> Result<()> {
     let name = if cfg!(windows) {
         "kenari-update.exe"
     } else {
@@ -257,7 +260,7 @@ fn run_installer_updater(exe: &Path, prereleases: bool) -> Result<()> {
             ))
         })?;
     let args: &[&str] = if prereleases { &["--prerelease"] } else { &[] };
-    delegate(&updater.to_string_lossy(), args)
+    delegate(ctx, &updater.to_string_lossy(), args)
 }
 
 #[cfg(test)]

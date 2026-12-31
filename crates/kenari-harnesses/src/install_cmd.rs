@@ -83,7 +83,10 @@ const fn per_os(id: &'static str, unix_script: &'static str, win_script: &'stati
 const TABLE: &[Entry] = &[
     all_os("claude", npm!("@anthropic-ai/claude-code")),
     all_os("codex", npm!("@openai/codex")),
-    unix_only("grok", "curl -fsSL https://x.ai/cli/install.sh | bash"),
+    unix_only(
+        "grok",
+        "curl --proto '=https' --tlsv1.2 -fsSL https://x.ai/cli/install.sh | bash",
+    ),
     all_os("opencode", npm!("opencode-ai")),
     all_os("kilo", npm!("@kilocode/cli")),
     all_os("crush", npm!("@charmland/crush")),
@@ -98,13 +101,13 @@ const TABLE: &[Entry] = &[
     ),
     per_os(
         "droid",
-        "curl -fsSL https://app.factory.ai/cli | sh",
+        "curl --proto '=https' --tlsv1.2 -fsSL https://app.factory.ai/cli | sh",
         "irm https://app.factory.ai/cli/windows | iex",
     ),
     all_os("qwen", npm!("@qwen-code/qwen-code")),
     per_os(
         "goose",
-        "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+        "curl --proto '=https' --tlsv1.2 -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
         "irm https://github.com/aaif-goose/goose/releases/download/stable/download_cli.ps1 | iex",
     ),
     all_os(
@@ -193,6 +196,14 @@ mod tests {
     }
 
     #[test]
+    fn unix_downloads_use_https() {
+        for id in ["grok", "droid", "goose"] {
+            let command = install_command(id, Os::Linux).unwrap().display();
+            assert!(command.starts_with("curl --proto '=https' --tlsv1.2 "));
+        }
+    }
+
+    #[test]
     fn codex_and_os_specific_commands_render_cleanly() {
         assert_eq!(
             install_command("codex", Os::Linux).unwrap().display(),
@@ -200,7 +211,7 @@ mod tests {
         );
         assert_eq!(
             install_command("droid", Os::MacOs).unwrap().display(),
-            "curl -fsSL https://app.factory.ai/cli | sh"
+            "curl --proto '=https' --tlsv1.2 -fsSL https://app.factory.ai/cli | sh"
         );
         assert_eq!(
             install_command("droid", Os::Windows).unwrap().display(),

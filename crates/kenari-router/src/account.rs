@@ -27,7 +27,7 @@ pub(crate) fn is_account_path(path: &str) -> bool {
         // and nothing under or beside them: the gateway answers them 404.
         (Some("api"), Some("tags")) if segments.len() == 2 => false,
         (Some("api"), Some("v1")) if segments.len() == 3 && segments[2] == "models" => false,
-        (Some("api" | "admin" | "account"), _) => true,
+        (Some("api" | "admin" | "account" | "mcp" | "media"), _) => true,
         (Some("v1"), Some("account" | "usage")) => true,
         _ => false,
     }

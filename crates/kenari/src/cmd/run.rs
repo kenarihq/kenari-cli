@@ -162,7 +162,7 @@ fn run_harness(ctx: &Ctx, mut opts: Options) -> Result<i32> {
             interactive,
             &mut StderrPrompt,
             &mut |msg| ctx.out.note(msg),
-            &mut run_install_command,
+            &mut |cmd| run_install_command(&probe, cmd),
         )?;
         detection = harness.detect(&probe, Depth::Full);
         if !detection.installed {
@@ -407,24 +407,27 @@ fn offer_install(
     }))
 }
 
-fn run_install_command(cmd: InstallCommand) -> std::io::Result<std::process::ExitStatus> {
+fn run_install_command(
+    probe: &kenari_exec::probe::RealProbe,
+    cmd: InstallCommand,
+) -> std::io::Result<std::process::ExitStatus> {
     let mut command = match cmd {
         InstallCommand::Exec { program, args } => {
             #[cfg(windows)]
             let program = if program == "npm" { "npm.cmd" } else { program };
-            let mut c = std::process::Command::new(program);
+            let mut c = probe.command(program);
             c.args(args);
             c
         }
         InstallCommand::Shell(script) => {
             // bash with pipefail: a failed `curl` must fail the install, not hand bash
             // an empty script that exits 0.
-            let mut c = std::process::Command::new("bash");
+            let mut c = probe.command("bash");
             c.arg("-c").arg(format!("set -o pipefail; {script}"));
             c
         }
         InstallCommand::PowerShell(script) => {
-            let mut c = std::process::Command::new("powershell");
+            let mut c = probe.command("powershell");
             c.args(["-NoProfile", "-Command", script]);
             c
         }

@@ -247,12 +247,11 @@ async fn the_check_comes_before_the_body_is_read_or_parsed() {
     let response = post_raw(rig.url(), CHAT, &[], "{ this is not json").await;
     assert_eq!(response.status, 401);
     let mut stream = raw_connect(rig.url()).await;
-    stream
-        .write_all(
-            b"POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: 999999999\r\nconnection: close\r\n\r\n",
-        )
-        .await
-        .unwrap();
+    let host = rig.host();
+    let head = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: 999999999\r\nconnection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
     let mut text = String::new();
     let _ = within(
         5,
@@ -361,7 +360,7 @@ async fn send_with_repeated(url: &str, headers: &[(&str, &str)]) -> u16 {
     let mut builder = Request::builder()
         .method("POST")
         .uri(CHAT)
-        .header("host", "router")
+        .header("host", url.trim_start_matches("http://"))
         .header("content-type", "application/json");
     for (name, value) in headers {
         builder = builder.header(*name, *value);
@@ -422,7 +421,8 @@ async fn a_request_target_ending_in_a_question_mark_is_forwarded_as_it_came() {
         stream
             .write_all(
                 format!(
-                    "POST {target} HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {STAND_IN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "POST {target} HTTP/1.1\r\nhost: {}\r\nauthorization: Bearer {STAND_IN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    rig.host(),
                     body.len()
                 )
                 .as_bytes(),

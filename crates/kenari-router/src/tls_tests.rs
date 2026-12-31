@@ -287,7 +287,7 @@ async fn chat(router: &RouterHandle) -> (u16, String) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let body = r#"{"model":"glm-5-2"}"#;
     let request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nhost: router\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+        "POST /v1/chat/completions HTTP/1.1\r\nhost: {addr}\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await.unwrap();

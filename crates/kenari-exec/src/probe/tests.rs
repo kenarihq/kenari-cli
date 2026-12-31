@@ -731,6 +731,24 @@ fn r92_a_probe_gets_no_value_that_contains_the_key_and_is_not_run_with_an_argume
 }
 
 #[test]
+fn installer_commands_keep_the_filtered_environment() {
+    let vars = strings(&[
+        ("PATH", "/bin"),
+        ("KENARI_API_KEY", "value"),
+        ("KENARI_KEY_0123456789ABCDEF", "value"),
+        ("HEADER", "Bearer kn-example1234"),
+    ]);
+    let probe = RealProbe::new("/h".into(), vars, Os::Linux).without_key("kn-example1234");
+    let command = probe.command("npm");
+    let mut vars = command.get_envs();
+    assert_eq!(
+        vars.next(),
+        Some((OsStr::new("PATH"), Some(OsStr::new("/bin"))))
+    );
+    assert_eq!(vars.next(), None);
+}
+
+#[test]
 fn a_probe_without_a_known_key_still_drops_the_named_variable() {
     let dir = tempfile::tempdir().unwrap();
     let tool = write_tool(

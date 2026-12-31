@@ -129,6 +129,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use kenari_core::credentials::ApiKey;
+use kenari_core::endpoint::STAND_IN_PREFIX;
 use kenari_core::ModelSpec;
 use kenari_plan::{CallerAuth, RouterSpec};
 use tokio::net::TcpListener;
@@ -233,7 +234,8 @@ fn random_token() -> Result<String, RouterError> {
     getrandom::fill(&mut bytes).map_err(|e| {
         RouterError::Bind(std::io::Error::other(format!("no system randomness: {e}")))
     })?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
+    let encoded = URL_SAFE_NO_PAD.encode(bytes);
+    Ok(format!("{STAND_IN_PREFIX}{encoded}"))
 }
 
 /// R90 item 1: the stand-in a `CallerAuth::StandIn` router was given must be usable as a
@@ -523,6 +525,18 @@ async fn accept_loop<A, F, C>(
     }
 }
 
+fn local_request<B>(req: &http::Request<B>, addr: SocketAddr) -> bool {
+    let hosts = req.headers().get_all(http::header::HOST);
+    let mut hosts = hosts.iter();
+    let Some(host) = hosts.next().and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    hosts.next().is_none()
+        && !req.headers().contains_key(http::header::ORIGIN)
+        && (host == addr.to_string()
+            || host.eq_ignore_ascii_case(&format!("localhost:{}", addr.port())))
+}
+
 /// The router thread: a small runtime that owns the listener and every connection.
 /// Dropping the runtime on the way out closes whatever is still open.
 fn serve(
@@ -551,15 +565,14 @@ fn serve(
                 return;
             }
         };
-        match listener.local_addr() {
-            Ok(addr) => {
-                let _ = ready.send(Ok(addr));
-            }
+        let addr = match listener.local_addr() {
+            Ok(addr) => addr,
             Err(error) => {
                 let _ = ready.send(Err(error));
                 return;
             }
-        }
+        };
+        let _ = ready.send(Ok(addr));
         let listener = &listener;
         // R95: one permit per open connection. A connection past the cap is closed as it is
         // accepted, before anything of it is read.
@@ -575,7 +588,15 @@ fn serve(
                 let state = Arc::clone(&state);
                 tokio::spawn(async move {
                     let _permit = permit;
-                    let service = service_fn(move |req| Arc::clone(&state).handle(req));
+                    let service = service_fn(move |req| {
+                        let state = Arc::clone(&state);
+                        async move {
+                            if !local_request(&req, addr) {
+                                return Ok(proxy::json_response(403, "request not allowed"));
+                            }
+                            state.handle(req).await
+                        }
+                    });
                     let served = http1::Builder::new()
                         // R95: a finite deadline for the request head, before any
                         // authentication. Hyper needs a timer to enforce it.

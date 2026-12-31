@@ -29,12 +29,12 @@ async fn read_until(stream: &mut tokio::net::TcpStream, needle: &str, secs: u64)
     text
 }
 
-fn head(auth: Option<&str>, length: usize) -> String {
+fn head(host: &str, auth: Option<&str>, length: usize) -> String {
     let auth = auth
         .map(|a| format!("authorization: {a}\r\n"))
         .unwrap_or_default();
     format!(
-        "POST {CHAT} HTTP/1.1\r\nhost: router\r\n{auth}content-type: application/json\r\ncontent-length: {length}\r\nexpect: 100-continue\r\n\r\n"
+        "POST {CHAT} HTTP/1.1\r\nhost: {host}\r\n{auth}content-type: application/json\r\ncontent-length: {length}\r\nexpect: 100-continue\r\n\r\n"
     )
 }
 
@@ -48,7 +48,7 @@ async fn an_authenticated_expect_request_gets_100_then_its_answer_and_expect_is_
     let mut stream = raw_connect(rig.url()).await;
     let auth = format!("Bearer {STAND_IN}");
     stream
-        .write_all(head(Some(&auth), body.len()).as_bytes())
+        .write_all(head(rig.host(), Some(&auth), body.len()).as_bytes())
         .await
         .unwrap();
     // The client waits for the interim answer before it sends the body.
@@ -75,7 +75,10 @@ async fn a_refused_expect_request_is_answered_without_a_100_and_the_body_is_neve
     for auth in [None, Some("Bearer kenari-router-wrong")] {
         let mut stream = raw_connect(rig.url()).await;
         // A body the client would send if it were told to, and is not.
-        stream.write_all(head(auth, 4096).as_bytes()).await.unwrap();
+        stream
+            .write_all(head(rig.host(), auth, 4096).as_bytes())
+            .await
+            .unwrap();
         let answer = read_until(&mut stream, "error", 5).await;
         assert!(answer.starts_with("HTTP/1.1 401"), "{auth:?}: {answer:?}");
         assert!(
@@ -94,7 +97,7 @@ async fn expect_on_a_native_route_is_stripped_too() {
     let body = json!({ "model": "gpt-5-6-luna" }).to_string();
     let mut stream = raw_connect(rig.url()).await;
     stream
-        .write_all(head(Some("Bearer native-login"), body.len()).as_bytes())
+        .write_all(head(rig.host(), Some("Bearer native-login"), body.len()).as_bytes())
         .await
         .unwrap();
     let interim = read_until(&mut stream, "100 Continue", 5).await;

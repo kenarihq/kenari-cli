@@ -301,6 +301,20 @@ fn a_shim_is_ahead_when_its_directory_comes_first_and_behind_when_the_real_binar
 }
 
 #[test]
+fn only_the_home_prefix_expands_in_the_directory() {
+    let home = Some(Path::new("/home/u"));
+    let dir = Path::new(r#"/home/u/$HOME/a"b`c"#);
+    assert_eq!(
+        path_line(ShimShell::Sh, dir, home),
+        r#"export PATH="$HOME/\$HOME/a\"b\`c:$PATH""#
+    );
+    assert_eq!(
+        path_line(ShimShell::Fish, dir, home),
+        r#"fish_add_path "$HOME/\$HOME/a\"b`c""#
+    );
+}
+
+#[test]
 fn the_line_to_add_is_one_line_in_the_syntax_of_the_shell() {
     let dir = Path::new("/home/u/.kenari/bin");
     let home = Some(Path::new("/home/u"));

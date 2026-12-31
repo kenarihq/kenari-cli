@@ -28,6 +28,10 @@ const ACCOUNT_PATHS: &[&str] = &[
     "/api/me",
     "/api/admin/users",
     "/api/cli-auth/token",
+    "/mcp",
+    "/mcp/tools",
+    "/media",
+    "/media/files/one",
     // Folded spellings.
     "/V1/Account/Keys",
     "/v1//account/keys",
@@ -54,6 +58,8 @@ const INFERENCE_PATHS: &[&str] = &[
     "/v1/usages",
     "/v1/x/account/keys",
     "/apis/keys",
+    "/mcps",
+    "/media-info",
     "/chat/api/keys",
     // Hermes probes these on any custom endpoint; the gateway answers 404.
     "/api/v1/models",

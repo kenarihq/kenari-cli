@@ -179,13 +179,37 @@ async fn statuses(stream: &mut tokio::net::TcpStream) -> Vec<u16> {
         .collect()
 }
 
-fn request(path: &str, auth: Option<(&str, &str)>, model: &str, tag: &str) -> String {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_listener_checks_host_and_origin_before_authentication() {
+    let w = world(CallerAuth::StandIn).await;
+    let host = w.rig.host();
+    let port = host.split_once(':').unwrap().1;
+    for (headers, expected) in [
+        (String::new(), 403),
+        (format!("Host: example.org:{port}\r\n"), 403),
+        ("Host: 127.0.0.1:0\r\n".to_string(), 403),
+        (format!("Host: {host}\r\nHost: {host}\r\n"), 403),
+        (format!("Host: {host}\r\nOrigin: null\r\n"), 403),
+        (format!("Host: {host}\r\n"), 401),
+        (format!("Host: localhost:{port}\r\n"), 401),
+    ] {
+        let mut stream = raw_connect(w.rig.url()).await;
+        let wire = format!("GET /v1/models HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
+        stream.write_all(wire.as_bytes()).await.unwrap();
+        assert_eq!(statuses(&mut stream).await, [expected], "{headers:?}");
+    }
+    let headers = [("origin", "null"), ("x-api-key", STAND_IN)];
+    assert_eq!(get(w.rig.url(), "/v1/models", &headers).await.status, 403);
+    assert_eq!(w.kenari.count(), 0);
+}
+
+fn request(host: &str, auth: Option<(&str, &str)>, model: &str, tag: &str) -> String {
     let body = json!({ "model": model, "tag": tag }).to_string();
     let auth = auth
         .map(|(n, v)| format!("{n}: {v}\r\n"))
         .unwrap_or_default();
     format!(
-        "POST {path} HTTP/1.1\r\nhost: router\r\ncontent-type: application/json\r\n{auth}content-length: {}\r\n\r\n{body}",
+        "POST /v1/chat/completions HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\n{auth}content-length: {}\r\n\r\n{body}",
         body.len()
     )
 }
@@ -200,12 +224,13 @@ async fn a_pipelined_connection_mixing_valid_and_invalid_authenticators_gets_the
         let wrong = (w.auth.0.as_str(), wrong_value.as_str());
         // Valid, invalid (wrong value), valid, invalid (none), valid: written in one go on one
         // socket, so the router parses them back to back from a single read.
+        let host = w.rig.host();
         let mut wire = String::new();
-        wire += &request("/v1/chat/completions", Some(good), KENARI_MODEL, "v1");
-        wire += &request("/v1/chat/completions", Some(wrong), KENARI_MODEL, "bad1");
-        wire += &request("/v1/chat/completions", Some(good), KENARI_MODEL, "v2");
-        wire += &request("/v1/chat/completions", None, KENARI_MODEL, "bad2");
-        wire += &request("/v1/chat/completions", Some(good), KENARI_MODEL, "v3");
+        wire += &request(host, Some(good), KENARI_MODEL, "v1");
+        wire += &request(host, Some(wrong), KENARI_MODEL, "bad1");
+        wire += &request(host, Some(good), KENARI_MODEL, "v2");
+        wire += &request(host, None, KENARI_MODEL, "bad2");
+        wire += &request(host, Some(good), KENARI_MODEL, "v3");
         let mut stream = raw_connect(w.rig.url()).await;
         stream.write_all(wire.as_bytes()).await.unwrap();
         let got = statuses(&mut stream).await;
@@ -245,10 +270,11 @@ async fn a_native_request_on_a_pipeline_is_not_given_the_key_by_the_request_befo
     for mode in [CallerAuth::KenariCapability, CallerAuth::KenariStandIn] {
         let w = world(mode).await;
         let good = (w.auth.0.as_str(), w.auth.1.as_str());
+        let host = w.rig.host();
         let mut wire = String::new();
-        wire += &request("/v1/chat/completions", Some(good), KENARI_MODEL, "k");
+        wire += &request(host, Some(good), KENARI_MODEL, "k");
         wire += &request(
-            "/v1/chat/completions",
+            host,
             Some(("authorization", "Bearer native-login")),
             NATIVE_MODEL,
             "n",
