@@ -58,7 +58,7 @@ async fn a_connection_that_never_finishes_its_headers_is_closed() {
     let (gateway, rig) = gateway_rig(limits(300, 256, 1 << 20)).await;
     let mut stream = raw_connect(rig.url()).await;
     stream
-        .write_all(b"POST /v1/chat/completions HTTP/1.1\r\nhost: router\r\nx-slow: ")
+        .write_all(b"POST /v1/chat/completions HTTP/1.1\r\nx-slow: ")
         .await
         .unwrap();
     assert!(
@@ -82,8 +82,9 @@ async fn a_connection_that_sends_nothing_is_closed() {
 async fn a_head_dripped_a_byte_at_a_time_is_closed_before_it_completes() {
     let (gateway, rig) = gateway_rig(limits(400, 256, 1 << 20)).await;
     let mut stream = raw_connect(rig.url()).await;
+    let host = rig.host();
     let head = format!(
-        "POST {CHAT} HTTP/1.1\r\nhost: router\r\nauthorization: Bearer {STAND_IN}\r\ncontent-length: 2\r\n\r\n{{}}"
+        "POST {CHAT} HTTP/1.1\r\nhost: {host}\r\nauthorization: Bearer {STAND_IN}\r\ncontent-length: 2\r\n\r\n{{}}"
     );
     let mut closed = false;
     for byte in head.bytes() {
@@ -207,12 +208,11 @@ async fn connections_past_the_cap_are_closed_and_a_freed_slot_is_reusable() {
 /// One request on a fresh connection by hand: the first twelve bytes of the answer, or None
 /// when the router closed the connection instead.
 async fn try_chat(url: &str) -> Option<String> {
-    let mut stream = tokio::net::TcpStream::connect(url.trim_start_matches("http://"))
-        .await
-        .ok()?;
+    let host = url.trim_start_matches("http://");
+    let mut stream = tokio::net::TcpStream::connect(host).await.ok()?;
     let body = r#"{"model":"glm-5-2"}"#;
     let request = format!(
-        "POST {CHAT} HTTP/1.1\r\nhost: router\r\nauthorization: Bearer {STAND_IN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "POST {CHAT} HTTP/1.1\r\nhost: {host}\r\nauthorization: Bearer {STAND_IN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await.ok()?;
@@ -233,7 +233,7 @@ async fn requests_on_a_kept_alive_connection_count_as_one_connection() {
         let request = http::Request::builder()
             .method("POST")
             .uri(CHAT)
-            .header("host", "router")
+            .header("host", rig.host())
             .header("authorization", &auth)
             .header("content-type", "application/json")
             .body(full(r#"{"model":"glm-5-2"}"#))
@@ -280,8 +280,9 @@ async fn a_declared_body_over_the_budget_is_503_and_not_forwarded() {
 async fn a_body_without_a_declared_length_is_counted_as_it_arrives() {
     let (gateway, rig) = gateway_rig(limits(60_000, 256, 1000)).await;
     let mut stream = raw_connect(rig.url()).await;
+    let host = rig.host();
     let head = format!(
-        "POST {CHAT} HTTP/1.1\r\nhost: router\r\nauthorization: Bearer {STAND_IN}\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n"
+        "POST {CHAT} HTTP/1.1\r\nhost: {host}\r\nauthorization: Bearer {STAND_IN}\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).await.unwrap();
     let chunk = "x".repeat(400);
@@ -306,8 +307,9 @@ async fn bodies_in_flight_share_the_budget_and_give_it_back() {
     let body = format!(r#"{{"model":"glm-5-2","pad":"{}"}}"#, "y".repeat(500));
     // First request: declares its length, sends part of the body and waits.
     let mut first = raw_connect(rig.url()).await;
+    let host = rig.host();
     let head = format!(
-        "POST {CHAT} HTTP/1.1\r\nhost: router\r\nauthorization: {auth}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+        "POST {CHAT} HTTP/1.1\r\nhost: {host}\r\nauthorization: {auth}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
         body.len()
     );
     first.write_all(head.as_bytes()).await.unwrap();
@@ -348,8 +350,9 @@ async fn a_caller_without_the_stand_in_cannot_use_up_the_budget() {
     let big = "z".repeat(900);
     // Unauthenticated: refused before its body is counted, so the budget is untouched.
     let mut hog = raw_connect(rig.url()).await;
+    let host = rig.host();
     let head = format!(
-        "POST {CHAT} HTTP/1.1\r\nhost: router\r\ncontent-type: application/json\r\ncontent-length: 900\r\n\r\n"
+        "POST {CHAT} HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: 900\r\n\r\n"
     );
     hog.write_all(head.as_bytes()).await.unwrap();
     hog.write_all(big.as_bytes()[..10].as_ref()).await.unwrap();

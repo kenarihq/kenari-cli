@@ -205,18 +205,21 @@ pub enum ShimShell {
 fn under_home(dir: &Path, home: Option<&Path>) -> Option<String> {
     let rest = dir.strip_prefix(home?).ok()?;
     let rest = rest.to_str()?;
-    Some(format!("$HOME/{}", rest.replace('\\', "/")))
+    Some(if cfg!(windows) {
+        rest.replace('\\', "/")
+    } else {
+        rest.to_string()
+    })
 }
 
-fn double_quoted(text: &str) -> String {
-    let mut out = String::from("\"");
+fn escape_double_quoted(text: &str, shell: ShimShell) -> String {
+    let mut out = String::new();
     for c in text.chars() {
-        if matches!(c, '\\' | '"' | '`') {
+        if matches!(c, '\\' | '"' | '$') || (shell == ShimShell::Sh && c == '`') {
             out.push('\\');
         }
         out.push(c);
     }
-    out.push('"');
     out
 }
 
@@ -229,27 +232,20 @@ pub fn path_line(shell: ShimShell, dir: &Path, home: Option<&Path>) -> String {
         ShimShell::Sh => {
             // `$HOME` must stay live; a `$` anywhere else is text.
             let inner = match &homed {
-                Some(h) => h.clone(),
-                None => shown
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('$', "\\$")
-                    .replace('`', "\\`"),
+                Some(rest) => format!("$HOME/{}", escape_double_quoted(rest, shell)),
+                None => escape_double_quoted(&shown, shell),
             };
             format!("export PATH=\"{inner}:$PATH\"")
         }
         ShimShell::Fish => match &homed {
             Some(h)
                 if h.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'$' | b'/' | b'.' | b'_' | b'-')
+                    b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-')
                 }) =>
             {
-                format!("fish_add_path {h}")
+                format!("fish_add_path $HOME/{h}")
             }
-            Some(h) => format!(
-                "fish_add_path {}",
-                double_quoted(h).replace("\\$HOME", "$HOME")
-            ),
+            Some(h) => format!("fish_add_path \"$HOME/{}\"", escape_double_quoted(h, shell)),
             None => format!(
                 "fish_add_path '{}'",
                 shown.replace('\\', "\\\\").replace('\'', "\\'")

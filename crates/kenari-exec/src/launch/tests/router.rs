@@ -92,7 +92,8 @@ pub(super) fn post(url: &str, path: &str, extra_headers: &str, body: &str) -> (u
     exchange(
         url,
         &format!(
-            "POST {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\ncontent-type: application/json\r\n{extra_headers}content-length: {}\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\ncontent-type: application/json\r\n{extra_headers}content-length: {}\r\n\r\n{body}",
+            url.trim_start_matches("http://"),
             body.len()
         )
     )
@@ -185,10 +186,9 @@ fn the_router_runs_while_the_harness_runs_and_its_port_is_closed_after() {
         assert!(seen.starts_with("http://127.0.0.1:"), "{seen}");
         let base = seen.strip_suffix("/v1").expect("the suffix is appended");
         // Up while the harness runs: a connection is accepted and answered.
-        let (status, _) = exchange(
-            base,
-            "GET /anything HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n",
-        );
+        let host = base.trim_start_matches("http://");
+        let req = format!("GET /anything HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n");
+        let (status, _) = exchange(base, &req);
         assert_ne!(status, 0, "the router did not answer");
         std::fs::write(&go, "").unwrap();
         let (result, diag) = launched.join().unwrap();
@@ -230,15 +230,16 @@ fn the_capability_token_reaches_the_harness_and_the_router_demands_it() {
         let header = lines.next().unwrap();
         let url = lines.next().unwrap();
         let token = header.strip_prefix("X-Kenari-Capability: ").unwrap();
-        assert_eq!(token.len(), 43, "32 random bytes as base64url: {token}");
+        assert!(token.starts_with(kenari_core::endpoint::STAND_IN_PREFIX));
 
-        let without = "GET /v1/models HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n";
-        assert_eq!(exchange(url, without).0, 403);
-        let wrong = "GET /v1/models HTTP/1.1\r\nhost: x\r\nx-kenari-capability: nope\r\nconnection: close\r\n\r\n";
-        assert_eq!(exchange(url, wrong).0, 403);
-        let right = format!(
-            "GET /v1/models HTTP/1.1\r\nhost: x\r\nx-kenari-capability: {token}\r\nconnection: close\r\n\r\n"
-        );
+        let host = url.trim_start_matches("http://");
+        let request = |headers: &str| {
+            format!("GET /v1/models HTTP/1.1\r\nhost: {host}\r\n{headers}connection: close\r\n\r\n")
+        };
+        assert_eq!(exchange(url, &request("")).0, 403);
+        let wrong = request("x-kenari-capability: nope\r\n");
+        assert_eq!(exchange(url, &wrong).0, 403);
+        let right = request(&format!("x-kenari-capability: {token}\r\n"));
         assert_ne!(
             exchange(url, &right).0,
             403,

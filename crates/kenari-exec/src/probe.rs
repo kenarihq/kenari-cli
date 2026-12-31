@@ -505,6 +505,15 @@ impl RealProbe {
         self
     }
 
+    /// Build a command with the same filtered environment as a probe.
+    pub fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .envs(without_key(&self.env, self.key.as_deref(), self.os));
+        command
+    }
+
     /// The directory the harness will be launched in, for [`Probe::read_project_file`].
     pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> RealProbe {
         self.cwd = Some(cwd.into());
